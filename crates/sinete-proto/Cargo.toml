@@ -13,3 +13,10 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+prost.workspace = true
+tonic = { workspace = true, features = ["codegen"] }
+tonic-prost.workspace = true
+
+[build-dependencies]
+protox.workspace = true
+tonic-prost-build.workspace = true
