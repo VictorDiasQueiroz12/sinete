@@ -1,6 +1,7 @@
 // Internal contract between the edge/console and the vault.
 // Only the three Sinete processes use it, over mTLS. Integrations use the
-// edge's REST API instead. Compiled with tonic-build from phase 1.
+// edge's REST API instead. Compiled by crates/sinete-proto (tonic-prost-build
+// + protox).
 syntax = "proto3";
 
 package sinete.v1;

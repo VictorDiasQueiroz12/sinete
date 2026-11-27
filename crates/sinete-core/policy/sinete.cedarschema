@@ -1,0 +1,57 @@
+// Cedar schema for certificate use. Every policy is validated against it
+// before it can take effect, in the vault and in the console.
+//
+// Principals are users, resources are certificates. Group membership comes
+// from the directory; certificate groups from the vault's catalog.
+
+entity Group;
+entity User in [Group];
+entity CertGroup;
+entity Certificate in [CertGroup];
+entity App;
+entity Device;
+
+// Local time in the organization's time zone.
+type LocalTime = {
+  // ISO weekday: 1 = Monday ... 7 = Sunday.
+  weekday: Long,
+  // 0 to 23.
+  hour: Long,
+};
+
+type Auth = {
+  // "passkey", "password+totp", "oidc", ...
+  method: String,
+  // Whether the login proved a second factor.
+  mfa: Bool,
+  // Minutes since the user last authenticated.
+  age_minutes: Long,
+};
+
+type DeviceInfo = {
+  id: Device,
+  // Whether the device proved its identity with a hardware-backed key.
+  attested: Bool,
+};
+
+// The calling program, token mode only.
+type Process = {
+  // Authenticode subject of the signed executable.
+  publisher: String,
+};
+
+type UseContext = {
+  app: App,
+  local_time: LocalTime,
+  auth: Auth,
+  device: DeviceInfo,
+  // ISO 3166-1 alpha-2 code of the source address, or "" when unknown.
+  source_country: String,
+  process?: Process,
+};
+
+action tls_client_auth, token_sign, document_sign appliesTo {
+  principal: [User],
+  resource: [Certificate],
+  context: UseContext,
+};
