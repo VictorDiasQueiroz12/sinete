@@ -1,9 +1,9 @@
 //! Where the vault commits its audit events.
 //!
 //! The vault returns a signature only after [`AuditSink::commit`] succeeds.
-//! The production sink links the event into the Postgres ledger in the same
-//! transaction (in `sinete-db`); this module defines the trait and an
-//! in-memory sink for tests and development.
+//! [`PostgresAuditSink`] links the event into the Postgres ledger
+//! (`sinete-db`) and commits it; [`InMemoryAuditSink`] is for tests and
+//! development.
 
 use std::future::Future;
 use std::sync::Mutex;
@@ -85,5 +85,41 @@ impl AuditSink for InMemoryAuditSink {
             chain.head.seq
         });
         std::future::ready(result)
+    }
+}
+
+/// The production sink: links each event into the Postgres ledger and
+/// commits it before returning, using the vault's own database role.
+pub struct PostgresAuditSink {
+    db: sinete_db::Db,
+    ledger: sinete_db::ledger::LedgerStore,
+}
+
+impl PostgresAuditSink {
+    /// A sink writing to the main chain through `db`.
+    #[must_use]
+    pub fn new(db: sinete_db::Db) -> Self {
+        Self {
+            db,
+            ledger: sinete_db::ledger::LedgerStore::main(),
+        }
+    }
+
+    async fn append(&self, event: &AuditEvent) -> Result<u64, sinete_db::Error> {
+        let mut tx = self.db.begin().await?;
+        let receipt = self.ledger.append(&mut tx, event).await?;
+        tx.commit().await?;
+        Ok(receipt.seq)
+    }
+}
+
+impl AuditSink for PostgresAuditSink {
+    async fn commit(&self, event: AuditEvent) -> Result<u64, AuditError> {
+        let kind = event.kind();
+        self.append(&event).await.map_err(|error| {
+            // The event itself is never logged, only its kind.
+            tracing::error!(?kind, %error, "cannot commit audit event");
+            AuditError
+        })
     }
 }

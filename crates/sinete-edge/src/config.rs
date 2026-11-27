@@ -6,7 +6,7 @@
 //! listen = "127.0.0.1:7402"
 //!
 //! [edge.proxy]
-//! listen = "127.0.0.1:7403"
+//! listen = "127.0.0.1:7404"
 //! ca = { cert = "/etc/sinete/edge-ca.pem", key = "/etc/sinete/edge-ca.key" }
 //! upstream_roots = { kind = "webpki" }
 //!
@@ -25,7 +25,7 @@ use serde::Deserialize;
 pub const DEFAULT_PORT: u16 = 7402;
 
 /// Default port of the TLS proxy.
-pub const DEFAULT_PROXY_PORT: u16 = 7403;
+pub const DEFAULT_PROXY_PORT: u16 = 7404;
 
 /// Default lifetime of a leaf certificate minted for a portal host: one day.
 pub const DEFAULT_LEAF_VALIDITY_SECS: u64 = 24 * 60 * 60;

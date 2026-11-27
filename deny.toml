@@ -29,10 +29,19 @@ allow = [
     "Unicode-3.0",
     # foldhash (via hashbrown and serde_json, pulled in by cedar-policy).
     "Zlib",
+    # webpki-roots (Mozilla's root store as data), used by the edge.
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
 private = { ignore = true }
 unused-allowed-license = "allow"
+# Permissive licenses accepted only for the crates that need them, all on the
+# PC side (agent app): the Windows clipboard used by iced, and the D-Bus tray.
+exceptions = [
+    { crate = "clipboard-win", allow = ["BSL-1.0"] },
+    { crate = "error-code", allow = ["BSL-1.0"] },
+    { crate = "ksni", allow = ["Unlicense"] },
+]
 
 [bans]
 multiple-versions = "warn"
