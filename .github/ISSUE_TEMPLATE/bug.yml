@@ -1,0 +1,51 @@
+name: Bug report
+description: Something does not work as documented.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security vulnerabilities do not go here.** Report them privately through
+        Security → Report a vulnerability (see SECURITY.md).
+
+        Do not paste private keys, certificates, passwords, tokens, cookies or
+        ledger contents. Redact logs before attaching them.
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: v0.1.0 or a commit SHA
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - vault
+        - edge
+        - console
+        - CLI / binary
+        - agent (PC)
+        - KSP / PKCS#11
+        - container image / deployment
+        - other
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Steps to reproduce, what you expected and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, deployment mode (single container or Kubernetes), Postgres version.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs (redacted)
+      render: text

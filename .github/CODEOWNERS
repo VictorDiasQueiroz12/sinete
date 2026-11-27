@@ -1,0 +1,19 @@
+# Code owners: their review is required on every pull request (see docs/ci.md).
+# Later rules win. Replace the placeholder team with the real one(s).
+
+*                       @ryro-hq/sinete-maintainers
+
+# Security-sensitive areas: keys, ledger, policies, login, the supply chain.
+/crates/sinete-core/    @ryro-hq/sinete-maintainers
+/crates/sinete-vault/   @ryro-hq/sinete-maintainers
+/crates/sinete-db/      @ryro-hq/sinete-maintainers
+/crates/sinete-ksp/     @ryro-hq/sinete-maintainers
+/crates/sinete-pkcs11/  @ryro-hq/sinete-maintainers
+/proto/                 @ryro-hq/sinete-maintainers
+/.github/               @ryro-hq/sinete-maintainers
+/Dockerfile             @ryro-hq/sinete-maintainers
+/deny.toml              @ryro-hq/sinete-maintainers
+/Cargo.toml             @ryro-hq/sinete-maintainers
+/Cargo.lock             @ryro-hq/sinete-maintainers
+/rust-toolchain.toml    @ryro-hq/sinete-maintainers
+/SECURITY.md            @ryro-hq/sinete-maintainers
