@@ -13,6 +13,8 @@ allow = [
     "BSD-3-Clause",
     "ISC",
     "Unicode-3.0",
+    # foldhash (via hashbrown and serde_json, pulled in by cedar-policy).
+    "Zlib",
 ]
 confidence-threshold = 0.9
 private = { ignore = true }
