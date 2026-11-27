@@ -1,8 +1,22 @@
+# cargo-deny policy, enforced by CI (`just deny`, job "deny" in ci.yml).
+
 [graph]
 all-features = true
+# Only the platforms Sinete ships for; dependencies used solely on other
+# targets cannot reach a build and are not checked.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
 
 [advisories]
 yanked = "deny"
+# Every advisory (vulnerability, unmaintained, unsound) fails the check.
+# An exception goes here with the advisory ID and a reason.
+ignore = []
 
 [licenses]
 allow = [
@@ -16,6 +30,7 @@ allow = [
 ]
 confidence-threshold = 0.9
 private = { ignore = true }
+unused-allowed-license = "allow"
 
 [bans]
 multiple-versions = "warn"
@@ -24,8 +39,11 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     { crate = "openssl", reason = "use aws-lc-rs; BoringSSL only in the edge for legacy portals" },
+    { crate = "openssl-sys", reason = "use aws-lc-rs" },
+    { crate = "ring", reason = "crypto goes through aws-lc-rs (AGENTS.md)" },
 ]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
