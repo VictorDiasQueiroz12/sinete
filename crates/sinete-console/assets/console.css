@@ -1,0 +1,141 @@
+/* Sinete console. Hand-written, no build step. Served from 'self' only:
+   the CSP forbids inline styles, so every rule lives here. */
+
+:root {
+  color-scheme: light dark;
+  --bg: #f7f7f5;
+  --surface: #ffffff;
+  --text: #1c1d1f;
+  --muted: #5d6168;
+  --border: #d9dadc;
+  --accent: #1f5fbf;
+  --accent-text: #ffffff;
+  --danger-bg: #fdecec;
+  --danger-text: #8a1c1c;
+  --focus: #f0a500;
+  --radius: 6px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #131416;
+    --surface: #1c1d20;
+    --text: #e7e8ea;
+    --muted: #a0a4ab;
+    --border: #33353a;
+    --accent: #6fa3ff;
+    --accent-text: #0b1220;
+    --danger-bg: #3a1717;
+    --danger-text: #ffb4b4;
+    --focus: #ffc94d;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+  font: 16px/1.5 var(--font);
+}
+
+a { color: var(--accent); }
+
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+
+.skip {
+  position: absolute;
+  left: -999px;
+}
+.skip:focus { left: 1rem; top: 1rem; background: var(--surface); padding: .5rem; }
+
+header.site, footer.site {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+}
+footer.site { border-bottom: 0; border-top: 1px solid var(--border); color: var(--muted); font-size: .875rem; }
+header.site nav, footer.site p {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: .75rem 1rem;
+  display: flex;
+  align-items: center;
+  gap: 1.5rem;
+}
+.brand { font-weight: 700; text-decoration: none; color: var(--text); }
+nav ul { list-style: none; display: flex; gap: 1rem; margin: 0; padding: 0; flex: 1; }
+nav a { text-decoration: none; }
+nav a[aria-current="page"] { font-weight: 600; text-decoration: underline; }
+nav form { margin: 0; }
+
+main {
+  flex: 1;
+  width: 100%;
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1.5rem 1rem 3rem;
+}
+
+h1 { font-size: 1.5rem; margin: 0 0 1rem; }
+
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  padding: 1.25rem;
+}
+.auth { max-width: 24rem; margin: 3rem auto; }
+.grid { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr)); }
+.stat { font-size: 1.75rem; font-weight: 700; margin: .25rem 0 0; }
+.muted { color: var(--muted); font-size: .875rem; }
+
+label { display: block; font-weight: 600; margin: .75rem 0 .25rem; }
+input, select, button {
+  font: inherit;
+  color: inherit;
+  border-radius: var(--radius);
+}
+input, select {
+  width: 100%;
+  padding: .5rem .625rem;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+button {
+  padding: .5rem 1rem;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  cursor: pointer;
+}
+button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); width: 100%; margin-top: 1rem; }
+button.link { border: 0; background: none; color: var(--accent); padding: 0; text-decoration: underline; }
+button:disabled { opacity: .55; cursor: not-allowed; }
+.passkey { width: 100%; }
+
+.divider { display: flex; align-items: center; gap: .75rem; margin: 1.25rem 0; color: var(--muted); font-size: .875rem; }
+.divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+
+.alert {
+  background: var(--danger-bg);
+  color: var(--danger-text);
+  padding: .625rem .75rem;
+  border-radius: var(--radius);
+}
+
+.filters { display: flex; flex-wrap: wrap; gap: 1rem; align-items: end; margin-bottom: 1rem; }
+.filters > div { flex: 1 1 12rem; }
+.filters label { margin-top: 0; }
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; background: var(--surface); }
+th, td { text-align: left; padding: .5rem .75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: .8125rem; text-transform: uppercase; letter-spacing: .03em; color: var(--muted); }
+td.time { font-family: var(--mono); font-size: .875rem; white-space: nowrap; }
+
+.htmx-request tbody { opacity: .6; }

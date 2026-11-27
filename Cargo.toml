@@ -60,7 +60,7 @@ der = "0.8.3"
 aws-lc-rs = "1.19.0"
 zeroize = { version = "1.9.2", features = ["derive"] }
 secrecy = "0.10.3"
-argon2 = "0.6.0"
+argon2 = { version = "0.6.0", default-features = false }
 
 # Policy, auth
 cedar-policy = "4.15.0"
