@@ -2472,11 +2472,17 @@ dependencies = [
 name = "sinete-vault"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "http-body-util",
+ "secrecy",
  "serde",
  "sinete-core",
+ "sinete-proto",
+ "thiserror",
+ "time",
  "tokio",
+ "tonic",
  "tower",
  "tracing",
 ]

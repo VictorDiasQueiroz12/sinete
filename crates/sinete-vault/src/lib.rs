@@ -1,6 +1,18 @@
 //! The Sinete vault: the only process that holds keys. It evaluates Cedar policies, signs hashes and records its own audit events.
 //!
-//! Phase 0 skeleton: configuration, health endpoints and graceful shutdown.
+//! - [`service`] implements the `Vault` gRPC service: policy, envelope
+//!   decryption, signing, and an audit commit before any signature leaves.
+//! - [`store`], [`audit`] and [`session`] define what the service needs from
+//!   storage, the ledger and session verification, with in-memory
+//!   implementations for tests. The Postgres implementations live in
+//!   `sinete-db`.
+//! - [`router`] and [`run`] serve the health endpoints. The gRPC service is
+//!   not served by [`run`] yet: that waits for mTLS and the Postgres store.
+
+pub mod audit;
+pub mod service;
+pub mod session;
+pub mod store;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
