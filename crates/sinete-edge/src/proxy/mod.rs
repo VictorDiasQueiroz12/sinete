@@ -4,7 +4,7 @@
 //!
 //! 1. The browser (through the local agent) sends `CONNECT host:port`. Only
 //!    configured application hosts are accepted ([`AppRegistry`]); anything
-//!    else gets `403`.
+//!    else gets `403` with the [`block`] page.
 //! 2. The edge answers `200` and terminates the browser's TLS with a leaf
 //!    for `host` minted by the company CA ([`LeafCache`]).
 //! 3. For each HTTP request inside the tunnel the edge checks `Host`,
@@ -14,10 +14,13 @@
 //! 4. On the first request the edge connects to the real portal, verifying
 //!    its certificate, and, if the portal requests a client certificate,
 //!    has the vault sign the handshake ([`crate::signer`]).
+//!    If the vault refuses by policy, the browser gets `403` with the
+//!    [`block`] page, which says why and that nothing was signed or sent.
 //! 5. The response is recorded (credentials hashed) and returned.
 //!
 //! The edge speaks HTTP/1.1 on both sides for now.
 
+pub mod block;
 pub mod upstream;
 
 use std::convert::Infallible;
@@ -52,7 +55,10 @@ use crate::config::{ProxyConfig, UpstreamRoots};
 use crate::recorder::{
     RequestRecord, RequestRecorder, ResponseRecord, SessionId, record_headers, sha256_hex,
 };
-use crate::signer::{DEFAULT_SIGN_TIMEOUT, RemoteClientCert, RemoteSigner, SigningContext};
+use crate::signer::{
+    DEFAULT_SIGN_TIMEOUT, RemoteClientCert, RemoteSigner, SignError, SigningContext,
+};
+use block::{BlockPage, BlockReason};
 pub use upstream::{
     DEFAULT_CONNECT_TIMEOUT, RustlsConnector, UpstreamConnector, UpstreamError, UpstreamIo,
 };
@@ -341,6 +347,11 @@ fn status(code: StatusCode) -> Response<ProxyBody> {
     res
 }
 
+/// Reference shown on a block page for a refused `CONNECT` (no session yet).
+fn connect_reference() -> String {
+    format!("ref {}", uuid::Uuid::now_v7())
+}
+
 fn handle_connect(state: Arc<State>, req: Request<Incoming>) -> Response<ProxyBody> {
     if req.method() != Method::CONNECT {
         return status(StatusCode::METHOD_NOT_ALLOWED);
@@ -354,14 +365,37 @@ fn handle_connect(state: Arc<State>, req: Request<Incoming>) -> Response<ProxyBo
     let app = match state.apps.resolve(authority.host(), port) {
         Ok(app) => app,
         Err(e) => {
+            let reason = if matches!(e, AppError::PortNotAllowed) {
+                BlockReason::PortNotAllowed
+            } else {
+                BlockReason::UnknownHost
+            };
+            let reference = connect_reference();
             // The host is not logged: it is browsing data, not telemetry.
-            tracing::info!(reason = %e, "CONNECT refused");
-            return status(StatusCode::FORBIDDEN);
+            tracing::info!(reason = %e, %reference, "CONNECT refused");
+            return BlockPage {
+                reason,
+                site: authority.to_string(),
+                certificate: None,
+                reference,
+            }
+            .response(StatusCode::FORBIDDEN);
         }
     };
     if app.legacy_tls && state.legacy.is_none() {
-        tracing::warn!(app = %app.id, "CONNECT refused: legacy TLS connector not installed");
-        return status(StatusCode::NOT_IMPLEMENTED);
+        let reference = connect_reference();
+        tracing::warn!(
+            app = %app.id,
+            %reference,
+            "CONNECT refused: legacy TLS connector not installed"
+        );
+        return BlockPage {
+            reason: BlockReason::LegacyNotSupported,
+            site: app.host.clone(),
+            certificate: Some(app.certificate.as_str().to_owned()),
+            reference,
+        }
+        .response(StatusCode::NOT_IMPLEMENTED);
     }
     let leaf = match state.leaves.get(&app.host) {
         Ok(leaf) => leaf,
@@ -552,6 +586,29 @@ async fn handle_request(
 
     let response = match send_upstream(state, session, upstream_req).await {
         Ok(response) => response,
+        Err(UpstreamError::Sign(SignError::Denied(denial))) => {
+            let reference = denial
+                .event
+                .clone()
+                .unwrap_or_else(|| format!("sessão {} · seq {sequence}", session.id.as_uuid()));
+            tracing::info!(app = %app.id, %reference, "request refused by policy");
+            return BlockPage {
+                reason: BlockReason::Denied(denial),
+                site: app.host.clone(),
+                certificate: Some(app.certificate.as_str().to_owned()),
+                reference,
+            }
+            .response(StatusCode::FORBIDDEN);
+        }
+        Err(UpstreamError::LegacyTlsUnsupported) => {
+            return BlockPage {
+                reason: BlockReason::LegacyNotSupported,
+                site: app.host.clone(),
+                certificate: Some(app.certificate.as_str().to_owned()),
+                reference: format!("sessão {} · seq {sequence}", session.id.as_uuid()),
+            }
+            .response(StatusCode::NOT_IMPLEMENTED);
+        }
         Err(e) => {
             tracing::warn!(app = %app.id, error = %e, "upstream request failed");
             return status(StatusCode::BAD_GATEWAY);

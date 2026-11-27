@@ -102,6 +102,20 @@ pub struct SignRequest<'a> {
     pub context: &'a SigningContext,
 }
 
+/// What the vault says about a policy denial, for the block page the
+/// browser shows. Every field is optional and shown HTML-escaped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Denial {
+    /// Short headline in plain Portuguese ("Fora do horário liberado").
+    pub title: Option<String>,
+    /// One or two sentences explaining the rule to the user.
+    pub detail: Option<String>,
+    /// Id of the rule that denied.
+    pub rule: Option<String>,
+    /// Reference of the `PolicyDenied` ledger event.
+    pub event: Option<String>,
+}
+
 /// Why the vault did not sign.
 #[derive(Debug, thiserror::Error)]
 pub enum SignError {
@@ -110,7 +124,7 @@ pub enum SignError {
     UnknownCertificate,
     /// A policy denied the use.
     #[error("denied by policy")]
-    Denied,
+    Denied(Denial),
     /// The scheme is not supported for this key.
     #[error("unsupported signature scheme")]
     UnsupportedScheme,
@@ -318,6 +332,7 @@ struct HeldKey {
 #[derive(Default)]
 pub struct InMemorySigner {
     keys: HashMap<CertificateId, HeldKey>,
+    denials: HashMap<CertificateId, Denial>,
     log: Mutex<Vec<SignatureLog>>,
 }
 
@@ -352,6 +367,11 @@ impl InMemorySigner {
         Ok(())
     }
 
+    /// Makes every use of `id` fail with [`SignError::Denied`].
+    pub fn deny(&mut self, id: CertificateId, denial: Denial) {
+        self.denials.insert(id, denial);
+    }
+
     /// Signatures made so far.
     #[must_use]
     pub fn signatures(&self) -> Vec<SignatureLog> {
@@ -366,6 +386,9 @@ impl RemoteSigner for InMemorySigner {
         _context: &'a SigningContext,
     ) -> BoxFuture<'a, Result<RemoteCertificate, SignError>> {
         Box::pin(async move {
+            if let Some(denial) = self.denials.get(certificate) {
+                return Err(SignError::Denied(denial.clone()));
+            }
             let held = self
                 .keys
                 .get(certificate)
@@ -385,6 +408,9 @@ impl RemoteSigner for InMemorySigner {
 
     fn sign<'a>(&'a self, request: SignRequest<'a>) -> BoxFuture<'a, Result<Vec<u8>, SignError>> {
         Box::pin(async move {
+            if let Some(denial) = self.denials.get(request.certificate) {
+                return Err(SignError::Denied(denial.clone()));
+            }
             let held = self
                 .keys
                 .get(request.certificate)
