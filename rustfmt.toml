@@ -1,0 +1,5 @@
+# Stable options only; the edition comes from Cargo.toml.
+style_edition = "2024"
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true
