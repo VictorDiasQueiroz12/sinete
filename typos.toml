@@ -9,6 +9,11 @@ extend-exclude = [
     "packs/",
     # sqlx offline query data (generated).
     ".sqlx/",
+    # Vendored, minified third-party files.
+    "*.min.js",
+    # User-facing copy in Portuguese and Spanish, and design mockups.
+    "**/strings.rs",
+    "docs/design/",
 ]
 
 [default.extend-words]
@@ -16,3 +21,9 @@ extend-exclude = [
 sinete = "sinete"
 # in-toto attestation bundles (`*.intoto.jsonl`).
 intoto = "intoto"
+# RFC 8176 authentication method reference (fingerprint).
+fpt = "fpt"
+# Test input in constant-time comparison.
+abd = "abd"
+# Windows path in Portuguese ("Arquivos de Programas").
+programas = "programas"
