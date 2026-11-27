@@ -3,7 +3,7 @@
 #   docker build -t sinete:dev .                 runtime image (default target)
 #   docker compose run --rm dev just check       dev toolbox (target "dev")
 
-FROM docker.io/library/rust:1.98.1-slim-trixie@sha256:4cd829461bd5c4d511c32e269da9cb8929223b666519d8004e35fc8d1d771ab7 AS base
+FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS base
 # aws-lc-sys builds its C code with the system compiler.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends cmake perl \
