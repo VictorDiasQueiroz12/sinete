@@ -1,3 +1,20 @@
 //! Postgres access for Sinete: migrations, per-process roles, and the ledger
 //! store that links audit events into the chain inside the caller's
 //! transaction.
+//!
+//! - [`Db`] opens a pool with secure defaults (verified TLS, statement
+//!   timeouts, one `application_name` per process) and runs [`MIGRATOR`].
+//!
+//! The schema and the role privileges live in `migrations/`; each file
+//! explains what it protects and from whom.
+
+mod db;
+mod error;
+
+pub use db::{Db, DbConfig, Process, Tls};
+pub use error::Error;
+
+/// The migrations in `crates/sinete-db/migrations`, embedded at build time.
+///
+/// Run them with the owner role, never with a process role.
+pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
