@@ -1,0 +1,220 @@
+//! The `sinete` binary.
+//!
+//! One binary, one image. Each server process is a subcommand, and `sinete
+//! all` runs the three of them as separate child processes for the
+//! single-container mode.
+
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use clap::{Parser, Subcommand};
+use serde::Deserialize;
+use tokio::process::Command;
+
+#[derive(Parser)]
+#[command(version, about = "Central vault for digital certificates")]
+struct Cli {
+    /// Configuration file. Missing file means secure defaults.
+    #[arg(
+        long,
+        short,
+        env = "SINETE_CONFIG",
+        default_value = "sinete.toml",
+        global = true
+    )]
+    config: PathBuf,
+
+    #[command(subcommand)]
+    command: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Run vault, edge and console as separate child processes.
+    All,
+    /// Run the vault process (keys, policies, signing).
+    Vault,
+    /// Run the edge process (TLS proxy, token relay, signing API).
+    Edge,
+    /// Run the console process (admin API and UI, tasks, exporter).
+    Console,
+    /// Create the first organization, internal CA, sealed KEK and first admin.
+    Init,
+    /// Check the installation against the security checklist.
+    Doctor,
+    /// Ledger tools.
+    Ledger {
+        #[command(subcommand)]
+        command: LedgerCmd,
+    },
+}
+
+#[derive(Subcommand)]
+enum LedgerCmd {
+    /// Verify the hash chain, Merkle checkpoints and timestamps.
+    Verify,
+}
+
+/// Contents of `sinete.toml`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+struct Config {
+    vault: sinete_vault::Config,
+    edge: sinete_edge::Config,
+    console: sinete_console::Config,
+}
+
+impl Config {
+    fn load(path: &Path) -> Result<Self> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => {
+                toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
+        }
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    init_tracing();
+    let cli = Cli::parse();
+    let config = Config::load(&cli.config)?;
+
+    match cli.command {
+        Cmd::All => run_all(&cli.config).await,
+        Cmd::Vault => Ok(sinete_vault::run(config.vault, shutdown_signal()).await?),
+        Cmd::Edge => Ok(sinete_edge::run(config.edge, shutdown_signal()).await?),
+        Cmd::Console => Ok(sinete_console::run(config.console, shutdown_signal()).await?),
+        Cmd::Init => bail!("`sinete init` is not implemented yet (phase 0)"),
+        Cmd::Doctor => bail!("`sinete doctor` is not implemented yet (phase 0)"),
+        Cmd::Ledger {
+            command: LedgerCmd::Verify,
+        } => {
+            bail!("`sinete ledger verify` is not implemented yet (phase 1)")
+        }
+    }
+}
+
+/// Starts the three processes and stops all of them as soon as one exits or
+/// a shutdown signal arrives.
+///
+/// Children are stopped by `kill_on_drop` (SIGKILL). That is safe because no
+/// process keeps state outside Postgres and S3, and every audit write is a
+/// committed transaction. Forwarding SIGTERM for a graceful drain comes with
+/// the edge's long-lived connections in phase 2.
+async fn run_all(config: &Path) -> Result<()> {
+    let exe = std::env::current_exe().context("cannot find own executable")?;
+    let mut children = Vec::new();
+    for name in ["vault", "edge", "console"] {
+        let child = Command::new(&exe)
+            .arg("--config")
+            .arg(config)
+            .arg(name)
+            .kill_on_drop(true)
+            .spawn()
+            .with_context(|| format!("cannot start {name}"))?;
+        tracing::info!(process = name, pid = child.id(), "started");
+        children.push((name, child));
+    }
+
+    let first_exit = async {
+        let waits = children
+            .iter_mut()
+            .map(|(name, child)| Box::pin(async move { (*name, child.wait().await) }));
+        futures_select_all(waits).await
+    };
+
+    tokio::select! {
+        (name, status) = first_exit => {
+            bail!("process {name} exited ({status:?}); stopping the others");
+        }
+        () = shutdown_signal() => {
+            tracing::info!("shutdown requested");
+            Ok(())
+        }
+    }
+}
+
+/// Resolves with the first future to finish. Small local version of
+/// `futures::future::select_all`, to avoid a dependency for one call.
+async fn futures_select_all<F, T>(futures: impl IntoIterator<Item = std::pin::Pin<Box<F>>>) -> T
+where
+    F: std::future::Future<Output = T> + ?Sized,
+{
+    let mut futures: Vec<_> = futures.into_iter().collect();
+    std::future::poll_fn(move |cx| {
+        for f in &mut futures {
+            if let std::task::Poll::Ready(v) = f.as_mut().poll(cx) {
+                return std::task::Poll::Ready(v);
+            }
+        }
+        std::task::Poll::Pending
+    })
+    .await
+}
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::error!(error = %e, "cannot listen for Ctrl+C");
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut s) => {
+                s.recv().await;
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "cannot listen for SIGTERM");
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        () = ctrl_c => {}
+        () = terminate => {}
+    }
+}
+
+/// Logs go to stderr. `SINETE_LOG_FORMAT=json` for containers, `RUST_LOG`
+/// to filter. Audit events never go through here: see `sinete_core::audit`.
+fn init_tracing() {
+    use tracing_subscriber::{EnvFilter, fmt};
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
+    let json = std::env::var("SINETE_LOG_FORMAT").is_ok_and(|v| v == "json");
+    let builder = fmt().with_env_filter(filter).with_writer(std::io::stderr);
+    if json {
+        builder.json().init();
+    } else {
+        builder.init();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_is_well_formed() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn missing_config_uses_defaults() {
+        let config = Config::load(Path::new("/nonexistent/sinete.toml")).unwrap();
+        assert!(config.vault.listen.ip().is_loopback());
+    }
+
+    #[test]
+    fn unknown_keys_are_rejected() {
+        let err = toml::from_str::<Config>("[vault]\nlisten = \"127.0.0.1:1\"\nlsiten = 1\n");
+        assert!(err.is_err());
+    }
+}

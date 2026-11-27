@@ -1,0 +1,89 @@
+// Internal contract between the edge/console and the vault.
+// Only the three Sinete processes use it, over mTLS. Integrations use the
+// edge's REST API instead. Compiled with tonic-build from phase 1.
+syntax = "proto3";
+
+package sinete.v1;
+
+service Vault {
+  // Certificates the user may use for this application right now.
+  rpc ListAllowedCertificates(ListAllowedCertificatesRequest) returns (ListAllowedCertificatesResponse);
+
+  // Sign a hash. The vault evaluates the policy, records the event in the
+  // ledger and only returns the signature after the commit.
+  rpc Sign(SignRequest) returns (SignResponse);
+
+  // Apply a sensitive change (rule, grant, import, revocation). The change
+  // must carry the WebAuthn assertions required by the quorum policy.
+  rpc ApplySignedChange(ApplySignedChangeRequest) returns (ApplySignedChangeResponse);
+}
+
+message RequestContext {
+  string session_token = 1;   // Sinete session, verified by the vault itself
+  string device_id = 2;
+  bool device_attested = 3;
+  string app_id = 4;          // e.g. "br/ecac"
+  string host = 5;            // verified by the edge in proxy mode
+  string source_ip = 6;
+  string trace_id = 7;
+}
+
+message ListAllowedCertificatesRequest {
+  RequestContext context = 1;
+}
+
+message CertificateSummary {
+  string id = 1;
+  string holder_name = 2;
+  string holder_document = 3;
+  string serial = 4;
+  int64 not_after_unix = 5;
+}
+
+message ListAllowedCertificatesResponse {
+  repeated CertificateSummary certificates = 1;
+}
+
+enum SignPurpose {
+  SIGN_PURPOSE_UNSPECIFIED = 0;
+  SIGN_PURPOSE_TLS_CLIENT_AUTH = 1;
+  SIGN_PURPOSE_TOKEN = 2;
+  SIGN_PURPOSE_DOCUMENT = 3;
+}
+
+message ProcessIdentity {
+  string path = 1;
+  bytes sha256 = 2;
+  string publisher = 3;       // Authenticode subject, token mode only
+}
+
+message SignRequest {
+  RequestContext context = 1;
+  string certificate_id = 2;
+  SignPurpose purpose = 3;
+  string algorithm = 4;       // e.g. "rsa-pkcs1-sha256", "ecdsa-p256-sha256"
+  bytes digest = 5;
+  ProcessIdentity process = 6;
+}
+
+message SignResponse {
+  bytes signature = 1;
+  uint64 ledger_seq = 2;
+}
+
+message WebAuthnAssertion {
+  string credential_id = 1;
+  bytes authenticator_data = 2;
+  bytes client_data_json = 3;
+  bytes signature = 4;
+}
+
+message ApplySignedChangeRequest {
+  bytes change = 1;           // canonical encoding of the proposed change
+  repeated WebAuthnAssertion approvals = 2;
+}
+
+message ApplySignedChangeResponse {
+  uint64 policy_version = 1;
+  uint64 ledger_seq = 2;
+}

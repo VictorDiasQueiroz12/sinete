@@ -1,0 +1,44 @@
+# Mode 1, local test: one Sinete container plus Postgres.
+# Build the image first, from the repository root:  docker build -t sinete:dev .
+#
+# The local S3 with Object Lock is still being chosen (SeaweedFS or RustFS,
+# see docs/adr/0003). Postgres is here for phase 1; phase 0 only serves
+# health checks.
+name: sinete
+
+services:
+  sinete:
+    image: sinete:dev
+    command: ["--config", "/etc/sinete/sinete.toml", "all"]
+    volumes:
+      - ./sinete.dev.toml:/etc/sinete/sinete.toml:ro
+    ports:
+      - "127.0.0.1:7402:7402"
+      - "127.0.0.1:7403:7403"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: sinete
+      POSTGRES_USER: sinete
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_password
+    secrets: [pg_password]
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "sinete"]
+      interval: 5s
+      retries: 10
+
+secrets:
+  pg_password:
+    file: ./pg_password.dev.txt
+
+volumes:
+  pgdata:

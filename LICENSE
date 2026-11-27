@@ -1,0 +1,14 @@
+Sinete is distributed under two licenses. Each crate declares its own in its
+Cargo.toml.
+
+AGPL-3.0-only (LICENSES/AGPL-3.0-only.txt)
+  The server: crates/sinete, crates/sinete-vault, crates/sinete-edge,
+  crates/sinete-console.
+
+Apache-2.0 (LICENSES/Apache-2.0.txt)
+  Shared and PC-side code: crates/sinete-core, crates/sinete-agent,
+  crates/sinete-agent-ui, crates/sinete-ksp, crates/sinete-pkcs11.
+
+Anyone who offers a modified Sinete server as a network service must publish
+those changes. The parts that run on users' PCs, and the core types they
+share with the server, stay easy to integrate.

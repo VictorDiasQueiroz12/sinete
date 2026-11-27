@@ -1,0 +1,8 @@
+/target
+*.p12
+*.pfx
+*.pem
+*.key
+!tests/fixtures/**
+.env
+sinete.toml

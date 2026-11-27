@@ -1,0 +1,15 @@
+[package]
+name = "sinete-agent"
+description = "Sinete agent service for the user's PC: local proxy, TPM device key and token relay"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]

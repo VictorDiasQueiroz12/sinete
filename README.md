@@ -1,0 +1,80 @@
+# Sinete
+
+Central vault for digital certificates. The private key is imported once,
+stays encrypted on the server and never reaches the user's computer. Every
+use is decided by policy (who, which certificate, on which site, when) and
+recorded in a tamper-evident history.
+
+Sinete starts with ICP-Brasil A1 certificates on e-CAC, gov.br, SEFAZ and
+eSocial. The core knows nothing about any country: each country is a data
+pack in `packs/`.
+
+> **Status: phase 0.** The workspace, the process skeletons, the audit event
+> type and the ledger hash chain exist. Nothing here is usable in production
+> yet.
+
+## How it works
+
+Three processes from one binary:
+
+| Process | Role | Holds keys |
+|---|---|---|
+| `sinete vault` | Keys, Cedar policies, signing; records its own events | yes, only one |
+| `sinete edge` | TLS proxy to portals, token relay, signing API; the only process exposed to PCs | no |
+| `sinete console` | Admin API and UI (Maud, axum, sqlx, HTMX), login, tasks, OTLP exporter | no |
+
+All state lives in **Postgres** (including the insert-only, hash-chained
+ledger) and **S3** with Object Lock (session content, checkpoints, backups).
+The same image runs as a single container or replicated on Kubernetes.
+
+On the user's PC, the agent service (TPM device key, local proxy, token relay)
+and its iced app arrive in phase 4.
+
+See [docs/architecture.md](docs/architecture.md) and the decisions in
+[docs/adr](docs/adr).
+
+## Development
+
+Everything runs in Docker; nothing else is needed on the host.
+
+```sh
+docker compose run --rm dev just check    # fmt, clippy, tests, cargo-deny
+docker compose run --rm dev just test
+docker compose up -d postgres             # database (used from phase 1)
+docker build -t sinete:dev .              # runtime image
+```
+
+To run the three processes from the dev container, use
+`docker compose run --rm --service-ports dev just run` with a `sinete.toml`
+that listens on `0.0.0.0` (see `deploy/sinete.dev.toml`).
+
+If you prefer the host toolchain, `rustup` installs the Rust version pinned
+in `rust-toolchain.toml`, and the same `just` recipes work.
+
+## Repository
+
+```
+crates/
+  sinete-core      shared types, audit events, ledger chain   Apache-2.0
+  sinete-vault     vault process                              AGPL-3.0-only
+  sinete-edge      edge process                               AGPL-3.0-only
+  sinete-console   console process                            AGPL-3.0-only
+  sinete           the binary                                 AGPL-3.0-only
+  sinete-agent     agent service on the PC (phase 4)          Apache-2.0
+  sinete-agent-ui  agent app, iced (phase 4)                  Apache-2.0
+  sinete-ksp       Windows KSP (phase 4)                      Apache-2.0
+  sinete-pkcs11    PKCS#11 module (phase 4)                   Apache-2.0
+proto/             internal gRPC contracts between processes
+packs/             country data packs
+deploy/            compose, Helm, observability
+docs/              architecture, threat model, ADRs
+```
+
+## Security
+
+Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
+
+## License
+
+AGPL-3.0-only for the server, Apache-2.0 for shared and PC-side code. See
+[LICENSE](LICENSE).

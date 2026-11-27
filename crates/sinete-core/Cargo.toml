@@ -1,0 +1,19 @@
+[package]
+name = "sinete-core"
+description = "Shared types, audit events, ledger chain and crypto primitives for Sinete"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+aws-lc-rs = "1.19.0"
+serde = { version = "1.0.229", features = ["derive"] }
+thiserror = "2.0.21"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }

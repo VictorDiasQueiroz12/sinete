@@ -1,0 +1,44 @@
+# Development environment, Docker only.
+#
+#   docker compose run --rm dev just check    fmt, clippy, tests, cargo-deny
+#   docker compose run --rm dev just test
+#   docker compose up -d postgres             database for phase 1
+#
+# Build output and the cargo cache live in named volumes, so the host tree
+# stays clean. Running the full image (mode 1) is in deploy/compose.yaml.
+name: sinete-dev
+
+services:
+  dev:
+    build:
+      context: .
+      target: dev
+    volumes:
+      - .:/src
+      - cargo-registry:/usr/local/cargo/registry
+      - target:/target
+    environment:
+      CARGO_TARGET_DIR: /target
+      DATABASE_URL: postgres://sinete:sinete-dev-only@postgres:5432/sinete
+    ports:
+      - "127.0.0.1:7401-7403:7401-7403"
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: sinete
+      POSTGRES_USER: sinete
+      POSTGRES_PASSWORD: sinete-dev-only
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "sinete"]
+      interval: 5s
+      retries: 10
+
+volumes:
+  cargo-registry:
+  target:
+  pgdata:

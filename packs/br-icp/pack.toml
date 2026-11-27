@@ -1,0 +1,20 @@
+# Country pack: Brazil, ICP-Brasil.
+# Data only. The core reads it; no code here.
+id = "br-icp"
+name = "Brasil · ICP-Brasil"
+locale = "pt-BR"
+timezone = "America/Sao_Paulo"
+
+[certificate_profile]
+# Holder data in SubjectAltName otherName (DOC-ICP-04).
+person_data_oid = "2.16.76.1.3.1"      # e-CPF: birth date and CPF
+company_cnpj_oid = "2.16.76.1.3.3"     # e-CNPJ: CNPJ
+company_responsible_oid = "2.16.76.1.3.4"
+
+# Applications are lists of hosts. The real lists come from recording a full
+# login through the edge in observation mode, and are tested in CI.
+[[application]]
+id = "br/ecac"
+name = "e-CAC (Receita Federal)"
+hosts = ["cav.receita.fazenda.gov.br"]
+status = "draft"
