@@ -1,0 +1,16 @@
+[package]
+name = "sinete-db"
+description = "Postgres access for Sinete: migrations, per-process roles and the ledger store"
+license = "AGPL-3.0-only"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+sinete-core.workspace = true

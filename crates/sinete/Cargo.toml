@@ -17,10 +17,10 @@ sinete-core.workspace = true
 sinete-vault.workspace = true
 sinete-edge.workspace = true
 sinete-console.workspace = true
-anyhow = "1.0.105"
-clap = { version = "4.6.10", features = ["derive", "env"] }
-serde = { version = "1.0.229", features = ["derive"] }
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "signal", "process"] }
-toml = "1.2.3"
-tracing = "0.1.44"
-tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+anyhow.workspace = true
+clap.workspace = true
+serde.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "process"] }
+toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true

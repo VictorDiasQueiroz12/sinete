@@ -6,6 +6,8 @@ members = ["crates/*"]
 default-members = [
     "crates/sinete",
     "crates/sinete-core",
+    "crates/sinete-db",
+    "crates/sinete-proto",
     "crates/sinete-vault",
     "crates/sinete-edge",
     "crates/sinete-console",
@@ -20,10 +22,76 @@ homepage = "https://github.com/ryro-hq/sinete"
 publish = false
 
 [workspace.dependencies]
+# Internal crates
 sinete-core = { path = "crates/sinete-core" }
+sinete-db = { path = "crates/sinete-db" }
+sinete-proto = { path = "crates/sinete-proto" }
 sinete-vault = { path = "crates/sinete-vault" }
 sinete-edge = { path = "crates/sinete-edge" }
 sinete-console = { path = "crates/sinete-console" }
+
+# Every third-party dependency is declared here once, with its version, and
+# used as `name.workspace = true`. Features are added per crate.
+
+# Runtime and HTTP
+tokio = { version = "1.54.1", default-features = false }
+axum = { version = "0.8.9", default-features = false }
+axum-extra = { version = "0.12.6", default-features = false }
+tower = { version = "0.5.3", default-features = false }
+tower-http = { version = "0.7.1", default-features = false }
+hyper = { version = "1.13.0", default-features = false }
+hyper-util = { version = "0.1.21", default-features = false }
+http = "1.5.0"
+http-body-util = "0.1.5"
+bytes = "1.12.2"
+
+# TLS and certificates
+rustls = { version = "0.23.46", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }
+rustls-pki-types = "1.16.0"
+rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
+p12-keystore = "0.4.1"
+x509-cert = "0.3.1"
+der = "0.8.3"
+
+# Crypto and secrets
+aws-lc-rs = "1.19.0"
+zeroize = { version = "1.9.2", features = ["derive"] }
+secrecy = "0.10.3"
+argon2 = "0.6.0"
+
+# Policy, auth
+cedar-policy = "4.15.0"
+webauthn-rs = "0.6.2"
+
+# Database
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "macros", "migrate", "uuid", "time"] }
+
+# gRPC between processes
+tonic = { version = "0.14.9", default-features = false }
+tonic-prost = "0.14.9"
+tonic-prost-build = "0.14.9"
+prost = "0.14.6"
+protox = "0.10.0"
+
+# Console (MASH)
+maud = { version = "0.27.0", features = ["axum"] }
+
+# Agent app
+iced = { version = "0.14.0", default-features = false }
+tray-icon = "0.27.0"
+
+# Data, errors, observability, CLI
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+toml = "1.2.3"
+time = "0.3.55"
+uuid = { version = "1.29.3", features = ["v7", "serde"] }
+thiserror = "2.0.21"
+anyhow = "1.0.105"
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

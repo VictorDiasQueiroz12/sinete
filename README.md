@@ -56,6 +56,8 @@ in `rust-toolchain.toml`, and the same `just` recipes work.
 ```
 crates/
   sinete-core      shared types, audit events, ledger chain   Apache-2.0
+  sinete-db        migrations, roles, ledger store            AGPL-3.0-only
+  sinete-proto     internal gRPC contracts                    AGPL-3.0-only
   sinete-vault     vault process                              AGPL-3.0-only
   sinete-edge      edge process                               AGPL-3.0-only
   sinete-console   console process                            AGPL-3.0-only
