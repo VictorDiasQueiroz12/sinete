@@ -13,6 +13,9 @@ extend-exclude = [
     "*.min.js",
     # User-facing copy in Portuguese and Spanish, and design mockups.
     "**/strings.rs",
+    "crates/sinete-console/src/text.rs",
+    "crates/sinete-console/src/demo.rs",
+    "crates/sinete-console/tests/pages.rs",
     "docs/design/",
 ]
 
@@ -25,5 +28,15 @@ intoto = "intoto"
 fpt = "fpt"
 # Test input in constant-time comparison.
 abd = "abd"
+# File extension and directory name.
+png = "png"
+# Base64 test vector (RFC 4648).
+fo = "fo"
+# Portuguese ("speak"), in user-facing copy.
+fale = "fale"
 # Windows path in Portuguese ("Arquivos de Programas").
 programas = "programas"
+
+[default.extend-identifiers]
+# Plural of PNG ("PNGs"), which the checker splits as "PN" + "Gs".
+PNGs = "PNGs"
