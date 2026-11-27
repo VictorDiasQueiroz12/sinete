@@ -11,6 +11,11 @@ wax seal. Below 24 px use the icon (mark on an ink tile).
 | `sinete-mark-dark.svg` | Mark on dark backgrounds |
 | `sinete-icon.svg` | App icon, tray, installers |
 | `favicon.svg` | Browser favicon (16-32 px) |
+| `png/sinete-icon-{16,32,64,256}.png` | `sinete-icon.svg` as RGBA PNG, for the agent tray and window icon |
+
+The PNGs are generated once and committed, so no rasterizer is part of the
+build: `rsvg-convert -w N -h N -f png -o png/sinete-icon-N.png sinete-icon.svg`
+(librsvg). Regenerate them whenever `sinete-icon.svg` changes.
 
 Wordmark: "sinete" in Geist 800, letter-spacing -0.045em, lowercase.
 
