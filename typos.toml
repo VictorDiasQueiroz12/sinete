@@ -1,0 +1,18 @@
+# Spell check (crate-ci/typos), job "typos" in ci.yml and `just typos`.
+# Add project words to [default.extend-words] as `word = "word"`.
+
+[files]
+extend-exclude = [
+    "Cargo.lock",
+    "LICENSES/",
+    # Country packs carry portal names and texts in the country's language.
+    "packs/",
+    # sqlx offline query data (generated).
+    ".sqlx/",
+]
+
+[default.extend-words]
+# Project name (Portuguese for "signet").
+sinete = "sinete"
+# in-toto attestation bundles (`*.intoto.jsonl`).
+intoto = "intoto"
