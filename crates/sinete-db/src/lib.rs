@@ -4,12 +4,15 @@
 //!
 //! - [`Db`] opens a pool with secure defaults (verified TLS, statement
 //!   timeouts, one `application_name` per process) and runs [`MIGRATOR`].
+//! - [`ledger::LedgerStore`] appends audit events to the chain and verifies
+//!   stored ranges.
 //!
 //! The schema and the role privileges live in `migrations/`; each file
 //! explains what it protects and from whom.
 
 mod db;
 mod error;
+pub mod ledger;
 
 pub use db::{Db, DbConfig, Process, Tls};
 pub use error::Error;
