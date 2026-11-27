@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Entrar no Sinete</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;background:#F7F5F1}
+a{color:#B23A26}a:hover{color:#8F2E1E}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:48px;padding:0 20px;border-radius:12px;font:600 15px Geist,system-ui,sans-serif;border:1px solid transparent;cursor:pointer;text-decoration:none;box-sizing:border-box;width:100%}
+.btn-primary{background:#14213D;color:#FFFFFF}
+.btn-ghost{background:#FFFFFF;color:#14213D;border-color:#D5D9E0}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font:500 13px Geist,sans-serif;color:#3D4553}
+.field input{height:46px;border:1px solid #D5D9E0;border-radius:10px;padding:0 14px;font:400 15px Geist,sans-serif;color:#14213D;background:#FFFFFF;box-sizing:border-box}
+</style>
+</helmet>
+<div style="min-height: 900px; display: flex; flex-wrap: wrap; font-family: Geist, system-ui, sans-serif; color: #14213D; background: #F7F5F1">
+
+  <section style="flex: 1 1 520px; background: #14213D; color: #E8EAEE; padding: 56px 64px; display: flex; flex-direction: column; justify-content: space-between; gap: 48px; box-sizing: border-box">
+    <div style="display: flex; align-items: center; gap: 12px">
+      <svg width="36" height="36" viewBox="0 0 100 100" aria-hidden="true"><path d="M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36" fill="none" stroke="#FAF7F2" stroke-width="11" stroke-linecap="round"/><circle cx="68" cy="80" r="10" fill="#E25A43"/></svg>
+      <span style="font-size: 22px; font-weight: 700; letter-spacing: -0.02em">sinete</span>
+    </div>
+    <div style="display: flex; flex-direction: column; gap: 20px; max-width: 520px">
+      <h1 style="margin: 0; font-size: 48px; line-height: 1.05; font-weight: 700; letter-spacing: -0.03em; color: #FFFFFF">Cada assinatura, com dono e motivo.</h1>
+      <p style="margin: 0; font-size: 18px; line-height: 1.55; color: #A8B3C9">Os certificados da empresa ficam no cofre. Você usa no e-CAC, no gov.br e na SEFAZ sem nunca ter a chave no seu computador.</p>
+    </div>
+    <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; max-width: 640px">
+      <div style="display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid #2B3C63">
+        <span style="font-size: 14px; font-weight: 600; color: #FFFFFF">Chave no servidor</span>
+        <span style="font-size: 13px; line-height: 1.5; color: #A8B3C9">Cifrada e assinada só no cofre.</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid #2B3C63">
+        <span style="font-size: 14px; font-weight: 600; color: #FFFFFF">Regra por site</span>
+        <span style="font-size: 13px; line-height: 1.5; color: #A8B3C9">Pessoa, certificado e horário.</span>
+      </div>
+      <div style="display: flex; flex-direction: column; gap: 8px; padding-top: 16px; border-top: 1px solid #2B3C63">
+        <span style="font-size: 14px; font-weight: 600; color: #FFFFFF">Histórico completo</span>
+        <span style="font-size: 13px; line-height: 1.5; color: #A8B3C9">Encadeado e verificável.</span>
+      </div>
+    </div>
+  </section>
+
+  <section style="flex: 1 1 520px; display: flex; align-items: center; justify-content: center; padding: 48px 24px; box-sizing: border-box">
+    <div style="width: 100%; max-width: 420px; display: flex; flex-direction: column; gap: 28px">
+      <div style="display: flex; flex-direction: column; gap: 8px">
+        <span style="font: 500 12px 'Geist Mono', monospace; letter-spacing: 0.08em; text-transform: uppercase; color: #B23A26">Escritório Silva Contabilidade</span>
+        <h2 style="margin: 0; font-size: 30px; font-weight: 700; letter-spacing: -0.02em">Entrar</h2>
+        <p style="margin: 0; font-size: 15px; color: #5B6474">Use a passkey deste computador ou a conta da empresa.</p>
+      </div>
+
+      <div style="display: flex; flex-direction: column; gap: 12px">
+        <button class="btn btn-primary" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="9" r="4"/><path d="M2.5 20c.6-3.2 2.8-5 5.5-5 1.2 0 2.3.3 3.2 1"/><path d="M17 11.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z"/><path d="M17 16.5V21l1.5-1"/></svg>
+          Entrar com passkey
+        </button>
+        <button class="btn btn-ghost" type="button">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18"/><path d="M8 14h4"/></svg>
+          Entrar com a conta da empresa
+        </button>
+      </div>
+
+      <div style="display: flex; align-items: center; gap: 14px; color: #6B7383; font-size: 13px">
+        <span style="flex: 1; height: 1px; background: #E1E4EA"></span>
+        ou com e-mail e senha
+        <span style="flex: 1; height: 1px; background: #E1E4EA"></span>
+      </div>
+
+      <form style="display: flex; flex-direction: column; gap: 16px">
+        <div class="field">
+          <label for="email">E-mail</label>
+          <input id="email" type="email" autocomplete="username" value="ana.lima@silvacontabil.com.br">
+        </div>
+        <div class="field">
+          <div style="display: flex; justify-content: space-between; align-items: baseline">
+            <label for="senha">Senha</label>
+            <a href="#" style="font-size: 13px">Esqueci a senha</a>
+          </div>
+          <input id="senha" type="password" autocomplete="current-password" value="senhasenhasenha">
+        </div>
+        <button class="btn btn-ghost" type="submit">Continuar</button>
+        <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #6B7383">Com senha, você confirma com um segundo fator no próximo passo.</p>
+      </form>
+
+      <div style="display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-radius: 12px; background: #FFFFFF; border: 1px solid #E1E4EA; font-size: 13px; color: #3D4553">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#1D7448" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        Conexão protegida. Todo acesso fica registrado no histórico.
+      </div>
+    </div>
+  </section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#C8402B","options":["#C8402B","#14213D","#2E44B8"]},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { accent: this.props.accent ?? '#C8402B' };
+  }
+}
+</script>
+</body>
+</html>

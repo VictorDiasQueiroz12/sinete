@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Reprodução de sessão</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;background:#F7F5F1}
+a{color:#B23A26}a:hover{color:#8F2E1E}
+.nav a{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 12px;border-radius:10px;color:#B9C3D6;text-decoration:none;font:500 14px Geist,sans-serif}
+.nav a:hover{background:#1C2B4D;color:#FFFFFF}
+.nav a.on{background:#26375E;color:#FFFFFF}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px;border-radius:10px;font:600 14px Geist,sans-serif;border:1px solid transparent;cursor:pointer;text-decoration:none;box-sizing:border-box;white-space:nowrap}
+.btn-primary{background:#14213D;color:#FFFFFF}
+.btn-ghost{background:#FFFFFF;color:#14213D;border-color:#D5D9E0}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font:600 12px Geist,sans-serif;white-space:nowrap}
+.ok{background:#E3F2E9;color:#16613B}.bad{background:#FBE5E2;color:#A3221B}.neutral{background:#EEF0F4;color:#3D4553}
+.card{background:#FFFFFF;border:1px solid #E1E4EA;border-radius:16px}
+.req{display:grid;grid-template-columns:56px 44px minmax(0,1fr) 40px;gap:10px;align-items:center;padding:11px 16px;border-top:1px solid #EEF0F3;font-size:13px;text-decoration:none;color:#14213D}
+.req:hover{background:#FAFBFC}
+.req.sel{background:#FDF1EE}
+.m{font:600 11px 'Geist Mono',monospace;color:#3D4553}
+.t{font:400 12px 'Geist Mono',monospace;color:#5B6474}
+.p{font:400 13px 'Geist Mono',monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hdr{display:grid;grid-template-columns:minmax(120px,200px) minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid #EEF0F3;font:400 13px 'Geist Mono',monospace}
+.hdr span:first-child{color:#5B6474}
+</style>
+</helmet>
+<div style="min-height: 1100px; display: flex; flex-wrap: wrap; font-family: Geist, system-ui, sans-serif; color: #14213D; background: #F7F5F1">
+
+  <aside style="flex: 1 1 248px; background: #14213D; padding: 24px 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 28px">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+      <svg width="28" height="28" viewBox="0 0 100 100" aria-hidden="true"><path d="M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36" fill="none" stroke="#FAF7F2" stroke-width="11" stroke-linecap="round"/><circle cx="68" cy="80" r="10" fill="#E25A43"/></svg>
+      <span style="font-size: 19px; font-weight: 700; letter-spacing: -0.02em; color: #FFFFFF">sinete</span>
+    </div>
+    <nav class="nav" aria-label="Principal" style="display: flex; flex-direction: column; gap: 4px">
+      <a href="Painel.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Visão geral</a>
+      <a href="Historico.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>Histórico</a>
+      <a class="on" href="Sessao.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M10 9l4 2-4 2z"/></svg>Sessões</a>
+      <a href="Certificados.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><circle cx="16" cy="17" r="3"/><path d="M7 9h7M7 12h4"/></svg>Certificados</a>
+      <a href="Regras.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12h6"/></svg>Regras</a>
+      <a href="Aprovacoes.dc.html" style="justify-content: space-between"><span style="display: flex; align-items: center; gap: 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>Aprovações</span><span style="min-width: 22px; height: 22px; border-radius: 999px; background: #C8402B; color: #FFFFFF; font: 700 12px Geist, sans-serif; display: flex; align-items: center; justify-content: center">2</span></a>
+    </nav>
+  </aside>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 32px 40px 48px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+    <nav aria-label="Caminho" style="font-size: 13px; color: #5B6474; display: flex; gap: 8px; flex-wrap: wrap"><a href="Historico.dc.html">Histórico</a><span aria-hidden="true">/</span><span>Sessão s_8c1e</span></nav>
+
+    <header class="card" style="padding: 24px; display: flex; flex-wrap: wrap; gap: 24px; align-items: center; justify-content: space-between">
+      <div style="display: flex; gap: 16px; align-items: center; flex-wrap: wrap">
+        <span style="width: 52px; height: 52px; border-radius: 14px; background: #E4ECF8; color: #23498A; font: 700 17px Geist, sans-serif; display: flex; align-items: center; justify-content: center">MS</span>
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <h1 style="margin: 0; font-size: 24px; font-weight: 700; letter-spacing: -0.02em">Maria Souza no e-CAC</h1>
+          <span style="font-size: 14px; color: #5B6474">Padaria Pão Bom LTDA · notebook-maria · 26/11, 09:14 às 09:31</span>
+        </div>
+      </div>
+      <div style="display: flex; gap: 24px; flex-wrap: wrap">
+        <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: #5B6474">Requisições</span><span style="font-size: 20px; font-weight: 700">86</span></div>
+        <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: #5B6474">Arquivos enviados</span><span style="font-size: 20px; font-weight: 700">1</span></div>
+        <div style="display: flex; flex-direction: column; gap: 2px"><span style="font-size: 12px; color: #5B6474">Duração</span><span style="font-size: 20px; font-weight: 700">17 min</span></div>
+      </div>
+    </header>
+
+    <section class="card" aria-label="Linha do tempo" style="padding: 18px 24px; display: flex; flex-direction: column; gap: 12px">
+      <div style="display: flex; align-items: center; gap: 14px">
+        <button type="button" aria-label="Reproduzir" style="width: 40px; height: 40px; border-radius: 999px; border: 0; background: #14213D; color: #FFFFFF; display: flex; align-items: center; justify-content: center; cursor: pointer; flex: none"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M7 5l12 7-12 7z"/></svg></button>
+        <div style="flex: 1; position: relative; height: 32px">
+          <div style="position: absolute; left: 0; right: 0; top: 14px; height: 4px; border-radius: 999px; background: #E7E9EE"></div>
+          <div style="position: absolute; left: 0; width: 49%; top: 14px; height: 4px; border-radius: 999px; background: {{accent}}"></div>
+          <span title="Login com certificado" style="position: absolute; left: 0%; top: 8px; width: 16px; height: 16px; border-radius: 999px; background: #14213D; border: 3px solid #FFFFFF; box-sizing: border-box"></span>
+          <span title="Envio de DCTFWeb.xml" style="position: absolute; left: 49%; top: 6px; width: 20px; height: 20px; border-radius: 999px; background: {{accent}}; border: 4px solid #FFFFFF; box-shadow: 0 0 0 1px {{accent}}; box-sizing: border-box"></span>
+          <span title="Logout" style="position: absolute; right: 0; top: 8px; width: 16px; height: 16px; border-radius: 999px; background: #8A93A3; border: 3px solid #FFFFFF; box-sizing: border-box"></span>
+        </div>
+        <span style="font: 400 13px 'Geist Mono', monospace; color: #3D4553; flex: none">09:22:31 / 09:31:07</span>
+      </div>
+      <div style="display: flex; justify-content: space-between; font-size: 12px; color: #5B6474; padding-left: 54px; flex-wrap: wrap; gap: 8px">
+        <span>Login com certificado</span><span>Envio de DCTFWeb.xml</span><span>Saiu</span>
+      </div>
+    </section>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+      <section class="card" aria-label="Requisições" style="flex: 1 1 380px; min-width: 0; overflow: hidden">
+        <div style="padding: 16px; display: flex; justify-content: space-between; align-items: center"><h2 style="margin: 0; font-size: 16px; font-weight: 600">Requisições</h2><span style="font-size: 12px; color: #5B6474">só desta sessão</span></div>
+        <a class="req" href="#"><span class="t">09:14:02</span><span class="m">GET</span><span class="p">/autenticacao/login/certificado</span><span class="t">302</span></a>
+        <a class="req" href="#"><span class="t">09:14:05</span><span class="m">GET</span><span class="p">/ecac/</span><span class="t">200</span></a>
+        <a class="req" href="#"><span class="t">09:14:09</span><span class="m">GET</span><span class="p">/ecac/caixapostal</span><span class="t">200</span></a>
+        <a class="req" href="#"><span class="t">09:20:44</span><span class="m">GET</span><span class="p">/dctfweb/declaracoes?pa=10/2026</span><span class="t">200</span></a>
+        <a class="req sel" href="#" aria-current="true"><span class="t">09:22:31</span><span class="m">POST</span><span class="p">/dctfweb/transmitir</span><span class="t">200</span></a>
+        <a class="req" href="#"><span class="t">09:22:33</span><span class="m">GET</span><span class="p">/dctfweb/recibo/2026-10-0049</span><span class="t">200</span></a>
+        <a class="req" href="#"><span class="t">09:31:07</span><span class="m">GET</span><span class="p">/autenticacao/sair</span><span class="t">302</span></a>
+      </section>
+
+      <section class="card" aria-label="Detalhe da requisição" style="flex: 2 1 520px; min-width: 0; padding: 24px; display: flex; flex-direction: column; gap: 20px">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
+          <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap">
+            <span class="pill neutral" style="font-family: 'Geist Mono', monospace">POST</span>
+            <span style="font: 500 15px 'Geist Mono', monospace">/dctfweb/transmitir</span>
+          </div>
+          <span class="pill ok">200 · 412 ms</span>
+        </div>
+        <div>
+          <h3 style="margin: 0 0 6px; font-size: 13px; font-weight: 600; color: #3D4553">Cabeçalhos enviados</h3>
+          <div class="hdr"><span>Host</span><span>cav.receita.fazenda.gov.br</span></div>
+          <div class="hdr"><span>Content-Type</span><span>multipart/form-data</span></div>
+          <div class="hdr"><span>Cookie</span><span style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap">sha256 7d1e…a90c<span class="pill neutral">valor nunca gravado</span></span></div>
+          <div class="hdr"><span>User-Agent</span><span>Firefox 145 · Windows 11</span></div>
+        </div>
+        <div style="border: 1px dashed #D5D9E0; border-radius: 14px; padding: 20px; display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap">
+          <span style="width: 44px; height: 44px; border-radius: 12px; background: #F7F5F1; display: flex; align-items: center; justify-content: center; flex: none"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#3D4553" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg></span>
+          <div style="flex: 1 1 260px; display: flex; flex-direction: column; gap: 6px">
+            <strong style="font-size: 15px">Conteúdo cifrado · DCTFWeb.xml (48 KB)</strong>
+            <span style="font-size: 13px; line-height: 1.5; color: #5B6474">Para abrir, outra pessoa com papel de auditor precisa aprovar. A abertura também fica registrada.</span>
+            <span style="font: 400 12px 'Geist Mono', monospace; color: #5B6474">sha256 3c9a5f02…71e2</span>
+          </div>
+          <button class="btn btn-primary" type="button">Pedir acesso</button>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"accent":{"editor":"color","default":"#C8402B","options":["#C8402B","#14213D","#2E44B8"]},"$preview":{"width":1440,"height":1100}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return { accent: this.props.accent ?? '#C8402B' };
+  }
+}
+</script>
+</body>
+</html>
