@@ -8,4 +8,7 @@
 //! - the relay for requests coming from the KSP and PKCS#11 modules.
 //!
 //! The iced app (`sinete-agent-ui`) talks to this service over an
-//! OS-authenticated local channel and never sees keys or tokens.
+//! OS-authenticated local channel ([`ipc`]) and never sees keys or tokens.
+
+pub mod ipc;
+pub mod service;

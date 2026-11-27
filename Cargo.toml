@@ -29,6 +29,7 @@ sinete-proto = { path = "crates/sinete-proto" }
 sinete-vault = { path = "crates/sinete-vault" }
 sinete-edge = { path = "crates/sinete-edge" }
 sinete-console = { path = "crates/sinete-console" }
+sinete-agent = { path = "crates/sinete-agent" }
 
 # Every third-party dependency is declared here once, with its version, and
 # used as `name.workspace = true`. Features are added per crate.
@@ -79,7 +80,7 @@ maud = { version = "0.27.0", features = ["axum"] }
 
 # Agent app
 iced = { version = "0.14.0", default-features = false }
-tray-icon = "0.27.0"
+tray-icon = { version = "0.27.0", default-features = false }
 
 # Data, errors, observability, CLI
 serde = { version = "1.0.229", features = ["derive"] }
