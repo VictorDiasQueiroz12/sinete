@@ -1,13 +1,43 @@
 //! The Sinete console: admin API and screens (Maud, axum, sqlx, HTMX), background tasks and the OTLP exporter. It never holds keys.
 //!
-//! Phase 0 skeleton: configuration, health endpoints and graceful shutdown.
+//! The UI is server-rendered with Maud and enhanced with a vendored htmx;
+//! there is no frontend build. Security properties:
+//!
+//! - strict CSP without `'unsafe-inline'`/`'unsafe-eval'`, HSTS and the
+//!   other headers in [`security`], on every response;
+//! - server-side sessions ([`session`]) in a `__Host-` cookie, with idle and
+//!   absolute timeouts and id rotation on every privilege change;
+//! - a synchronizer CSRF token per session plus `Origin`/`Sec-Fetch-Site`
+//!   checks on every state-changing request;
+//! - password login (Argon2id) that always requires a second factor
+//!   ([`auth`]); OIDC is planned in [`auth::oidc`].
+//!
+//! Storage is reached through traits (`SessionStore`, `UserDirectory`,
+//! `HistoryLog`, ...) implemented by `sinete-db`; [`Services::in_memory`]
+//! provides in-memory versions.
+
+mod app;
+pub mod assets;
+pub mod auth;
+pub mod history;
+mod html;
+mod routes;
+pub mod security;
+pub mod session;
+pub mod store;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::time::Duration;
 
-use axum::{Router, http::StatusCode, routing::get};
 use serde::Deserialize;
 use tokio::net::TcpListener;
+
+pub use app::{AppState, Services, router};
+pub use html::{CSRF_FIELD, HTMX_CONFIG};
+pub use routes::{LOGIN_FAILED, SECOND_FACTOR_FAILED, TOO_MANY_ATTEMPTS};
+
+use crate::session::SessionPolicy;
 
 /// Default port of the `console` process.
 pub const DEFAULT_PORT: u16 = 7403;
@@ -20,60 +50,97 @@ pub struct Config {
     /// Address to listen on. Loopback by default: exposing the process is an
     /// explicit decision.
     pub listen: SocketAddr,
+    /// Origin browsers use to reach the console (`https://host[:port]`),
+    /// behind the TLS-terminating proxy. State-changing requests must carry
+    /// this exact `Origin`.
+    pub public_origin: String,
+    /// Seconds without a request after which a session expires.
+    pub session_idle_timeout_secs: u64,
+    /// Seconds after sign-in after which a session expires regardless of
+    /// activity.
+    pub session_absolute_timeout_secs: u64,
 }
 
 impl Default for Config {
     fn default() -> Self {
+        let policy = SessionPolicy::default();
         Self {
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)),
+            public_origin: format!("https://localhost:{DEFAULT_PORT}"),
+            session_idle_timeout_secs: policy.idle_timeout.as_secs(),
+            session_absolute_timeout_secs: policy.absolute_timeout.as_secs(),
         }
     }
 }
 
-/// HTTP routes of the process.
-pub fn router() -> Router {
-    Router::new()
-        .route("/livez", get(|| async { StatusCode::OK }))
-        .route("/readyz", get(|| async { StatusCode::OK }))
+impl Config {
+    /// Session lifetimes from this configuration.
+    #[must_use]
+    pub fn session_policy(&self) -> SessionPolicy {
+        SessionPolicy {
+            idle_timeout: Duration::from_secs(self.session_idle_timeout_secs),
+            absolute_timeout: Duration::from_secs(self.session_absolute_timeout_secs),
+            ..SessionPolicy::default()
+        }
+    }
+}
+
+/// Errors that stop the console from starting or running.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// `public_origin` is not a bare `https://host[:port]` origin.
+    #[error("console.public_origin must be a bare https://host[:port] origin")]
+    PublicOrigin,
+    /// The embedded htmx does not match its pinned hash.
+    #[error(transparent)]
+    Integrity(#[from] assets::IntegrityError),
+    /// The random number generator failed.
+    #[error(transparent)]
+    Random(#[from] store::RandomError),
+    /// Password hashing failed.
+    #[error(transparent)]
+    Password(#[from] auth::password::PasswordError),
+    /// Binding or serving failed.
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
 }
 
 /// Runs the process until `shutdown` resolves.
 ///
+/// Uses [`Services::in_memory`] until `sinete-db` provides the Postgres
+/// backends: nobody can sign in yet.
+///
 /// # Errors
 ///
-/// Fails if the listen address cannot be bound or the server stops with an
-/// I/O error.
+/// Fails if the embedded assets are corrupt, the configuration is invalid,
+/// the listen address cannot be bound or the server stops with an I/O error.
 pub async fn run(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
+) -> Result<(), Error> {
+    assets::verify_integrity()?;
+    let state = AppState::new(&config, Services::in_memory())?;
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(process = "console", listen = %listener.local_addr()?, "listening");
-    axum::serve(listener, router())
+    axum::serve(listener, router(state))
         .with_graceful_shutdown(shutdown)
-        .await
+        .await?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use axum::body::Body;
-    use axum::http::Request;
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn health_endpoints_answer_ok() {
-        for path in ["/livez", "/readyz"] {
-            let res = router()
-                .oneshot(Request::get(path).body(Body::empty()).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(res.status(), StatusCode::OK, "{path}");
-        }
-    }
 
     #[test]
     fn listens_on_loopback_by_default() {
         assert!(Config::default().listen.ip().is_loopback());
+    }
+
+    #[test]
+    fn default_config_is_valid() {
+        let config = Config::default();
+        assert_eq!(config.session_policy(), SessionPolicy::default());
+        assert!(config.public_origin.starts_with("https://"));
     }
 }
