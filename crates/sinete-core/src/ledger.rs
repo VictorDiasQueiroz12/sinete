@@ -67,6 +67,22 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Rebuilds an entry from stored columns so that [`verify`] can check it.
+    ///
+    /// Nothing is trusted: `verify` recomputes the hash from `seq`, `prev`
+    /// and `payload` and compares it with `hash`, so a forged or edited row
+    /// is still detected.
+    #[must_use]
+    pub fn from_stored(seq: u64, id: EventId, prev: Hash, hash: Hash, payload: Vec<u8>) -> Self {
+        Self {
+            seq,
+            id,
+            prev,
+            hash,
+            payload,
+        }
+    }
+
     /// The canonical event bytes that were hashed.
     #[must_use]
     pub fn payload(&self) -> &[u8] {
@@ -221,6 +237,25 @@ mod tests {
         assert_eq!(
             verify(Head::EMPTY, &entries),
             Err(VerifyError::BrokenLink { seq: 3 })
+        );
+    }
+
+    #[test]
+    fn stored_entries_are_checked_like_linked_ones() {
+        let entries = chain(2);
+        let rebuilt =
+            |e: &Entry, payload: Vec<u8>| Entry::from_stored(e.seq, e.id, e.prev, e.hash, payload);
+        let same: Vec<Entry> = entries
+            .iter()
+            .map(|e| rebuilt(e, e.payload.clone()))
+            .collect();
+        assert_eq!(verify(Head::EMPTY, &same).map(|h| h.seq), Ok(2));
+
+        let mut edited: Vec<Entry> = same.iter().map(|e| rebuilt(e, e.payload.clone())).collect();
+        edited[0].payload[0] ^= 1;
+        assert_eq!(
+            verify(Head::EMPTY, &edited),
+            Err(VerifyError::Tampered { seq: 1 })
         );
     }
 
