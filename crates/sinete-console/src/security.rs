@@ -9,15 +9,15 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
 use crate::app::AppState;
-use crate::html;
 use crate::session::Session;
+use crate::{html, text};
 
 /// Content Security Policy for every response. No `'unsafe-inline'`, no
 /// `'unsafe-eval'`: htmx runs with `allowEval=false` and all CSS and JS are
-/// files served from our origin.
+/// files served from our origin, and so are the fonts.
 pub const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
-     style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; \
-     frame-ancestors 'none'; base-uri 'none'";
+     style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; \
+     form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
 
 /// Two years, with subdomains. Preloading is a deployment decision.
 pub const STRICT_TRANSPORT_SECURITY: &str = "max-age=63072000; includeSubDomains";
@@ -104,10 +104,7 @@ fn is_form(headers: &HeaderMap) -> bool {
 fn forbidden() -> Response {
     (
         StatusCode::FORBIDDEN,
-        html::error(
-            "Request refused",
-            "The request could not be verified. Reload the page and try again.",
-        ),
+        html::error(text::REFUSED_TITLE, text::REFUSED_TEXT),
     )
         .into_response()
 }

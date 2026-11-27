@@ -2,16 +2,31 @@
 //!
 //! Everything is escaped by default. Raw HTML exists only in [`trusted`].
 //! No inline `<script>`, `<style>`, `style=` or `on*=` attributes: the CSP
-//! would block them, and tests check that none is emitted.
+//! would block them, and tests check that none is emitted. All styling is
+//! in `assets/console.css`; values that depend on data (bar heights,
+//! timeline positions) are SVG geometry attributes, not styles.
+//!
+//! Copy comes from [`crate::text`].
 
+pub(crate) mod approvals;
+pub(crate) mod auth;
+pub(crate) mod certificates;
+pub(crate) mod history;
+pub(crate) mod icons;
+pub(crate) mod overview;
+pub(crate) mod replay;
+pub(crate) mod rules;
 pub(crate) mod trusted;
 
 use maud::{Markup, html};
-use time::format_description::well_known::Rfc3339;
 
 use crate::assets;
-use crate::history::{HistoryAction, HistoryEntry, HistoryFilter};
+use crate::history::Outcome;
+use crate::overview::Shell;
 use crate::session::CsrfToken;
+use crate::text;
+
+pub(crate) use auth::{login, second_factor};
 
 /// htmx configuration, read from `<meta name="htmx-config">`.
 ///
@@ -29,262 +44,323 @@ pub const HTMX_CONFIG: &str = r#"{"allowEval":false,"allowScriptTags":false,"inc
 pub const CSRF_FIELD: &str = "_csrf";
 
 /// Section highlighted in the navigation.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Nav {
-    None,
-    Dashboard,
+    Overview,
     History,
+    Sessions,
+    Certificates,
+    Rules,
+    Approvals,
 }
 
-/// What the layout needs to know about the request.
-pub(crate) struct Page<'a> {
-    pub(crate) title: &'a str,
-    pub(crate) csrf: Option<&'a CsrfToken>,
-    pub(crate) user: Option<&'a str>,
-    pub(crate) nav: Nav,
+/// The signed-in user and what the sidebar shows on every console page.
+pub(crate) struct Chrome<'a> {
+    pub(crate) csrf: &'a CsrfToken,
+    pub(crate) user_name: &'a str,
+    pub(crate) user_email: &'a str,
+    pub(crate) shell: &'a Shell,
+    pub(crate) pending_approvals: usize,
 }
 
-fn csrf_input(csrf: &CsrfToken) -> Markup {
+pub(crate) fn csrf_input(csrf: &CsrfToken) -> Markup {
     html! { input type="hidden" name=(CSRF_FIELD) value=(csrf.expose()); }
 }
 
-/// The base layout: header with navigation, main, footer.
-pub(crate) fn layout(page: &Page<'_>, content: &Markup) -> Markup {
-    let hx_headers = page
-        .csrf
-        .map(|t| serde_json::json!({ "X-CSRF-Token": t.expose() }).to_string());
-    let current = |nav: Nav| (page.nav == nav).then_some("page");
+fn head(title: &str) -> Markup {
+    html! {
+        head {
+            meta charset="utf-8";
+            meta name="viewport" content="width=device-width, initial-scale=1";
+            meta name="color-scheme" content="light";
+            meta name="referrer" content="no-referrer";
+            meta name="htmx-config" content=(HTMX_CONFIG);
+            title { (title) (text::TITLE_SUFFIX) }
+            link rel="icon" type="image/svg+xml" href=(assets::favicon().path());
+            link rel="preload" href=(assets::geist().path()) as="font" type="font/woff2" crossorigin="anonymous";
+            link rel="stylesheet" href=(assets::stylesheet().path());
+            script src=(assets::htmx().path()) defer {}
+        }
+    }
+}
+
+fn hx_headers(csrf: Option<&CsrfToken>) -> Option<String> {
+    csrf.map(|t| serde_json::json!({ "X-CSRF-Token": t.expose() }).to_string())
+}
+
+/// Pages without the sidebar: sign-in, second factor and errors.
+pub(crate) fn bare(
+    title: &str,
+    csrf: Option<&CsrfToken>,
+    body_class: &str,
+    content: &Markup,
+) -> Markup {
     html! {
         (trusted::DOCTYPE)
-        html lang="en" {
-            head {
-                meta charset="utf-8";
-                meta name="viewport" content="width=device-width, initial-scale=1";
-                meta name="color-scheme" content="light dark";
-                meta name="referrer" content="no-referrer";
-                meta name="htmx-config" content=(HTMX_CONFIG);
-                title { (page.title) " · Sinete" }
-                link rel="stylesheet" href=(assets::stylesheet().path());
-                script src=(assets::htmx().path()) defer {}
+        html lang=(text::LANG) {
+            (head(title))
+            body hx-headers=[hx_headers(csrf)] class=(body_class) {
+                a.skip href="#main" { (text::SKIP_TO_CONTENT) }
+                main #main { (content) }
             }
-            body hx-headers=[hx_headers] {
-                a.skip href="#main" { "Skip to content" }
-                header.site {
-                    nav aria-label="Main" {
-                        a.brand href="/" { "Sinete" }
-                        @if let Some(user) = page.user {
-                            ul {
-                                li { a href="/" aria-current=[current(Nav::Dashboard)] { "Dashboard" } }
-                                li { a href="/history" aria-current=[current(Nav::History)] { "History" } }
-                            }
-                            span.muted { (user) }
-                            @if let Some(csrf) = page.csrf {
-                                form method="post" action="/logout" {
-                                    (csrf_input(csrf))
-                                    button.link type="submit" { "Sign out" }
-                                }
-                            }
+        }
+    }
+}
+
+/// Console pages: ink sidebar with navigation, then the content.
+pub(crate) fn console(
+    title: &str,
+    chrome: &Chrome<'_>,
+    nav: Option<Nav>,
+    content: &Markup,
+) -> Markup {
+    html! {
+        (trusted::DOCTYPE)
+        html lang=(text::LANG) {
+            (head(title))
+            body hx-headers=[hx_headers(Some(chrome.csrf))] class="app" {
+                a.skip href="#main" { (text::SKIP_TO_CONTENT) }
+                div.shell {
+                    (sidebar(chrome, nav))
+                    main #main .main { (content) }
+                }
+            }
+        }
+    }
+}
+
+fn sidebar(chrome: &Chrome<'_>, nav: Option<Nav>) -> Markup {
+    let current = |item: Nav| (nav == Some(item)).then_some("page");
+    let link = |item: Nav, href: &str, label: &str, icon: Markup, badge: usize| {
+        html! {
+            li {
+                a.nav-link href=(href) aria-current=[current(item)] {
+                    (icon)
+                    span.nav-label { (label) }
+                    @if badge > 0 {
+                        span.nav-badge {
+                            span aria-hidden="true" { (badge) }
+                            span.sr-only { (text::pending_badge(badge)) }
                         }
                     }
                 }
-                main #main { (content) }
-                footer.site {
-                    p { "Sinete " (env!("CARGO_PKG_VERSION")) " · AGPL-3.0-only" }
+            }
+        }
+    };
+    let soon = |label: &str, icon: Markup| {
+        html! {
+            li {
+                span.nav-link.is-soon aria-disabled="true" {
+                    (icon)
+                    span.nav-label { (label) }
+                    span.nav-soon { (text::NAV_SOON) }
                 }
             }
         }
-    }
-}
-
-/// Login page: e-mail and password, plus a passkey button (not yet wired).
-pub(crate) fn login(csrf: &CsrfToken, email: &str, error: Option<&str>) -> Markup {
-    let content = html! {
-        section.card.auth aria-labelledby="login-title" {
-            h1 #login-title { "Sign in" }
-            @if let Some(error) = error {
-                p.alert role="alert" { (error) }
-            }
-            form method="post" action="/login" {
-                (csrf_input(csrf))
-                label for="email" { "E-mail" }
-                input #email type="email" name="email" value=(email)
-                    autocomplete="username" required maxlength="254";
-                label for="password" { "Password" }
-                input #password type="password" name="password"
-                    autocomplete="current-password" required maxlength="1024";
-                button.primary type="submit" { "Continue" }
-            }
-            p.divider { "or" }
-            button.passkey #passkey type="button" disabled aria-describedby="passkey-note" {
-                "Sign in with a passkey"
-            }
-            p.muted #passkey-note { "Passkey sign-in is coming soon." }
-        }
     };
-    layout(
-        &Page {
-            title: "Sign in",
-            csrf: Some(csrf),
-            user: None,
-            nav: Nav::None,
-        },
-        &content,
-    )
-}
-
-/// Second-factor page shown after the password was accepted.
-pub(crate) fn second_factor(csrf: &CsrfToken, error: Option<&str>) -> Markup {
-    let content = html! {
-        section.card.auth aria-labelledby="mfa-title" {
-            h1 #mfa-title { "Second factor" }
-            p.muted { "Enter the code from your authenticator app." }
-            @if let Some(error) = error {
-                p.alert role="alert" { (error) }
-            }
-            form method="post" action="/login/second-factor" {
-                (csrf_input(csrf))
-                label for="code" { "Code" }
-                input #code type="text" name="code" inputmode="numeric"
-                    autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required;
-                button.primary type="submit" { "Verify" }
-            }
-            form method="post" action="/logout" {
-                (csrf_input(csrf))
-                button.link type="submit" { "Cancel" }
-            }
-        }
-    };
-    layout(
-        &Page {
-            title: "Second factor",
-            csrf: Some(csrf),
-            user: None,
-            nav: Nav::None,
-        },
-        &content,
-    )
-}
-
-/// Dashboard shell.
-pub(crate) fn dashboard(csrf: &CsrfToken, user: &str) -> Markup {
-    let content = html! {
-        h1 { "Dashboard" }
-        div.grid {
-            section.card {
-                h2.muted { "Certificates" }
-                p.stat { "—" }
-            }
-            section.card {
-                h2.muted { "Pending approvals" }
-                p.stat { "—" }
-            }
-            section.card {
-                h2.muted { "Recent activity" }
-                p { a href="/history" { "Open the history" } }
-            }
-        }
-    };
-    layout(
-        &Page {
-            title: "Dashboard",
-            csrf: Some(csrf),
-            user: Some(user),
-            nav: Nav::Dashboard,
-        },
-        &content,
-    )
-}
-
-/// Only the `<tr>` rows of the history table: the HTMX partial.
-pub(crate) fn history_rows(entries: &[HistoryEntry]) -> Markup {
     html! {
-        @for e in entries {
-            tr {
-                td.time { (e.at.format(&Rfc3339).unwrap_or_default()) }
-                td { (e.actor) }
-                td { (e.action.label()) }
-                td { (e.certificate) }
-                td { (e.detail) }
+        aside.sidebar {
+            a.brand href="/" {
+                (icons::mark(true, 28))
+                span.wordmark { "sinete" }
+                span.sr-only { " · " (text::NAV_OVERVIEW) }
             }
-        }
-        @if entries.is_empty() {
-            tr { td colspan="5" { "No matching events." } }
+            @if let Some(org) = &chrome.shell.organization {
+                div.org {
+                    span.org-label { (text::ORGANIZATION) }
+                    span.org-name { (org) }
+                }
+            }
+            nav.nav aria-label=(text::NAV_LABEL) {
+                ul {
+                    (link(Nav::Overview, "/", text::NAV_OVERVIEW, icons::overview(18), 0))
+                    (link(Nav::History, "/history", text::NAV_HISTORY, icons::history(18), 0))
+                    (link(Nav::Sessions, "/sessions", text::NAV_SESSIONS, icons::sessions(18), 0))
+                    (link(Nav::Certificates, "/certificates", text::NAV_CERTIFICATES, icons::certificates(18), 0))
+                    (link(Nav::Rules, "/rules", text::NAV_RULES, icons::rules(18), 0))
+                    (link(Nav::Approvals, "/approvals", text::NAV_APPROVALS, icons::approvals(18), chrome.pending_approvals))
+                    (soon(text::NAV_PEOPLE, icons::people(18)))
+                    (soon(text::NAV_SETTINGS, icons::settings(18)))
+                }
+            }
+            div.sidebar-foot {
+                @if let Some(ledger) = &chrome.shell.ledger {
+                    div.ledger {
+                        span.ledger-title {
+                            span.dot.dot-ok[ledger.intact].dot-bad[!ledger.intact] aria-hidden="true" {}
+                            (if ledger.intact { text::LEDGER_INTACT } else { text::LEDGER_BROKEN })
+                        }
+                        span.ledger-line { (text::ledger_line(ledger.seq, &text::hm(ledger.checkpoint))) }
+                    }
+                }
+                div.me {
+                    (avatar(chrome.user_name, ""))
+                    span.me-text {
+                        span.me-name { (chrome.user_name) }
+                        span.me-sub { (chrome.user_email) }
+                    }
+                    form.me-out method="post" action="/logout" {
+                        (csrf_input(chrome.csrf))
+                        button.icon-btn type="submit" aria-label=(text::SIGN_OUT) title=(text::SIGN_OUT) {
+                            (icons::sign_out(18))
+                        }
+                    }
+                }
+                p.version { (text::PRODUCT) " " (env!("CARGO_PKG_VERSION")) " · " (text::LICENSE) }
+            }
         }
     }
 }
 
-/// Full history page. The filter form works without JavaScript (plain GET);
-/// with htmx it swaps only `#history-rows` and pushes the URL.
-pub(crate) fn history(
-    csrf: &CsrfToken,
-    user: &str,
-    filter: &HistoryFilter,
-    entries: &[HistoryEntry],
-) -> Markup {
-    let content = html! {
-        h1 { "History" }
-        form.filters role="search" method="get" action="/history"
-            hx-get="/history" hx-target="#history-rows" hx-swap="innerHTML"
-            hx-push-url="true"
-            hx-trigger="input changed delay:300ms from:#q, change from:#action, submit" {
-            div {
-                label for="q" { "Search" }
-                input #q type="search" name="q" value=(filter.text) maxlength="200"
-                    placeholder="User, certificate or detail";
-            }
-            div {
-                label for="action" { "Action" }
-                select #action name="action" {
-                    option value="" selected[filter.action.is_none()] { "All" }
-                    @for a in HistoryAction::ALL {
-                        option value=(a.slug()) selected[filter.action == Some(a)] { (a.label()) }
-                    }
-                }
-            }
-            button type="submit" { "Filter" }
+/// Status colours of pills.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    Ok,
+    Bad,
+    Warn,
+    Neutral,
+}
+
+impl Tone {
+    fn class(self) -> &'static str {
+        match self {
+            Self::Ok => "pill pill-ok",
+            Self::Bad => "pill pill-bad",
+            Self::Warn => "pill pill-warn",
+            Self::Neutral => "pill pill-neutral",
         }
-        div.table-wrap {
-            table {
-                thead {
-                    tr {
-                        th scope="col" { "When" }
-                        th scope="col" { "Who" }
-                        th scope="col" { "Action" }
-                        th scope="col" { "Certificate" }
-                        th scope="col" { "Detail" }
-                    }
-                }
-                tbody #history-rows aria-live="polite" { (history_rows(entries)) }
-            }
-        }
+    }
+}
+
+pub(crate) fn pill(tone: Tone, label: &str) -> Markup {
+    html! { span class=(tone.class()) { (label) } }
+}
+
+pub(crate) fn outcome_pill(outcome: Outcome) -> Markup {
+    match outcome {
+        Outcome::Allowed => pill(Tone::Ok, text::OUTCOME_ALLOWED),
+        Outcome::Blocked(reason) => pill(Tone::Bad, reason.label()),
+        Outcome::Audit => pill(Tone::Neutral, text::OUTCOME_AUDIT),
+    }
+}
+
+/// Up to two initials, upper case.
+pub(crate) fn initials(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let first = |w: &str| {
+        w.chars()
+            .next()
+            .map(|c| c.to_uppercase().collect::<String>())
     };
-    layout(
-        &Page {
-            title: "History",
-            csrf: Some(csrf),
-            user: Some(user),
-            nav: Nav::History,
-        },
-        &content,
-    )
+    match words.as_slice() {
+        [] => "?".to_owned(),
+        [one] => one.chars().take(2).collect::<String>().to_uppercase(),
+        [a, .., b] => format!(
+            "{}{}",
+            first(a).unwrap_or_default(),
+            first(b).unwrap_or_default()
+        ),
+    }
+}
+
+/// A round avatar with initials; its colour is derived from the name. The
+/// name itself is always shown next to it, so it is hidden from screen
+/// readers.
+pub(crate) fn avatar(name: &str, size_class: &str) -> Markup {
+    // FNV-1a, so a person keeps the same colour everywhere.
+    let mut hash: u32 = 0x811c_9dc5;
+    for b in name.bytes() {
+        hash = (hash ^ u32::from(b)).wrapping_mul(0x0100_0193);
+    }
+    let tone = hash % 6 + 1;
+    let class = format!("av av-{tone} {size_class}");
+    html! { span class=(class.trim_end()) aria-hidden="true" { (initials(name)) } }
+}
+
+/// Free text where `` `code` `` spans are shown in the monospace font.
+pub(crate) fn rich(s: &str) -> Markup {
+    html! {
+        @for (i, part) in s.split('`').enumerate() {
+            @if i % 2 == 1 { code.inline { (part) } } @else { (part) }
+        }
+    }
+}
+
+/// Page header: title, optional lead and actions.
+pub(crate) fn page_head(title: &str, lead: Option<&str>, actions: &Markup) -> Markup {
+    html! {
+        header.page-head {
+            div.page-head-text {
+                h1.page-title { (title) }
+                @if let Some(lead) = lead { p.lead { (lead) } }
+            }
+            div.actions { (actions) }
+        }
+    }
+}
+
+/// A button that posts a CSRF-protected form (for actions that change
+/// state).
+pub(crate) fn post_button(csrf: &CsrfToken, action: &str, class: &str, content: &Markup) -> Markup {
+    html! {
+        form.inline-form method="post" action=(action) {
+            (csrf_input(csrf))
+            button type="submit" class=(class) { (content) }
+        }
+    }
 }
 
 /// Generic error page; `message` must not reveal why a check failed.
 pub(crate) fn error(title: &str, message: &str) -> Markup {
     let content = html! {
-        section.card.auth {
-            h1 { (title) }
-            p { (message) }
-            p { a href="/" { "Back to the console" } }
+        div.center {
+            a.center-brand href="/" { (icons::mark(false, 28)) span.wordmark { "sinete" } }
+            section.card.card-pad.notice-card {
+                h1.card-title { (title) }
+                p.muted { (message) }
+                p { a href="/" { (text::BACK_TO_CONSOLE) } }
+            }
         }
     };
-    layout(
-        &Page {
-            title,
-            csrf: None,
-            user: None,
-            nav: Nav::None,
-        },
-        &content,
-    )
+    bare(title, None, "auth", &content)
+}
+
+/// The answer to a form whose action does not exist yet (501).
+pub(crate) fn not_implemented(chrome: &Chrome<'_>, nav: Nav, back: &str) -> Markup {
+    let content = html! {
+        (page_head(text::NOT_IMPLEMENTED_TITLE, None, &html! {}))
+        div.alert.alert-warn role="alert" {
+            (icons::clock(18))
+            span { (text::NOT_IMPLEMENTED_TEXT) }
+        }
+        p { a.btn.btn-ghost href=(back) { (text::BACK) } }
+    };
+    console(text::NOT_IMPLEMENTED_TITLE, chrome, Some(nav), &content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initials_from_names() {
+        assert_eq!(initials("Maria Souza"), "MS");
+        assert_eq!(initials("Ana Maria Lima"), "AL");
+        assert_eq!(initials("ERP"), "ER");
+        assert_eq!(initials("João Lima"), "JL");
+        assert_eq!(initials(""), "?");
+        assert_eq!(initials("<script>"), "SC");
+    }
+
+    #[test]
+    fn rich_text_escapes_and_marks_code() {
+        let html = rich("Abriu `<b>` e `x`").into_string();
+        assert_eq!(
+            html,
+            "Abriu <code class=\"inline\">&lt;b&gt;</code> e <code class=\"inline\">x</code>"
+        );
+    }
 }

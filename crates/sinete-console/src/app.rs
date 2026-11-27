@@ -8,19 +8,24 @@ use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use secrecy::SecretString;
 
+use crate::approvals::{ApprovalQueue, InMemoryApprovals};
 use crate::auth::{
     InMemoryRateLimiter, InMemoryUserDirectory, LoginRateLimiter, NoSecondFactor, PasswordHash,
     PasswordHasher, SecondFactor, UserDirectory,
 };
+use crate::certificates::{CertificateCatalog, InMemoryCertificates};
 use crate::history::{HistoryLog, InMemoryHistory};
+use crate::overview::{InMemoryOverview, OverviewStats};
+use crate::replay::{InMemoryArchive, SessionArchive};
+use crate::rules::{InMemoryRules, RuleBook};
 use crate::session::{
     InMemorySessionStore, Session, SessionId, SessionPolicy, SessionStore, clear_cookie,
 };
 use crate::store::{RandomError, StoreError, fill_random, hex};
-use crate::{Config, Error, assets, html, routes, security};
+use crate::{Config, Error, assets, html, pages, routes, security, text};
 
 /// The backends the console depends on. `sinete-db` provides Postgres
 /// implementations; [`Services::in_memory`] wires the in-memory ones.
@@ -35,13 +40,24 @@ pub struct Services {
     pub rate_limiter: Arc<dyn LoginRateLimiter>,
     /// History search.
     pub history: Arc<dyn HistoryLog>,
+    /// Overview numbers and page chrome.
+    pub overview: Arc<dyn OverviewStats>,
+    /// Certificates in the vault.
+    pub certificates: Arc<dyn CertificateCatalog>,
+    /// Rules.
+    pub rules: Arc<dyn RuleBook>,
+    /// Proposals waiting for approval.
+    pub approvals: Arc<dyn ApprovalQueue>,
+    /// Recorded portal sessions.
+    pub archive: Arc<dyn SessionArchive>,
     /// Password hashing parameters.
     pub password_hasher: PasswordHasher,
 }
 
 impl Services {
-    /// In-memory backends with no users and [`NoSecondFactor`], so nobody
-    /// can sign in until real backends are wired.
+    /// Empty in-memory backends with no users and [`NoSecondFactor`], so
+    /// nobody can sign in until real backends are wired. The demo data is in
+    /// [`crate::demo`].
     #[must_use]
     pub fn in_memory() -> Self {
         Self {
@@ -50,6 +66,11 @@ impl Services {
             second_factor: Arc::new(NoSecondFactor),
             rate_limiter: Arc::new(InMemoryRateLimiter::default()),
             history: Arc::new(InMemoryHistory::new()),
+            overview: Arc::new(InMemoryOverview::default()),
+            certificates: Arc::new(InMemoryCertificates::default()),
+            rules: Arc::new(InMemoryRules::default()),
+            approvals: Arc::new(InMemoryApprovals::default()),
+            archive: Arc::new(InMemoryArchive::default()),
             password_hasher: PasswordHasher::recommended(),
         }
     }
@@ -128,14 +149,34 @@ fn validate_origin(origin: &str) -> Result<String, Error> {
 /// HTTP routes of the process.
 pub fn router(state: AppState) -> Router {
     let pages = Router::new()
-        .route("/", get(routes::dashboard))
+        .route("/", get(pages::overview))
         .route("/login", get(routes::login_form).post(routes::login))
         .route(
             "/login/second-factor",
             get(routes::second_factor_form).post(routes::second_factor),
         )
-        .route("/logout", axum::routing::post(routes::logout))
-        .route("/history", get(routes::history))
+        .route("/logout", post(routes::logout))
+        .route("/history", get(pages::history))
+        .route("/history/{event}", get(pages::history_event))
+        .route("/history/{event}/content", post(pages::stub_history))
+        .route("/sessions", get(pages::sessions))
+        .route("/sessions/{id}", get(pages::session_replay))
+        .route(
+            "/sessions/{id}/requests/{request}/access",
+            post(pages::stub_sessions),
+        )
+        .route("/certificates", get(pages::certificates))
+        .route("/certificates/import", post(pages::stub_certificates))
+        .route("/certificates/{id}/renew", post(pages::stub_certificates))
+        .route("/certificates/{id}/notify", post(pages::stub_certificates))
+        .route("/rules", get(pages::rules))
+        .route("/rules/new", post(pages::stub_rules))
+        .route("/rules/{id}", get(pages::rule))
+        .route("/rules/{id}/proposals", post(pages::stub_rules))
+        .route("/approvals", get(pages::approvals))
+        .route("/approvals/{id}/approve", post(pages::stub_approvals))
+        .route("/approvals/{id}/refuse", post(pages::stub_approvals))
+        .route("/history/export", post(pages::stub_history))
         // Layers run bottom-up: the session is loaded before CSRF is checked.
         .layer(from_fn_with_state(state.clone(), security::csrf))
         .layer(from_fn_with_state(state.clone(), load_session));
@@ -148,7 +189,7 @@ pub fn router(state: AppState) -> Router {
         .fallback(|| async {
             (
                 StatusCode::NOT_FOUND,
-                html::error("Not found", "There is no page at this address."),
+                html::error(text::NOT_FOUND_TITLE, text::NOT_FOUND_TEXT),
             )
         })
         .layer(from_fn(security::headers))
@@ -208,10 +249,7 @@ impl IntoResponse for AppError {
         tracing::error!(error = %self, "request failed");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            html::error(
-                "Something went wrong",
-                "The console could not complete the request. Try again later.",
-            ),
+            html::error(text::ERROR_TITLE, text::ERROR_TEXT),
         )
             .into_response()
     }

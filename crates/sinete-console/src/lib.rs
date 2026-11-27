@@ -13,18 +13,35 @@
 //!   ([`auth`]); OIDC is planned in [`auth::oidc`].
 //!
 //! Storage is reached through traits (`SessionStore`, `UserDirectory`,
-//! `HistoryLog`, ...) implemented by `sinete-db`; [`Services::in_memory`]
-//! provides in-memory versions.
+//! `HistoryLog`, `OverviewStats`, `CertificateCatalog`, `RuleBook`,
+//! `ApprovalQueue`, `SessionArchive`) implemented by `sinete-db`;
+//! [`Services::in_memory`] provides empty in-memory versions and
+//! [`demo::services`] the illustrative data of the screen designs.
+//!
+//! Screens follow `docs/design/screens/` in the "Tinta e lacre" palette
+//! (`assets/brand/README.md`), with Geist and Geist Mono self-hosted. All UI
+//! copy (Portuguese) lives in one module, ready for translation.
+//!
+//! To look at the screens with the demo data, run
+//! `cargo run -p sinete-console --example demo` (see `examples/demo.rs`).
 
 mod app;
+pub mod approvals;
 pub mod assets;
 pub mod auth;
+pub mod certificates;
+pub mod demo;
 pub mod history;
 mod html;
+pub mod overview;
+mod pages;
+pub mod replay;
 mod routes;
+pub mod rules;
 pub mod security;
 pub mod session;
 pub mod store;
+mod text;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -91,7 +108,7 @@ pub enum Error {
     /// `public_origin` is not a bare `https://host[:port]` origin.
     #[error("console.public_origin must be a bare https://host[:port] origin")]
     PublicOrigin,
-    /// The embedded htmx does not match its pinned hash.
+    /// An embedded asset (htmx, fonts) does not match its pinned hash.
     #[error(transparent)]
     Integrity(#[from] assets::IntegrityError),
     /// The random number generator failed.
@@ -100,6 +117,9 @@ pub enum Error {
     /// Password hashing failed.
     #[error(transparent)]
     Password(#[from] auth::password::PasswordError),
+    /// A storage backend failed while seeding or starting.
+    #[error(transparent)]
+    Store(#[from] store::StoreError),
     /// Binding or serving failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),

@@ -19,7 +19,7 @@ use sinete_console::auth::{
     InMemoryRateLimiter, InMemoryUserDirectory, PasswordHasher, PasswordParams, StaticCodes,
     UserId, UserRecord,
 };
-use sinete_console::history::{HistoryAction, HistoryEntry, InMemoryHistory};
+use sinete_console::history::{HistoryAction, HistoryEntry, InMemoryHistory, Outcome};
 use sinete_console::security::CONTENT_SECURITY_POLICY;
 use sinete_console::session::{InMemorySessionStore, SESSION_COOKIE};
 use sinete_console::{AppState, Config, Services, router};
@@ -58,13 +58,18 @@ fn app() -> TestApp {
     let codes = StaticCodes::new();
     codes.set(maria, SecretString::from(CODE)).unwrap();
     let history = InMemoryHistory::new();
-    for (actor, cert, action) in [
+    for (i, (actor, cert, action)) in [
         ("maria", "ACME LTDA", HistoryAction::Sign),
         ("joao", "Contabil SA", HistoryAction::Proxy),
         (XSS, "\"><img src=x>", HistoryAction::Policy),
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         history
             .push(HistoryEntry {
+                id: format!("ev-{i}"),
+                outcome: Outcome::Allowed,
                 at: OffsetDateTime::UNIX_EPOCH,
                 actor: actor.to_owned(),
                 certificate: cert.to_owned(),
@@ -81,6 +86,7 @@ fn app() -> TestApp {
         rate_limiter: Arc::new(InMemoryRateLimiter::default()),
         history: Arc::new(history),
         password_hasher: hasher,
+        ..Services::in_memory()
     };
     let config = Config {
         public_origin: ORIGIN.to_owned(),
@@ -246,6 +252,7 @@ fn csp_has_no_unsafe_inline_or_eval() {
         "script-src 'self'",
         "style-src 'self'",
         "frame-ancestors 'none'",
+        "font-src 'self'",
         "base-uri 'none'",
         "form-action 'self'",
     ] {

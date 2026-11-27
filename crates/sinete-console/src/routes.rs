@@ -8,7 +8,7 @@
 
 use std::time::SystemTime;
 
-use axum::extract::{Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Form};
@@ -17,31 +17,26 @@ use serde::Deserialize;
 
 use crate::app::{AppError, AppState};
 use crate::auth::{UserRecord, normalize_email};
-use crate::history::{HistoryFilter, HistoryQuery};
-use crate::html;
+use crate::html::{self, auth::SecondFactorView};
 use crate::session::{AuthState, Session, clear_cookie};
+use crate::text;
 
-/// Shown for every failed sign-in, whatever the cause.
-pub const LOGIN_FAILED: &str = "Sign-in failed. Check your e-mail and password and try again.";
-/// Shown for every failed second factor.
-pub const SECOND_FACTOR_FAILED: &str = "The code was not accepted. Try again.";
-/// Shown when the rate limiter refuses an attempt.
-pub const TOO_MANY_ATTEMPTS: &str = "Too many attempts. Wait a few minutes and try again.";
+pub use crate::text::{LOGIN_FAILED, SECOND_FACTOR_FAILED, TOO_MANY_ATTEMPTS};
 
 const MAX_EMAIL_LEN: usize = 254;
 
-type CurrentSession = Option<Extension<Session>>;
+pub(crate) type CurrentSession = Option<Extension<Session>>;
 
 /// Whether this is an htmx request that wants a fragment. A history
 /// restore asks for the full page.
-fn wants_fragment(headers: &HeaderMap) -> bool {
+pub(crate) fn wants_fragment(headers: &HeaderMap) -> bool {
     headers.get("hx-request").is_some_and(|v| v == "true")
         && !headers.contains_key("hx-history-restore-request")
 }
 
 /// Redirects; for htmx requests uses `HX-Redirect` so the target page is not
 /// swapped into a fragment.
-fn redirect(headers: &HeaderMap, to: &'static str) -> Response {
+pub(crate) fn redirect(headers: &HeaderMap, to: &'static str) -> Response {
     if headers.contains_key("hx-request") {
         (
             StatusCode::OK,
@@ -64,7 +59,7 @@ fn with_cookie(value: HeaderValue, res: impl IntoResponse) -> Response {
 
 /// The signed-in user, or the response that sends the browser where it
 /// belongs (login or second factor).
-async fn require_user(
+pub(crate) async fn require_user(
     app: &AppState,
     session: CurrentSession,
     headers: &HeaderMap,
@@ -101,33 +96,26 @@ async fn require_user(
     }
 }
 
-/// `GET /`: the dashboard.
-pub(crate) async fn dashboard(
-    State(app): State<AppState>,
-    session: CurrentSession,
-    headers: HeaderMap,
-) -> Response {
-    match require_user(&app, session, &headers).await {
-        Ok((session, user)) => html::dashboard(&session.csrf, &user.display_name).into_response(),
-        Err(res) => *res,
-    }
-}
-
 /// `GET /login`.
 pub(crate) async fn login_form(
     State(app): State<AppState>,
     session: CurrentSession,
     headers: HeaderMap,
 ) -> Result<Response, AppError> {
+    let org = app.services().overview.shell().await?.organization;
+    let org = org.as_deref();
     if let Some(Extension(s)) = session {
         return Ok(match s.state {
             AuthState::Authenticated { .. } => redirect(&headers, "/"),
             AuthState::PendingSecondFactor { .. } => redirect(&headers, "/login/second-factor"),
-            AuthState::Anonymous => html::login(&s.csrf, "", None).into_response(),
+            AuthState::Anonymous => html::login(&s.csrf, org, "", None).into_response(),
         });
     }
     let (id, s) = app.start_session(AuthState::Anonymous).await?;
-    Ok(with_cookie(id.set_cookie(), html::login(&s.csrf, "", None)))
+    Ok(with_cookie(
+        id.set_cookie(),
+        html::login(&s.csrf, org, "", None),
+    ))
 }
 
 /// Body of `POST /login`.
@@ -150,6 +138,8 @@ pub(crate) async fn login(
         return Ok(redirect(&headers, "/login"));
     };
     let services = app.services();
+    let org = services.overview.shell().await?.organization;
+    let org = org.as_deref();
     let email = normalize_email(&form.email);
     let shown_email: String = form.email.trim().chars().take(MAX_EMAIL_LEN).collect();
 
@@ -157,7 +147,7 @@ pub(crate) async fn login(
     if !limiter.allow(&email).await {
         return Ok((
             StatusCode::TOO_MANY_REQUESTS,
-            html::login(&old.csrf, &shown_email, Some(TOO_MANY_ATTEMPTS)),
+            html::login(&old.csrf, org, &shown_email, Some(TOO_MANY_ATTEMPTS)),
         )
             .into_response());
     }
@@ -181,7 +171,7 @@ pub(crate) async fn login(
         limiter.record_failure(&email).await;
         return Ok((
             StatusCode::UNAUTHORIZED,
-            html::login(&old.csrf, &shown_email, Some(LOGIN_FAILED)),
+            html::login(&old.csrf, org, &shown_email, Some(LOGIN_FAILED)),
         )
             .into_response());
     };
@@ -201,13 +191,55 @@ pub(crate) async fn login(
     ))
 }
 
+/// Renders the second-factor page for a pending session.
+async fn second_factor_page(
+    app: &AppState,
+    session: &Session,
+    error: Option<&str>,
+) -> Result<maud::Markup, AppError> {
+    let (user, started_at) = match &session.state {
+        AuthState::PendingSecondFactor {
+            user, started_at, ..
+        } => (user, *started_at),
+        _ => return Ok(html::error(text::ERROR_TITLE, text::ERROR_TEXT)),
+    };
+    let email = app
+        .services()
+        .users
+        .find_by_id(user)
+        .await?
+        .map(|u| u.email)
+        .unwrap_or_default();
+    let policy = app.policy();
+    let elapsed = SystemTime::now()
+        .duration_since(started_at)
+        .unwrap_or_default();
+    let seconds_left = policy
+        .second_factor_timeout
+        .saturating_sub(elapsed)
+        .as_secs();
+    Ok(html::second_factor(
+        &session.csrf,
+        &SecondFactorView {
+            email: &email,
+            seconds_left,
+            max_attempts: policy.max_second_factor_attempts,
+            error,
+        },
+    ))
+}
+
 /// `GET /login/second-factor`.
-pub(crate) async fn second_factor_form(session: CurrentSession, headers: HeaderMap) -> Response {
+pub(crate) async fn second_factor_form(
+    State(app): State<AppState>,
+    session: CurrentSession,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
     match session {
         Some(Extension(s)) if matches!(s.state, AuthState::PendingSecondFactor { .. }) => {
-            html::second_factor(&s.csrf, None).into_response()
+            Ok(second_factor_page(&app, &s, None).await?.into_response())
         }
-        _ => redirect(&headers, "/login"),
+        _ => Ok(redirect(&headers, "/login")),
     }
 }
 
@@ -267,7 +299,7 @@ pub(crate) async fn second_factor(
     services.sessions.update(session.clone()).await?;
     Ok((
         StatusCode::UNAUTHORIZED,
-        html::second_factor(&session.csrf, Some(SECOND_FACTOR_FAILED)),
+        second_factor_page(&app, &session, Some(SECOND_FACTOR_FAILED)).await?,
     )
         .into_response())
 }
@@ -282,35 +314,4 @@ pub(crate) async fn logout(
         app.services().sessions.remove(s.key).await?;
     }
     Ok(with_cookie(clear_cookie(), redirect(&headers, "/login")))
-}
-
-/// `GET /history`: the full page, or only the table rows for htmx.
-pub(crate) async fn history(
-    State(app): State<AppState>,
-    session: CurrentSession,
-    headers: HeaderMap,
-    Query(query): Query<HistoryQuery>,
-) -> Response {
-    let (session, user) = match require_user(&app, session, &headers).await {
-        Ok(v) => v,
-        Err(res) => return *res,
-    };
-    let filter = HistoryFilter::from(query);
-    let entries = match app.services().history.search(&filter).await {
-        Ok(entries) => entries,
-        Err(e) => return AppError::from(e).into_response(),
-    };
-    let body = if wants_fragment(&headers) {
-        html::history_rows(&entries)
-    } else {
-        html::history(&session.csrf, &user.display_name, &filter, &entries)
-    };
-    (
-        [(
-            header::VARY,
-            HeaderValue::from_static("HX-Request, HX-History-Restore-Request"),
-        )],
-        body,
-    )
-        .into_response()
 }
