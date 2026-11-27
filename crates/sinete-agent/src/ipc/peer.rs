@@ -6,8 +6,8 @@
 //!
 //! - Linux: `SO_PEERCRED`, read through tokio's safe
 //!   [`UnixStream::peer_cred`](tokio::net::UnixStream::peer_cred).
-//! - macOS: stub, rejects every peer (see [`MacOsPeerVerifier`]).
-//! - Windows: stub, rejects every peer (see [`WindowsPeerVerifier`]).
+//! - macOS: stub, rejects every peer (see `MacOsPeerVerifier`).
+//! - Windows: stub, rejects every peer (see `WindowsPeerVerifier`).
 
 use thiserror::Error;
 

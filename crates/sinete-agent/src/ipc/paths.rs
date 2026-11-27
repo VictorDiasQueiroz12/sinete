@@ -10,7 +10,9 @@
 //! macOS (`$TMPDIR`, per user) and Windows (named pipe
 //! `\\.\pipe\sinete-agent-<session id>`) are not implemented yet.
 
-use std::path::{Path, PathBuf};
+#[cfg(unix)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use super::IpcError;
 

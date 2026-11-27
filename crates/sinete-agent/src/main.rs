@@ -50,6 +50,7 @@ async fn run() -> Result<(), sinete_agent::ipc::IpcError> {
 }
 
 #[cfg(not(target_os = "linux"))]
+#[allow(clippy::unused_async)] // same signature as the Linux `run`
 async fn run() -> Result<(), sinete_agent::ipc::IpcError> {
     // macOS and Windows peer verification are stubs that refuse every
     // peer, so there is nothing useful to serve yet.

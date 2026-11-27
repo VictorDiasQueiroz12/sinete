@@ -27,6 +27,7 @@ pub(crate) enum ClientError {
     /// The service answered with something the app does not understand, or
     /// the connection broke mid-call.
     #[error("{0}")]
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Unix transport exists yet
     Protocol(String),
 }
 
@@ -85,6 +86,7 @@ async fn call_socket(path: std::path::PathBuf, request: Request) -> Result<Respo
 }
 
 #[cfg(not(unix))]
+#[allow(clippy::unused_async)] // same signature as the Unix transport
 async fn call_socket(
     _path: std::path::PathBuf,
     _request: Request,
