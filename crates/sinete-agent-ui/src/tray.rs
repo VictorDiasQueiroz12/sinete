@@ -30,7 +30,10 @@ pub(crate) enum TrayError {
     /// Building the menu failed.
     #[error("tray menu: {0}")]
     Menu(#[from] tray_icon::menu::Error),
-    /// The generated icon was rejected.
+    /// The embedded icon could not be decoded.
+    #[error("tray icon image: {0}")]
+    Decode(#[from] crate::icons::IconError),
+    /// The icon was rejected.
     #[error("tray icon image: {0}")]
     Icon(#[from] tray_icon::BadIcon),
     /// The platform refused the tray icon.
@@ -107,28 +110,16 @@ fn pause_label(strings: &Strings, paused: bool) -> &'static str {
     }
 }
 
-/// A 32x32 seal: a filled teal disc with a lighter ring, drawn in code so
-/// no image decoder is needed.
-fn icon() -> Result<Icon, tray_icon::BadIcon> {
-    const SIZE: u16 = 32;
-    let center = (f32::from(SIZE) - 1.0) / 2.0;
-    let mut rgba = Vec::with_capacity(usize::from(SIZE) * usize::from(SIZE) * 4);
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let dx = f32::from(x) - center;
-            let dy = f32::from(y) - center;
-            let d = (dx * dx + dy * dy).sqrt();
-            let pixel = if d <= 9.0 {
-                [0x0f, 0x76, 0x6e, 0xff]
-            } else if d <= 11.0 {
-                [0xff, 0xff, 0xff, 0xff]
-            } else if d <= 15.0 {
-                [0x14, 0xb8, 0xa6, 0xff]
-            } else {
-                [0, 0, 0, 0]
-            };
-            rgba.extend_from_slice(&pixel);
-        }
-    }
-    Icon::from_rgba(rgba, u32::from(SIZE), u32::from(SIZE))
+/// Size handed to the tray. KSNI hosts (Linux) scale the pixmap to the
+/// panel height, which can be well above 32 px; Windows and macOS draw the
+/// tray at 16-32 px (up to 32 on high-DPI screens).
+#[cfg(target_os = "linux")]
+const TRAY_PX: u32 = 64;
+#[cfg(not(target_os = "linux"))]
+const TRAY_PX: u32 = 32;
+
+/// The brand icon (ink tile, paper S, seal dot) from the embedded PNGs.
+fn icon() -> Result<Icon, TrayError> {
+    let rgba = crate::icons::decode(crate::icons::png_for(TRAY_PX))?;
+    Ok(Icon::from_rgba(rgba.pixels, rgba.width, rgba.height)?)
 }

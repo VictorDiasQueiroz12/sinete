@@ -7,7 +7,13 @@
 mod app;
 mod browser;
 mod client;
+mod clock;
+mod fonts;
+mod icons;
+mod mark;
+mod screens;
 mod strings;
+mod theme;
 #[cfg(feature = "tray")]
 mod tray;
 
@@ -19,12 +25,22 @@ fn main() -> iced::Result {
         )
         .init();
 
-    iced::application(app::App::boot, app::App::update, app::App::view)
+    let (width, height) = screens::WINDOW;
+    let mut application = iced::application(app::App::boot, app::App::update, app::App::view)
         .title(app::App::title)
         .theme(app::App::theme)
         .subscription(app::App::subscription)
+        .default_font(fonts::REGULAR)
+        .window(iced::window::Settings {
+            size: iced::Size::new(width, height),
+            min_size: Some(iced::Size::new(360.0, 560.0)),
+            icon: icons::window_icon(),
+            ..iced::window::Settings::default()
+        })
         // Closing the window hides it when the tray is available.
-        .exit_on_close_request(false)
-        .window_size((780.0, 540.0))
-        .run()
+        .exit_on_close_request(false);
+    for (_, bytes, _) in fonts::FILES {
+        application = application.font(bytes);
+    }
+    application.run()
 }

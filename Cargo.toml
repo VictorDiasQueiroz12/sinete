@@ -83,6 +83,8 @@ maud = { version = "0.27.0", features = ["axum"] }
 # Agent app
 iced = { version = "0.14.0", default-features = false }
 tray-icon = { version = "0.27.0", default-features = false }
+# Decodes the pre-rendered brand icon PNGs (already a tray-icon dependency).
+png = "0.18.1"
 
 # Data, errors, observability, CLI
 serde = { version = "1.0.229", features = ["derive"] }

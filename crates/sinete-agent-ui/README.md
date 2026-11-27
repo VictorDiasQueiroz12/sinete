@@ -5,13 +5,22 @@ It runs as the user, holds no secrets, and talks only to the local
 `sinete-agent` service over its OS-authenticated socket
 (`$XDG_RUNTIME_DIR/sinete/agent.sock` on Linux).
 
-Screens: status (pause/resume, language), login (OAuth device-flow code and
-an "open browser" button), certificate picker (holder, document, program that
-asked), notices, and "my usage". When the service is not running the app says
-so clearly and shows demo data from an in-memory fake.
+Screens follow `docs/design/screens/Agente*.html` (420×700 window): a home
+screen with an ink header (Traço mark, connection pill, user and
+organisation) and three tabs (Status, Meu uso, Avisos); *Entrar* (dark,
+device-flow code, open browser, copy code, expiry countdown); and *Escolher
+certificado* (program, verified publisher, path, certificate list,
+"remember until the end of the day" for signed programs, Recusar/Assinar).
+When the service is not running the app says so clearly and shows demo data
+from an in-memory fake.
 
-The theme follows the system light/dark preference. Strings live in
-`src/strings.rs` (pt-BR default, es, en).
+The theme is the brand's "Tinta e lacre" (`src/theme.rs`, see
+`assets/brand/README.md`). The mark and the line icons are drawn with the
+iced canvas (`src/mark.rs`). Geist and Geist Mono are embedded
+(`fonts/`, SIL OFL 1.1, SHA-256 pinned in `src/fonts.rs` and checked by a
+test). The tray and window icons are the PNGs in `assets/brand/png/`,
+decoded at start-up. Strings live in `src/strings.rs` (pt-BR default, es,
+en).
 
 ## Build
 
@@ -36,7 +45,7 @@ Cinnamon and most others show it natively. Without a tray host the app
 keeps working and closing the window quits it.
 
 iced is built with the `tiny-skia` software renderer (no GPU stack), plus
-`x11`, `wayland`, `linux-theme-detection` and `tokio`.
+`canvas`, `x11`, `wayland`, `linux-theme-detection` and `tokio`.
 
 ## System packages (Linux)
 

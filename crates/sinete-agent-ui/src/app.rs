@@ -6,26 +6,31 @@
 //! commands) are returned as [`Task`]s.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
-use iced::widget::{button, column, container, row, rule, scrollable, text};
-use iced::{Element, Length, Subscription, Task, Theme, window};
+use iced::{Subscription, Task, Theme, window};
 use sinete_agent::ipc::protocol::{
-    AccessPath, CertificateId, CertificateKind, CertificateSummary, DeviceFlowInfo, Notice,
-    NoticeLevel, PickCertificateResponse, PickRequest, Request, Response, StatusInfo, UsageReport,
+    CertificateId, DeviceFlowInfo, Notice, PickCertificateResponse, PickRequest, Request, Response,
+    StatusInfo, UsageReport,
 };
 
 use crate::browser;
 use crate::client::{AgentClient, ClientError, FakeAgent, SocketClient};
-use crate::strings::{Lang, Strings, fill};
+use crate::clock;
+use crate::strings::{Lang, Strings};
 
 /// How often the app asks the service for its status.
 const STATUS_INTERVAL: Duration = Duration::from_secs(3);
+/// How long "Pausar por 15 min" pauses before the app resumes by itself.
+pub(crate) const PAUSE_FOR: Duration = Duration::from_mins(15);
+/// How often the login countdown is redrawn.
+const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the tray menu is checked for clicks.
 #[cfg(feature = "tray")]
 const TRAY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 
-/// The screens of the main window.
+/// The screens of the main window. Status, usage and notices are the three
+/// tabs of the home screen; login and the picker take the whole window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Screen {
     /// Agent and login state, pause/resume, language.
@@ -62,6 +67,20 @@ pub(crate) enum Login {
     Waiting(DeviceFlowInfo),
 }
 
+/// A certificate choice the user asked to remember ("até o fim do dia").
+/// Only offered for signed programs, and matched on path and publisher.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Remembered {
+    /// Full path of the program.
+    pub(crate) path: String,
+    /// Code-signing publisher of the program.
+    pub(crate) publisher: String,
+    /// The certificate chosen.
+    pub(crate) certificate: CertificateId,
+    /// When the choice stops applying.
+    pub(crate) until: SystemTime,
+}
+
 /// Which request a reply belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Call {
@@ -94,10 +113,16 @@ pub(crate) enum Message {
     StartLogin,
     /// Open the verification page in the system browser.
     OpenBrowser,
+    /// Copy the device code to the clipboard.
+    CopyCode,
+    /// Redraw the login countdown.
+    Countdown,
     /// The browser opener finished; `true` on success.
     BrowserOpened(bool),
     /// The user highlighted a certificate in the picker.
     SelectCertificate(CertificateId),
+    /// Tick or untick "remember until the end of the day".
+    ToggleRemember(bool),
     /// Use the highlighted certificate.
     ConfirmPick,
     /// Refuse the program's request.
@@ -138,6 +163,16 @@ pub(crate) struct App {
     pub(crate) notices: Vec<Notice>,
     pub(crate) usage: Option<UsageReport>,
     pub(crate) error: Option<String>,
+    /// When the device code expires.
+    pub(crate) login_deadline: Option<Instant>,
+    /// The device code was copied to the clipboard.
+    pub(crate) code_copied: bool,
+    /// When a "pause for 15 min" ends; `None` for an open-ended pause.
+    pub(crate) pause_until: Option<Instant>,
+    /// "Remember until the end of the day" is ticked in the picker.
+    pub(crate) remember: bool,
+    /// The remembered choice, if any.
+    pub(crate) remembered: Option<Remembered>,
     #[cfg(feature = "tray")]
     tray: Option<crate::tray::Tray>,
 }
@@ -159,6 +194,11 @@ impl App {
             notices: Vec::new(),
             usage: None,
             error: None,
+            login_deadline: None,
+            code_copied: false,
+            pause_until: None,
+            remember: false,
+            remembered: None,
             #[cfg(feature = "tray")]
             tray: None,
         }
@@ -167,7 +207,7 @@ impl App {
     /// iced boot function: real socket client, language from the locale.
     pub(crate) fn boot() -> (Self, Task<Message>) {
         let app = Self::new(Arc::new(SocketClient::from_env()), Lang::detect());
-        let status = app.call(Call::Status, Request::Status);
+        let status = app.refresh();
         #[cfg(feature = "tray")]
         let status = Task::batch([status, Task::done(Message::TrayInit)]);
         (app, status)
@@ -179,7 +219,7 @@ impl App {
         self.using_fake
     }
 
-    fn strings(&self) -> &'static Strings {
+    pub(crate) fn strings(&self) -> &'static Strings {
         self.lang.strings()
     }
 
@@ -202,8 +242,9 @@ impl App {
         let mut tasks = vec![self.call(Call::Status, Request::Status)];
         match self.screen {
             Screen::Notices => tasks.push(self.call(Call::Notices, Request::ListNotices)),
-            Screen::Usage => tasks.push(self.call(Call::Usage, Request::MyUsage)),
-            Screen::Status | Screen::Login | Screen::Picker => {}
+            // The status tab lists today's uses too.
+            Screen::Status | Screen::Usage => tasks.push(self.call(Call::Usage, Request::MyUsage)),
+            Screen::Login | Screen::Picker => {}
         }
         Task::batch(tasks)
     }
@@ -228,7 +269,8 @@ impl App {
                 self.refresh()
             }
             Message::Tick => {
-                let refresh = self.refresh();
+                let resume = self.resume_if_due(Instant::now());
+                let refresh = Task::batch([self.refresh(), resume]);
                 if self.using_fake {
                     let probe = Task::perform(self.real.call(Request::Status), Message::Probed);
                     Task::batch([refresh, probe])
@@ -248,6 +290,16 @@ impl App {
                 self.call(Call::StartLogin, Request::StartLogin)
             }
             Message::OpenBrowser => self.open_browser(),
+            Message::CopyCode => self.copy_code(),
+            Message::Countdown => Task::none(),
+            Message::ToggleRemember(on) => {
+                self.remember = on
+                    && self
+                        .pick
+                        .as_ref()
+                        .is_some_and(|pick| pick.program.publisher.is_some());
+                Task::none()
+            }
             Message::BrowserOpened(true) => Task::none(),
             Message::BrowserOpened(false) => {
                 self.error = Some(self.strings().browser_failed.to_owned());
@@ -263,21 +315,17 @@ impl App {
                 }
                 Task::none()
             }
-            Message::ConfirmPick => match (&self.pick, &self.selected) {
-                (Some(pick), Some(selected)) => self.answer_pick(pick.id, Some(selected.clone())),
-                _ => Task::none(),
-            },
+            Message::ConfirmPick => self.confirm_pick(),
             Message::DeclinePick => match &self.pick {
                 Some(pick) => self.answer_pick(pick.id, None),
                 None => Task::none(),
             },
             Message::TogglePause => match &self.status {
-                Some(status) => self.call(
-                    Call::SetPaused,
-                    Request::SetPaused {
-                        paused: !status.paused,
-                    },
-                ),
+                Some(status) => {
+                    let paused = !status.paused;
+                    self.pause_until = paused.then(|| Instant::now() + PAUSE_FOR);
+                    self.call(Call::SetPaused, Request::SetPaused { paused })
+                }
                 None => Task::none(),
             },
             Message::SetLanguage(lang) => {
@@ -332,6 +380,59 @@ impl App {
                 self.apply_response(call, response)
             }
         }
+    }
+
+    fn copy_code(&mut self) -> Task<Message> {
+        match &self.login {
+            Login::Waiting(info) => {
+                self.code_copied = true;
+                iced::clipboard::write(info.user_code.clone())
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn confirm_pick(&mut self) -> Task<Message> {
+        match (&self.pick, &self.selected) {
+            (Some(pick), Some(selected)) => {
+                let (id, selected) = (pick.id, selected.clone());
+                if self.remember {
+                    self.remembered = remember(pick, &selected, SystemTime::now());
+                }
+                self.answer_pick(id, Some(selected))
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Resumes the agent when a timed pause is over.
+    pub(crate) fn resume_if_due(&mut self, now: Instant) -> Task<Message> {
+        match self.pause_until {
+            Some(until) if now >= until => {
+                self.pause_until = None;
+                if self.status.as_ref().is_some_and(|s| s.paused) {
+                    self.call(Call::SetPaused, Request::SetPaused { paused: false })
+                } else {
+                    Task::none()
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// The remembered certificate for `pick`, if the remembered choice
+    /// applies to it at `now`.
+    pub(crate) fn remembered_choice(
+        &self,
+        pick: &PickRequest,
+        now: SystemTime,
+    ) -> Option<CertificateId> {
+        let r = self.remembered.as_ref()?;
+        (now < r.until
+            && pick.program.path == r.path
+            && pick.program.publisher.as_deref() == Some(r.publisher.as_str())
+            && pick.candidates.iter().any(|c| c.id == r.certificate))
+        .then(|| r.certificate.clone())
     }
 
     fn open_browser(&mut self) -> Task<Message> {
@@ -402,6 +503,9 @@ impl App {
         match (call, response) {
             (_, Response::Status(status)) => self.apply_status(status),
             (_, Response::LoginStarted(info)) => {
+                self.login_deadline =
+                    Some(Instant::now() + Duration::from_secs(u64::from(info.expires_in_secs)));
+                self.code_copied = false;
                 self.login = Login::Waiting(info);
                 Task::none()
             }
@@ -422,6 +526,7 @@ impl App {
             (call, Response::Error(error)) => {
                 if call == Call::StartLogin {
                     self.login = Login::Idle;
+                    self.login_deadline = None;
                 }
                 if call == Call::Pick {
                     // The choice expired or was answered elsewhere.
@@ -436,14 +541,19 @@ impl App {
     fn clear_pick(&mut self) {
         self.pick = None;
         self.selected = None;
+        self.remember = false;
         if self.screen == Screen::Picker {
             self.screen = Screen::Status;
         }
     }
 
     fn apply_status(&mut self, status: StatusInfo) -> Task<Message> {
+        if !status.paused {
+            self.pause_until = None;
+        }
         if status.user.is_some() && matches!(self.login, Login::Waiting(_) | Login::Starting) {
             self.login = Login::Idle;
+            self.login_deadline = None;
             if self.screen == Screen::Login {
                 self.screen = Screen::Status;
             }
@@ -452,9 +562,16 @@ impl App {
         match &status.pending_pick {
             Some(pick) if self.pick.as_ref().map(|p| p.id) != Some(pick.id) => {
                 self.pick = Some(pick.clone());
-                self.selected = None;
-                self.screen = Screen::Picker;
-                task = self.update(Message::ShowWindow);
+                self.remember = false;
+                if let Some(certificate) = self.remembered_choice(pick, SystemTime::now()) {
+                    // Answered from the remembered choice, without the window.
+                    self.selected = Some(certificate.clone());
+                    task = self.answer_pick(pick.id, Some(certificate));
+                } else {
+                    self.selected = None;
+                    self.screen = Screen::Picker;
+                    task = self.update(Message::ShowWindow);
+                }
             }
             Some(_) => {}
             None => {
@@ -482,14 +599,14 @@ impl App {
         self.strings().app_title.to_owned()
     }
 
-    /// `None` lets iced follow the system light/dark preference.
+    /// The "Tinta e lacre" theme. The screens are designed light (with ink
+    /// surfaces), so the app does not follow the system dark mode.
     #[allow(clippy::unused_self)]
-    pub(crate) fn theme(&self) -> Option<Theme> {
-        None
+    pub(crate) fn theme(&self) -> Theme {
+        crate::theme::brand()
     }
 
     /// Timers, window close requests and tray polling.
-    #[cfg_attr(not(feature = "tray"), allow(clippy::unused_self, unused_mut))]
     pub(crate) fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             iced::time::every(STATUS_INTERVAL).map(|_| Message::Tick),
@@ -499,337 +616,35 @@ impl App {
         if self.tray.is_some() {
             subscriptions.push(iced::time::every(TRAY_POLL_INTERVAL).map(|_| Message::TrayPoll));
         }
+        if self.screen == Screen::Login && matches!(self.login, Login::Waiting(_)) {
+            subscriptions.push(iced::time::every(COUNTDOWN_INTERVAL).map(|_| Message::Countdown));
+        }
         Subscription::batch(subscriptions)
-    }
-
-    /// Renders the window.
-    pub(crate) fn view(&self) -> Element<'_, Message> {
-        let s = self.strings();
-        let content = match self.screen {
-            Screen::Status => self.view_status(s),
-            Screen::Login => self.view_login(s),
-            Screen::Picker => self.view_picker(s),
-            Screen::Notices => self.view_notices(s),
-            Screen::Usage => self.view_usage(s),
-        };
-
-        let mut main = column![].spacing(12);
-        if let Some(banner) = self.view_connection(s) {
-            main = main.push(banner);
-        }
-        if let Some(error) = &self.error {
-            main = main.push(
-                container(
-                    row![
-                        text(format!("{}: {error}", s.error)).width(Length::Fill),
-                        button(text(s.dismiss))
-                            .style(button::text)
-                            .on_press(Message::DismissError),
-                    ]
-                    .spacing(8),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(container::danger),
-            );
-        }
-        main = main.push(scrollable(content).height(Length::Fill));
-
-        row![
-            self.view_nav(s),
-            rule::vertical(1),
-            container(main).padding(16).width(Length::Fill)
-        ]
-        .height(Length::Fill)
-        .into()
-    }
-
-    fn view_nav(&self, s: &'static Strings) -> Element<'_, Message> {
-        let picker_label = if self.pick.is_some() {
-            format!("{} (1)", s.nav_picker)
-        } else {
-            s.nav_picker.to_owned()
-        };
-        let entries = [
-            (Screen::Status, s.nav_status.to_owned()),
-            (Screen::Login, s.nav_login.to_owned()),
-            (Screen::Picker, picker_label),
-            (Screen::Notices, s.nav_notices.to_owned()),
-            (Screen::Usage, s.nav_usage.to_owned()),
-        ];
-        let mut nav = column![text(s.app_title).size(22)]
-            .spacing(6)
-            .padding(12)
-            .width(200);
-        for (screen, label) in entries {
-            let style = if self.screen == screen {
-                button::primary
-            } else {
-                button::text
-            };
-            nav = nav.push(
-                button(text(label))
-                    .width(Length::Fill)
-                    .style(style)
-                    .on_press(Message::Navigate(screen)),
-            );
-        }
-        nav.into()
-    }
-
-    fn view_connection(&self, s: &'static Strings) -> Option<Element<'_, Message>> {
-        match self.connection {
-            Connection::Connected => None,
-            Connection::Connecting => Some(text(s.connecting).into()),
-            Connection::ServiceNotRunning => Some(
-                container(
-                    column![
-                        text(s.service_not_running).size(18),
-                        text(s.service_not_running_hint)
-                    ]
-                    .spacing(4),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(container::warning)
-                .into(),
-            ),
-        }
-    }
-
-    fn view_status(&self, s: &'static Strings) -> Element<'_, Message> {
-        let mut content = column![text(s.status_title).size(24)].spacing(10);
-        if let Some(status) = &self.status {
-            let user = status.user.as_ref().map_or_else(
-                || s.not_logged_in.to_owned(),
-                |u| format!("{} <{}> · {}", u.display_name, u.email, u.organization),
-            );
-            content = content
-                .push(field(s.agent_version, status.agent_version.clone()))
-                .push(field(s.user, user))
-                .push(field(
-                    s.device,
-                    if status.device_attested {
-                        s.device_attested
-                    } else {
-                        s.device_not_attested
-                    },
-                ))
-                .push(field(
-                    s.server,
-                    if status.edge_connected {
-                        s.edge_connected
-                    } else {
-                        s.edge_disconnected
-                    },
-                ))
-                .push(field(
-                    s.state,
-                    if status.paused { s.paused } else { s.active },
-                ))
-                .push(
-                    button(text(if status.paused { s.resume } else { s.pause }))
-                        .style(button::secondary)
-                        .on_press(Message::TogglePause),
-                );
-        }
-        let mut languages = row![text(s.language)].spacing(8);
-        for lang in Lang::ALL {
-            let style = if self.lang == lang {
-                button::primary
-            } else {
-                button::secondary
-            };
-            languages = languages.push(
-                button(text(lang.native_name()))
-                    .style(style)
-                    .on_press(Message::SetLanguage(lang)),
-            );
-        }
-        content.push(rule::horizontal(1)).push(languages).into()
-    }
-
-    fn view_login(&self, s: &'static Strings) -> Element<'_, Message> {
-        let mut content = column![text(s.login_title).size(24)].spacing(12);
-        if let Some(user) = self.status.as_ref().and_then(|st| st.user.as_ref()) {
-            return content
-                .push(text(fill(s.logged_in_as, "name", &user.display_name)))
-                .into();
-        }
-        content = content.push(text(s.login_intro));
-        content = match &self.login {
-            Login::Idle => content.push(
-                button(text(s.login_start))
-                    .style(button::primary)
-                    .on_press(Message::StartLogin),
-            ),
-            Login::Starting => content.push(text(s.login_starting)),
-            Login::Waiting(info) => content
-                .push(text(s.login_code))
-                .push(
-                    container(text(info.user_code.clone()).size(36))
-                        .padding(12)
-                        .style(container::bordered_box),
-                )
-                .push(text(fill(s.login_go_to, "uri", &info.verification_uri)))
-                .push(text(fill(
-                    s.login_expires,
-                    "minutes",
-                    &info.expires_in_secs.div_ceil(60).to_string(),
-                )))
-                .push(
-                    button(text(s.login_open_browser))
-                        .style(button::primary)
-                        .on_press(Message::OpenBrowser),
-                ),
-        };
-        content.into()
-    }
-
-    fn view_picker(&self, s: &'static Strings) -> Element<'_, Message> {
-        let content = column![text(s.picker_title).size(24)].spacing(12);
-        let Some(pick) = &self.pick else {
-            return content.push(text(s.picker_none)).into();
-        };
-        let publisher: Element<'_, Message> = match &pick.program.publisher {
-            Some(publisher) => text(format!("{}: {publisher}", s.picker_publisher)).into(),
-            None => text(s.picker_unsigned).style(text::danger).into(),
-        };
-        let mut list = column![].spacing(8);
-        for candidate in &pick.candidates {
-            list = list.push(self.view_candidate(s, candidate));
-        }
-        content
-            .push(text(fill(s.picker_intro, "program", &pick.program.name)))
-            .push(publisher)
-            .push(text(pick.program.path.clone()).size(12))
-            .push(list)
-            .push(
-                row![
-                    button(text(s.picker_confirm))
-                        .style(button::success)
-                        .on_press_maybe(self.selected.is_some().then_some(Message::ConfirmPick)),
-                    button(text(s.picker_cancel))
-                        .style(button::danger)
-                        .on_press(Message::DeclinePick),
-                ]
-                .spacing(8),
-            )
-            .into()
-    }
-
-    fn view_candidate(
-        &self,
-        s: &'static Strings,
-        candidate: &CertificateSummary,
-    ) -> Element<'_, Message> {
-        let kind = match candidate.kind {
-            CertificateKind::ECnpj => s.kind_ecnpj,
-            CertificateKind::ECpf => s.kind_ecpf,
-            CertificateKind::Other => s.kind_other,
-        };
-        let style = if self.selected.as_ref() == Some(&candidate.id) {
-            button::primary
-        } else {
-            button::secondary
-        };
-        button(
-            column![
-                text(candidate.holder.clone()).size(16),
-                text(format!(
-                    "{kind} · {}: {}",
-                    s.picker_document, candidate.document
-                )),
-                text(format!("{}: {}", s.picker_expires, candidate.not_after)).size(12),
-            ]
-            .spacing(2),
-        )
-        .width(Length::Fill)
-        .padding(10)
-        .style(style)
-        .on_press(Message::SelectCertificate(candidate.id.clone()))
-        .into()
-    }
-
-    fn view_notices(&self, s: &'static Strings) -> Element<'_, Message> {
-        let mut content = column![text(s.notices_title).size(24)].spacing(10);
-        if self.notices.is_empty() {
-            return content.push(text(s.notices_empty)).into();
-        }
-        for notice in &self.notices {
-            let (level, style): (&str, fn(&Theme) -> container::Style) = match notice.level {
-                NoticeLevel::Info => (s.level_info, container::bordered_box),
-                NoticeLevel::Warning => (s.level_warning, container::warning),
-                NoticeLevel::Critical => (s.level_critical, container::danger),
-            };
-            content = content.push(
-                container(
-                    column![
-                        text(format!("{level} · {}", notice.title)).size(16),
-                        text(notice.body.clone()),
-                        text(notice.published_at.clone()).size(12),
-                    ]
-                    .spacing(4),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(style),
-            );
-        }
-        content.into()
-    }
-
-    fn view_usage(&self, s: &'static Strings) -> Element<'_, Message> {
-        let mut content = column![text(s.usage_title).size(24)].spacing(10);
-        let Some(report) = &self.usage else {
-            return content.into();
-        };
-        content = content.push(text(fill(
-            s.usage_period,
-            "days",
-            &report.period_days.to_string(),
-        )));
-        if report.entries.is_empty() {
-            return content.push(text(s.usage_empty)).into();
-        }
-        for entry in &report.entries {
-            let path = match entry.path {
-                AccessPath::Proxy => s.usage_proxy,
-                AccessPath::Token => s.usage_token,
-            };
-            content = content.push(
-                container(
-                    column![
-                        text(entry.certificate_holder.clone()).size(16),
-                        text(format!("{path}: {}", entry.target)),
-                        text(format!(
-                            "{} · {}: {}",
-                            fill(s.usage_count, "count", &entry.count.to_string()),
-                            s.usage_last,
-                            entry.last_used_at
-                        ))
-                        .size(12),
-                    ]
-                    .spacing(2),
-                )
-                .padding(10)
-                .width(Length::Fill)
-                .style(container::bordered_box),
-            );
-        }
-        content.into()
     }
 }
 
-fn field<'a>(label: &'static str, value: impl text::IntoFragment<'a>) -> Element<'a, Message> {
-    row![text(label).width(160), text(value)].spacing(8).into()
+/// The choice to remember for `pick`, or `None` for unsigned programs.
+fn remember(
+    pick: &PickRequest,
+    certificate: &CertificateId,
+    now: SystemTime,
+) -> Option<Remembered> {
+    Some(Remembered {
+        path: pick.program.path.clone(),
+        publisher: pick.program.publisher.clone()?,
+        certificate: certificate.clone(),
+        until: clock::end_of_utc_day(now),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::client::CallFuture;
-    use sinete_agent::ipc::protocol::{ErrorCode, ErrorInfo, PickRequestId, ProgramInfo, UserInfo};
+    use sinete_agent::ipc::protocol::{
+        CertificateKind, CertificateSummary, ErrorCode, ErrorInfo, NoticeLevel, PickRequestId,
+        ProgramInfo, UserInfo,
+    };
 
     /// A "real" service that is never reached in these tests: update is
     /// tested by feeding it replies directly.
@@ -1127,8 +942,9 @@ mod tests {
     }
 
     #[test]
-    fn theme_follows_the_system() {
-        assert!(app().theme().is_none());
+    fn theme_is_the_brand_theme() {
+        let theme = app().theme();
+        assert_eq!(theme.palette().primary, crate::theme::INK);
     }
 
     #[test]
@@ -1153,5 +969,219 @@ mod tests {
             app.screen = screen;
             let _ = app.view();
         }
+    }
+
+    fn signed_pick(id: u64) -> PickRequest {
+        let mut pick = pick(id);
+        pick.program.publisher = Some("Serpro".into());
+        pick
+    }
+
+    fn user() -> UserInfo {
+        UserInfo {
+            display_name: "Ana Lima".into(),
+            email: "ana@example.com".into(),
+            organization: "Org".into(),
+        }
+    }
+
+    #[test]
+    fn views_render_logged_in_waiting_and_with_signed_pick() {
+        let mut app = app();
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(true, Some(signed_pick(1)), Some(user()))),
+        ));
+        let _ = app.update(Message::ToggleRemember(true));
+        let _ = app.update(Message::SelectCertificate(CertificateId("a".into())));
+        app.pause_until = Some(Instant::now() + PAUSE_FOR);
+        for screen in [
+            Screen::Picker,
+            Screen::Status,
+            Screen::Usage,
+            Screen::Notices,
+        ] {
+            app.screen = screen;
+            let _ = app.view();
+        }
+        let mut app = self::app();
+        let _ = app.update(Message::Navigate(Screen::Login));
+        let _ = app.update(reply(
+            Call::StartLogin,
+            Response::LoginStarted(DeviceFlowInfo {
+                verification_uri: "https://login.example.com/device".into(),
+                user_code: "KQWD-RTXP".into(),
+                expires_in_secs: 0,
+            }),
+        ));
+        // Expired code.
+        let _ = app.view();
+        app.login_deadline = Some(Instant::now() + Duration::from_secs(60));
+        let _ = app.view();
+    }
+
+    #[test]
+    fn login_started_sets_the_deadline_and_success_clears_it() {
+        let mut app = app();
+        let before = Instant::now();
+        let _ = app.update(reply(
+            Call::StartLogin,
+            Response::LoginStarted(DeviceFlowInfo {
+                verification_uri: "https://login.example.com/device".into(),
+                user_code: "ABCD".into(),
+                expires_in_secs: 600,
+            }),
+        ));
+        let deadline = app.login_deadline.unwrap();
+        assert!(deadline >= before + Duration::from_secs(600));
+        assert!(deadline <= Instant::now() + Duration::from_secs(600));
+        let _ = app.update(Message::CopyCode);
+        assert!(app.code_copied);
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, None, Some(user()))),
+        ));
+        assert!(app.login_deadline.is_none());
+        assert_eq!(app.login, Login::Idle);
+    }
+
+    #[test]
+    fn copy_code_needs_a_code() {
+        let mut app = app();
+        let _ = app.update(Message::CopyCode);
+        assert!(!app.code_copied);
+    }
+
+    #[test]
+    fn pause_is_for_fifteen_minutes_and_resumes_by_itself() {
+        let mut app = app();
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, None, None)),
+        ));
+        let before = Instant::now();
+        let _ = app.update(Message::TogglePause);
+        let until = app.pause_until.unwrap();
+        assert!(until >= before + PAUSE_FOR && until <= Instant::now() + PAUSE_FOR);
+
+        // The service confirms the pause; the timer stays.
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(true, None, None)),
+        ));
+        assert_eq!(app.pause_until, Some(until));
+
+        // Not due yet.
+        let _ = app.resume_if_due(until.checked_sub(Duration::from_secs(1)).unwrap());
+        assert_eq!(app.pause_until, Some(until));
+        // Due: cleared (and SetPaused(false) sent).
+        let _ = app.resume_if_due(until);
+        assert!(app.pause_until.is_none());
+    }
+
+    #[test]
+    fn resuming_by_hand_or_elsewhere_cancels_the_timer() {
+        let mut app = app();
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(true, None, None)),
+        ));
+        app.pause_until = Some(Instant::now() + PAUSE_FOR);
+        let _ = app.update(Message::TogglePause);
+        assert!(app.pause_until.is_none());
+
+        app.pause_until = Some(Instant::now() + PAUSE_FOR);
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, None, None)),
+        ));
+        assert!(app.pause_until.is_none());
+    }
+
+    #[test]
+    fn remember_is_only_offered_for_signed_programs() {
+        let mut app = app();
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, Some(pick(1)), None)),
+        ));
+        let _ = app.update(Message::ToggleRemember(true));
+        assert!(!app.remember);
+        let _ = app.update(Message::SelectCertificate(CertificateId("a".into())));
+        let _ = app.update(Message::ConfirmPick);
+        assert!(app.remembered.is_none());
+    }
+
+    #[test]
+    fn remembered_choice_answers_the_next_pick_from_the_same_program() {
+        let mut app = app();
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, Some(signed_pick(1)), None)),
+        ));
+        let _ = app.update(Message::ToggleRemember(true));
+        assert!(app.remember);
+        let _ = app.update(Message::SelectCertificate(CertificateId("b".into())));
+        let _ = app.update(Message::ConfirmPick);
+        let remembered = app.remembered.clone().unwrap();
+        assert_eq!(remembered.certificate, CertificateId("b".into()));
+        assert_eq!(remembered.publisher, "Serpro");
+        assert!(remembered.until > SystemTime::now());
+        let _ = app.update(reply(Call::Pick, Response::Ack));
+        assert!(
+            !app.remember,
+            "the tick does not carry over to the next pick"
+        );
+
+        // The next request from the same signed program is answered without
+        // opening the picker.
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, Some(signed_pick(2)), None)),
+        ));
+        assert_eq!(app.screen, Screen::Status);
+        assert_eq!(app.selected, Some(CertificateId("b".into())));
+        let _ = app.update(reply(Call::Pick, Response::Ack));
+        assert!(app.pick.is_none());
+    }
+
+    #[test]
+    fn remembered_choice_does_not_apply_elsewhere_or_after_the_day() {
+        let mut app = app();
+        let now = SystemTime::now();
+        app.remembered = Some(Remembered {
+            path: "/opt/app".into(),
+            publisher: "Serpro".into(),
+            certificate: CertificateId("a".into()),
+            until: now + Duration::from_secs(60),
+        });
+        assert!(app.remembered_choice(&signed_pick(1), now).is_some());
+        // After the end of the day.
+        assert!(
+            app.remembered_choice(&signed_pick(1), now + Duration::from_secs(60))
+                .is_none()
+        );
+        // Another path, another publisher, unsigned, or a certificate that
+        // is no longer offered.
+        let mut other = signed_pick(1);
+        other.program.path = "/tmp/app".into();
+        assert!(app.remembered_choice(&other, now).is_none());
+        let mut other = signed_pick(1);
+        other.program.publisher = Some("Someone else".into());
+        assert!(app.remembered_choice(&other, now).is_none());
+        assert!(app.remembered_choice(&pick(1), now).is_none());
+        let mut other = signed_pick(1);
+        other
+            .candidates
+            .retain(|c| c.id != CertificateId("a".into()));
+        assert!(app.remembered_choice(&other, now).is_none());
+
+        // A pick from another program opens the picker.
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, Some(pick(3)), None)),
+        ));
+        assert_eq!(app.screen, Screen::Picker);
+        assert!(app.selected.is_none());
     }
 }

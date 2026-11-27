@@ -19,8 +19,9 @@ tray = ["dep:tray-icon"]
 
 [dependencies]
 sinete-agent.workspace = true
-iced = { workspace = true, features = ["tiny-skia", "x11", "wayland", "linux-theme-detection", "tokio", "crisp"] }
+iced = { workspace = true, features = ["tiny-skia", "canvas", "x11", "wayland", "linux-theme-detection", "tokio", "crisp"] }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync"] }
+png.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
