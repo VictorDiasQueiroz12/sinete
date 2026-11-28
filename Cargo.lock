@@ -4941,10 +4941,14 @@ dependencies = [
 name = "sinete-db"
 version = "0.0.0"
 dependencies = [
+ "aws-lc-rs",
+ "p12-keystore",
+ "rcgen",
  "secrecy",
  "sinete-core",
  "sqlx",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "uuid",
 ]

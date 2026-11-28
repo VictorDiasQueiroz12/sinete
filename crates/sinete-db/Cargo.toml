@@ -14,10 +14,14 @@ workspace = true
 
 [dependencies]
 sinete-core.workspace = true
+aws-lc-rs.workspace = true
 secrecy.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+p12-keystore.workspace = true
+rcgen.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
