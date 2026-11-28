@@ -1,6 +1,6 @@
 //! Decoder for the canonical event payload stored in the ledger.
 //!
-//! [`super::AuditEvent::canonical_bytes`] writes:
+//! `AuditEvent::canonical_bytes` (the bytes hashed into the ledger) writes:
 //!
 //! ```text
 //! id         16 bytes (UUID)
