@@ -16,6 +16,7 @@ use axum::http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
 use sinete_console::approvals::{
     Approval, ApprovalQueue, DiffKind, DiffLine, InMemoryApprovals, Proposal, ProposalKind,
+    ProposalStatus,
 };
 use sinete_console::assets;
 use sinete_console::auth::{PasswordHasher, PasswordParams, UserId};
@@ -54,18 +55,26 @@ const PAGES: [(&str, &str); 11] = [
     ("/approvals", "/approvals"),
 ];
 
-/// Forms that would change state: all answer 501 for now.
-const STUBS: [&str; 10] = [
+/// Forms whose action does not exist yet: they answer 501.
+const STUBS: [&str; 3] = [
     "/history/export",
-    "/history/ev-184102/content",
-    "/sessions/s_8c1e/requests/r5/access",
-    "/certificates/import",
     "/certificates/cert-mercado/renew",
     "/certificates/cert-mercado/notify",
-    "/rules/new",
-    "/rules/fiscal-carteira-a/proposals",
-    "/approvals/p-0042/approve",
-    "/approvals/p-0042/refuse",
+];
+
+/// Forms that change state, with the status a bare CSRF-only post gets.
+const ACTIONS: [(&str, StatusCode); 8] = [
+    // Opens the editor / upload form first.
+    ("/rules/new", StatusCode::OK),
+    ("/rules/fiscal-carteira-a/proposals", StatusCode::OK),
+    ("/certificates/import", StatusCode::OK),
+    // Without an assertion the approval is refused.
+    ("/approvals/p-0042/approve", StatusCode::BAD_REQUEST),
+    // A request for content becomes a proposal.
+    ("/history/ev-184102/content", StatusCode::ACCEPTED),
+    ("/sessions/s_8c1e/requests/r5/access", StatusCode::ACCEPTED),
+    ("/account/totp", StatusCode::CONFLICT),
+    ("/approvals/p-0042/refuse", StatusCode::SEE_OTHER),
 ];
 
 fn hasher() -> PasswordHasher {
@@ -283,7 +292,7 @@ async fn sign_in_pages_follow_the_design_without_inline_code() {
     assert_no_inline_code(&html, "login");
     assert!(html.contains("Entrar"));
     assert!(html.contains("Silva Contabilidade"), "organization shown");
-    assert!(html.contains("id=\"passkey\""));
+    assert!(html.contains("data-passkey=\"get\""), "passkey sign-in");
     assert!(html.contains("autocomplete=\"current-password\""));
     assert!(current_nav(&html).is_none());
 
@@ -382,15 +391,28 @@ async fn state_changing_forms_are_not_implemented_yet() {
         let res = send(&app, post_form(path, &cookie, "")).await;
         assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path} without CSRF");
     }
+}
+
+#[tokio::test]
+async fn actions_need_csrf_and_sign_in() {
+    let app = demo_app();
+    let (cookie, csrf) = signed_in(&app).await;
+    for (path, status) in ACTIONS {
+        let res = send(&app, post_form(path, &cookie, "")).await;
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path} without CSRF");
+        let res = send(&app, post_form(path, &cookie, &format!("_csrf={csrf}"))).await;
+        assert_eq!(res.status(), status, "{path}");
+        if status != StatusCode::SEE_OTHER {
+            assert_no_inline_code(&body(res).await, path);
+        }
+    }
     // Anonymous sessions pass CSRF but not sign-in.
     let (anon, anon_csrf) = anonymous(&app).await;
-    let res = send(
-        &app,
-        post_form(STUBS[8], &anon, &format!("_csrf={anon_csrf}")),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(res.headers()[header::LOCATION], "/login");
+    for (path, _) in ACTIONS {
+        let res = send(&app, post_form(path, &anon, &format!("_csrf={anon_csrf}"))).await;
+        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
+        assert_eq!(res.headers()[header::LOCATION], "/login");
+    }
 }
 
 #[tokio::test]
@@ -496,6 +518,9 @@ fn hostile_services() -> Services {
             by_name: XSS.to_owned(),
             at: now,
         }],
+        status: ProposalStatus::Pending,
+        change_sha256: [0; 32],
+        last_error: Some(XSS.to_owned()),
     }]));
     services.archive = Arc::new(InMemoryArchive::new(vec![RecordedSession {
         id: "x".to_owned(),

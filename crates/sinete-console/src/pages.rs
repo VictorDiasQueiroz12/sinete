@@ -1,9 +1,9 @@
 //! Handlers of the console pages behind sign-in.
 //!
 //! Every handler starts with [`signed_in`], which sends anyone without an
-//! authenticated session to the login. Actions that would change state are
-//! not implemented yet: their forms post (with CSRF) to [`stub`] handlers
-//! that answer 501 and change nothing.
+//! authenticated session to the login. The few actions not implemented yet
+//! (export, renew, notify) post (with CSRF) to [`stub`] handlers that answer
+//! 501 and change nothing; the others are in [`crate::actions`].
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -13,6 +13,7 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use crate::app::{AppError, AppState};
+use crate::audit;
 use crate::auth::{UserId, UserRecord};
 use crate::history::{HistoryFilter, HistoryQuery};
 use crate::html::certificates::CertFilter;
@@ -25,15 +26,15 @@ use crate::session::Session;
 const RECENT_ITEMS: usize = 4;
 
 /// What every console page needs about the request.
-struct Ctx {
-    session: Session,
-    user: UserRecord,
-    shell: Shell,
-    pending: usize,
+pub(crate) struct Ctx {
+    pub(crate) session: Session,
+    pub(crate) user: UserRecord,
+    pub(crate) shell: Shell,
+    pub(crate) pending: usize,
 }
 
 impl Ctx {
-    fn chrome(&self) -> Chrome<'_> {
+    pub(crate) fn chrome(&self) -> Chrome<'_> {
         Chrome {
             csrf: &self.session.csrf,
             user_name: &self.user.display_name,
@@ -50,7 +51,7 @@ impl Ctx {
 
 /// The signed-in user and the page chrome, or the response to send instead
 /// (a redirect to the login, or an error).
-async fn signed_in(
+pub(crate) async fn signed_in(
     app: &AppState,
     session: CurrentSession,
     headers: &HeaderMap,
@@ -72,8 +73,8 @@ async fn signed_in(
     })
 }
 
-fn internal(e: crate::store::StoreError) -> Response {
-    AppError::from(e).into_response()
+pub(crate) fn internal(e: impl Into<AppError>) -> Response {
+    e.into().into_response()
 }
 
 fn boxed_internal(e: crate::store::StoreError) -> Box<Response> {
@@ -81,7 +82,7 @@ fn boxed_internal(e: crate::store::StoreError) -> Box<Response> {
 }
 
 /// A full page or an htmx fragment; caches must key on the htmx headers.
-fn vary(body: Markup) -> Response {
+pub(crate) fn vary(body: Markup) -> Response {
     (
         [(
             header::VARY,
@@ -92,7 +93,7 @@ fn vary(body: Markup) -> Response {
         .into_response()
 }
 
-fn not_found() -> Response {
+pub(crate) fn not_found() -> Response {
     (
         StatusCode::NOT_FOUND,
         html::error(crate::text::NOT_FOUND_TITLE, crate::text::NOT_FOUND_TEXT),
@@ -102,7 +103,7 @@ fn not_found() -> Response {
 
 macro_rules! ctx {
     ($app:expr, $session:expr, $headers:expr) => {
-        match signed_in(&$app, $session, &$headers).await {
+        match $crate::pages::signed_in(&$app, $session, &$headers).await {
             Ok(ctx) => ctx,
             Err(res) => return *res,
         }
@@ -113,9 +114,29 @@ macro_rules! fetch {
     ($e:expr) => {
         match $e.await {
             Ok(v) => v,
-            Err(e) => return internal(e),
+            Err(e) => return $crate::pages::internal(e),
         }
     };
+}
+
+pub(crate) use {ctx, fetch};
+
+/// The audit event of a history search.
+fn search_event(
+    user: &crate::auth::UserId,
+    filter: &HistoryFilter,
+) -> sinete_core::audit::AuditEvent {
+    let mut e = audit::history(user).with("period", filter.period.slug());
+    if !filter.text.is_empty() {
+        e = e.with("query", filter.text.clone());
+    }
+    if let Some(a) = filter.action {
+        e = e.with("action", a.slug());
+    }
+    if let Some(o) = filter.outcome {
+        e = e.with("outcome", o.slug());
+    }
+    e
 }
 
 /// `GET /`: the overview.
@@ -128,7 +149,7 @@ pub(crate) async fn overview(
     let services = app.services();
     let overview = fetch!(services.overview.overview());
     let filter = HistoryFilter::default();
-    let mut recent = fetch!(services.history.search(&filter));
+    let mut recent = fetch!(services.history.search(&filter, None));
     recent.truncate(RECENT_ITEMS);
     recent.reverse();
     html::overview::page(&ctx.chrome(), &overview, &recent).into_response()
@@ -145,7 +166,10 @@ async fn history_view(
     let services = app.services();
     let now = OffsetDateTime::now_utc();
     let detail = match event {
-        Some(id) => match fetch!(services.history.event(id)) {
+        Some(id) => match fetch!(services.history.event(
+            id,
+            Some(audit::history(ctx.user_id()).with("event", id.to_owned()))
+        )) {
             Some(d) => Some(d),
             None => return not_found(),
         },
@@ -155,7 +179,11 @@ async fn history_view(
         return vary(html::history::detail(&ctx.session.csrf, detail.as_ref()));
     }
     let filter = HistoryFilter::from_query(query, now);
-    let entries = fetch!(services.history.search(&filter));
+    let entries = fetch!(
+        services
+            .history
+            .search(&filter, Some(search_event(ctx.user_id(), &filter)))
+    );
     let selected = detail.as_ref().map(|d| d.entry.id.as_str());
     if wants_fragment(headers) {
         return vary(html::history::rows(&entries, selected, now));
@@ -307,7 +335,17 @@ pub(crate) async fn approvals(
     let ctx = ctx!(app, session, headers);
     let pending = fetch!(app.services().approvals.pending());
     let now = fetch!(app.services().overview.overview()).now;
-    html::approvals::page(&ctx.chrome(), ctx.user_id(), &pending, now).into_response()
+    let allow: Vec<String> = fetch!(app.services().passkeys.for_user(ctx.user_id()))
+        .iter()
+        .map(|p| crate::auth::webauthn::b64(&p.credential_id))
+        .collect();
+    let signer = html::approvals::Signer {
+        user: ctx.user_id(),
+        admin: ctx.user.admin,
+        rp_id: &app.rp().id,
+        allow: &allow,
+    };
+    html::approvals::page(&ctx.chrome(), &signer, &pending, now).into_response()
 }
 
 /// Answers a state-changing form that is not implemented yet: 501, nothing
@@ -345,8 +383,8 @@ macro_rules! stubs {
 
 stubs! {
     stub_history => Nav::History, "/history";
-    stub_sessions => Nav::Sessions, "/sessions";
+
     stub_certificates => Nav::Certificates, "/certificates";
-    stub_rules => Nav::Rules, "/rules";
-    stub_approvals => Nav::Approvals, "/approvals";
+
+
 }

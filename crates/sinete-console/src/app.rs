@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use axum::Router;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -12,9 +12,11 @@ use axum::routing::{get, post};
 use secrecy::SecretString;
 
 use crate::approvals::{ApprovalQueue, InMemoryApprovals};
+use crate::auth::oidc::OidcClient;
+use crate::auth::webauthn::RelyingParty;
 use crate::auth::{
-    InMemoryRateLimiter, InMemoryUserDirectory, LoginRateLimiter, NoSecondFactor, PasswordHash,
-    PasswordHasher, SecondFactor, UserDirectory,
+    InMemoryPasskeys, InMemoryRateLimiter, InMemoryUserDirectory, LoginRateLimiter, NoSecondFactor,
+    PasskeyStore, PasswordHash, PasswordHasher, SecondFactor, UserDirectory,
 };
 use crate::certificates::{CertificateCatalog, InMemoryCertificates};
 use crate::history::{HistoryLog, InMemoryHistory};
@@ -25,17 +27,21 @@ use crate::session::{
     InMemorySessionStore, Session, SessionId, SessionPolicy, SessionStore, clear_cookie,
 };
 use crate::store::{RandomError, StoreError, fill_random, hex};
-use crate::{Config, Error, assets, html, pages, routes, security, text};
+use crate::vault::{NoVault, VaultClient};
+use crate::{Config, Error, actions, assets, html, login, pages, routes, security, text};
 
-/// The backends the console depends on. `sinete-db` provides Postgres
-/// implementations; [`Services::in_memory`] wires the in-memory ones.
+/// The backends the console depends on. [`crate::postgres`] provides the
+/// production implementations; [`Services::in_memory`] wires in-memory
+/// ones.
 pub struct Services {
     /// Session storage.
     pub sessions: Arc<dyn SessionStore>,
     /// Console users.
     pub users: Arc<dyn UserDirectory>,
-    /// Second-factor verification.
+    /// One-time codes (TOTP).
     pub second_factor: Arc<dyn SecondFactor>,
+    /// Registered passkeys.
+    pub passkeys: Arc<dyn PasskeyStore>,
     /// Login rate limiting.
     pub rate_limiter: Arc<dyn LoginRateLimiter>,
     /// History search.
@@ -50,20 +56,25 @@ pub struct Services {
     pub approvals: Arc<dyn ApprovalQueue>,
     /// Recorded portal sessions.
     pub archive: Arc<dyn SessionArchive>,
+    /// The vault, for `ApplySignedChange`.
+    pub vault: Arc<dyn VaultClient>,
+    /// OIDC single sign-on, if configured.
+    pub oidc: Option<Arc<OidcClient>>,
     /// Password hashing parameters.
     pub password_hasher: PasswordHasher,
 }
 
 impl Services {
-    /// Empty in-memory backends with no users and [`NoSecondFactor`], so
-    /// nobody can sign in until real backends are wired. The demo data is in
-    /// [`crate::demo`].
+    /// Empty in-memory backends with no users, [`NoSecondFactor`], no vault
+    /// and no SSO, so nobody can sign in until real backends are wired. The
+    /// demo data is in [`crate::demo`].
     #[must_use]
     pub fn in_memory() -> Self {
         Self {
             sessions: Arc::new(InMemorySessionStore::new()),
             users: Arc::new(InMemoryUserDirectory::new()),
             second_factor: Arc::new(NoSecondFactor),
+            passkeys: Arc::new(InMemoryPasskeys::new()),
             rate_limiter: Arc::new(InMemoryRateLimiter::default()),
             history: Arc::new(InMemoryHistory::new()),
             overview: Arc::new(InMemoryOverview::default()),
@@ -71,15 +82,28 @@ impl Services {
             rules: Arc::new(InMemoryRules::default()),
             approvals: Arc::new(InMemoryApprovals::default()),
             archive: Arc::new(InMemoryArchive::default()),
+            vault: Arc::new(NoVault),
+            oidc: None,
             password_hasher: PasswordHasher::recommended(),
         }
     }
+}
+
+/// Quorum and limits taken from the configuration.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Limits {
+    pub(crate) approval_quorum: u8,
+    pub(crate) content_access_quorum: u8,
+    pub(crate) content_access_secs: u64,
+    pub(crate) max_pfx_bytes: usize,
 }
 
 pub(crate) struct Inner {
     pub(crate) services: Services,
     pub(crate) policy: SessionPolicy,
     pub(crate) public_origin: String,
+    pub(crate) rp: RelyingParty,
+    pub(crate) limits: Limits,
     /// Hash verified when the e-mail is unknown, so both paths cost the same.
     pub(crate) dummy_hash: PasswordHash,
 }
@@ -94,9 +118,17 @@ impl AppState {
     /// # Errors
     ///
     /// Fails if `public_origin` is not a bare `https://host[:port]` origin,
-    /// or if the dummy password hash cannot be computed.
+    /// the RP ID does not fit it, a quorum is zero, or the dummy password
+    /// hash cannot be computed.
     pub fn new(config: &Config, services: Services) -> Result<Self, Error> {
         let public_origin = validate_origin(&config.public_origin)?;
+        let rp = relying_party(config, &public_origin)?;
+        if config.approval_quorum == 0 || config.approval_quorum > 10 {
+            return Err(Error::Config("approval_quorum must be 1 to 10"));
+        }
+        if config.content_access_quorum == 0 || config.content_access_quorum > 10 {
+            return Err(Error::Config("content_access_quorum must be 1 to 10"));
+        }
         let mut random = [0u8; 32];
         fill_random(&mut random)?;
         let dummy_hash = services
@@ -106,6 +138,13 @@ impl AppState {
             services,
             policy: config.session_policy(),
             public_origin,
+            rp,
+            limits: Limits {
+                approval_quorum: config.approval_quorum,
+                content_access_quorum: config.content_access_quorum,
+                content_access_secs: config.content_access_secs,
+                max_pfx_bytes: config.max_pfx_bytes,
+            },
             dummy_hash,
         })))
     }
@@ -122,6 +161,14 @@ impl AppState {
         &self.0.policy
     }
 
+    pub(crate) fn rp(&self) -> &RelyingParty {
+        &self.0.rp
+    }
+
+    pub(crate) fn limits(&self) -> Limits {
+        self.0.limits
+    }
+
     /// Creates and stores a new session, returning the id for the cookie.
     pub(crate) async fn start_session(
         &self,
@@ -129,6 +176,22 @@ impl AppState {
     ) -> Result<(SessionId, Session), AppError> {
         let (id, session) = Session::create(state, SystemTime::now())?;
         self.services().sessions.insert(session.clone()).await?;
+        Ok((id, session))
+    }
+
+    /// Replaces `old` by a new session in `state` and records `event` with
+    /// it, atomically (fail closed: no record, no session).
+    pub(crate) async fn rotate_session(
+        &self,
+        old: Option<&Session>,
+        state: crate::session::AuthState,
+        event: Option<sinete_core::audit::AuditEvent>,
+    ) -> Result<(SessionId, Session), AppError> {
+        let (id, session) = Session::create(state, SystemTime::now())?;
+        self.services()
+            .sessions
+            .rotate(old.map(|s| s.key), session.clone(), event)
+            .await?;
         Ok((id, session))
     }
 }
@@ -146,43 +209,90 @@ fn validate_origin(origin: &str) -> Result<String, Error> {
     }
 }
 
+/// The relying party: the RP ID must be the origin's host or a registrable
+/// suffix of it (`WebAuthn` §5.1.4.1); browsers refuse anything else.
+fn relying_party(config: &Config, origin: &str) -> Result<RelyingParty, Error> {
+    let authority = origin.trim_start_matches("https://");
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .map(|h| format!("{h}]"))
+            .unwrap_or_default()
+    } else {
+        authority.split(':').next().unwrap_or_default().to_owned()
+    };
+    let id = config
+        .rp_id
+        .as_deref()
+        .map_or_else(|| host.clone(), str::to_ascii_lowercase);
+    let fits = id == host || (host.ends_with(&format!(".{id}")) && id.contains('.'));
+    if id.is_empty() || !fits {
+        return Err(Error::Config(
+            "rp_id must be the public origin's host or a parent domain of it",
+        ));
+    }
+    Ok(RelyingParty {
+        id,
+        name: config.rp_name.clone(),
+        origin: origin.to_owned(),
+    })
+}
+
 /// HTTP routes of the process.
 pub fn router(state: AppState) -> Router {
+    let upload_limit = state.limits().max_pfx_bytes.saturating_add(16 * 1024);
     let pages = Router::new()
         .route("/", get(pages::overview))
         .route("/login", get(routes::login_form).post(routes::login))
+        .route("/login/passkey", post(login::passkey_login))
         .route(
             "/login/second-factor",
             get(routes::second_factor_form).post(routes::second_factor),
         )
+        .route("/login/second-factor/passkey", post(login::second_factor_passkey))
         .route("/logout", post(routes::logout))
+        .route("/account", get(actions::account))
+        .route("/account/passkeys", post(actions::register_passkey))
+        .route("/account/totp", post(actions::start_totp))
+        .route("/account/totp/confirm", post(actions::confirm_totp))
+        .route("/account/sessions/revoke", post(actions::revoke_sessions))
         .route("/history", get(pages::history))
         .route("/history/{event}", get(pages::history_event))
-        .route("/history/{event}/content", post(pages::stub_history))
+        .route("/history/{event}/content", post(actions::history_content))
         .route("/sessions", get(pages::sessions))
         .route("/sessions/{id}", get(pages::session_replay))
         .route(
             "/sessions/{id}/requests/{request}/access",
-            post(pages::stub_sessions),
+            post(actions::request_content),
         )
         .route("/certificates", get(pages::certificates))
-        .route("/certificates/import", post(pages::stub_certificates))
+        .route(
+            "/certificates/import",
+            post(actions::import_certificate).layer(DefaultBodyLimit::max(upload_limit)),
+        )
         .route("/certificates/{id}/renew", post(pages::stub_certificates))
         .route("/certificates/{id}/notify", post(pages::stub_certificates))
         .route("/rules", get(pages::rules))
-        .route("/rules/new", post(pages::stub_rules))
+        .route("/rules/new", post(actions::propose_rule))
         .route("/rules/{id}", get(pages::rule))
-        .route("/rules/{id}/proposals", post(pages::stub_rules))
+        .route("/rules/{id}/proposals", post(actions::propose_rule_change))
         .route("/approvals", get(pages::approvals))
-        .route("/approvals/{id}/approve", post(pages::stub_approvals))
-        .route("/approvals/{id}/refuse", post(pages::stub_approvals))
+        .route("/approvals/{id}/approve", post(actions::approve))
+        .route("/approvals/{id}/refuse", post(actions::refuse))
+        .route("/approvals/{id}/apply", post(actions::apply))
         .route("/history/export", post(pages::stub_history))
         // Layers run bottom-up: the session is loaded before CSRF is checked.
         .layer(from_fn_with_state(state.clone(), security::csrf))
         .layer(from_fn_with_state(state.clone(), load_session));
 
+    // The OIDC callback is a cross-site top-level GET from the provider: the
+    // SameSite=Strict session cookie is not sent, so it relies on its own
+    // pre-auth cookie instead and runs outside the session layer.
     Router::new()
         .merge(pages)
+        .route("/login/oidc", get(login::oidc_start))
+        .route("/login/oidc/callback", get(login::oidc_callback))
         .route("/assets/{file}", get(assets::serve))
         .route("/livez", get(|| async { StatusCode::OK }))
         .route("/readyz", get(|| async { StatusCode::OK }))
@@ -265,5 +375,20 @@ mod tests {
         assert!(validate_origin("http://console.example").is_err());
         assert!(validate_origin("https://console.example/").is_err());
         assert!(validate_origin("https://").is_err());
+    }
+
+    #[test]
+    fn rp_id_must_fit_the_origin() {
+        let mut c = Config::default();
+        let rp = relying_party(&c, "https://console.example.com:8443").unwrap();
+        assert_eq!(rp.id, "console.example.com");
+        c.rp_id = Some("example.com".into());
+        assert!(relying_party(&c, "https://console.example.com").is_ok());
+        c.rp_id = Some("evil.com".into());
+        assert!(relying_party(&c, "https://console.example.com").is_err());
+        c.rp_id = Some("com".into());
+        assert!(relying_party(&c, "https://console.example.com").is_err());
+        c.rp_id = Some("ample.com".into());
+        assert!(relying_party(&c, "https://console.example.com").is_err());
     }
 }

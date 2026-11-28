@@ -84,6 +84,62 @@ impl fmt::Debug for PasswordHash {
     }
 }
 
+impl PasswordHash {
+    /// The PHC string form stored in the database:
+    /// `$argon2id$v=19$m=..,t=..,p=..$salt$tag` (base64 without padding).
+    #[must_use]
+    pub fn to_phc(&self) -> String {
+        use base64::Engine;
+        let engine = base64::engine::general_purpose::STANDARD_NO_PAD;
+        format!(
+            "$argon2id$v=19$m={},t={},p={}${}${}",
+            self.params.m_cost,
+            self.params.t_cost,
+            self.params.p_cost,
+            engine.encode(self.salt),
+            engine.encode(self.tag)
+        )
+    }
+
+    /// Parses [`to_phc`](Self::to_phc). `None` for anything else (other
+    /// algorithms, versions, salt or tag lengths).
+    #[must_use]
+    pub fn from_phc(s: &str) -> Option<Self> {
+        use base64::Engine;
+        let engine = base64::engine::general_purpose::STANDARD_NO_PAD;
+        let rest = s.strip_prefix("$argon2id$v=19$")?;
+        let mut parts = rest.split('$');
+        let params = parts.next()?;
+        let salt = engine.decode(parts.next()?).ok()?;
+        let tag = engine.decode(parts.next()?).ok()?;
+        if parts.next().is_some() {
+            return None;
+        }
+        let mut memory = None;
+        let mut time = None;
+        let mut lanes = None;
+        for kv in params.split(',') {
+            let (key, value) = kv.split_once('=')?;
+            let value: u32 = value.parse().ok()?;
+            match key {
+                "m" => memory = Some(value),
+                "t" => time = Some(value),
+                "p" => lanes = Some(value),
+                _ => return None,
+            }
+        }
+        Some(Self {
+            params: PasswordParams {
+                m_cost: memory?,
+                t_cost: time?,
+                p_cost: lanes?,
+            },
+            salt: salt.try_into().ok()?,
+            tag: tag.try_into().ok()?,
+        })
+    }
+}
+
 /// Hashes and verifies passwords.
 #[derive(Clone, Copy, Debug)]
 pub struct PasswordHasher {
@@ -189,6 +245,20 @@ mod tests {
         assert!(h.verify(&SecretString::from("correct horse"), &hash));
         assert!(!h.verify(&SecretString::from("correct hors"), &hash));
         assert!(!h.verify(&SecretString::from(""), &hash));
+    }
+
+    #[test]
+    fn phc_strings_round_trip() {
+        let h = cheap();
+        let hash = h.hash(&SecretString::from("correct horse")).unwrap();
+        let phc = hash.to_phc();
+        assert!(phc.starts_with("$argon2id$v=19$m=64,t=1,p=1$"), "{phc}");
+        assert_eq!(PasswordHash::from_phc(&phc), Some(hash));
+        assert_eq!(
+            PasswordHash::from_phc("$argon2i$v=19$m=64,t=1,p=1$AA$AA"),
+            None
+        );
+        assert_eq!(PasswordHash::from_phc(&format!("{phc}$x")), None);
     }
 
     #[test]

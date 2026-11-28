@@ -45,6 +45,8 @@ const GEIST_MONO_BYTES: &[u8] = include_bytes!("../assets/GeistMono-1.9.2.woff2"
 /// Copy of `assets/brand/favicon.svg` (a test keeps them identical).
 const FAVICON_BYTES: &[u8] = include_bytes!("../assets/favicon.svg");
 const CSS_SOURCE: &str = include_str!("../assets/console.css");
+/// Our own script for passkeys (`navigator.credentials`), see the file.
+const PASSKEY_BYTES: &[u8] = include_bytes!("../assets/passkey.js");
 
 /// Placeholder paths used by `console.css` for the fonts.
 const GEIST_PLACEHOLDER: &str = "/assets/Geist.woff2";
@@ -121,6 +123,7 @@ struct Assets {
     geist_mono: Asset,
     favicon: Asset,
     css: Asset,
+    passkey: Asset,
 }
 
 static ASSETS: LazyLock<Assets> = LazyLock::new(|| {
@@ -131,6 +134,12 @@ static ASSETS: LazyLock<Assets> = LazyLock::new(|| {
         .replace(GEIST_MONO_PLACEHOLDER, geist_mono.path());
     Assets {
         htmx: Asset::new("htmx", "js", "text/javascript; charset=utf-8", HTMX_BYTES),
+        passkey: Asset::new(
+            "passkey",
+            "js",
+            "text/javascript; charset=utf-8",
+            PASSKEY_BYTES,
+        ),
         favicon: Asset::new("favicon", "svg", "image/svg+xml", FAVICON_BYTES),
         css: Asset::new(
             "console",
@@ -147,6 +156,12 @@ static ASSETS: LazyLock<Assets> = LazyLock::new(|| {
 #[must_use]
 pub fn htmx() -> &'static Asset {
     &ASSETS.htmx
+}
+
+/// The passkey script (`assets/passkey.js`).
+#[must_use]
+pub fn passkey_script() -> &'static Asset {
+    &ASSETS.passkey
 }
 
 /// The console stylesheet, with the hashed font paths filled in.
@@ -173,8 +188,15 @@ pub fn favicon() -> &'static Asset {
     &ASSETS.favicon
 }
 
-fn all() -> [&'static Asset; 5] {
-    [htmx(), stylesheet(), geist(), geist_mono(), favicon()]
+fn all() -> [&'static Asset; 6] {
+    [
+        htmx(),
+        stylesheet(),
+        geist(),
+        geist_mono(),
+        favicon(),
+        passkey_script(),
+    ]
 }
 
 /// Checks the vendored files against their pinned SHA-256.

@@ -5,9 +5,10 @@
 //! such as the actor and certificate names come from users and are always
 //! rendered escaped.
 
-use std::sync::RwLock;
+use std::sync::{Mutex, RwLock};
 
 use serde::Deserialize;
+use sinete_core::audit::{AuditEvent, EventKind};
 use time::{Duration, OffsetDateTime};
 
 use crate::store::{BoxFuture, StoreError};
@@ -363,17 +364,26 @@ impl From<HistoryQuery> for HistoryFilter {
     }
 }
 
-/// Searches the history. Implemented on Postgres by `sinete-db`.
+/// Searches the history. Implemented on Postgres by [`crate::postgres`].
+///
+/// When `audit` is given, the read is recorded in the ledger in the same
+/// transaction as the query, and no result is returned unless that record
+/// commits (fail closed). The overview's "recent" list passes `None`.
 pub trait HistoryLog: Send + Sync {
     /// Entries matching `filter`, newest first, at most [`MAX_ROWS`].
     fn search<'a>(
         &'a self,
         filter: &'a HistoryFilter,
+        audit: Option<AuditEvent>,
     ) -> BoxFuture<'a, Result<Vec<HistoryEntry>, StoreError>>;
 
     /// Details of one event, if it exists.
-    fn event<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<EventDetail>, StoreError>> {
-        let _ = id;
+    fn event<'a>(
+        &'a self,
+        id: &'a str,
+        audit: Option<AuditEvent>,
+    ) -> BoxFuture<'a, Result<Option<EventDetail>, StoreError>> {
+        let _ = (id, audit);
         Box::pin(async { Ok(None) })
     }
 }
@@ -383,6 +393,7 @@ pub trait HistoryLog: Send + Sync {
 pub struct InMemoryHistory {
     entries: RwLock<Vec<HistoryEntry>>,
     details: RwLock<Vec<EventDetail>>,
+    recorded: Mutex<Vec<EventKind>>,
 }
 
 impl InMemoryHistory {
@@ -424,7 +435,11 @@ impl HistoryLog for InMemoryHistory {
     fn search<'a>(
         &'a self,
         filter: &'a HistoryFilter,
+        audit: Option<AuditEvent>,
     ) -> BoxFuture<'a, Result<Vec<HistoryEntry>, StoreError>> {
+        if let Err(e) = self.record(audit) {
+            return Box::pin(async move { Err(e) });
+        }
         let result = self
             .entries
             .read()
@@ -442,13 +457,41 @@ impl HistoryLog for InMemoryHistory {
         Box::pin(async move { result })
     }
 
-    fn event<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Option<EventDetail>, StoreError>> {
-        let result = self.find_event(id);
+    fn event<'a>(
+        &'a self,
+        id: &'a str,
+        audit: Option<AuditEvent>,
+    ) -> BoxFuture<'a, Result<Option<EventDetail>, StoreError>> {
+        let result = self.record(audit).and_then(|()| self.find_event(id));
         Box::pin(async move { result })
     }
 }
 
 impl InMemoryHistory {
+    /// Kinds of the events recorded by searches (there is no ledger in
+    /// memory).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lock was poisoned.
+    pub fn recorded(&self) -> Result<Vec<EventKind>, StoreError> {
+        Ok(self
+            .recorded
+            .lock()
+            .map_err(|_| StoreError::poisoned())?
+            .clone())
+    }
+
+    fn record(&self, audit: Option<AuditEvent>) -> Result<(), StoreError> {
+        if let Some(event) = audit {
+            self.recorded
+                .lock()
+                .map_err(|_| StoreError::poisoned())?
+                .push(event.kind());
+        }
+        Ok(())
+    }
+
     fn find_event(&self, id: &str) -> Result<Option<EventDetail>, StoreError> {
         let details = self.details.read().map_err(|_| StoreError::poisoned())?;
         if let Some(found) = details.iter().find(|d| d.entry.id == id) {
@@ -550,8 +593,8 @@ mod tests {
     async fn event_without_detail_still_resolves() {
         let h = InMemoryHistory::new();
         h.push(entry("maria", HistoryAction::Sign)).unwrap();
-        let d = h.event("ev-maria").await.unwrap().unwrap();
+        let d = h.event("ev-maria", None).await.unwrap().unwrap();
         assert_eq!(d.entry.actor, "maria");
-        assert!(h.event("nope").await.unwrap().is_none());
+        assert!(h.event("nope", None).await.unwrap().is_none());
     }
 }

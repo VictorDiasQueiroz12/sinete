@@ -4,6 +4,9 @@
 //!
 //! - [`Db`] opens a pool with secure defaults (verified TLS, statement
 //!   timeouts, one `application_name` per process) and runs [`MIGRATOR`].
+//! - [`console_store::ConsoleStore`] is the console's storage (users,
+//!   second factors, sessions, proposals), recording audit events in the
+//!   same transaction as each write.
 //! - [`ledger::LedgerStore`] appends audit events to the chain and verifies
 //!   stored ranges.
 //! - [`checkpoint::CheckpointStore`] stores signed, time-stamped Merkle
@@ -16,6 +19,7 @@
 //! explains what it protects and from whom.
 
 pub mod checkpoint;
+pub mod console_store;
 pub mod content;
 mod db;
 mod error;
