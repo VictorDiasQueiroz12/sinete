@@ -2,63 +2,94 @@
 //!
 //! Flow for one browser tunnel:
 //!
-//! 1. The browser (through the local agent) sends `CONNECT host:port`. Only
-//!    configured application hosts are accepted ([`AppRegistry`]); anything
-//!    else gets `403` with the [`block`] page.
-//! 2. The edge answers `200` and terminates the browser's TLS with a leaf
-//!    for `host` minted by the company CA ([`LeafCache`]).
-//! 3. For each HTTP request inside the tunnel the edge checks `Host`,
-//!    buffers the body (up to a limit), and **awaits the recorder** before
-//!    anything goes upstream. A recorder error means `503` and nothing is
-//!    forwarded.
-//! 4. On the first request the edge connects to the real portal, verifying
-//!    its certificate, and, if the portal requests a client certificate,
-//!    has the vault sign the handshake ([`crate::signer`]).
-//!    If the vault refuses by policy, the browser gets `403` with the
-//!    [`block`] page, which says why and that nothing was signed or sent.
-//! 5. The response is recorded (credentials hashed) and returned.
+//! 1. The PC agent connects to the proxy listener over TLS with its device
+//!    certificate ([`ClientAuth`]); the device id comes from the
+//!    certificate. Without a valid device certificate every `CONNECT` gets
+//!    `403` with the [`block`] page.
+//! 2. The browser (through the agent) sends `CONNECT host:port` with
+//!    `Proxy-Authorization: Bearer <session token>`. No token: `407`; a
+//!    token the [`SessionVerifier`] refuses: `403`; verifier down: `503`.
+//!    Only configured application hosts are accepted ([`AppRegistry`]),
+//!    plus observed domains in observation mode ([`crate::apps`]); anything
+//!    else gets `403` with the block page.
+//! 3. The edge answers `200`, terminates the browser's TLS with a leaf for
+//!    `host` minted by the company CA ([`LeafCache`]), and opens the
+//!    session's recording ([`RequestRecorder::open_session`]); if that
+//!    fails, every request in the tunnel gets `503`.
+//! 4. For each HTTP request the edge checks `Host`, resolves the client
+//!    certificate (the vault's `ListAllowedCertificates`; with several, the
+//!    [`chooser`] page), buffers the body (up to a limit), and **awaits the
+//!    recorder** before anything goes upstream. A recorder error means
+//!    `503` and nothing is forwarded.
+//! 5. On the first forwarded request the edge connects to the real portal,
+//!    verifying its certificate, and, if the portal requests a client
+//!    certificate, has the vault sign the handshake ([`crate::signer`]).
+//!    If the vault refuses, the browser gets the block page with the
+//!    vault's reason, which says that nothing was signed or sent.
+//! 6. The response head is recorded (credentials hashed) and returned; the
+//!    body streams through a bounded [`tee`] that records a copy.
 //!
 //! The edge speaks HTTP/1.1 on both sides for now.
 
 pub mod block;
+pub mod chooser;
+pub mod tee;
 pub mod upstream;
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::Future;
+use std::net::SocketAddr;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use http::header::{CONNECTION, HOST, UPGRADE};
-use http::{HeaderMap, HeaderName, Method, Request, Response, StatusCode, Uri, Version};
+use http::header::{
+    CACHE_CONTROL, CONNECTION, HOST, LOCATION, ORIGIN, PROXY_AUTHENTICATE, UPGRADE,
+};
+use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, Version,
+};
 use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
+use rustls::client::ResolvesClientCert;
 use rustls::crypto::CryptoProvider;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::{RootCertStore, ServerConfig};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
+use secrecy::ExposeSecret;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
 use crate::apps::{AppError, AppRegistry, Application};
 use crate::ca::{CaError, DevCa, LeafCache, LeafIssuer};
-use crate::config::{ProxyConfig, UpstreamRoots};
+use crate::config::{ClientAuthConfig, ProxyConfig, UpstreamRoots};
+use crate::identity::{
+    ClientAuth, ClientAuthError, DeviceIdentity, SessionError, SessionQuery, SessionVerifier,
+    bearer_token, device_from_certificate,
+};
+use crate::packs::{PackError, registry_from_config};
 use crate::recorder::{
-    RequestRecord, RequestRecorder, ResponseRecord, SessionId, record_headers, sha256_hex,
+    RequestRecord, RequestRecorder, ResponseRecord, SessionId, SessionInfo, SessionRecorder,
+    SessionSummary, record_headers, sha256_hex,
 };
 use crate::signer::{
-    DEFAULT_SIGN_TIMEOUT, RemoteClientCert, RemoteSigner, SignError, SigningContext,
+    AllowedCertificate, CertificateId, DEFAULT_SIGN_TIMEOUT, NoClientCert, RemoteClientCert,
+    RemoteSigner, SignError, SigningContext,
 };
 use block::{BlockPage, BlockReason};
+use chooser::{CHOOSE_PATH, ChoiceKey, ChoiceStore, ChooserPage, MAX_FORM, RESERVED_PREFIX};
+use tee::TeeBody;
 pub use upstream::{
     DEFAULT_CONNECT_TIMEOUT, RustlsConnector, UpstreamConnector, UpstreamError, UpstreamIo,
 };
@@ -66,7 +97,7 @@ pub use upstream::{
 /// Body type of every response the proxy produces.
 pub type ProxyBody = BoxBody<Bytes, hyper::Error>;
 
-/// Time a client has to send the request headers.
+/// Time a client has to finish the TLS handshake and send request headers.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Hop-by-hop headers, never forwarded (RFC 9110, section 7.6.1).
@@ -88,35 +119,61 @@ pub enum ProxyError {
     /// The application list is invalid.
     #[error("applications: {0}")]
     Apps(#[from] AppError),
+    /// A pack could not be loaded or applied.
+    #[error("packs: {0}")]
+    Packs(#[from] PackError),
     /// The company CA could not be loaded.
     #[error("company CA: {0}")]
     Ca(#[from] CaError),
     /// The upstream root store could not be loaded.
     #[error("upstream roots: {0}")]
     Roots(String),
+    /// The listener's client authentication could not be built.
+    #[error("client_auth: {0}")]
+    ClientAuth(#[from] ClientAuthError),
     /// The TLS stack rejected the configuration.
     #[error("TLS: {0}")]
     Tls(#[from] rustls::Error),
+}
+
+/// Everything the proxy needs from the rest of the system.
+#[derive(Clone)]
+pub struct ProxyDeps {
+    /// The vault.
+    pub signer: Arc<dyn RemoteSigner>,
+    /// Checks session tokens on `CONNECT`.
+    pub sessions: Arc<dyn SessionVerifier>,
+    /// Records sessions and requests.
+    pub recorder: Arc<dyn RequestRecorder>,
+}
+
+impl fmt::Debug for ProxyDeps {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ProxyDeps")
+    }
 }
 
 /// Builds a [`Proxy`].
 pub struct ProxyBuilder {
     apps: AppRegistry,
     issuer: Arc<dyn LeafIssuer>,
-    signer: Arc<dyn RemoteSigner>,
-    recorder: Arc<dyn RequestRecorder>,
+    deps: ProxyDeps,
+    client_auth: ClientAuth,
     roots: Option<Arc<RootCertStore>>,
     leaf_validity: Duration,
     max_request_body: usize,
+    max_recorded_response_body: usize,
     sign_timeout: Duration,
     connect_timeout: Duration,
     legacy: Option<Arc<dyn UpstreamConnector>>,
+    connect_overrides: HashMap<String, String>,
 }
 
 impl fmt::Debug for ProxyBuilder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ProxyBuilder")
             .field("apps", &self.apps.len())
+            .field("client_auth", &self.client_auth)
             .finish_non_exhaustive()
     }
 }
@@ -143,7 +200,14 @@ impl ProxyBuilder {
         self
     }
 
-    /// Time the vault has for each signing call.
+    /// Largest part of a response body that is recorded. Default: 8 MiB.
+    #[must_use]
+    pub fn max_recorded_response_body(mut self, bytes: usize) -> Self {
+        self.max_recorded_response_body = bytes;
+        self
+    }
+
+    /// Time the vault has for each certificate lookup and signing call.
     #[must_use]
     pub fn sign_timeout(mut self, timeout: Duration) -> Self {
         self.sign_timeout = timeout;
@@ -165,6 +229,16 @@ impl ProxyBuilder {
         self
     }
 
+    /// Dials `addr` for `host` when the host has no `connect_to` of its own
+    /// (unlisted hosts in observation mode). For tests and split-horizon
+    /// DNS; the portal certificate is still verified against `host`.
+    #[must_use]
+    pub fn connect_override(mut self, host: impl Into<String>, addr: impl Into<String>) -> Self {
+        self.connect_overrides
+            .insert(host.into().to_ascii_lowercase(), addr.into());
+        self
+    }
+
     /// Builds the proxy.
     #[must_use]
     pub fn build(self) -> Proxy {
@@ -179,13 +253,16 @@ impl ProxyBuilder {
             state: Arc::new(State {
                 apps: self.apps,
                 leaves: LeafCache::new(self.issuer, self.leaf_validity),
-                signer: self.signer,
-                recorder: self.recorder,
+                deps: self.deps,
+                client_auth: self.client_auth,
+                choices: ChoiceStore::new(),
                 provider,
                 connector,
                 legacy: self.legacy,
                 max_request_body: self.max_request_body,
+                max_recorded_response_body: self.max_recorded_response_body,
                 sign_timeout: self.sign_timeout,
+                connect_overrides: self.connect_overrides,
             }),
         }
     }
@@ -222,13 +299,16 @@ pub fn pem_root_store(path: &Path) -> Result<RootCertStore, ProxyError> {
 struct State {
     apps: AppRegistry,
     leaves: LeafCache,
-    signer: Arc<dyn RemoteSigner>,
-    recorder: Arc<dyn RequestRecorder>,
+    deps: ProxyDeps,
+    client_auth: ClientAuth,
+    choices: ChoiceStore,
     provider: Arc<CryptoProvider>,
     connector: Arc<dyn UpstreamConnector>,
     legacy: Option<Arc<dyn UpstreamConnector>>,
     max_request_body: usize,
+    max_recorded_response_body: usize,
     sign_timeout: Duration,
+    connect_overrides: HashMap<String, String>,
 }
 
 /// The TLS proxy. Cheap to clone.
@@ -251,44 +331,66 @@ impl Proxy {
     pub fn builder(
         apps: AppRegistry,
         issuer: Arc<dyn LeafIssuer>,
-        signer: Arc<dyn RemoteSigner>,
-        recorder: Arc<dyn RequestRecorder>,
+        deps: ProxyDeps,
+        client_auth: ClientAuth,
     ) -> ProxyBuilder {
         ProxyBuilder {
             apps,
             issuer,
-            signer,
-            recorder,
+            deps,
+            client_auth,
             roots: None,
             leaf_validity: Duration::from_secs(crate::config::DEFAULT_LEAF_VALIDITY_SECS),
             max_request_body: crate::config::DEFAULT_MAX_REQUEST_BODY,
+            max_recorded_response_body: crate::config::DEFAULT_MAX_RECORDED_RESPONSE_BODY,
             sign_timeout: DEFAULT_SIGN_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             legacy: None,
+            connect_overrides: HashMap::new(),
         }
     }
 
-    /// Starts building a proxy from configuration, with the in-memory
-    /// [`DevCa`] loaded from the configured files.
+    /// Starts building a proxy from configuration: applications and packs,
+    /// the in-memory [`DevCa`] loaded from the configured files, the
+    /// upstream roots and the listener's client authentication.
     ///
     /// # Errors
     ///
-    /// Fails if the applications, the CA or the roots are invalid.
-    pub fn from_config(
-        config: &ProxyConfig,
-        signer: Arc<dyn RemoteSigner>,
-        recorder: Arc<dyn RequestRecorder>,
-    ) -> Result<ProxyBuilder, ProxyError> {
-        let apps = AppRegistry::new(config.apps.iter().cloned())?;
+    /// Fails if any of them is invalid, including `insecure_dev` on a
+    /// non-loopback listener.
+    pub fn from_config(config: &ProxyConfig, deps: ProxyDeps) -> Result<ProxyBuilder, ProxyError> {
+        let apps = registry_from_config(config)?;
         let ca = DevCa::from_files(&config.ca.cert, &config.ca.key)?;
         let roots = match &config.upstream_roots {
             UpstreamRoots::Webpki => webpki_root_store(),
             UpstreamRoots::Pem { path } => pem_root_store(path)?,
         };
-        Ok(Self::builder(apps, Arc::new(ca), signer, recorder)
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let client_auth = match &config.client_auth {
+            ClientAuthConfig::Mtls {
+                device_ca,
+                device_crls,
+                server_cert,
+                server_key,
+                attested_policy_oid,
+            } => ClientAuth::mtls_from_files(
+                provider,
+                device_ca,
+                device_crls,
+                server_cert,
+                server_key,
+                attested_policy_oid.as_deref(),
+            )?,
+            ClientAuthConfig::InsecureDev { device_id } => {
+                tracing::warn!("proxy client_auth = insecure_dev: development only");
+                ClientAuth::insecure_dev(device_id, config.listen.ip().is_loopback())?
+            }
+        };
+        Ok(Self::builder(apps, Arc::new(ca), deps, client_auth)
             .upstream_roots(Arc::new(roots))
             .leaf_validity(Duration::from_secs(config.ca.leaf_validity_secs))
-            .max_request_body(config.max_request_body))
+            .max_request_body(config.max_request_body)
+            .max_recorded_response_body(config.max_recorded_response_body))
     }
 
     /// Accepts connections on `listener` until `shutdown` resolves. Open
@@ -307,9 +409,9 @@ impl Proxy {
             tokio::select! {
                 () = &mut shutdown => return Ok(()),
                 accepted = listener.accept() => match accepted {
-                    Ok((tcp, _)) => {
+                    Ok((tcp, peer)) => {
                         let state = Arc::clone(&self.state);
-                        tokio::spawn(serve_client(state, tcp));
+                        tokio::spawn(accept_client(state, tcp, peer));
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "proxy accept failed");
@@ -321,19 +423,73 @@ impl Proxy {
     }
 }
 
-/// Serves the plain HTTP/1.1 connection from the browser, which may only
-/// carry `CONNECT`.
-async fn serve_client(state: Arc<State>, tcp: TcpStream) {
+/// One connection from a PC agent.
+struct Client {
+    /// The device, if its certificate identified one.
+    device: Option<DeviceIdentity>,
+    peer: SocketAddr,
+}
+
+async fn accept_client(state: Arc<State>, tcp: TcpStream, peer: SocketAddr) {
+    match &state.client_auth {
+        ClientAuth::InsecureDev { device } => {
+            let client = Client {
+                device: Some(device.clone()),
+                peer,
+            };
+            serve_client(Arc::clone(&state), tcp, client).await;
+        }
+        ClientAuth::Mtls {
+            config,
+            attested_policy,
+        } => {
+            let accept = TlsAcceptor::from(Arc::clone(config)).accept(tcp);
+            let tls = match tokio::time::timeout(HEADER_READ_TIMEOUT, accept).await {
+                Ok(Ok(tls)) => tls,
+                Ok(Err(e)) => {
+                    tracing::info!(error = %e, "agent TLS handshake failed");
+                    return;
+                }
+                Err(_) => {
+                    tracing::info!("agent TLS handshake timed out");
+                    return;
+                }
+            };
+            let device = match tls.get_ref().1.peer_certificates().and_then(|c| c.first()) {
+                Some(cert) => {
+                    match device_from_certificate(cert.as_ref(), attested_policy.as_ref()) {
+                        Ok(device) => Some(device),
+                        Err(e) => {
+                            tracing::info!(error = %e, "device certificate refused");
+                            None
+                        }
+                    }
+                }
+                None => None,
+            };
+            serve_client(Arc::clone(&state), tls, Client { device, peer }).await;
+        }
+    }
+}
+
+/// Serves the HTTP/1.1 connection from the agent, which may only carry
+/// `CONNECT`.
+async fn serve_client<I>(state: Arc<State>, io: I, client: Client)
+where
+    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let client = Arc::new(client);
     let service = service_fn(move |req| {
         let state = Arc::clone(&state);
-        async move { Ok::<_, Infallible>(handle_connect(state, req)) }
+        let client = Arc::clone(&client);
+        async move { Ok::<_, Infallible>(handle_connect(state, client, req).await) }
     });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT);
     if let Err(e) = builder
-        .serve_connection(TokioIo::new(tcp), service)
+        .serve_connection(TokioIo::new(io), service)
         .with_upgrades()
         .await
     {
@@ -352,7 +508,25 @@ fn connect_reference() -> String {
     format!("ref {}", uuid::Uuid::now_v7())
 }
 
-fn handle_connect(state: Arc<State>, req: Request<Incoming>) -> Response<ProxyBody> {
+fn refuse(reason: BlockReason, site: String, code: StatusCode) -> Response<ProxyBody> {
+    let reference = connect_reference();
+    // The host is not logged: it is browsing data, not telemetry.
+    tracing::info!(reason = ?std::mem::discriminant(&reason), %reference, %code, "CONNECT refused");
+    BlockPage {
+        reason,
+        site,
+        certificate: None,
+        reference,
+    }
+    .response(code)
+}
+
+#[allow(clippy::too_many_lines)]
+async fn handle_connect(
+    state: Arc<State>,
+    client: Arc<Client>,
+    req: Request<Incoming>,
+) -> Response<ProxyBody> {
     if req.method() != Method::CONNECT {
         return status(StatusCode::METHOD_NOT_ALLOWED);
     }
@@ -362,7 +536,23 @@ fn handle_connect(state: Arc<State>, req: Request<Incoming>) -> Response<ProxyBo
     let Some(port) = authority.port_u16() else {
         return status(StatusCode::BAD_REQUEST);
     };
-    let app = match state.apps.resolve(authority.host(), port) {
+    let site = authority.to_string();
+    let Some(device) = client.device.clone() else {
+        return refuse(BlockReason::DeviceMissing, site, StatusCode::FORBIDDEN);
+    };
+    let Some(token) = bearer_token(req.headers()) else {
+        let mut res = refuse(
+            BlockReason::SessionMissing,
+            site,
+            StatusCode::PROXY_AUTHENTICATION_REQUIRED,
+        );
+        res.headers_mut().insert(
+            PROXY_AUTHENTICATE,
+            HeaderValue::from_static("Bearer realm=\"sinete\""),
+        );
+        return res;
+    };
+    let app = match state.apps.route(authority.host(), port) {
         Ok(app) => app,
         Err(e) => {
             let reason = if matches!(e, AppError::PortNotAllowed) {
@@ -370,33 +560,49 @@ fn handle_connect(state: Arc<State>, req: Request<Incoming>) -> Response<ProxyBo
             } else {
                 BlockReason::UnknownHost
             };
-            let reference = connect_reference();
-            // The host is not logged: it is browsing data, not telemetry.
-            tracing::info!(reason = %e, %reference, "CONNECT refused");
-            return BlockPage {
-                reason,
-                site: authority.to_string(),
-                certificate: None,
-                reference,
-            }
-            .response(StatusCode::FORBIDDEN);
+            return refuse(reason, site, StatusCode::FORBIDDEN);
         }
     };
     if app.legacy_tls && state.legacy.is_none() {
-        let reference = connect_reference();
-        tracing::warn!(
-            app = %app.id,
-            %reference,
-            "CONNECT refused: legacy TLS connector not installed"
+        tracing::warn!(app = %app.id, "CONNECT refused: legacy TLS connector not installed");
+        return refuse(
+            BlockReason::LegacyNotSupported,
+            app.host.clone(),
+            StatusCode::NOT_IMPLEMENTED,
         );
-        return BlockPage {
-            reason: BlockReason::LegacyNotSupported,
-            site: app.host.clone(),
-            certificate: Some(app.certificate.as_str().to_owned()),
-            reference,
-        }
-        .response(StatusCode::NOT_IMPLEMENTED);
     }
+    let app = match (&app.connect_to, state.connect_overrides.get(&app.host)) {
+        (None, Some(addr)) => Arc::new(Application {
+            connect_to: Some(addr.clone()),
+            ..(*app).clone()
+        }),
+        _ => app,
+    };
+
+    let session = SessionId::new();
+    let trace_id = session.as_uuid().simple().to_string();
+    let source_ip = Some(client.peer.ip());
+    let query = SessionQuery {
+        device: &device,
+        app: &app.id,
+        host: &app.host,
+        source_ip,
+        trace_id: &trace_id,
+    };
+    let verified = match state.deps.sessions.verify(&token, query).await {
+        Ok(v) => v,
+        Err(SessionError::Invalid) => {
+            return refuse(BlockReason::SessionInvalid, site, StatusCode::FORBIDDEN);
+        }
+        Err(SessionError::Unavailable(e)) => {
+            tracing::warn!(error = %e, "session verifier unavailable");
+            return refuse(
+                BlockReason::VaultUnavailable,
+                site,
+                StatusCode::SERVICE_UNAVAILABLE,
+            );
+        }
+    };
     let leaf = match state.leaves.get(&app.host) {
         Ok(leaf) => leaf,
         Err(e) => {
@@ -404,11 +610,30 @@ fn handle_connect(state: Arc<State>, req: Request<Incoming>) -> Response<ProxyBo
             return status(StatusCode::BAD_GATEWAY);
         }
     };
+    let tunnel = Tunnel {
+        context: SigningContext {
+            app: app.id.clone(),
+            host: app.host.clone(),
+            session,
+            token,
+            device,
+            source_ip,
+            trace_id,
+        },
+        app,
+        actor: verified.actor,
+        next_sequence: AtomicU64::new(0),
+        upstream: tokio::sync::Mutex::new(None),
+        certificate: tokio::sync::Mutex::new(None),
+        allowed: tokio::sync::Mutex::new(verified.allowed),
+        recording: None,
+    };
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {
             Ok(upgraded) => {
-                if let Err(e) = tunnel(state, app.clone(), leaf, upgraded).await {
-                    tracing::debug!(app = %app.id, error = %e, "tunnel ended");
+                let app = tunnel.app.id.clone();
+                if let Err(e) = run_tunnel(state, tunnel, leaf, upgraded).await {
+                    tracing::debug!(%app, error = %e, "tunnel ended");
                 }
             }
             Err(e) => tracing::debug!(error = %e, "CONNECT upgrade failed"),
@@ -441,12 +666,87 @@ impl ResolvesServerCert for TunnelCert {
     }
 }
 
-/// One browser tunnel to one application.
-struct Session {
-    id: SessionId,
+/// One browser tunnel to one application host.
+struct Tunnel {
+    context: SigningContext,
     app: Arc<Application>,
+    actor: String,
     next_sequence: AtomicU64,
     upstream: tokio::sync::Mutex<Option<SendRequest<Full<Bytes>>>>,
+    /// The resolved client certificate, once known.
+    certificate: tokio::sync::Mutex<Option<ClientCertificate>>,
+    /// The vault's list, once fetched.
+    allowed: tokio::sync::Mutex<Option<Vec<AllowedCertificate>>>,
+    /// The session's recording; `None` if it could not be opened.
+    recording: Option<Arc<dyn SessionRecorder>>,
+}
+
+/// How a tunnel authenticates to the portal.
+#[derive(Clone, Debug)]
+enum ClientCertificate {
+    /// Without a client certificate (by design, not by failure).
+    Without,
+    /// With this vault certificate.
+    With(CertificateId),
+}
+
+impl ClientCertificate {
+    fn id(&self) -> Option<CertificateId> {
+        match self {
+            Self::Without => None,
+            Self::With(id) => Some(id.clone()),
+        }
+    }
+}
+
+impl From<Option<CertificateId>> for ClientCertificate {
+    fn from(id: Option<CertificateId>) -> Self {
+        id.map_or(Self::Without, Self::With)
+    }
+}
+
+impl Tunnel {
+    fn choice_key(&self) -> ChoiceKey {
+        ChoiceKey {
+            device: self.context.device.id.clone(),
+            token_sha256: sha256_hex(self.context.token.expose_secret().as_bytes()),
+            app: self.app.id.clone(),
+        }
+    }
+
+    fn reference(&self, sequence: u64) -> String {
+        format!("sessão {} · seq {sequence}", self.context.session.as_uuid())
+    }
+
+    fn block(&self, reason: BlockReason, sequence: u64, code: StatusCode) -> Response<ProxyBody> {
+        self.block_for(reason, sequence, code, None)
+    }
+
+    fn block_for(
+        &self,
+        reason: BlockReason,
+        sequence: u64,
+        code: StatusCode,
+        used: Option<&CertificateId>,
+    ) -> Response<ProxyBody> {
+        let certificate = match &reason {
+            BlockReason::Denied(_) | BlockReason::LegacyNotSupported => used
+                .or(self.app.certificate.as_ref())
+                .map(|c| c.as_str().to_owned()),
+            _ => None,
+        };
+        let reference = match &reason {
+            BlockReason::Denied(d) => d.event.clone().unwrap_or_else(|| self.reference(sequence)),
+            _ => self.reference(sequence),
+        };
+        BlockPage {
+            reason,
+            site: self.app.host.clone(),
+            certificate,
+            reference,
+        }
+        .response(code)
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -459,9 +759,9 @@ enum TunnelError {
     Http(#[from] hyper::Error),
 }
 
-async fn tunnel(
+async fn run_tunnel(
     state: Arc<State>,
-    app: Arc<Application>,
+    mut tunnel: Tunnel,
     leaf: Arc<CertifiedKey>,
     upgraded: hyper::upgrade::Upgraded,
 ) -> Result<(), TunnelError> {
@@ -469,31 +769,60 @@ async fn tunnel(
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(TunnelCert {
-            host: app.host.clone(),
+            host: tunnel.app.host.clone(),
             key: leaf,
         }));
     config.alpn_protocols = vec![b"http/1.1".to_vec()];
-    let tls = TlsAcceptor::from(Arc::new(config))
-        .accept(TokioIo::new(upgraded))
-        .await
-        .map_err(TunnelError::Handshake)?;
+    let tls = tokio::time::timeout(
+        HEADER_READ_TIMEOUT,
+        TlsAcceptor::from(Arc::new(config)).accept(TokioIo::new(upgraded)),
+    )
+    .await
+    .map_err(|_| TunnelError::Handshake(std::io::ErrorKind::TimedOut.into()))?
+    .map_err(TunnelError::Handshake)?;
 
-    let session = Arc::new(Session {
-        id: SessionId::new(),
-        app,
-        next_sequence: AtomicU64::new(0),
-        upstream: tokio::sync::Mutex::new(None),
-    });
-    let service = service_fn(move |req| {
-        let state = Arc::clone(&state);
-        let session = Arc::clone(&session);
-        async move { Ok::<_, Infallible>(handle_request(&state, &session, req).await) }
-    });
+    let info = SessionInfo {
+        session: tunnel.context.session,
+        app: tunnel.app.id.clone(),
+        host: tunnel.app.host.clone(),
+        listed: tunnel.app.listed,
+        observation: tunnel.app.observation,
+        actor: tunnel.actor.clone(),
+        device: tunnel.context.device.clone(),
+        source_ip: tunnel.context.source_ip,
+        trace_id: tunnel.context.trace_id.clone(),
+    };
+    tunnel.recording = match state.deps.recorder.open_session(&info).await {
+        Ok(recording) => Some(recording),
+        Err(e) => {
+            tracing::warn!(app = %tunnel.app.id, error = %e, "session not recorded; tunnel refused");
+            None
+        }
+    };
+
+    let tunnel = Arc::new(tunnel);
+    let service = {
+        let tunnel = Arc::clone(&tunnel);
+        service_fn(move |req| {
+            let state = Arc::clone(&state);
+            let tunnel = Arc::clone(&tunnel);
+            async move { Ok::<_, Infallible>(handle_request(&state, &tunnel, req).await) }
+        })
+    };
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_READ_TIMEOUT);
-    builder.serve_connection(TokioIo::new(tls), service).await?;
+    let served = builder.serve_connection(TokioIo::new(tls), service).await;
+    if let Some(recording) = &tunnel.recording {
+        let summary = SessionSummary {
+            requests: tunnel.next_sequence.load(Ordering::Relaxed),
+        };
+        if let Err(e) = recording.close(summary).await {
+            tracing::warn!(app = %tunnel.app.id, error = %e, "session close not recorded");
+        }
+    }
+    served?;
     Ok(())
 }
 
@@ -529,12 +858,149 @@ fn strip_hop_by_hop(headers: &mut HeaderMap) {
     }
 }
 
+/// The client certificate for a request.
+enum Resolution {
+    /// Forward, authenticating with this certificate (or none).
+    Use(Option<CertificateId>),
+    /// Several certificates and no choice yet: show the chooser.
+    Choose(Vec<AllowedCertificate>),
+    /// Refuse with this page.
+    Block(BlockReason, StatusCode),
+}
+
+fn vault_block(error: SignError) -> (BlockReason, StatusCode) {
+    match error {
+        SignError::Denied(denial) => (BlockReason::Denied(denial), StatusCode::FORBIDDEN),
+        SignError::SessionRejected => (BlockReason::SessionInvalid, StatusCode::FORBIDDEN),
+        SignError::UnknownCertificate => (BlockReason::NoCertificate, StatusCode::FORBIDDEN),
+        e => {
+            tracing::warn!(error = %e, "vault unavailable");
+            (
+                BlockReason::VaultUnavailable,
+                StatusCode::SERVICE_UNAVAILABLE,
+            )
+        }
+    }
+}
+
+/// The vault's list for this tunnel, filtered by the application's pin.
+async fn allowed(state: &State, tunnel: &Tunnel) -> Result<Vec<AllowedCertificate>, SignError> {
+    let mut cached = tunnel.allowed.lock().await;
+    let list = if let Some(list) = cached.as_ref() {
+        list.clone()
+    } else {
+        let list = tokio::time::timeout(
+            state.sign_timeout,
+            state.deps.signer.allowed_certificates(&tunnel.context),
+        )
+        .await
+        .map_err(|_| SignError::Timeout)??;
+        *cached = Some(list.clone());
+        list
+    };
+    Ok(match &tunnel.app.certificate {
+        Some(pin) => list.into_iter().filter(|c| &c.id == pin).collect(),
+        None => list,
+    })
+}
+
+async fn resolve_certificate(state: &State, tunnel: &Tunnel) -> Resolution {
+    if !tunnel.app.listed {
+        // Observation of an unlisted host: the vault is never asked.
+        return Resolution::Use(None);
+    }
+    let mut resolved = tunnel.certificate.lock().await;
+    if let Some(certificate) = resolved.as_ref() {
+        return Resolution::Use(certificate.id());
+    }
+    let list = match allowed(state, tunnel).await {
+        Ok(list) => list,
+        Err(e) => {
+            let (reason, code) = vault_block(e);
+            return Resolution::Block(reason, code);
+        }
+    };
+    let choice = match list.as_slice() {
+        [] if tunnel.app.observation => None,
+        [] => {
+            return Resolution::Block(BlockReason::NoCertificate, StatusCode::FORBIDDEN);
+        }
+        [only] => Some(only.id.clone()),
+        _ => match state.choices.chosen(&tunnel.choice_key()) {
+            Some(chosen) if list.iter().any(|c| c.id == chosen) => Some(chosen),
+            _ => return Resolution::Choose(list),
+        },
+    };
+    *resolved = Some(ClientCertificate::from(choice.clone()));
+    Resolution::Use(choice)
+}
+
+/// Requests under [`RESERVED_PREFIX`]: only the chooser's post.
+async fn handle_reserved(
+    state: &State,
+    tunnel: &Tunnel,
+    req: Request<Incoming>,
+    sequence: u64,
+) -> Response<ProxyBody> {
+    if req.uri().path() != CHOOSE_PATH || req.method() != Method::POST {
+        return status(StatusCode::NOT_FOUND);
+    }
+    let expected_origin = if tunnel.app.port == 443 {
+        format!("https://{}", tunnel.app.host)
+    } else {
+        format!("https://{}:{}", tunnel.app.host, tunnel.app.port)
+    };
+    if let Some(origin) = req.headers().get(ORIGIN)
+        && origin.as_bytes() != expected_origin.as_bytes()
+    {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    }
+    let body = match Limited::new(req.into_body(), MAX_FORM).collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(_) => return status(StatusCode::PAYLOAD_TOO_LARGE),
+    };
+    let form = chooser::parse_form(&body);
+    let (Some(token), Some(certificate)) = (form.get("token"), form.get("certificate")) else {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    };
+    let list = match allowed(state, tunnel).await {
+        Ok(list) => list,
+        Err(e) => {
+            let (reason, code) = vault_block(e);
+            return tunnel.block(reason, sequence, code);
+        }
+    };
+    let certificate = CertificateId::new(certificate.as_str());
+    if !list.iter().any(|c| c.id == certificate) {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    }
+    let Some(return_to) = state
+        .choices
+        .choose(&tunnel.choice_key(), token, certificate.clone())
+    else {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    };
+    let mut resolved = tunnel.certificate.lock().await;
+    if resolved.is_none() {
+        *resolved = Some(ClientCertificate::With(certificate));
+    }
+    let mut res = status(StatusCode::SEE_OTHER);
+    if let Ok(location) = HeaderValue::from_str(&return_to) {
+        res.headers_mut().insert(LOCATION, location);
+    }
+    res.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+#[allow(clippy::too_many_lines)]
 async fn handle_request(
     state: &State,
-    session: &Session,
+    tunnel: &Tunnel,
     req: Request<Incoming>,
 ) -> Response<ProxyBody> {
-    let app = &session.app;
+    let sequence = tunnel.next_sequence.fetch_add(1, Ordering::Relaxed);
+    let app = &tunnel.app;
     if !host_matches(req.headers(), app) {
         return status(StatusCode::MISDIRECTED_REQUEST);
     }
@@ -542,6 +1008,40 @@ async fn handle_request(
         // WebSocket and h2c upgrades are not proxied (yet).
         return status(StatusCode::NOT_IMPLEMENTED);
     }
+    let Some(recording) = tunnel.recording.as_ref() else {
+        // Fail closed: the session could not be recorded.
+        return status(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let target = req
+        .uri()
+        .path_and_query()
+        .map_or("/", http::uri::PathAndQuery::as_str)
+        .to_owned();
+    if target.starts_with(RESERVED_PREFIX) {
+        return handle_reserved(state, tunnel, req, sequence).await;
+    }
+
+    let certificate = match resolve_certificate(state, tunnel).await {
+        Resolution::Use(certificate) => certificate,
+        Resolution::Block(reason, code) => return tunnel.block(reason, sequence, code),
+        Resolution::Choose(list) => {
+            let return_to = if req.method() == Method::GET {
+                target.as_str()
+            } else {
+                "/"
+            };
+            let Some(token) = state.choices.pending(&tunnel.choice_key(), return_to) else {
+                return status(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            return ChooserPage {
+                site: &app.host,
+                certificates: &list,
+                token: &token,
+            }
+            .response();
+        }
+    };
+
     let (mut parts, body) = req.into_parts();
     let body = match Limited::new(body, state.max_request_body).collect().await {
         Ok(collected) => collected.to_bytes(),
@@ -550,18 +1050,12 @@ async fn handle_request(
         }
         Err(_) => return status(StatusCode::BAD_REQUEST),
     };
-    let target = parts
-        .uri
-        .path_and_query()
-        .map_or("/", http::uri::PathAndQuery::as_str)
-        .to_owned();
     let Ok(uri) = target.parse::<Uri>() else {
         return status(StatusCode::BAD_REQUEST);
     };
 
-    let sequence = session.next_sequence.fetch_add(1, Ordering::Relaxed);
     let record = RequestRecord {
-        session: session.id,
+        session: tunnel.context.session,
         sequence,
         app: app.id.clone(),
         host: app.host.clone(),
@@ -570,12 +1064,15 @@ async fn handle_request(
         headers: record_headers(&parts.headers),
         body_sha256: sha256_hex(&body),
         body_len: body.len() as u64,
+        body: body.clone(),
+        certificate: certificate.clone(),
     };
     // Fail closed: nothing goes upstream unless the record is durable.
-    if let Err(e) = state.recorder.record_request(&record).await {
+    if let Err(e) = recording.record_request(&record).await {
         tracing::warn!(app = %app.id, error = %e, "request not recorded; not forwarded");
         return status(StatusCode::SERVICE_UNAVAILABLE);
     }
+    drop(record);
 
     strip_hop_by_hop(&mut parts.headers);
     let mut upstream_req = Request::new(Full::new(body));
@@ -584,30 +1081,19 @@ async fn handle_request(
     *upstream_req.version_mut() = Version::HTTP_11;
     *upstream_req.headers_mut() = parts.headers;
 
-    let response = match send_upstream(state, session, upstream_req).await {
+    let response = match send_upstream(state, tunnel, upstream_req, certificate.as_ref()).await {
         Ok(response) => response,
-        Err(UpstreamError::Sign(SignError::Denied(denial))) => {
-            let reference = denial
-                .event
-                .clone()
-                .unwrap_or_else(|| format!("sessão {} · seq {sequence}", session.id.as_uuid()));
-            tracing::info!(app = %app.id, %reference, "request refused by policy");
-            return BlockPage {
-                reason: BlockReason::Denied(denial),
-                site: app.host.clone(),
-                certificate: Some(app.certificate.as_str().to_owned()),
-                reference,
-            }
-            .response(StatusCode::FORBIDDEN);
+        Err(UpstreamError::Sign(e)) => {
+            let (reason, code) = vault_block(e);
+            tracing::info!(app = %app.id, %code, "request refused by the vault");
+            return tunnel.block_for(reason, sequence, code, certificate.as_ref());
         }
         Err(UpstreamError::LegacyTlsUnsupported) => {
-            return BlockPage {
-                reason: BlockReason::LegacyNotSupported,
-                site: app.host.clone(),
-                certificate: Some(app.certificate.as_str().to_owned()),
-                reference: format!("sessão {} · seq {sequence}", session.id.as_uuid()),
-            }
-            .response(StatusCode::NOT_IMPLEMENTED);
+            return tunnel.block(
+                BlockReason::LegacyNotSupported,
+                sequence,
+                StatusCode::NOT_IMPLEMENTED,
+            );
         }
         Err(e) => {
             tracing::warn!(app = %app.id, error = %e, "upstream request failed");
@@ -616,34 +1102,41 @@ async fn handle_request(
     };
     let (mut parts, body) = response.into_parts();
     let record = ResponseRecord {
-        session: session.id,
+        session: tunnel.context.session,
         sequence,
         app: app.id.clone(),
         status: parts.status.as_u16(),
         headers: record_headers(&parts.headers),
     };
-    if let Err(e) = state.recorder.record_response(&record).await {
+    if let Err(e) = recording.record_response(&record).await {
         tracing::warn!(app = %app.id, error = %e, "response not recorded; not returned");
         return status(StatusCode::BAD_GATEWAY);
     }
     strip_hop_by_hop(&mut parts.headers);
+    let body = TeeBody::new(
+        body,
+        state.max_recorded_response_body,
+        Arc::clone(recording),
+        record,
+    );
     Response::from_parts(parts, body.boxed())
 }
 
-/// Sends on the session's upstream connection, opening it first if needed.
+/// Sends on the tunnel's upstream connection, opening it first if needed.
 async fn send_upstream(
     state: &State,
-    session: &Session,
+    tunnel: &Tunnel,
     req: Request<Full<Bytes>>,
+    certificate: Option<&CertificateId>,
 ) -> Result<Response<Incoming>, UpstreamError> {
-    let mut guard = session.upstream.lock().await;
+    let mut guard = tunnel.upstream.lock().await;
     let reusable = match guard.as_mut() {
         Some(sender) => sender.ready().await.is_ok(),
         None => false,
     };
     if !reusable {
         *guard = None;
-        *guard = Some(connect_upstream(state, session).await?);
+        *guard = Some(connect_upstream(state, tunnel, certificate).await?);
     }
     let Some(sender) = guard.as_mut() else {
         return Err(UpstreamError::Timeout);
@@ -653,9 +1146,10 @@ async fn send_upstream(
 
 async fn connect_upstream(
     state: &State,
-    session: &Session,
+    tunnel: &Tunnel,
+    certificate: Option<&CertificateId>,
 ) -> Result<SendRequest<Full<Bytes>>, UpstreamError> {
-    let app = &session.app;
+    let app = &tunnel.app;
     let connector = if app.legacy_tls {
         state
             .legacy
@@ -664,19 +1158,32 @@ async fn connect_upstream(
     } else {
         &state.connector
     };
-    let context = SigningContext {
-        app: app.id.clone(),
-        host: app.host.clone(),
-        session: session.id,
+    let remote = match certificate {
+        Some(id) => Some(Arc::new(
+            RemoteClientCert::fetch(
+                Arc::clone(&state.deps.signer),
+                id.clone(),
+                tunnel.context.clone(),
+                state.sign_timeout,
+            )
+            .await?,
+        )),
+        None => None,
     };
-    let client_auth = RemoteClientCert::fetch(
-        Arc::clone(&state.signer),
-        app.certificate.clone(),
-        context,
-        state.sign_timeout,
-    )
-    .await?;
-    let io = connector.connect(app, Arc::new(client_auth)).await?;
+    let resolver: Arc<dyn ResolvesClientCert> = match &remote {
+        Some(remote) => Arc::clone(remote) as Arc<dyn ResolvesClientCert>,
+        None => Arc::new(NoClientCert),
+    };
+    let io = match connector.connect(app, resolver).await {
+        Ok(io) => io,
+        Err(e) => {
+            // rustls only says "handshake failed": prefer the vault's answer.
+            if let Some(failure) = remote.as_ref().and_then(|r| r.take_failure()) {
+                return Err(UpstreamError::Sign(failure));
+            }
+            return Err(e);
+        }
+    };
     let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
     tokio::spawn(async move {
         if let Err(e) = connection.await {
@@ -689,7 +1196,6 @@ async fn connect_upstream(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use http::HeaderValue;
 
     fn app() -> Application {
         Application {
@@ -697,8 +1203,10 @@ mod tests {
             host: "portal.example".into(),
             port: 443,
             connect_to: None,
-            certificate: crate::signer::CertificateId::new("c"),
+            certificate: None,
             legacy_tls: false,
+            observation: false,
+            listed: true,
         }
     }
 

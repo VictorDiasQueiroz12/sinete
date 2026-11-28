@@ -24,7 +24,7 @@ use super::ProxyBody;
 use crate::signer::Denial;
 
 /// The only CSS of the page. Its hash is pinned in [`CSP`].
-const STYLE: &str = concat!(
+pub(crate) const STYLE: &str = concat!(
     ":root{color-scheme:light}",
     "body{margin:0;background:#F7F5F1;color:#14213D;",
     "font-family:Geist,system-ui,-apple-system,\"Segoe UI\",Roboto,sans-serif}",
@@ -66,7 +66,7 @@ static CSP: LazyLock<String> = LazyLock::new(|| {
 });
 
 /// The Traço mark (ink S, seal dot), inline.
-const MARK: &str = concat!(
+pub(crate) const MARK: &str = concat!(
     "<svg width=\"26\" height=\"26\" viewBox=\"0 0 100 100\" aria-hidden=\"true\">",
     "<path d=\"M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36\" fill=\"none\" ",
     "stroke=\"#14213D\" stroke-width=\"11\" stroke-linecap=\"round\"/>",
@@ -91,6 +91,18 @@ pub enum BlockReason {
     LegacyNotSupported,
     /// The vault refused by policy.
     Denied(Denial),
+    /// The connection did not come with a valid device certificate.
+    DeviceMissing,
+    /// The `CONNECT` carried no Sinete session token.
+    SessionMissing,
+    /// The session token was not accepted (by the edge or the vault).
+    SessionInvalid,
+    /// The vault allows no certificate for this user and portal.
+    NoCertificate,
+    /// The vault (or the session verifier) could not be reached.
+    VaultUnavailable,
+    /// A certificate choice did not come from this tunnel's chooser page.
+    InvalidChoice,
 }
 
 /// Everything the block page shows.
@@ -114,6 +126,12 @@ impl BlockPage {
             BlockReason::PortNotAllowed => "Porta não liberada",
             BlockReason::LegacyNotSupported => "Portal ainda não suportado",
             BlockReason::Denied(d) => d.title.as_deref().unwrap_or("Uso bloqueado pela regra"),
+            BlockReason::DeviceMissing => "Computador não reconhecido",
+            BlockReason::SessionMissing => "Entre no Sinete",
+            BlockReason::SessionInvalid => "Sessão expirada",
+            BlockReason::NoCertificate => "Nenhum certificado liberado",
+            BlockReason::VaultUnavailable => "Sinete indisponível",
+            BlockReason::InvalidChoice => "Escolha inválida",
         }
     }
 
@@ -135,6 +153,28 @@ impl BlockPage {
                 "Uma regra da sua organização não permite usar este certificado neste site \
                  agora. Se precisar, peça uma exceção ao administrador pelo agente Sinete.",
             ),
+            BlockReason::DeviceMissing => {
+                "Esta conexão não veio de um computador registrado no Sinete. Abra o agente \
+                 Sinete neste computador ou fale com o administrador."
+            }
+            BlockReason::SessionMissing => {
+                "Para usar os certificados da empresa, entre no agente Sinete neste computador."
+            }
+            BlockReason::SessionInvalid => {
+                "Sua sessão no Sinete expirou ou foi encerrada. Entre de novo pelo agente Sinete."
+            }
+            BlockReason::NoCertificate => {
+                "Nenhum certificado da empresa está liberado para você neste portal agora. Se \
+                 precisar, peça acesso ao administrador."
+            }
+            BlockReason::VaultUnavailable => {
+                "O cofre do Sinete não respondeu. Por segurança, nada foi liberado. Tente de \
+                 novo em instantes."
+            }
+            BlockReason::InvalidChoice => {
+                "A escolha de certificado expirou ou não veio da página do Sinete. Recarregue o \
+                 portal e escolha de novo."
+            }
         }
     }
 
@@ -182,25 +222,30 @@ impl BlockPage {
     /// The page as a response with `status` and its security headers.
     #[must_use]
     pub fn response(&self, status: StatusCode) -> Response<ProxyBody> {
-        let body = Full::new(Bytes::from(self.render()))
-            .map_err(|never| match never {})
-            .boxed();
-        let mut res = Response::new(body);
-        *res.status_mut() = status;
-        let h = res.headers_mut();
-        h.insert(
-            CONTENT_TYPE,
-            HeaderValue::from_static("text/html; charset=utf-8"),
-        );
-        if let Ok(csp) = HeaderValue::from_str(&CSP) {
-            h.insert(CONTENT_SECURITY_POLICY, csp);
-        }
-        h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-        h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-        h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-        h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
-        res
+        html_response(status, self.render(), &CSP)
     }
+}
+
+/// An HTML page the edge itself serves, with its security headers.
+pub(crate) fn html_response(status: StatusCode, html: String, csp: &str) -> Response<ProxyBody> {
+    let body = Full::new(Bytes::from(html))
+        .map_err(|never| match never {})
+        .boxed();
+    let mut res = Response::new(body);
+    *res.status_mut() = status;
+    let h = res.headers_mut();
+    h.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("text/html; charset=utf-8"),
+    );
+    if let Ok(csp) = HeaderValue::from_str(csp) {
+        h.insert(CONTENT_SECURITY_POLICY, csp);
+    }
+    h.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    h.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    h.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    h.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    res
 }
 
 fn row(out: &mut String, label: &str, value: &str, mono: bool) {
@@ -232,7 +277,7 @@ pub fn escape(text: &str) -> String {
 }
 
 /// Standard base64 with padding (RFC 4648), for the CSP hash.
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
