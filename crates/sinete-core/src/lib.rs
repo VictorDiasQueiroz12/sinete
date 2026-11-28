@@ -16,8 +16,11 @@
 //!   an m-of-n split secret, opened with an [`sealed_kek::Unsealer`].
 //! - [`pki`] is the internal CA and the mTLS configuration between the
 //!   processes.
+//! - [`change`] is the canonical encoding of sensitive changes and
+//!   [`webauthn`] verifies the administrators' passkey approvals of them.
 
 pub mod audit;
+pub mod change;
 pub mod crypto;
 pub mod id;
 pub mod ledger;
@@ -27,3 +30,4 @@ pub mod policy;
 pub mod sealed_kek;
 pub mod shamir;
 pub mod signing;
+pub mod webauthn;
