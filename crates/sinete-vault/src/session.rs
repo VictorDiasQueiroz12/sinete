@@ -23,10 +23,18 @@ pub struct Session {
     pub authenticated_at: OffsetDateTime,
 }
 
-/// The token is missing, unknown, expired or revoked.
-#[derive(Debug, thiserror::Error)]
-#[error("invalid session")]
-pub struct SessionError;
+/// Why a session could not be verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum SessionError {
+    /// The token is missing, unknown, expired or revoked. Answered with
+    /// `UNAUTHENTICATED`.
+    #[error("invalid session")]
+    Invalid,
+    /// The session backend failed or is unreachable. Answered with
+    /// `UNAVAILABLE`, so callers do not log the user out over an outage.
+    #[error("session backend unavailable")]
+    Unavailable,
+}
 
 /// Verifies session tokens.
 pub trait SessionVerifier: Send + Sync + 'static {
@@ -64,7 +72,7 @@ impl InMemorySessions {
     pub fn insert(&self, token: &SecretString, session: Session) -> Result<(), SessionError> {
         self.sessions
             .write()
-            .map_err(|_| SessionError)?
+            .map_err(|_| SessionError::Unavailable)?
             .insert(token.expose_secret().to_owned(), session);
         Ok(())
     }
@@ -77,12 +85,12 @@ impl SessionVerifier for InMemorySessions {
     ) -> impl Future<Output = Result<Session, SessionError>> + Send {
         let token = token.expose_secret();
         let result = if token.is_empty() {
-            Err(SessionError)
+            Err(SessionError::Invalid)
         } else {
             self.sessions
                 .read()
-                .map_err(|_| SessionError)
-                .and_then(|s| s.get(token).cloned().ok_or(SessionError))
+                .map_err(|_| SessionError::Unavailable)
+                .and_then(|s| s.get(token).cloned().ok_or(SessionError::Invalid))
         };
         std::future::ready(result)
     }

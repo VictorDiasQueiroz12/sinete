@@ -1,55 +1,56 @@
-//! The Sinete vault: the only process that holds keys. It evaluates Cedar policies, signs hashes and records its own audit events.
+//! The Sinete vault: the only process that holds keys. It evaluates Cedar
+//! policies, signs hashes, applies quorum-approved changes and records its
+//! own audit events.
 //!
 //! - [`service`] implements the `Vault` gRPC service: policy, envelope
-//!   decryption, signing, and an audit commit before any signature leaves.
-//! - [`store`], [`audit`] and [`session`] define what the service needs from
-//!   storage, the ledger and session verification, with in-memory
-//!   implementations for tests. The Postgres implementations live in
-//!   `sinete-db`.
-//! - [`router`] and [`run`] serve the health endpoints. The gRPC service is
-//!   not served by [`run`] yet: that waits for mTLS and the Postgres store.
+//!   decryption, signing, an audit commit before any signature leaves, and
+//!   `ApplySignedChange` with `WebAuthn` quorum verification.
+//! - [`admin`] implements `VaultAdmin` for operators: unseal, import,
+//!   revoke, KEK rotation.
+//! - [`kek`] is the KEK slot, which starts sealed; [`policy`] holds the
+//!   policies and reloads them on `NOTIFY`.
+//! - [`store`], [`audit`], [`session`] and [`changes`] define what the
+//!   services need, with in-memory implementations for tests; [`pg`] has
+//!   the Postgres implementations over `sinete-db`.
+//! - [`server`] runs everything: gRPC over mTLS ([`server::VaultServer`])
+//!   plus `/livez` and `/readyz`. [`client`] connects to it.
+//! - [`run`] serves only the health endpoints (kept for the binary until it
+//!   switches to [`server::VaultServer::serve`]).
 
+pub mod admin;
 pub mod audit;
+pub mod changes;
+pub mod client;
+mod config;
+pub mod kek;
+pub mod pg;
+pub mod policy;
+pub mod server;
 pub mod service;
 pub mod session;
 pub mod store;
 
 use std::future::Future;
-use std::net::{Ipv4Addr, SocketAddr};
 
 use axum::{Router, http::StatusCode, routing::get};
-use serde::Deserialize;
+pub use config::{
+    ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig, KekConfig, TlsConfig,
+};
 use tokio::net::TcpListener;
 
-/// Default port of the `vault` process.
+/// Default port of the `vault` process (health endpoints).
 pub const DEFAULT_PORT: u16 = 7401;
 
-/// Configuration of the `vault` process, read from the `[vault]` table of
-/// `sinete.toml`.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-pub struct Config {
-    /// Address to listen on. Loopback by default: exposing the process is an
-    /// explicit decision.
-    pub listen: SocketAddr,
-}
-
-impl Default for Config {
-    fn default() -> Self {
-        Self {
-            listen: SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)),
-        }
-    }
-}
-
-/// HTTP routes of the process.
+/// HTTP routes of the health-only process ([`run`]). The full server uses
+/// [`server::health_router`], whose `/readyz` reflects the seal state.
 pub fn router() -> Router {
     Router::new()
         .route("/livez", get(|| async { StatusCode::OK }))
         .route("/readyz", get(|| async { StatusCode::OK }))
 }
 
-/// Runs the process until `shutdown` resolves.
+/// Serves only the health endpoints until `shutdown` resolves. The real
+/// process is [`server::VaultServer::serve`].
 ///
 /// # Errors
 ///
