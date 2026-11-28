@@ -56,6 +56,9 @@ p12-keystore = "0.4.1"
 webpki-roots = "1.0.10"
 x509-cert = "0.3.1"
 der = "0.8.3"
+spki = "0.8.1"
+# CMS SignedData parsing for RFC 3161 time-stamp tokens (already a p12-keystore dependency).
+cms = { version = "=0.3.0-rc.2", default-features = false }
 
 # Crypto and secrets
 aws-lc-rs = "1.19.0"
