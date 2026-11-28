@@ -17,6 +17,7 @@ pub mod audit;
 pub mod crypto;
 pub mod id;
 pub mod ledger;
+pub mod merkle;
 pub mod pkcs12;
 pub mod policy;
 pub mod signing;
