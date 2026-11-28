@@ -1,317 +1,183 @@
-//! Sensitive changes and their canonical encoding.
+//! Sensitive changes and their canonical encoding, shared by the console
+//! (which builds them and collects the approvals) and the vault (which
+//! verifies the approvals and applies them).
 //!
-//! A [`Change`] is what administrators approve with their passkeys before
-//! the vault applies it (`ApplySignedChange`): a new policy set, a
-//! certificate revocation, or adding or removing an admin credential.
-//!
-//! The console builds the change, encodes it with [`Change::encode`] and
-//! asks each approving administrator for a `WebAuthn` assertion whose
-//! challenge is [`Change::challenge`]. The vault decodes the exact bytes it
-//! receives with [`Change::decode`], which accepts only the canonical
-//! encoding (re-encoding must give the same bytes), so two different byte
-//! strings can never mean the same change and approvals cannot be moved
-//! between changes.
-//!
-//! # Encoding (version 1)
+//! The canonical bytes are what the quorum signs (the `WebAuthn` challenge
+//! is their SHA-256, [`challenge_of`]) and what `ApplySignedChange.change`
+//! carries, so the encoding is deterministic and unambiguous:
 //!
 //! ```text
-//! "sinete.change.v1"            16 bytes, magic and domain separator
-//! org                           str
-//! proposed_by                   str
-//! nonce                         16 bytes, random, makes every change unique
-//! issued_at, expires_at         i64 big-endian, Unix seconds
-//! kind                          u8
-//! fields of the kind            str / bytes / u64, in declaration order
+//! "sinete.change.v1" || 0x00
+//! put(kind)
+//! u64be(field count)
+//! (put(name) || put(value))*   sorted by name (bytewise), names unique
+//! put(x) = u64be(len(x)) || x
 //! ```
 //!
-//! `str` and `bytes` are a `u32` big-endian length followed by the bytes;
-//! `str` must be UTF-8. Nothing may follow the last field.
+//! [`decode`] accepts only this exact form (sorted, unique names, nothing
+//! after the last field), so two different byte strings never mean the same
+//! change and an approval cannot be moved to another change.
+//!
+//! Every change carries `proposal_id` and `proposed_by`, so two identical
+//! edits proposed twice never share a signature. Kinds and their fields
+//! ([`ApprovedChange::parse`] checks them strictly):
+//!
+//! | Kind | Fields | Applied by |
+//! |---|---|---|
+//! | `rule.set` | `rule_id`, `cedar`, `base_version` (decimal) | vault |
+//! | `certificate.import` | `pfx`, `password`, `file_name` | vault |
+//! | `content.access` | `grantee`, `target`, `valid_secs` (decimal) | console |
 
 use aws_lc_rs::digest;
+use zeroize::Zeroizing;
 
-/// Magic prefix and domain separator of version 1.
-pub const MAGIC: &[u8; 16] = b"sinete.change.v1";
+/// Domain separator at the start of every change.
+pub const DOMAIN: &[u8] = b"sinete.change.v1\0";
 
-/// Longest accepted validity window of a change.
-pub const MAX_VALIDITY_SECONDS: i64 = 7 * 24 * 3600;
+/// `rule.set`: create or replace a Cedar rule.
+pub const RULE_SET: &str = "rule.set";
+/// `certificate.import`: import a PKCS#12 file into the vault.
+pub const CERTIFICATE_IMPORT: &str = "certificate.import";
+/// `content.access`: let a person open recorded content for a while.
+pub const CONTENT_ACCESS: &str = "content.access";
 
-/// Largest accepted encoded change.
-pub const MAX_ENCODED_LEN: usize = 1 << 20;
+/// Largest change [`decode`] accepts (a `.pfx` fits comfortably).
+pub const MAX_ENCODED_LEN: usize = 4 << 20;
 
-const KIND_POLICY_SET: u8 = 1;
-const KIND_REVOKE_CERTIFICATE: u8 = 2;
-const KIND_ADD_ADMIN_CREDENTIAL: u8 = 3;
-const KIND_REMOVE_ADMIN_CREDENTIAL: u8 = 4;
-
-/// Why a change was rejected.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-#[non_exhaustive]
-pub enum ChangeError {
-    /// Not a canonical version 1 encoding.
-    #[error("malformed change")]
-    Malformed,
-    /// A required field is empty or too long, or the validity window is
-    /// invalid.
-    #[error("invalid change: {0}")]
-    Invalid(&'static str),
-    /// The change is not valid yet or has expired.
-    #[error("change is outside its validity window")]
-    Expired,
-}
-
-/// What the change does.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ChangeKind {
-    /// Replace the organization's policies. `base_version` is the version
-    /// the administrators reviewed; the vault refuses the change if the
-    /// current version is different (no lost updates, no replays).
-    PolicySet {
-        /// Policy version the change is based on (0 for none).
-        base_version: u64,
-        /// Cedar policy text.
-        policies: String,
-    },
-    /// Revoke a certificate: it can no longer be used.
-    RevokeCertificate {
-        /// Certificate id.
-        certificate_id: String,
-        /// Free-text reason, recorded in the ledger.
-        reason: String,
-    },
-    /// Register an administrator's passkey.
-    AddAdminCredential {
-        /// Administrator id.
-        admin_id: String,
-        /// `WebAuthn` credential id.
-        credential_id: Vec<u8>,
-        /// Uncompressed SEC1 P-256 public key (65 bytes).
-        public_key: Vec<u8>,
-    },
-    /// Remove an administrator's passkey.
-    RemoveAdminCredential {
-        /// `WebAuthn` credential id.
-        credential_id: Vec<u8>,
-    },
-}
-
-impl ChangeKind {
-    /// Stable name, for audit attributes.
-    #[must_use]
-    pub const fn name(&self) -> &'static str {
-        match self {
-            Self::PolicySet { .. } => "policy.set",
-            Self::RevokeCertificate { .. } => "certificate.revoke",
-            Self::AddAdminCredential { .. } => "admin.credential.add",
-            Self::RemoveAdminCredential { .. } => "admin.credential.remove",
-        }
-    }
-}
-
-/// A proposed change.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A change being built.
 pub struct Change {
-    /// Organization the change applies to.
-    pub org: String,
-    /// Administrator who proposed it.
-    pub proposed_by: String,
-    /// Random bytes that make every change unique.
-    pub nonce: [u8; 16],
-    /// When it was proposed, Unix seconds.
-    pub issued_at: i64,
-    /// After this instant (Unix seconds) the change can no longer be applied.
-    pub expires_at: i64,
-    /// What it does.
-    pub kind: ChangeKind,
+    kind: &'static str,
+    fields: Vec<(&'static str, Zeroizing<Vec<u8>>)>,
 }
 
 impl Change {
-    /// The canonical encoding.
-    ///
-    /// # Errors
-    ///
-    /// [`ChangeError::Invalid`] if a field violates the rules checked by
-    /// [`Change::validate`].
-    pub fn encode(&self) -> Result<Vec<u8>, ChangeError> {
-        self.validate()?;
-        let mut out = Vec::with_capacity(128);
-        out.extend_from_slice(MAGIC);
-        put(&mut out, self.org.as_bytes())?;
-        put(&mut out, self.proposed_by.as_bytes())?;
-        out.extend_from_slice(&self.nonce);
-        out.extend_from_slice(&self.issued_at.to_be_bytes());
-        out.extend_from_slice(&self.expires_at.to_be_bytes());
-        match &self.kind {
-            ChangeKind::PolicySet {
-                base_version,
-                policies,
-            } => {
-                out.push(KIND_POLICY_SET);
-                out.extend_from_slice(&base_version.to_be_bytes());
-                put(&mut out, policies.as_bytes())?;
-            }
-            ChangeKind::RevokeCertificate {
-                certificate_id,
-                reason,
-            } => {
-                out.push(KIND_REVOKE_CERTIFICATE);
-                put(&mut out, certificate_id.as_bytes())?;
-                put(&mut out, reason.as_bytes())?;
-            }
-            ChangeKind::AddAdminCredential {
-                admin_id,
-                credential_id,
-                public_key,
-            } => {
-                out.push(KIND_ADD_ADMIN_CREDENTIAL);
-                put(&mut out, admin_id.as_bytes())?;
-                put(&mut out, credential_id)?;
-                put(&mut out, public_key)?;
-            }
-            ChangeKind::RemoveAdminCredential { credential_id } => {
-                out.push(KIND_REMOVE_ADMIN_CREDENTIAL);
-                put(&mut out, credential_id)?;
-            }
-        }
-        if out.len() > MAX_ENCODED_LEN {
-            return Err(ChangeError::Invalid("change too large"));
-        }
-        Ok(out)
-    }
-
-    /// Decodes a canonical encoding.
-    ///
-    /// # Errors
-    ///
-    /// [`ChangeError::Malformed`] for anything but a canonical version 1
-    /// encoding, [`ChangeError::Invalid`] for invalid fields.
-    pub fn decode(bytes: &[u8]) -> Result<Self, ChangeError> {
-        if bytes.len() > MAX_ENCODED_LEN {
-            return Err(ChangeError::Malformed);
-        }
-        let mut r = Reader(bytes);
-        if r.take(MAGIC.len())? != MAGIC {
-            return Err(ChangeError::Malformed);
-        }
-        let org = r.str()?;
-        let proposed_by = r.str()?;
-        let mut nonce = [0u8; 16];
-        nonce.copy_from_slice(r.take(16)?);
-        let issued_at = r.i64()?;
-        let expires_at = r.i64()?;
-        let kind = match r.u8()? {
-            KIND_POLICY_SET => ChangeKind::PolicySet {
-                base_version: r.u64()?,
-                policies: r.str()?,
-            },
-            KIND_REVOKE_CERTIFICATE => ChangeKind::RevokeCertificate {
-                certificate_id: r.str()?,
-                reason: r.str()?,
-            },
-            KIND_ADD_ADMIN_CREDENTIAL => ChangeKind::AddAdminCredential {
-                admin_id: r.str()?,
-                credential_id: r.bytes()?.to_vec(),
-                public_key: r.bytes()?.to_vec(),
-            },
-            KIND_REMOVE_ADMIN_CREDENTIAL => ChangeKind::RemoveAdminCredential {
-                credential_id: r.bytes()?.to_vec(),
-            },
-            _ => return Err(ChangeError::Malformed),
-        };
-        if !r.0.is_empty() {
-            return Err(ChangeError::Malformed);
-        }
-        let change = Self {
-            org,
-            proposed_by,
-            nonce,
-            issued_at,
-            expires_at,
+    /// A change of `kind` for proposal `proposal_id`, proposed by
+    /// `proposed_by`.
+    #[must_use]
+    pub fn new(kind: &'static str, proposal_id: &str, proposed_by: &str) -> Self {
+        Self {
             kind,
-        };
-        // The format has a single encoding per value, but check anyway:
-        // the bytes that were signed must be exactly what we apply.
-        if change.encode()? != bytes {
-            return Err(ChangeError::Malformed);
+            fields: Vec::new(),
         }
-        Ok(change)
+        .with("proposal_id", proposal_id.as_bytes())
+        .with("proposed_by", proposed_by.as_bytes())
     }
 
-    /// Checks the field rules: non-empty org, proposer and ids, a validity
-    /// window of at most [`MAX_VALIDITY_SECONDS`], a 65-byte public key.
-    ///
-    /// # Errors
-    ///
-    /// [`ChangeError::Invalid`] naming the first violated rule.
-    pub fn validate(&self) -> Result<(), ChangeError> {
-        if self.org.is_empty() {
-            return Err(ChangeError::Invalid("org is empty"));
+    /// Adds (or replaces) a field.
+    #[must_use]
+    pub fn with(mut self, name: &'static str, value: &[u8]) -> Self {
+        let value = Zeroizing::new(value.to_vec());
+        match self.fields.binary_search_by_key(&name, |(n, _)| n) {
+            Ok(i) => self.fields[i].1 = value,
+            Err(i) => self.fields.insert(i, (name, value)),
         }
-        if self.proposed_by.is_empty() {
-            return Err(ChangeError::Invalid("proposed_by is empty"));
-        }
-        let window = self
-            .expires_at
-            .checked_sub(self.issued_at)
-            .ok_or(ChangeError::Invalid("validity window"))?;
-        if window <= 0 || window > MAX_VALIDITY_SECONDS {
-            return Err(ChangeError::Invalid("validity window"));
-        }
-        match &self.kind {
-            ChangeKind::PolicySet { .. } => {}
-            ChangeKind::RevokeCertificate { certificate_id, .. } => {
-                if certificate_id.is_empty() {
-                    return Err(ChangeError::Invalid("certificate_id is empty"));
-                }
-            }
-            ChangeKind::AddAdminCredential {
-                admin_id,
-                credential_id,
-                public_key,
-            } => {
-                if admin_id.is_empty() || credential_id.is_empty() {
-                    return Err(ChangeError::Invalid("admin credential ids are empty"));
-                }
-                if public_key.len() != 65 || public_key[0] != 0x04 {
-                    return Err(ChangeError::Invalid(
-                        "public key must be uncompressed SEC1 P-256",
-                    ));
-                }
-            }
-            ChangeKind::RemoveAdminCredential { credential_id } => {
-                if credential_id.is_empty() {
-                    return Err(ChangeError::Invalid("credential_id is empty"));
-                }
-            }
-        }
-        Ok(())
+        self
     }
 
-    /// Checks that `now` (Unix seconds) is inside the validity window,
-    /// allowing `skew` seconds before `issued_at`.
-    ///
-    /// # Errors
-    ///
-    /// [`ChangeError::Expired`].
-    pub fn check_time(&self, now: i64, skew: i64) -> Result<(), ChangeError> {
-        if now < self.issued_at.saturating_sub(skew) || now > self.expires_at {
-            return Err(ChangeError::Expired);
+    /// The canonical bytes. Zeroized on drop, since a change may carry a
+    /// `.pfx` password.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(256));
+        out.extend_from_slice(DOMAIN);
+        put(&mut out, self.kind.as_bytes());
+        out.extend_from_slice(&(self.fields.len() as u64).to_be_bytes());
+        for (name, value) in &self.fields {
+            put(&mut out, name.as_bytes());
+            put(&mut out, value);
         }
-        Ok(())
-    }
-
-    /// The `WebAuthn` challenge approvals must sign: SHA-256 of the canonical
-    /// encoding (whose magic prefix separates it from any other use).
-    ///
-    /// # Errors
-    ///
-    /// As [`Change::encode`].
-    pub fn challenge(&self) -> Result<[u8; 32], ChangeError> {
-        Ok(challenge_of(&self.encode()?))
+        out
     }
 }
 
-/// SHA-256 of encoded change bytes: the `WebAuthn` challenge and the id under
-/// which the vault records that the change was applied.
+impl std::fmt::Debug for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Change")
+            .field("kind", &self.kind)
+            .field(
+                "fields",
+                &self.fields.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+fn put(out: &mut Vec<u8>, bytes: &[u8]) {
+    out.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+    out.extend_from_slice(bytes);
+}
+
+/// A decoded change: kind and raw fields.
+pub struct Decoded {
+    /// Kind.
+    pub kind: String,
+    /// Fields, sorted by name.
+    pub fields: Vec<(String, Zeroizing<Vec<u8>>)>,
+}
+
+impl Decoded {
+    /// Field `name`, if present.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&[u8]> {
+        self.fields
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_slice())
+    }
+}
+
+impl std::fmt::Debug for Decoded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Decoded")
+            .field("kind", &self.kind)
+            .field(
+                "fields",
+                &self.fields.iter().map(|(n, _)| n).collect::<Vec<_>>(),
+            )
+            .finish()
+    }
+}
+
+/// Decodes canonical bytes. `None` for anything that is not exactly the
+/// encoding in the [module docs](self), or longer than [`MAX_ENCODED_LEN`].
+#[must_use]
+pub fn decode(bytes: &[u8]) -> Option<Decoded> {
+    struct Reader<'a>(&'a [u8]);
+    impl Reader<'_> {
+        fn take(&mut self, n: usize) -> Option<Vec<u8>> {
+            let (h, t) = self.0.split_at_checked(n)?;
+            self.0 = t;
+            Some(h.to_vec())
+        }
+        fn u64(&mut self) -> Option<u64> {
+            Some(u64::from_be_bytes(self.take(8)?.try_into().ok()?))
+        }
+        fn field(&mut self) -> Option<Vec<u8>> {
+            let len = usize::try_from(self.u64()?).ok()?;
+            self.take(len)
+        }
+    }
+    if bytes.len() > MAX_ENCODED_LEN {
+        return None;
+    }
+    let mut r = Reader(bytes.strip_prefix(DOMAIN)?);
+    let kind = String::from_utf8(r.field()?).ok()?;
+    let count = r.u64()?;
+    let mut fields: Vec<(String, Zeroizing<Vec<u8>>)> = Vec::new();
+    for _ in 0..count {
+        let name = String::from_utf8(r.field()?).ok()?;
+        let value = Zeroizing::new(r.field()?);
+        if fields.last().is_some_and(|(prev, _)| *prev >= name) {
+            return None;
+        }
+        fields.push((name, value));
+    }
+    r.0.is_empty().then_some(Decoded { kind, fields })
+}
+
+/// SHA-256 of canonical change bytes: the `WebAuthn` challenge approvals
+/// sign, and the id under which the vault records that it applied the
+/// change.
 #[must_use]
 pub fn challenge_of(encoded: &[u8]) -> [u8; 32] {
     let d = digest::digest(&digest::SHA256, encoded);
@@ -320,49 +186,188 @@ pub fn challenge_of(encoded: &[u8]) -> [u8; 32] {
     out
 }
 
-fn put(out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), ChangeError> {
-    let len = u32::try_from(bytes.len()).map_err(|_| ChangeError::Invalid("field too long"))?;
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(bytes);
-    Ok(())
+/// Why [`ApprovedChange::parse`] rejected a change.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ChangeError {
+    /// Not a canonical encoding.
+    #[error("malformed change")]
+    Malformed,
+    /// A kind this version does not know.
+    #[error("unknown change kind")]
+    UnknownKind,
+    /// A field is missing, unexpected, empty or not in its format.
+    #[error("invalid change field {0}")]
+    Field(&'static str),
 }
 
-struct Reader<'a>(&'a [u8]);
+/// What a change does, with its fields checked.
+pub enum ChangeKind {
+    /// Create or replace the Cedar rule `rule_id`.
+    RuleSet {
+        /// Rule id: every policy in `cedar` is annotated with it.
+        rule_id: String,
+        /// Cedar text of the rule.
+        cedar: String,
+        /// Version of the rule the administrators reviewed (0 for a new
+        /// rule); the vault refuses the change if the rule moved on.
+        base_version: u64,
+    },
+    /// Import a PKCS#12 file.
+    CertificateImport {
+        /// The `.pfx` bytes.
+        pfx: Zeroizing<Vec<u8>>,
+        /// Its password.
+        password: Zeroizing<String>,
+        /// The uploaded file's name, for the record.
+        file_name: String,
+    },
+    /// Let `grantee` open recorded content `target` for `valid_secs`.
+    ContentAccess {
+        /// Who gets access.
+        grantee: String,
+        /// What content.
+        target: String,
+        /// For how long, in seconds.
+        valid_secs: u64,
+    },
+}
 
-impl<'a> Reader<'a> {
-    fn take(&mut self, n: usize) -> Result<&'a [u8], ChangeError> {
-        let (head, tail) = self.0.split_at_checked(n).ok_or(ChangeError::Malformed)?;
-        self.0 = tail;
-        Ok(head)
+impl std::fmt::Debug for ChangeKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::RuleSet {
+                rule_id,
+                base_version,
+                ..
+            } => f
+                .debug_struct("RuleSet")
+                .field("rule_id", rule_id)
+                .field("base_version", base_version)
+                .finish_non_exhaustive(),
+            Self::CertificateImport { file_name, pfx, .. } => f
+                .debug_struct("CertificateImport")
+                .field("file_name", file_name)
+                .field("pfx_len", &pfx.len())
+                .finish_non_exhaustive(),
+            Self::ContentAccess {
+                grantee,
+                target,
+                valid_secs,
+            } => f
+                .debug_struct("ContentAccess")
+                .field("grantee", grantee)
+                .field("target", target)
+                .field("valid_secs", valid_secs)
+                .finish(),
+        }
     }
+}
 
-    fn u8(&mut self) -> Result<u8, ChangeError> {
-        Ok(self.take(1)?[0])
+impl ChangeKind {
+    /// The kind's wire name ([`RULE_SET`], ...).
+    #[must_use]
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::RuleSet { .. } => RULE_SET,
+            Self::CertificateImport { .. } => CERTIFICATE_IMPORT,
+            Self::ContentAccess { .. } => CONTENT_ACCESS,
+        }
     }
+}
 
-    fn array<const N: usize>(&mut self) -> Result<[u8; N], ChangeError> {
-        let mut out = [0u8; N];
-        out.copy_from_slice(self.take(N)?);
-        Ok(out)
-    }
+/// A decoded change with its fields checked: what was approved.
+#[derive(Debug)]
+pub struct ApprovedChange {
+    /// Proposal id (unique per proposal).
+    pub proposal_id: String,
+    /// Who proposed it (a console user id, `user:...`).
+    pub proposed_by: String,
+    /// What it does.
+    pub kind: ChangeKind,
+}
 
-    fn i64(&mut self) -> Result<i64, ChangeError> {
-        Ok(i64::from_be_bytes(self.array()?))
-    }
-
-    fn u64(&mut self) -> Result<u64, ChangeError> {
-        Ok(u64::from_be_bytes(self.array()?))
-    }
-
-    fn bytes(&mut self) -> Result<&'a [u8], ChangeError> {
-        let len = u32::from_be_bytes(self.array()?);
-        self.take(usize::try_from(len).map_err(|_| ChangeError::Malformed)?)
-    }
-
-    fn str(&mut self) -> Result<String, ChangeError> {
-        std::str::from_utf8(self.bytes()?)
-            .map(str::to_owned)
-            .map_err(|_| ChangeError::Malformed)
+impl ApprovedChange {
+    /// Decodes and checks canonical bytes: a known kind with exactly its
+    /// fields (none missing, none extra), non-empty UTF-8 text fields and
+    /// canonical decimal numbers.
+    ///
+    /// # Errors
+    ///
+    /// See [`ChangeError`].
+    pub fn parse(bytes: &[u8]) -> Result<Self, ChangeError> {
+        let decoded = decode(bytes).ok_or(ChangeError::Malformed)?;
+        let expected: &[&str] = match decoded.kind.as_str() {
+            RULE_SET => &["base_version", "cedar", "rule_id"],
+            CERTIFICATE_IMPORT => &["file_name", "password", "pfx"],
+            CONTENT_ACCESS => &["grantee", "target", "valid_secs"],
+            _ => return Err(ChangeError::UnknownKind),
+        };
+        let mut names: Vec<&str> = expected.to_vec();
+        names.extend(["proposal_id", "proposed_by"]);
+        names.sort_unstable();
+        let got: Vec<&str> = decoded.fields.iter().map(|(n, _)| n.as_str()).collect();
+        if got != names {
+            let odd = decoded
+                .fields
+                .iter()
+                .map(|(n, _)| n.as_str())
+                .find(|n| !names.contains(n));
+            return Err(ChangeError::Field(match odd {
+                Some(_) => "unexpected field",
+                None => "missing field",
+            }));
+        }
+        let text = |name: &'static str| -> Result<String, ChangeError> {
+            let v = decoded.get(name).ok_or(ChangeError::Field(name))?;
+            let s = std::str::from_utf8(v).map_err(|_| ChangeError::Field(name))?;
+            if s.is_empty() {
+                return Err(ChangeError::Field(name));
+            }
+            Ok(s.to_owned())
+        };
+        let number = |name: &'static str| -> Result<u64, ChangeError> {
+            let s = text(name)?;
+            let n: u64 = s.parse().map_err(|_| ChangeError::Field(name))?;
+            // Canonical: no sign, no leading zeros.
+            if n.to_string() != s {
+                return Err(ChangeError::Field(name));
+            }
+            Ok(n)
+        };
+        let kind = match decoded.kind.as_str() {
+            RULE_SET => ChangeKind::RuleSet {
+                rule_id: text("rule_id")?,
+                cedar: text("cedar")?,
+                base_version: number("base_version")?,
+            },
+            CERTIFICATE_IMPORT => {
+                let pfx = decoded.get("pfx").ok_or(ChangeError::Field("pfx"))?;
+                if pfx.is_empty() {
+                    return Err(ChangeError::Field("pfx"));
+                }
+                let password = decoded
+                    .get("password")
+                    .ok_or(ChangeError::Field("password"))?;
+                let password =
+                    std::str::from_utf8(password).map_err(|_| ChangeError::Field("password"))?;
+                ChangeKind::CertificateImport {
+                    pfx: Zeroizing::new(pfx.to_vec()),
+                    password: Zeroizing::new(password.to_owned()),
+                    file_name: text("file_name")?,
+                }
+            }
+            _ => ChangeKind::ContentAccess {
+                grantee: text("grantee")?,
+                target: text("target")?,
+                valid_secs: number("valid_secs")?,
+            },
+        };
+        Ok(Self {
+            proposal_id: text("proposal_id")?,
+            proposed_by: text("proposed_by")?,
+            kind,
+        })
     }
 }
 
@@ -370,90 +375,143 @@ impl<'a> Reader<'a> {
 mod tests {
     use super::*;
 
-    fn change(kind: ChangeKind) -> Change {
-        Change {
-            org: "acme".into(),
-            proposed_by: "admin:ana".into(),
-            nonce: [7; 16],
-            issued_at: 1_000,
-            expires_at: 4_600,
-            kind,
-        }
+    #[test]
+    fn encoding_is_canonical_and_round_trips() {
+        let a = Change::new(RULE_SET, "p1", "user:ana")
+            .with("rule_id", b"r")
+            .with("cedar", b"permit(principal, action, resource);");
+        let b = Change::new(RULE_SET, "p1", "user:ana")
+            .with("cedar", b"permit(principal, action, resource);")
+            .with("rule_id", b"r");
+        assert_eq!(*a.canonical_bytes(), *b.canonical_bytes());
+        let other = Change::new(RULE_SET, "p2", "user:ana").with("rule_id", b"r");
+        assert_ne!(*a.canonical_bytes(), *other.canonical_bytes());
+
+        let d = decode(&a.canonical_bytes()).unwrap();
+        assert_eq!(d.kind, RULE_SET);
+        assert_eq!(d.get("rule_id"), Some(&b"r"[..]));
+        assert_eq!(d.get("proposed_by"), Some(&b"user:ana"[..]));
+        let mut bytes = a.canonical_bytes().to_vec();
+        bytes.push(0);
+        assert!(decode(&bytes).is_none());
+        assert!(decode(b"nope").is_none());
     }
 
-    fn all() -> Vec<Change> {
-        vec![
-            change(ChangeKind::PolicySet {
-                base_version: 3,
-                policies: "permit(principal, action, resource);".into(),
-            }),
-            change(ChangeKind::RevokeCertificate {
-                certificate_id: "c1".into(),
-                reason: "lost".into(),
-            }),
-            change(ChangeKind::AddAdminCredential {
-                admin_id: "admin:bia".into(),
-                credential_id: vec![1, 2, 3],
-                public_key: [vec![4], vec![9; 64]].concat(),
-            }),
-            change(ChangeKind::RemoveAdminCredential {
-                credential_id: vec![1, 2, 3],
-            }),
-        ]
+    /// The exact bytes, so both sides (and other implementations) can check
+    /// against a fixed vector.
+    #[test]
+    fn known_vector() {
+        let bytes = Change::new(CONTENT_ACCESS, "p", "u")
+            .with("valid_secs", b"60")
+            .canonical_bytes();
+        let mut want = b"sinete.change.v1\0".to_vec();
+        let put = |out: &mut Vec<u8>, b: &[u8]| {
+            out.extend_from_slice(&(b.len() as u64).to_be_bytes());
+            out.extend_from_slice(b);
+        };
+        put(&mut want, b"content.access");
+        want.extend_from_slice(&3u64.to_be_bytes());
+        for (n, v) in [
+            (&b"proposal_id"[..], &b"p"[..]),
+            (b"proposed_by", b"u"),
+            (b"valid_secs", b"60"),
+        ] {
+            put(&mut want, n);
+            put(&mut want, v);
+        }
+        assert_eq!(*bytes, want);
     }
 
     #[test]
-    fn roundtrip() {
-        for c in all() {
-            let bytes = c.encode().unwrap();
-            assert_eq!(Change::decode(&bytes).unwrap(), c);
+    fn unsorted_duplicate_truncated_and_trailing_are_rejected() {
+        let good = Change::new(RULE_SET, "p", "u").canonical_bytes();
+        for n in 0..good.len() {
+            assert!(decode(&good[..n]).is_none(), "{n}");
         }
+        // Swap the two fields: proposed_by before proposal_id.
+        let mut swapped = DOMAIN.to_vec();
+        put(&mut swapped, b"rule.set");
+        swapped.extend_from_slice(&2u64.to_be_bytes());
+        for (n, v) in [(&b"proposed_by"[..], &b"u"[..]), (b"proposal_id", b"p")] {
+            put(&mut swapped, n);
+            put(&mut swapped, v);
+        }
+        assert!(decode(&swapped).is_none());
+        let mut dup = DOMAIN.to_vec();
+        put(&mut dup, b"rule.set");
+        dup.extend_from_slice(&2u64.to_be_bytes());
+        for _ in 0..2 {
+            put(&mut dup, b"proposal_id");
+            put(&mut dup, b"p");
+        }
+        assert!(decode(&dup).is_none());
+        // Without the NUL of the domain.
+        assert!(decode(&good[..DOMAIN.len() - 1]).is_none());
+    }
+
+    fn rule(base: &[u8]) -> Zeroizing<Vec<u8>> {
+        Change::new(RULE_SET, "p1", "user:ana")
+            .with("rule_id", b"fiscal")
+            .with(
+                "cedar",
+                b"@id(\"fiscal\") permit(principal, action, resource);",
+            )
+            .with("base_version", base)
+            .canonical_bytes()
     }
 
     #[test]
-    fn every_byte_matters() {
-        let c = &all()[1];
-        let bytes = c.encode().unwrap();
-        let challenge = challenge_of(&bytes);
-        for i in 0..bytes.len() {
-            let mut bad = bytes.clone();
-            bad[i] ^= 1;
-            // Either it no longer decodes, or it decodes to another change
-            // with another challenge.
-            if let Ok(other) = Change::decode(&bad) {
-                assert_ne!(&other, c);
-                assert_ne!(challenge_of(&bad), challenge);
-            }
+    fn parse_checks_fields_strictly() {
+        let c = ApprovedChange::parse(&rule(b"6")).unwrap();
+        assert_eq!(c.proposal_id, "p1");
+        assert_eq!(c.proposed_by, "user:ana");
+        assert!(matches!(
+            c.kind,
+            ChangeKind::RuleSet { base_version: 6, ref rule_id, .. } if rule_id == "fiscal"
+        ));
+        for bad in [&b"06"[..], b"+6", b"-1", b"", b"x"] {
+            assert_eq!(
+                ApprovedChange::parse(&rule(bad)).err(),
+                Some(ChangeError::Field("base_version"))
+            );
         }
+        let missing = Change::new(RULE_SET, "p", "u")
+            .with("rule_id", b"r")
+            .canonical_bytes();
+        assert!(matches!(
+            ApprovedChange::parse(&missing),
+            Err(ChangeError::Field(_))
+        ));
+        let extra = Change::new(CONTENT_ACCESS, "p", "u")
+            .with("grantee", b"user:bia")
+            .with("target", b"s1")
+            .with("valid_secs", b"60")
+            .with("admin", b"yes")
+            .canonical_bytes();
+        assert!(matches!(
+            ApprovedChange::parse(&extra),
+            Err(ChangeError::Field(_))
+        ));
+        let unknown = Change::new("admin.add", "p", "u").canonical_bytes();
+        assert_eq!(
+            ApprovedChange::parse(&unknown).err(),
+            Some(ChangeError::UnknownKind)
+        );
+        let import = Change::new(CERTIFICATE_IMPORT, "p", "u")
+            .with("pfx", &[0x30, 0x82])
+            .with("password", b"")
+            .with("file_name", b"a.pfx")
+            .canonical_bytes();
+        let c = ApprovedChange::parse(&import).unwrap();
+        assert_eq!(c.kind.name(), CERTIFICATE_IMPORT);
+        assert!(!format!("{c:?}").contains("password: "));
     }
 
     #[test]
-    fn trailing_and_truncated_bytes_are_rejected() {
-        let bytes = all()[0].encode().unwrap();
-        let mut long = bytes.clone();
-        long.push(0);
-        assert_eq!(Change::decode(&long), Err(ChangeError::Malformed));
-        for n in 0..bytes.len() {
-            assert!(Change::decode(&bytes[..n]).is_err());
-        }
-    }
-
-    #[test]
-    fn validity_rules() {
-        let mut c = all()[0].clone();
-        c.expires_at = c.issued_at;
-        assert!(c.encode().is_err());
-        c.expires_at = c.issued_at + MAX_VALIDITY_SECONDS + 1;
-        assert!(c.encode().is_err());
-        let c = all()[0].clone();
-        assert!(c.check_time(1_000, 0).is_ok());
-        assert!(c.check_time(970, 60).is_ok());
-        assert_eq!(c.check_time(900, 60), Err(ChangeError::Expired));
-        assert_eq!(c.check_time(4_601, 60), Err(ChangeError::Expired));
-        let mut bad_key = all()[2].clone();
-        if let ChangeKind::AddAdminCredential { public_key, .. } = &mut bad_key.kind {
-            public_key[0] = 2;
-        }
-        assert!(bad_key.encode().is_err());
+    fn challenge_is_sha256_of_the_bytes() {
+        let bytes = rule(b"1");
+        let d = digest::digest(&digest::SHA256, &bytes);
+        assert_eq!(&challenge_of(&bytes)[..], d.as_ref());
+        assert_ne!(challenge_of(&bytes), challenge_of(&rule(b"2")));
     }
 }

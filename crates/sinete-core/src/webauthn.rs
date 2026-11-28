@@ -3,7 +3,7 @@
 //!
 //! Each approval is a `WebAuthn` assertion made by an administrator's
 //! registered passkey (ES256, ECDSA P-256 with SHA-256) over the challenge
-//! [`crate::change::Change::challenge`]. [`verify_assertion`] follows the
+//! [`crate::change::challenge_of`] of the change. [`verify_assertion`] follows the
 //! relying-party steps of `WebAuthn` Level 2, section 7.2:
 //!
 //! 1. the credential id is the registered one;
@@ -15,7 +15,9 @@
 //! 4. the signature is a valid ES256 signature by the registered public key
 //!    over `authenticatorData || SHA-256(clientDataJSON)`;
 //! 5. the signature counter, when the authenticator keeps one, has grown
-//!    (otherwise the credential may have been cloned).
+//!    (otherwise the credential may have been cloned). A stored counter of 0
+//!    disables this step: the vault does so, since the console checks and
+//!    stores the counter when the administrator approves.
 //!
 //! [`verify_quorum`] verifies every approval and requires the configured
 //! number of distinct administrators. Any invalid approval rejects the whole
@@ -217,6 +219,39 @@ pub fn verify_quorum(
     Ok(verified)
 }
 
+/// Decodes unpadded base64url (the form `WebAuthn` uses for credential ids
+/// in JSON). Padding, other alphabets and non-canonical trailing bits are
+/// rejected.
+#[must_use]
+pub fn base64url_decode(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(u32::from(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        }))
+    };
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 == 1 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= value(c)? << (18 - 6 * i);
+        }
+        let produced = chunk.len() - 1;
+        let all = n.to_be_bytes();
+        out.extend_from_slice(&all[1..=produced]);
+    }
+    // Canonical: re-encoding must give the same text.
+    (base64url(&out) == text).then_some(out)
+}
+
 /// Unpadded base64url.
 #[must_use]
 pub fn base64url(bytes: &[u8]) -> String {
@@ -324,6 +359,20 @@ pub(crate) mod tests {
         assert_eq!(base64url(b"foo"), "Zm9v");
         assert_eq!(base64url(b"foobar"), "Zm9vYmFy");
         assert_eq!(base64url(&[0xfb, 0xff]), "-_8");
+        for v in [
+            &b""[..],
+            b"f",
+            b"fo",
+            b"foo",
+            b"foob",
+            &[0xfb, 0xff, 0x00, 0x7f],
+        ] {
+            assert_eq!(base64url_decode(&base64url(v)).as_deref(), Some(v));
+        }
+        assert_eq!(base64url_decode("Zg=="), None);
+        assert_eq!(base64url_decode("Zh"), None); // non-canonical bits
+        assert_eq!(base64url_decode("Z"), None);
+        assert_eq!(base64url_decode("+/8"), None);
     }
 
     #[test]
