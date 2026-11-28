@@ -28,6 +28,8 @@ intoto = "intoto"
 fpt = "fpt"
 # Test input in constant-time comparison.
 abd = "abd"
+# CBOR Object Signing and Encryption (WebAuthn public keys).
+cose = "cose"
 # File extension and directory name.
 png = "png"
 # Base64 test vector (RFC 4648).
@@ -40,3 +42,5 @@ programas = "programas"
 [default.extend-identifiers]
 # Plural of PNG ("PNGs"), which the checker splits as "PN" + "Gs".
 PNGs = "PNGs"
+# Tampered test input.
+statemenT = "statemenT"

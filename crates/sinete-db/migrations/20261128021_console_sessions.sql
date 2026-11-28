@@ -4,7 +4,7 @@
 --   cannot be replayed as cookies. The CSRF token is stored as is; it is
 --   useless without the cookie it is bound to.
 -- - A session is anonymous, waiting for a second factor, or authenticated;
---   the CHECKs keep the columns consistent with that state.
+--   the CHECK constraints keep the columns consistent with that state.
 -- - A WebAuthn challenge lives in the session row and is consumed (set to
 --   NULL) by the request that verifies it.
 -- - OIDC state, nonce and PKCE verifier are kept server side, keyed by the
