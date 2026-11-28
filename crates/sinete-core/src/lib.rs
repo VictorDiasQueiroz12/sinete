@@ -12,6 +12,8 @@
 //! - [`pkcs12`] imports `.pfx` files into a certificate chain and key.
 //! - [`signing`] signs precomputed digests with a decrypted key.
 //! - [`policy`] evaluates Cedar policies, deny by default.
+//! - [`shamir`] and [`sealed_kek`] keep the KEK keyring in a file sealed by
+//!   an m-of-n split secret, opened with an [`sealed_kek::Unsealer`].
 
 pub mod audit;
 pub mod crypto;
@@ -19,4 +21,6 @@ pub mod id;
 pub mod ledger;
 pub mod pkcs12;
 pub mod policy;
+pub mod sealed_kek;
+pub mod shamir;
 pub mod signing;
