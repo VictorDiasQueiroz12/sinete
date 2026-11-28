@@ -10,7 +10,7 @@
 //!   sealed certificates.
 //! - [`policies::PolicyStore`] keeps versioned Cedar policy sets and
 //!   [`policies::PolicyListener`] follows their changes.
-//! - [`changes`] holds administrator passkeys and applies quorum-approved
+//! - [`changes`] reads the console's administrator passkeys and applies quorum-approved
 //!   changes.
 //!
 //! The schema and the role privileges live in `migrations/`; each file

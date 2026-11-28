@@ -243,6 +243,26 @@ impl CertificateRepo {
         kek: &dyn KekProvider,
         request: &ImportRequest<'_>,
     ) -> Result<ImportReceipt, CertificateError> {
+        let mut tx = db.begin().await?;
+        let receipt = self.import_pkcs12_in(&mut tx, kek, request).await?;
+        tx.commit().await?;
+        Ok(receipt)
+    }
+
+    /// [`import_pkcs12`](Self::import_pkcs12) inside `tx`: the caller
+    /// commits (for an import approved as a change, together with the
+    /// change record). The file is parsed and sealed before the database is
+    /// touched.
+    ///
+    /// # Errors
+    ///
+    /// As [`import_pkcs12`](Self::import_pkcs12).
+    pub async fn import_pkcs12_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        kek: &dyn KekProvider,
+        request: &ImportRequest<'_>,
+    ) -> Result<ImportReceipt, CertificateError> {
         let id = Uuid::now_v7();
         let id_text = id.to_string();
         let imported = pkcs12::import_pkcs12(request.pfx, request.password)?;
@@ -261,7 +281,6 @@ impl CertificateRepo {
         );
         drop(imported);
 
-        let mut tx = db.begin().await?;
         let inserted = sqlx::query(
             "INSERT INTO certificates (id, org, holder_name, holder_document, common_name, serial, \
                  not_after, key_algorithm, public_key, leaf_sha256, chain_der, groups, \
@@ -287,7 +306,7 @@ impl CertificateRepo {
         .bind(&envelope.dek.bytes)
         .bind(&envelope.dek.kek.id)
         .bind(i64::from(envelope.dek.kek.version))
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
         if inserted.rows_affected() != 1 {
             return Err(CertificateError::Duplicate);
@@ -299,8 +318,7 @@ impl CertificateRepo {
             .with("serial", meta.3.as_str())
             .with("leaf_sha256", hex(&leaf_sha256))
             .with("kek", envelope.dek.kek.to_string());
-        let receipt = self.ledger.append(&mut tx, &event).await?;
-        tx.commit().await?;
+        let receipt = self.ledger.append(tx, &event).await?;
         Ok(ImportReceipt {
             id,
             ledger_seq: receipt.seq,

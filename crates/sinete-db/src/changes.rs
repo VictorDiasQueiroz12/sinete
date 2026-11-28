@@ -1,29 +1,34 @@
 //! Administrator passkeys and applying quorum-approved changes.
 //!
-//! The vault verifies the approvals (`sinete_core::webauthn`) against
-//! [`AdminStore::active_credentials`] and then calls [`apply_change`], which
-//! does everything in one transaction:
+//! The console builds a change (`sinete_core::change`), collects its
+//! administrators' `WebAuthn` approvals and sends both to the vault
+//! (`ApplySignedChange`). The vault verifies the approvals
+//! (`sinete_core::webauthn`) against [`AdminStore::credentials`] (the
+//! console's passkeys, read-only for the vault) and then calls
+//! [`apply_change`], which does everything in one transaction:
 //!
-//! 1. moves every used credential's signature counter forward, failing if
-//!    another request already used that counter or the credential was
-//!    removed meanwhile;
-//! 2. applies the effect (new policy version, revocation, credential added
-//!    or removed);
+//! 1. refuses a change whose hash is already in `applied_changes`;
+//! 2. applies the effect: a `rule.set` inserts the next rule version and the
+//!    policy set version made of the newest version of every rule; a
+//!    `certificate.import` seals the key with the current KEK and inserts
+//!    the certificate;
 //! 3. appends a `RuleChanged` event naming the change, its hash, the
-//!    proposer and the approvers;
+//!    proposal, the proposer and the approvers;
 //! 4. records the change hash in `applied_changes` (primary key: a change
 //!    is applied at most once);
 //! 5. commits.
 
+use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::change::{Change, ChangeKind, challenge_of};
+use sinete_core::change::{ApprovedChange, ChangeKind};
+use sinete_core::crypto::KekProvider;
 use sinete_core::id::ActorId;
+use sinete_core::policy::{self, PolicyError};
 use sinete_core::webauthn::{AdminCredential, VerifiedApproval};
 use sqlx::{PgConnection, Postgres, Transaction};
-use uuid::Uuid;
 
 use crate::Db;
-use crate::certificates::{CertificateError, CertificateRepo, hex};
+use crate::certificates::{CertificateError, CertificateRepo, ImportRequest, hex};
 use crate::ledger::LedgerStore;
 use crate::policies::{PolicyStore, PolicyStoreError};
 
@@ -37,28 +42,29 @@ pub enum ChangeApplyError {
     /// A database or ledger error.
     #[error(transparent)]
     Db(#[from] crate::Error),
-    /// The policy text is invalid or the base version is stale.
+    /// The new policy set is invalid.
     #[error(transparent)]
     Policy(#[from] PolicyStoreError),
-    /// Revocation failed (unknown or already revoked certificate).
+    /// The rule is invalid on its own (syntax, schema, `@id` names).
+    #[error("invalid rule: {0}")]
+    InvalidRule(PolicyError),
+    /// The rule moved on since the administrators reviewed it.
+    #[error("rule is at version {current}, the change is based on {base}")]
+    StaleRule {
+        /// Current version of the rule (0: it does not exist).
+        current: u64,
+        /// Version the change is based on.
+        base: u64,
+    },
+    /// The import failed (bad file or password, duplicate, sealed KEK).
     #[error(transparent)]
     Certificate(#[from] CertificateError),
     /// The change was already applied.
     #[error("change already applied")]
     AlreadyApplied,
-    /// A credential's counter was used concurrently or it was removed.
-    #[error("an approval is stale")]
-    StaleApproval,
-    /// The credential to add exists, or the one to remove does not.
-    #[error("admin credential conflict")]
-    CredentialConflict,
-    /// Removing the credential would leave fewer administrators than the
-    /// quorum needs.
-    #[error("removal would break the approval quorum")]
-    WouldBreakQuorum,
-    /// The certificate id is not a UUID.
-    #[error("invalid certificate id")]
-    InvalidCertificateId,
+    /// The console applies this kind itself (`content.access`).
+    #[error("change kind not applied by the vault")]
+    NotForVault,
 }
 
 impl From<sqlx::Error> for ChangeApplyError {
@@ -68,86 +74,139 @@ impl From<sqlx::Error> for ChangeApplyError {
 }
 
 /// What applying a change produced.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedChange {
-    /// The new policy version, for a policy change.
+    /// The new policy set version, for a `rule.set`.
     pub policy_version: Option<u64>,
+    /// The new certificate id, for a `certificate.import`.
+    pub certificate_id: Option<String>,
     /// Ledger sequence of the change event.
     pub ledger_seq: u64,
 }
 
-/// Reads and writes `admin_credentials`.
+/// Reads the console's passkeys for the vault.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AdminStore;
 
 impl AdminStore {
-    /// The active credentials of `org`.
+    /// Passkeys whose approvals count for `org`: those of enabled users of
+    /// `org` who are **local** members of an admin group of `org`.
+    /// Memberships synced from an identity provider (`source = 'sso'`) do
+    /// not count, so a compromised identity provider cannot grant itself
+    /// approval power.
+    ///
+    /// `sign_count` is returned as 0: the console checks and stores the
+    /// counter when an administrator approves, possibly long before the
+    /// change reaches the vault and with later approvals in between, so the
+    /// vault cannot compare against it. A replay is impossible anyway: the
+    /// challenge is the hash of a change carrying a unique proposal id, and
+    /// `applied_changes` accepts each hash once.
     ///
     /// # Errors
     ///
-    /// A database error or a corrupt row.
-    pub async fn active_credentials(
+    /// A database error.
+    pub async fn credentials(
         &self,
         conn: &mut PgConnection,
         org: &str,
     ) -> Result<Vec<AdminCredential>, crate::Error> {
-        let rows: Vec<(Vec<u8>, String, Vec<u8>, i64)> = sqlx::query_as(
-            "SELECT credential_id, admin_id, public_key, sign_count FROM admin_credentials \
-             WHERE org = $1 AND revoked_at IS NULL \
-             ORDER BY credential_id",
+        let rows: Vec<(Vec<u8>, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT DISTINCT c.credential_id, c.user_id, c.public_key_sec1 \
+             FROM console_webauthn_credentials c \
+             JOIN console_users u ON u.id = c.user_id \
+             JOIN console_group_members m ON m.user_id = u.id AND m.source = 'local' \
+             JOIN console_groups g ON g.id = m.group_id \
+             WHERE u.enabled AND u.org_id = $1 AND g.admin AND g.org_id = $1 \
+             ORDER BY c.credential_id",
         )
         .bind(org)
         .fetch_all(&mut *conn)
         .await?;
-        rows.into_iter()
-            .map(|(credential_id, admin_id, public_key, count)| {
-                Ok(AdminCredential {
-                    credential_id,
-                    admin_id,
-                    public_key,
-                    sign_count: u32::try_from(count).map_err(|_| crate::Error::Corrupt {
-                        seq: count,
-                        column: "sign_count",
-                    })?,
-                })
+        Ok(rows
+            .into_iter()
+            .map(|(credential_id, admin_id, public_key)| AdminCredential {
+                credential_id,
+                admin_id,
+                public_key,
+                sign_count: 0,
             })
-            .collect()
-    }
-
-    /// Registers a first administrator credential. **Owner role only**
-    /// (`sinete init`): process roles cannot insert credentials except
-    /// through an approved change.
-    ///
-    /// # Errors
-    ///
-    /// A database error (for example a duplicate credential id).
-    pub async fn bootstrap(
-        &self,
-        conn: &mut PgConnection,
-        org: &str,
-        admin_id: &str,
-        credential_id: &[u8],
-        public_key: &[u8],
-    ) -> Result<(), crate::Error> {
-        sqlx::query(
-            "INSERT INTO admin_credentials (credential_id, org, admin_id, public_key) \
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(credential_id)
-        .bind(org)
-        .bind(admin_id)
-        .bind(public_key)
-        .execute(&mut *conn)
-        .await?;
-        Ok(())
+            .collect())
     }
 }
 
-/// Applies a verified change. `encoded` must be the exact bytes the
-/// approvals signed (their SHA-256 is the challenge), `approvals` the output
-/// of `sinete_core::webauthn::verify_quorum`, and `quorum` the configured
-/// number of distinct approvers (used to refuse removing a credential that
-/// would make future changes impossible). See the [module docs](self).
+/// A rule at its newest version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RuleVersion {
+    /// Rule id.
+    pub rule_id: String,
+    /// Its newest version.
+    pub version: u64,
+    /// Its Cedar text.
+    pub cedar: String,
+}
+
+/// Reads `policy_rules`.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RuleStore;
+
+impl RuleStore {
+    /// The newest version of every rule of `org`, ordered by rule id.
+    ///
+    /// # Errors
+    ///
+    /// A database error or a corrupt row.
+    pub async fn current(
+        &self,
+        conn: &mut PgConnection,
+        org: &str,
+    ) -> Result<Vec<RuleVersion>, crate::Error> {
+        let rows: Vec<(String, i64, String)> = sqlx::query_as(
+            "SELECT DISTINCT ON (rule_id) rule_id, version, cedar FROM policy_rules \
+             WHERE org = $1 ORDER BY rule_id, version DESC",
+        )
+        .bind(org)
+        .fetch_all(&mut *conn)
+        .await?;
+        let mut rules = rows
+            .into_iter()
+            .map(|(rule_id, version, cedar)| {
+                Ok(RuleVersion {
+                    rule_id,
+                    version: u64::try_from(version).map_err(|_| crate::Error::Corrupt {
+                        seq: version,
+                        column: "policy_rules.version",
+                    })?,
+                    cedar,
+                })
+            })
+            .collect::<Result<Vec<_>, crate::Error>>()?;
+        rules.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+        Ok(rules)
+    }
+}
+
+/// The policy set made of `rules`: their texts in rule id order (bytewise).
+#[must_use]
+pub fn compose(rules: &[RuleVersion]) -> String {
+    let mut sorted: Vec<&RuleVersion> = rules.iter().collect();
+    sorted.sort_by(|a, b| a.rule_id.cmp(&b.rule_id));
+    let mut out = String::new();
+    for r in sorted {
+        out.push_str("// rule ");
+        out.push_str(&r.rule_id);
+        out.push_str(" v");
+        out.push_str(&r.version.to_string());
+        out.push('\n');
+        out.push_str(r.cedar.trim_end());
+        out.push_str("\n\n");
+    }
+    out
+}
+
+/// Applies a verified change for `org`. `hash` is the SHA-256 of the exact
+/// bytes the approvals signed, `approvals` the output of
+/// `sinete_core::webauthn::verify_quorum`, and `kek` seals an imported key.
+/// See the [module docs](self).
 ///
 /// # Errors
 ///
@@ -155,12 +214,15 @@ impl AdminStore {
 pub async fn apply_change(
     db: &Db,
     ledger: &LedgerStore,
-    change: &Change,
-    encoded: &[u8],
+    kek: &dyn KekProvider,
+    org: &str,
+    change: &ApprovedChange,
+    hash: &[u8; 32],
     approvals: &[VerifiedApproval],
-    quorum: usize,
 ) -> Result<AppliedChange, ChangeApplyError> {
-    let hash = challenge_of(encoded);
+    if matches!(change.kind, ChangeKind::ContentAccess { .. }) {
+        return Err(ChangeApplyError::NotForVault);
+    }
     let actor = ActorId::new(change.proposed_by.clone());
     let mut tx = db.begin().await?;
 
@@ -175,44 +237,29 @@ pub async fn apply_change(
         return Err(ChangeApplyError::AlreadyApplied);
     }
 
-    for a in approvals {
-        let bumped = sqlx::query(
-            "UPDATE admin_credentials SET sign_count = $3 \
-             WHERE credential_id = $1 AND org = $2 AND revoked_at IS NULL \
-               AND (sign_count < $3 OR (sign_count = 0 AND $3 = 0))",
-        )
-        .bind(&a.credential_id)
-        .bind(&change.org)
-        .bind(i64::from(a.sign_count))
-        .execute(&mut *tx)
-        .await?;
-        if bumped.rows_affected() != 1 {
-            return Err(ChangeApplyError::StaleApproval);
-        }
-    }
-
     let event = AuditEvent::new(EventKind::RuleChanged, actor.clone())
         .with("change", change.kind.name())
-        .with("org", change.org.as_str())
-        .with("change_sha256", hex(&hash))
+        .with("org", org)
+        .with("change_sha256", hex(hash))
+        .with("proposal", change.proposal_id.as_str())
         .with("proposed_by", change.proposed_by.as_str())
         .with("approved_by", approvers(approvals).join(","));
-    let (event, policy_version) =
-        apply_effect(&mut tx, ledger, change, &actor, &hash, quorum, event).await?;
+    let (event, mut applied) =
+        apply_effect(&mut tx, ledger, kek, org, change, &actor, hash, event).await?;
 
     let receipt = ledger.append(&mut tx, &event).await?;
     let ledger_seq = i64::try_from(receipt.seq).map_err(|_| crate::Error::SeqOutOfRange)?;
     let recorded = sqlx::query(
         "INSERT INTO applied_changes \
-             (change_sha256, org, kind, proposed_by, approved_by, change, ledger_seq) \
+             (change_sha256, org, kind, proposal_id, proposed_by, approved_by, ledger_seq) \
          VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(&hash[..])
-    .bind(&change.org)
+    .bind(org)
     .bind(change.kind.name())
+    .bind(&change.proposal_id)
     .bind(&change.proposed_by)
     .bind(approvers(approvals))
-    .bind(encoded)
     .bind(ledger_seq)
     .execute(&mut *tx)
     .await;
@@ -228,112 +275,122 @@ pub async fn apply_change(
         Err(e) => return Err(e.into()),
     }
     tx.commit().await?;
-    Ok(AppliedChange {
-        policy_version,
-        ledger_seq: receipt.seq,
-    })
+    applied.ledger_seq = receipt.seq;
+    Ok(applied)
 }
 
 /// Step 2 of [`apply_change`]: the change's effect, inside `tx`. Returns the
 /// change event with the effect's attributes added.
+#[allow(clippy::too_many_arguments)]
 async fn apply_effect(
     tx: &mut Transaction<'_, Postgres>,
     ledger: &LedgerStore,
-    change: &Change,
+    kek: &dyn KekProvider,
+    org: &str,
+    change: &ApprovedChange,
     actor: &ActorId,
     hash: &[u8; 32],
-    quorum: usize,
     mut event: AuditEvent,
-) -> Result<(AuditEvent, Option<u64>), ChangeApplyError> {
-    let mut policy_version = None;
+) -> Result<(AuditEvent, AppliedChange), ChangeApplyError> {
+    let mut applied = AppliedChange {
+        policy_version: None,
+        certificate_id: None,
+        ledger_seq: 0,
+    };
     match &change.kind {
-        ChangeKind::PolicySet {
+        ChangeKind::RuleSet {
+            rule_id,
+            cedar,
             base_version,
-            policies,
         } => {
-            let v = PolicyStore
-                .insert(
+            policy::validate_rule(rule_id, cedar).map_err(ChangeApplyError::InvalidRule)?;
+            // Serializes rule and policy changes per organization until
+            // commit (PolicyStore::insert takes the same lock again).
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock(hashtextextended('sinete_policies:' || $1, 0))",
+            )
+            .bind(org)
+            .execute(&mut **tx)
+            .await?;
+            let mut rules = RuleStore.current(tx, org).await?;
+            let current = rules
+                .iter()
+                .find(|r| r.rule_id == *rule_id)
+                .map_or(0, |r| r.version);
+            if current != *base_version {
+                return Err(ChangeApplyError::StaleRule {
+                    current,
+                    base: *base_version,
+                });
+            }
+            let version = current.checked_add(1).ok_or(crate::Error::SeqOutOfRange)?;
+            rules.retain(|r| r.rule_id != *rule_id);
+            rules.push(RuleVersion {
+                rule_id: rule_id.clone(),
+                version,
+                cedar: cedar.clone(),
+            });
+            let policies = compose(&rules);
+            let policy_version = PolicyStore
+                .insert(tx, org, &policies, &change.proposed_by, None, Some(hash))
+                .await?;
+            sqlx::query(
+                "INSERT INTO policy_rules \
+                     (org, rule_id, version, cedar, policy_version, created_by, change_sha256) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+            )
+            .bind(org)
+            .bind(rule_id)
+            .bind(i64::try_from(version).map_err(|_| crate::Error::SeqOutOfRange)?)
+            .bind(cedar)
+            .bind(i64::try_from(policy_version).map_err(|_| crate::Error::SeqOutOfRange)?)
+            .bind(&change.proposed_by)
+            .bind(&hash[..])
+            .execute(&mut **tx)
+            .await?;
+            applied.policy_version = Some(policy_version);
+            event = event
+                .with("rule", rule_id.as_str())
+                .with("rule_version", version.to_string())
+                .with("policy_version", policy_version.to_string());
+        }
+        ChangeKind::CertificateImport {
+            pfx,
+            password,
+            file_name,
+        } => {
+            let password = SecretString::from(password.as_str());
+            // import_pkcs12_in records its own event; the change event
+            // links it to the approvals.
+            let receipt = CertificateRepo::new(ledger.clone())
+                .import_pkcs12_in(
                     tx,
-                    &change.org,
-                    policies,
-                    &change.proposed_by,
-                    Some(*base_version),
-                    Some(hash),
+                    kek,
+                    &ImportRequest {
+                        org,
+                        groups: &[],
+                        pfx,
+                        password: &password,
+                        actor,
+                    },
                 )
                 .await?;
-            policy_version = Some(v);
-            event = event.with("policy_version", v.to_string());
-        }
-        ChangeKind::RevokeCertificate {
-            certificate_id,
-            reason,
-        } => {
-            let id = Uuid::parse_str(certificate_id)
-                .map_err(|_| ChangeApplyError::InvalidCertificateId)?;
-            // revoke_in records its own event; the change event below links
-            // it to the approvals.
-            CertificateRepo::new(ledger.clone())
-                .revoke_in(tx, &change.org, id, actor, reason)
-                .await?;
-            event = event.with("certificate", certificate_id.as_str());
-        }
-        ChangeKind::AddAdminCredential {
-            admin_id,
-            credential_id,
-            public_key,
-        } => {
-            let inserted = sqlx::query(
-                "INSERT INTO admin_credentials (credential_id, org, admin_id, public_key) \
-                 VALUES ($1, $2, $3, $4) ON CONFLICT (credential_id) DO NOTHING",
-            )
-            .bind(credential_id)
-            .bind(&change.org)
-            .bind(admin_id)
-            .bind(public_key)
-            .execute(&mut **tx)
-            .await?;
-            if inserted.rows_affected() != 1 {
-                return Err(ChangeApplyError::CredentialConflict);
-            }
+            let id = receipt.id.to_string();
             event = event
-                .with("admin", admin_id.as_str())
-                .with("credential", hex(credential_id));
+                .with("certificate", id.as_str())
+                .with("file_name", file_name.as_str());
+            applied.certificate_id = Some(id);
         }
-        ChangeKind::RemoveAdminCredential { credential_id } => {
-            let removed = sqlx::query(
-                "UPDATE admin_credentials SET revoked_at = now() \
-                 WHERE credential_id = $1 AND org = $2 AND revoked_at IS NULL",
-            )
-            .bind(credential_id)
-            .bind(&change.org)
-            .execute(&mut **tx)
-            .await?;
-            if removed.rows_affected() != 1 {
-                return Err(ChangeApplyError::CredentialConflict);
-            }
-            let admins: i64 = sqlx::query_scalar(
-                "SELECT count(DISTINCT admin_id) FROM admin_credentials \
-                 WHERE org = $1 AND revoked_at IS NULL",
-            )
-            .bind(&change.org)
-            .fetch_one(&mut **tx)
-            .await?;
-            if usize::try_from(admins).unwrap_or(0) < quorum.max(1) {
-                return Err(ChangeApplyError::WouldBreakQuorum);
-            }
-            event = event.with("credential", hex(credential_id));
-        }
+        ChangeKind::ContentAccess { .. } => return Err(ChangeApplyError::NotForVault),
     }
-
-    Ok((event, policy_version))
+    Ok((event, applied))
 }
 
-/// Distinct approving admins, sorted.
 fn approvers(approvals: &[VerifiedApproval]) -> Vec<String> {
-    let mut admins: Vec<String> = approvals.iter().map(|a| a.admin_id.clone()).collect();
-    admins.sort();
-    admins.dedup();
-    admins
+    let mut ids: Vec<String> = approvals.iter().map(|a| a.admin_id.clone()).collect();
+    ids.sort();
+    ids.dedup();
+    ids
 }
 
 #[cfg(test)]
@@ -341,15 +398,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approvers_are_distinct_and_sorted() {
-        let a = |id: &str| VerifiedApproval {
-            admin_id: id.into(),
-            credential_id: vec![1],
-            sign_count: 0,
-        };
-        assert_eq!(
-            approvers(&[a("bia"), a("ana"), a("bia")]),
-            vec!["ana".to_owned(), "bia".to_owned()]
-        );
+    fn compose_orders_rules_and_validates() {
+        let rules = vec![
+            RuleVersion {
+                rule_id: "b".into(),
+                version: 2,
+                cedar: r#"@id("b") forbid(principal, action, resource);"#.into(),
+            },
+            RuleVersion {
+                rule_id: "a".into(),
+                version: 1,
+                cedar: r#"@id("a") permit(principal, action, resource);"#.into(),
+            },
+        ];
+        let text = compose(&rules);
+        assert!(text.find("@id(\"a\")").unwrap() < text.find("@id(\"b\")").unwrap());
+        let engine = sinete_core::policy::PolicyEngine::new(&text).unwrap();
+        assert_eq!(engine.len(), 2);
+        assert_eq!(compose(&[]), "");
     }
 }

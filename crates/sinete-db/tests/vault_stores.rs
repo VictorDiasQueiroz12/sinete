@@ -12,7 +12,9 @@ use p12_keystore::{
 };
 use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
 use secrecy::{ExposeSecret, SecretString};
-use sinete_core::change::{Change, ChangeKind};
+use sinete_core::change::{
+    ApprovedChange, CERTIFICATE_IMPORT, CONTENT_ACCESS, Change, RULE_SET, challenge_of,
+};
 use sinete_core::crypto::{self, KekProvider, LocalKekProvider};
 use sinete_core::id::ActorId;
 use sinete_core::ledger::Head;
@@ -20,7 +22,7 @@ use sinete_core::policy::EXAMPLE_POLICIES;
 use sinete_core::webauthn::VerifiedApproval;
 use sinete_db::Db;
 use sinete_db::certificates::{CertificateError, CertificateRepo, ImportRequest};
-use sinete_db::changes::{AdminStore, ChangeApplyError, apply_change};
+use sinete_db::changes::{AdminStore, ChangeApplyError, RuleStore, apply_change};
 use sinete_db::ledger::LedgerStore;
 use sinete_db::policies::{PolicyListener, PolicyNotice, PolicyStore, PolicyStoreError};
 use sqlx::{AssertSqlSafe, PgPool};
@@ -428,106 +430,229 @@ async fn committed_policy_versions_are_notified(pool: PgPool) -> TestResult {
     Ok(())
 }
 
-fn change(kind: ChangeKind) -> Change {
-    let now = time::OffsetDateTime::now_utc().unix_timestamp();
-    let mut nonce = [0u8; 16];
-    aws_lc_rs::rand::fill(&mut nonce).unwrap();
-    Change {
-        org: "acme".into(),
-        proposed_by: "admin:ana".into(),
-        nonce,
-        issued_at: now,
-        expires_at: now + 600,
-        kind,
-    }
+fn rule_change(proposal: &str, rule_id: &str, base: u64) -> (ApprovedChange, [u8; 32]) {
+    let cedar = format!(r#"@id("{rule_id}") permit(principal, action, resource);"#);
+    let bytes = Change::new(RULE_SET, proposal, "user:ana")
+        .with("rule_id", rule_id.as_bytes())
+        .with("cedar", cedar.as_bytes())
+        .with("base_version", base.to_string().as_bytes())
+        .canonical_bytes();
+    (ApprovedChange::parse(&bytes).unwrap(), challenge_of(&bytes))
 }
 
-fn approval(admin: &str, id: u8, count: u32) -> VerifiedApproval {
+fn approval(admin: &str, id: u8) -> VerifiedApproval {
     VerifiedApproval {
         admin_id: admin.into(),
         credential_id: vec![id; 16],
-        sign_count: count,
+        sign_count: 1,
     }
 }
 
-async fn bootstrap_admins(pool: &PgPool) -> TestResult {
-    let mut conn = pool.acquire().await?;
+/// acme with admins bia (local member of an admin group), caio (only an SSO
+/// member), dani (disabled) and a user of another organization.
+async fn seed_console(pool: &PgPool) -> TestResult {
     let key = [vec![4u8], vec![1u8; 64]].concat();
-    AdminStore
-        .bootstrap(&mut conn, "acme", "admin:ana", &[1; 16], &key)
+    let cose = vec![0xa5u8; 77];
+    for sql in [
+        "INSERT INTO console_organizations (id, name) VALUES ('acme', 'Acme'), ('other', 'Other')",
+        "INSERT INTO console_groups (id, org_id, name, admin) VALUES \
+         ('acme-admins', 'acme', 'Admins', true), ('acme-fiscal', 'acme', 'Fiscal', false), \
+         ('other-admins', 'other', 'Admins', true)",
+    ] {
+        sqlx::query(sql).execute(pool).await?;
+    }
+    for (i, (user, org, enabled, group, source)) in [
+        ("user:bia", "acme", true, "acme-admins", "local"),
+        ("user:caio", "acme", true, "acme-admins", "sso"),
+        ("user:dani", "acme", false, "acme-admins", "local"),
+        ("user:eva", "acme", true, "acme-fiscal", "local"),
+        ("user:fabi", "other", true, "other-admins", "local"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let n = u8::try_from(i).unwrap() + 2;
+        sqlx::query(
+            "INSERT INTO console_users (id, org_id, email, display_name, origin, enabled, \
+             webauthn_user_handle) VALUES ($1, $2, $3, $1, 'local', $4, $5)",
+        )
+        .bind(user)
+        .bind(org)
+        .bind(format!("{}@example.com", &user[5..]))
+        .bind(enabled)
+        .bind(vec![n; 16])
+        .execute(pool)
         .await?;
-    AdminStore
-        .bootstrap(&mut conn, "acme", "admin:bia", &[2; 16], &key)
+        sqlx::query(
+            "INSERT INTO console_group_members (group_id, user_id, source) VALUES ($1, $2, $3)",
+        )
+        .bind(group)
+        .bind(user)
+        .bind(source)
+        .execute(pool)
         .await?;
+        sqlx::query(
+            "INSERT INTO console_webauthn_credentials \
+             (credential_id, user_id, public_key_cose, public_key_sec1, sign_count, aaguid, label) \
+             VALUES ($1, $2, $3, $4, 7, $5, 'key')",
+        )
+        .bind(vec![n; 16])
+        .bind(user)
+        .bind(&cose)
+        .bind(&key)
+        .bind(vec![0u8; 16])
+        .execute(pool)
+        .await?;
+    }
     Ok(())
 }
 
 #[sqlx::test]
-async fn approved_changes_apply_once_and_counters_only_grow(pool: PgPool) -> TestResult {
-    bootstrap_admins(&pool).await?;
+async fn only_local_admins_of_the_org_can_approve(pool: PgPool) -> TestResult {
+    seed_console(&pool).await?;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL ROLE sinete_vault")
+        .execute(&mut *tx)
+        .await?;
+    let creds = AdminStore.credentials(&mut tx, "acme").await?;
+    tx.rollback().await?;
+    let admins: Vec<&str> = creds.iter().map(|c| c.admin_id.as_str()).collect();
+    assert_eq!(admins, ["user:bia"]);
+    assert_eq!(creds[0].sign_count, 0);
+    assert_eq!(creds[0].credential_id, vec![2u8; 16]);
+    // The vault never writes console identities.
+    for sql in [
+        "UPDATE console_webauthn_credentials SET sign_count = 99",
+        "INSERT INTO console_group_members (group_id, user_id, source) \
+         VALUES ('acme-admins', 'user:eva', 'local')",
+        "UPDATE console_users SET enabled = true",
+    ] {
+        assert_eq!(
+            sqlstate_as(&pool, "sinete_vault", sql).await?.as_deref(),
+            Some(INSUFFICIENT_PRIVILEGE),
+            "{sql}"
+        );
+    }
+    Ok(())
+}
+
+#[sqlx::test]
+async fn approved_changes_apply_once_and_rules_version_per_rule(pool: PgPool) -> TestResult {
     let db = Db::from_pool(pool.clone());
     let ledger = LedgerStore::main();
-    let c = change(ChangeKind::PolicySet {
-        base_version: 0,
-        policies: EXAMPLE_POLICIES.into(),
-    });
-    let bytes = c.encode()?;
-    let approvals = [approval("admin:ana", 1, 5), approval("admin:bia", 2, 9)];
-    let applied = apply_change(&db, &ledger, &c, &bytes, &approvals, 2).await?;
+    let kek = LocalKekProvider::generate("local:test")?;
+    let approvals = [approval("user:bia", 2), approval("user:caio", 3)];
+
+    let (c, hash) = rule_change("p1", "fiscal", 0);
+    let applied = apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await?;
     assert_eq!(applied.policy_version, Some(1));
 
     // Replay of the same bytes is refused.
     assert!(matches!(
-        apply_change(&db, &ledger, &c, &bytes, &approvals, 2).await,
+        apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await,
         Err(ChangeApplyError::AlreadyApplied)
     ));
-    // A new change reusing the old counters is refused.
-    let c2 = change(ChangeKind::PolicySet {
-        base_version: 1,
-        policies: EXAMPLE_POLICIES.into(),
-    });
+    // A second rule, then a new version of the first.
+    let (c, hash) = rule_change("p2", "ti", 0);
+    apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await?;
+    let (c, hash) = rule_change("p3", "fiscal", 1);
+    let applied = apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await?;
+    assert_eq!(applied.policy_version, Some(3));
+    // Stale base version of the rule.
+    let (c, hash) = rule_change("p4", "fiscal", 1);
     assert!(matches!(
-        apply_change(&db, &ledger, &c2, &c2.encode()?, &approvals, 2).await,
-        Err(ChangeApplyError::StaleApproval)
+        apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await,
+        Err(ChangeApplyError::StaleRule {
+            current: 2,
+            base: 1
+        })
     ));
-    // Stale base version.
-    let c3 = change(ChangeKind::PolicySet {
-        base_version: 0,
-        policies: EXAMPLE_POLICIES.into(),
-    });
-    let fresh = [approval("admin:ana", 1, 6), approval("admin:bia", 2, 10)];
+    // A rule whose policies are not named after it.
+    let bytes = Change::new(RULE_SET, "p5", "user:ana")
+        .with("rule_id", b"x")
+        .with("cedar", br#"@id("y") permit(principal, action, resource);"#)
+        .with("base_version", b"0")
+        .canonical_bytes();
+    let c = ApprovedChange::parse(&bytes)?;
     assert!(matches!(
-        apply_change(&db, &ledger, &c3, &c3.encode()?, &fresh, 2).await,
-        Err(ChangeApplyError::Policy(PolicyStoreError::Conflict { .. }))
+        apply_change(
+            &db,
+            &ledger,
+            &kek,
+            "acme",
+            &c,
+            &challenge_of(&bytes),
+            &approvals
+        )
+        .await,
+        Err(ChangeApplyError::InvalidRule(_))
     ));
-    // Nothing of the failed attempts stuck: counters are as after the first.
-    let counts: Vec<i64> =
-        sqlx::query_scalar("SELECT sign_count FROM admin_credentials ORDER BY credential_id")
-            .fetch_all(&pool)
-            .await?;
-    assert_eq!(counts, vec![5, 9]);
+
+    let mut conn = pool.acquire().await?;
+    let rules = RuleStore.current(&mut conn, "acme").await?;
+    let versions: Vec<(&str, u64)> = rules
+        .iter()
+        .map(|r| (r.rule_id.as_str(), r.version))
+        .collect();
+    assert_eq!(versions, [("fiscal", 2), ("ti", 1)]);
+    let loaded = PolicyStore
+        .load_latest_valid(&mut conn, "acme")
+        .await?
+        .unwrap();
+    assert_eq!((loaded.version, loaded.engine.len()), (3, 2));
     let applied_rows: i64 = sqlx::query_scalar("SELECT count(*) FROM applied_changes")
         .fetch_one(&pool)
         .await?;
-    assert_eq!(applied_rows, 1);
+    assert_eq!(applied_rows, 3);
 
-    // Removing a credential that would leave one admin breaks the quorum.
-    let c4 = change(ChangeKind::RemoveAdminCredential {
-        credential_id: vec![2; 16],
-    });
+    // An approved import seals and stores the certificate with the change.
+    let file = pfx("EMPRESA LTDA:12345678000199");
+    let bytes = Change::new(CERTIFICATE_IMPORT, "p6", "user:ana")
+        .with("pfx", &file)
+        .with("password", PASSWORD.as_bytes())
+        .with("file_name", b"empresa.pfx")
+        .canonical_bytes();
+    let c = ApprovedChange::parse(&bytes)?;
+    let applied = apply_change(
+        &db,
+        &ledger,
+        &kek,
+        "acme",
+        &c,
+        &challenge_of(&bytes),
+        &approvals,
+    )
+    .await?;
+    assert!(applied.certificate_id.is_some());
+    // content.access is the console's.
+    let bytes = Change::new(CONTENT_ACCESS, "p7", "user:ana")
+        .with("grantee", b"user:bia")
+        .with("target", b"s1")
+        .with("valid_secs", b"60")
+        .canonical_bytes();
+    let c = ApprovedChange::parse(&bytes)?;
     assert!(matches!(
-        apply_change(&db, &ledger, &c4, &c4.encode()?, &fresh, 2).await,
-        Err(ChangeApplyError::WouldBreakQuorum)
+        apply_change(
+            &db,
+            &ledger,
+            &kek,
+            "acme",
+            &c,
+            &challenge_of(&bytes),
+            &approvals
+        )
+        .await,
+        Err(ChangeApplyError::NotForVault)
     ));
 
-    // Neither console nor edge can register credentials or record changes.
+    // Neither console nor edge can write rules or record changes; rule
+    // versions never change.
     for role in ["sinete_console", "sinete_edge"] {
         for sql in [
-            "INSERT INTO admin_credentials (credential_id, org, admin_id, public_key) \
-             VALUES ('\\x09', 'acme', 'x', '\\x04')",
-            "UPDATE admin_credentials SET sign_count = 0",
-            "INSERT INTO applied_changes (change_sha256, org, kind, proposed_by, approved_by, change, ledger_seq) \
-             VALUES (decode(repeat('00', 32), 'hex'), 'acme', 'k', 'p', '{a}', '\\x00', 1)",
+            "INSERT INTO policy_rules (org, rule_id, version, cedar, policy_version, created_by, change_sha256) \
+             VALUES ('acme', 'z', 1, 'x', 1, 'p', decode(repeat('00', 32), 'hex'))",
+            "INSERT INTO applied_changes (change_sha256, org, kind, proposal_id, proposed_by, approved_by, ledger_seq) \
+             VALUES (decode(repeat('00', 32), 'hex'), 'acme', 'k', 'p', 'p', '{a}', 1)",
         ] {
             assert_eq!(
                 sqlstate_as(&pool, role, sql).await?.as_deref(),
@@ -536,9 +661,8 @@ async fn approved_changes_apply_once_and_counters_only_grow(pool: PgPool) -> Tes
             );
         }
     }
-    // Counters cannot go back, even for the owner.
     let state = sqlstate(
-        sqlx::query("UPDATE admin_credentials SET sign_count = 0")
+        sqlx::query("UPDATE policy_rules SET cedar = 'x'")
             .execute(&pool)
             .await,
     );
