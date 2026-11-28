@@ -1,28 +1,39 @@
-//! Recording of proxied requests and responses.
+//! Recording of proxied sessions, requests and responses.
 //!
-//! The proxy awaits [`RequestRecorder::record_request`] before it forwards a
-//! request. If recording fails, the request is not forwarded (fail closed).
-//! The production recorder writes the record into the ledger in the same
-//! transaction as the audit event; that lives with the vault/db work and
-//! plugs in here.
+//! The proxy opens a [`SessionRecorder`] for each tunnel
+//! ([`RequestRecorder::open_session`]) before it serves anything in it, and
+//! awaits [`SessionRecorder::record_request`] before it forwards a request.
+//! If either fails, nothing is forwarded (fail closed). Response bodies are
+//! streamed to the browser through a bounded tee
+//! ([`crate::proxy::tee`]); what it captured is handed to
+//! [`SessionRecorder::record_response_body`] once the body ends (or the
+//! browser goes away), with a `truncated` flag if the body was longer than
+//! the limit.
 //!
-//! Credentials never reach a record: the values of `Cookie`, `Set-Cookie`,
-//! `Authorization` and `Proxy-Authorization` are replaced by their SHA-256,
-//! so the history can still show that two requests carried the same
-//! session without holding the session itself.
+//! The production recorder is [`crate::ledger::LedgerRecorder`]: metadata in
+//! the ledger, bodies encrypted into `content_staging`.
 //!
-//! Records implement neither `Debug` nor `Serialize`: the request target
-//! and headers may carry personal data and must not end up in logs.
+//! Credentials never reach a record in clear: the values of `Cookie`,
+//! `Set-Cookie`, `Authorization` and `Proxy-Authorization` are replaced by
+//! their SHA-256, so the history can still show that two requests carried
+//! the same session without holding the session itself. Bodies may hold
+//! credentials (login forms); they are only ever stored encrypted.
+//!
+//! Records implement neither `Debug` nor `Serialize`: the request target,
+//! headers and bodies may carry personal data and must not end up in logs.
 
 use std::fmt::Write as _;
-use std::sync::Mutex;
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::digest;
+use bytes::Bytes;
 use http::HeaderMap;
 use uuid::Uuid;
 
 use crate::apps::AppId;
-use crate::signer::BoxFuture;
+use crate::identity::DeviceIdentity;
+use crate::signer::{BoxFuture, CertificateId};
 
 /// Headers whose values are recorded only as a SHA-256.
 pub const SENSITIVE_HEADERS: &[&str] = &[
@@ -41,6 +52,12 @@ impl SessionId {
     #[must_use]
     pub fn new() -> Self {
         Self(Uuid::now_v7())
+    }
+
+    /// Wraps an existing id (read back from a record).
+    #[must_use]
+    pub const fn from_uuid(id: Uuid) -> Self {
+        Self(id)
     }
 
     /// The underlying UUID.
@@ -74,6 +91,29 @@ pub struct RecordedHeader {
     pub value: RecordedValue,
 }
 
+/// A tunnel, as recorded when it opens.
+#[derive(Clone)]
+pub struct SessionInfo {
+    /// Session id.
+    pub session: SessionId,
+    /// Application.
+    pub app: AppId,
+    /// Portal host.
+    pub host: String,
+    /// False for an unlisted host in observation mode.
+    pub listed: bool,
+    /// The application runs in observation mode.
+    pub observation: bool,
+    /// Ledger actor (from the session verifier).
+    pub actor: String,
+    /// The device.
+    pub device: DeviceIdentity,
+    /// Source address of the PC.
+    pub source_ip: Option<IpAddr>,
+    /// Trace id (also sent to the vault).
+    pub trace_id: String,
+}
+
 /// A request, as recorded before it is forwarded.
 #[derive(Clone)]
 pub struct RequestRecord {
@@ -91,10 +131,14 @@ pub struct RequestRecord {
     pub target: String,
     /// Headers, credentials hashed.
     pub headers: Vec<RecordedHeader>,
+    /// The whole body (bounded by the proxy's request limit).
+    pub body: Bytes,
     /// Lowercase hex SHA-256 of the body.
     pub body_sha256: String,
     /// Body length in bytes.
     pub body_len: u64,
+    /// Certificate the tunnel authenticates with, if any.
+    pub certificate: Option<CertificateId>,
 }
 
 /// A response, as recorded before it is returned to the browser.
@@ -112,37 +156,89 @@ pub struct ResponseRecord {
     pub headers: Vec<RecordedHeader>,
 }
 
+/// A response body, as captured by the tee after it was streamed.
+#[derive(Clone)]
+pub struct ResponseBodyRecord {
+    /// The response this body belongs to.
+    pub response: ResponseRecord,
+    /// The captured bytes: the whole body, or its first
+    /// `max_recorded_response_body` bytes if `truncated`.
+    pub captured: Bytes,
+    /// Bytes streamed to the browser in total.
+    pub body_len: u64,
+    /// Lowercase hex SHA-256 of all streamed bytes (not only the captured
+    /// ones).
+    pub body_sha256: String,
+    /// The body was longer than the capture limit.
+    pub truncated: bool,
+    /// The body ended normally (false: upstream error or browser gone).
+    pub complete: bool,
+}
+
+/// How a tunnel ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SessionSummary {
+    /// Requests seen in the tunnel (forwarded or not).
+    pub requests: u64,
+}
+
 /// Why a record could not be written.
 #[derive(Debug, thiserror::Error)]
 #[error("recording failed: {0}")]
 pub struct RecordError(pub String);
 
-/// Writes request and response records. Implementations must only return
-/// `Ok` once the record is durable.
+/// Opens the recording of each tunnel. Implementations must only return
+/// `Ok` once the session-opened record is durable.
 pub trait RequestRecorder: Send + Sync + 'static {
+    /// Records that a tunnel opened. The proxy serves nothing in the tunnel
+    /// unless this succeeds.
+    fn open_session<'a>(
+        &'a self,
+        session: &'a SessionInfo,
+    ) -> BoxFuture<'a, Result<Arc<dyn SessionRecorder>, RecordError>>;
+}
+
+/// The recording of one tunnel. Implementations must only return `Ok` once
+/// the record is durable.
+pub trait SessionRecorder: Send + Sync + 'static {
     /// Records a request. The proxy forwards it only after `Ok`.
     fn record_request<'a>(
         &'a self,
         record: &'a RequestRecord,
     ) -> BoxFuture<'a, Result<(), RecordError>>;
 
-    /// Records a response. The proxy returns it to the browser only after
-    /// `Ok`.
+    /// Records a response head. The proxy returns it to the browser only
+    /// after `Ok`.
     fn record_response<'a>(
         &'a self,
         record: &'a ResponseRecord,
     ) -> BoxFuture<'a, Result<(), RecordError>>;
+
+    /// Records a response body after it was streamed. Failures can only be
+    /// logged: the bytes already reached the browser.
+    fn record_response_body(
+        &self,
+        record: ResponseBodyRecord,
+    ) -> BoxFuture<'_, Result<(), RecordError>>;
+
+    /// Records that the tunnel closed.
+    fn close(&self, summary: SessionSummary) -> BoxFuture<'_, Result<(), RecordError>>;
+}
+
+/// Lowercase hex of `data`.
+#[must_use]
+pub fn hex(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 2);
+    for b in data {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
 }
 
 /// Lowercase hex SHA-256 of `data`.
 #[must_use]
 pub fn sha256_hex(data: &[u8]) -> String {
-    let d = digest::digest(&digest::SHA256, data);
-    let mut out = String::with_capacity(64);
-    for b in d.as_ref() {
-        let _ = write!(out, "{b:02x}");
-    }
-    out
+    hex(digest::digest(&digest::SHA256, data).as_ref())
 }
 
 /// Turns headers into recorded headers, hashing [`SENSITIVE_HEADERS`].
@@ -162,12 +258,29 @@ pub fn record_headers(headers: &HeaderMap) -> Vec<RecordedHeader> {
         .collect()
 }
 
-/// A recorder that keeps records in memory. **Tests and development only**:
-/// nothing is durable.
+#[derive(Default)]
+struct MemoryLog {
+    sessions: Vec<SessionInfo>,
+    closed: Vec<(SessionId, SessionSummary)>,
+    requests: Vec<RequestRecord>,
+    responses: Vec<ResponseRecord>,
+    bodies: Vec<ResponseBodyRecord>,
+}
+
+/// A recorder that keeps records in memory, unencrypted. **Tests and
+/// development only**: nothing is durable.
 #[derive(Default)]
 pub struct MemoryRecorder {
-    requests: Mutex<Vec<RequestRecord>>,
-    responses: Mutex<Vec<ResponseRecord>>,
+    log: Arc<Mutex<MemoryLog>>,
+}
+
+struct MemorySession {
+    id: SessionId,
+    log: Arc<Mutex<MemoryLog>>,
+}
+
+fn poisoned<T>(_: T) -> RecordError {
+    RecordError("lock poisoned".into())
 }
 
 impl MemoryRecorder {
@@ -177,28 +290,70 @@ impl MemoryRecorder {
         Self::default()
     }
 
+    fn read<T>(&self, f: impl FnOnce(&MemoryLog) -> T) -> Option<T> {
+        self.log.lock().ok().map(|log| f(&log))
+    }
+
+    /// Sessions opened so far.
+    #[must_use]
+    pub fn sessions(&self) -> Vec<SessionInfo> {
+        self.read(|l| l.sessions.clone()).unwrap_or_default()
+    }
+
+    /// Sessions closed so far.
+    #[must_use]
+    pub fn closed(&self) -> Vec<(SessionId, SessionSummary)> {
+        self.read(|l| l.closed.clone()).unwrap_or_default()
+    }
+
     /// Requests recorded so far.
     #[must_use]
     pub fn requests(&self) -> Vec<RequestRecord> {
-        self.requests.lock().map(|r| r.clone()).unwrap_or_default()
+        self.read(|l| l.requests.clone()).unwrap_or_default()
     }
 
     /// Responses recorded so far.
     #[must_use]
     pub fn responses(&self) -> Vec<ResponseRecord> {
-        self.responses.lock().map(|r| r.clone()).unwrap_or_default()
+        self.read(|l| l.responses.clone()).unwrap_or_default()
+    }
+
+    /// Response bodies recorded so far.
+    #[must_use]
+    pub fn bodies(&self) -> Vec<ResponseBodyRecord> {
+        self.read(|l| l.bodies.clone()).unwrap_or_default()
     }
 }
 
 impl RequestRecorder for MemoryRecorder {
+    fn open_session<'a>(
+        &'a self,
+        session: &'a SessionInfo,
+    ) -> BoxFuture<'a, Result<Arc<dyn SessionRecorder>, RecordError>> {
+        Box::pin(async move {
+            self.log
+                .lock()
+                .map_err(poisoned)?
+                .sessions
+                .push(session.clone());
+            Ok(Arc::new(MemorySession {
+                id: session.session,
+                log: Arc::clone(&self.log),
+            }) as Arc<dyn SessionRecorder>)
+        })
+    }
+}
+
+impl SessionRecorder for MemorySession {
     fn record_request<'a>(
         &'a self,
         record: &'a RequestRecord,
     ) -> BoxFuture<'a, Result<(), RecordError>> {
         Box::pin(async move {
-            self.requests
+            self.log
                 .lock()
-                .map_err(|_| RecordError("lock poisoned".into()))?
+                .map_err(poisoned)?
+                .requests
                 .push(record.clone());
             Ok(())
         })
@@ -209,10 +364,32 @@ impl RequestRecorder for MemoryRecorder {
         record: &'a ResponseRecord,
     ) -> BoxFuture<'a, Result<(), RecordError>> {
         Box::pin(async move {
-            self.responses
+            self.log
                 .lock()
-                .map_err(|_| RecordError("lock poisoned".into()))?
+                .map_err(poisoned)?
+                .responses
                 .push(record.clone());
+            Ok(())
+        })
+    }
+
+    fn record_response_body(
+        &self,
+        record: ResponseBodyRecord,
+    ) -> BoxFuture<'_, Result<(), RecordError>> {
+        Box::pin(async move {
+            self.log.lock().map_err(poisoned)?.bodies.push(record);
+            Ok(())
+        })
+    }
+
+    fn close(&self, summary: SessionSummary) -> BoxFuture<'_, Result<(), RecordError>> {
+        Box::pin(async move {
+            self.log
+                .lock()
+                .map_err(poisoned)?
+                .closed
+                .push((self.id, summary));
             Ok(())
         })
     }

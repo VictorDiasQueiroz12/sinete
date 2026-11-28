@@ -3,20 +3,25 @@
 //! The edge never holds certificate keys. When a portal asks for a client
 //! certificate, rustls calls [`rustls::sign::Signer::sign`] with the
 //! handshake message; [`RemoteSigningKey`] forwards it, with the certificate
-//! id, the scheme and the [`SigningContext`] (application, host, session),
-//! to a [`RemoteSigner`], which is the vault. The vault decides by policy,
-//! records the use in the ledger and returns the signature, or refuses.
+//! id, the scheme and the [`SigningContext`] (who, from which device, for
+//! which application and host), to a [`RemoteSigner`], which is the vault.
+//! The vault decides by policy, records the use in the ledger and returns
+//! the signature, or refuses.
 //!
 //! rustls signs synchronously inside the handshake. The bridge therefore
 //! uses [`tokio::task::block_in_place`], which needs the multi-thread tokio
 //! runtime; on any other runtime signing fails (and the handshake with it)
-//! instead of panicking or deadlocking.
+//! instead of panicking or deadlocking. rustls only sees a generic error, so
+//! the bridge keeps the vault's own answer (for example a policy denial and
+//! its reason) for the proxy: [`RemoteClientCert::take_failure`].
 //!
-//! [`InMemorySigner`] holds keys in memory and exists for tests only.
+//! [`InMemorySigner`] holds keys in memory and exists for tests only; the
+//! production signer is [`crate::grpc::GrpcRemoteSigner`].
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,9 +30,11 @@ use rustls::client::ResolvesClientCert;
 use rustls::sign::{CertifiedKey, Signer, SigningKey};
 use rustls::{SignatureAlgorithm, SignatureScheme};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use secrecy::SecretString;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
 use crate::apps::AppId;
+use crate::identity::DeviceIdentity;
 use crate::recorder::SessionId;
 
 /// A boxed, sendable future, so the traits here stay object safe.
@@ -67,7 +74,8 @@ impl CertificateId {
     }
 }
 
-/// What the signature is for. The vault evaluates policy on this.
+/// What the signature is for, and who asks. The vault evaluates policy on
+/// this. `Debug` never shows the session token.
 #[derive(Clone, Debug)]
 pub struct SigningContext {
     /// Application the handshake is for.
@@ -76,6 +84,30 @@ pub struct SigningContext {
     pub host: String,
     /// Proxied session (one browser tunnel).
     pub session: SessionId,
+    /// The Sinete session token from `Proxy-Authorization`; the vault
+    /// verifies it itself.
+    pub token: SecretString,
+    /// The device, from its mTLS certificate.
+    pub device: DeviceIdentity,
+    /// Source address of the PC, as seen by the edge.
+    pub source_ip: Option<IpAddr>,
+    /// Trace id shared by the edge's and the vault's records of the tunnel.
+    pub trace_id: String,
+}
+
+/// A certificate the vault allows for a context, as listed to the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AllowedCertificate {
+    /// Certificate id.
+    pub id: CertificateId,
+    /// Holder name.
+    pub holder_name: String,
+    /// Holder document (CPF/CNPJ), may be empty.
+    pub holder_document: String,
+    /// Serial number.
+    pub serial: String,
+    /// `notAfter`, seconds since the Unix epoch.
+    pub not_after_unix: i64,
 }
 
 /// Public part of a vault certificate: what the edge needs to present it.
@@ -117,7 +149,7 @@ pub struct Denial {
 }
 
 /// Why the vault did not sign.
-#[derive(Debug, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 pub enum SignError {
     /// The certificate does not exist (or is not visible to the edge).
     #[error("unknown certificate")]
@@ -125,6 +157,9 @@ pub enum SignError {
     /// A policy denied the use.
     #[error("denied by policy")]
     Denied(Denial),
+    /// The vault did not accept the session token.
+    #[error("session rejected by the vault")]
+    SessionRejected,
     /// The scheme is not supported for this key.
     #[error("unsupported signature scheme")]
     UnsupportedScheme,
@@ -139,9 +174,16 @@ pub enum SignError {
     Runtime,
 }
 
-/// The vault, as seen by the edge: it describes certificates and signs
-/// handshake messages. It never hands out keys.
+/// The vault, as seen by the edge: it lists the certificates a user may
+/// use, describes them and signs handshake messages. It never hands out
+/// keys.
 pub trait RemoteSigner: Send + Sync + 'static {
+    /// Certificates the vault allows for `context` right now.
+    fn allowed_certificates<'a>(
+        &'a self,
+        context: &'a SigningContext,
+    ) -> BoxFuture<'a, Result<Vec<AllowedCertificate>, SignError>>;
+
     /// The public chain and capabilities of `certificate`, for `context`.
     fn certificate<'a>(
         &'a self,
@@ -153,6 +195,9 @@ pub trait RemoteSigner: Send + Sync + 'static {
     fn sign<'a>(&'a self, request: SignRequest<'a>) -> BoxFuture<'a, Result<Vec<u8>, SignError>>;
 }
 
+/// The last signing failure of one upstream handshake.
+type FailureSlot = Arc<Mutex<Option<SignError>>>;
+
 /// A rustls [`SigningKey`] whose private half lives in the vault.
 pub struct RemoteSigningKey {
     signer: Arc<dyn RemoteSigner>,
@@ -162,6 +207,7 @@ pub struct RemoteSigningKey {
     schemes: Vec<SignatureScheme>,
     timeout: Duration,
     handle: Handle,
+    failure: FailureSlot,
 }
 
 impl fmt::Debug for RemoteSigningKey {
@@ -183,6 +229,7 @@ impl SigningKey for RemoteSigningKey {
             scheme,
             timeout: self.timeout,
             handle: self.handle.clone(),
+            failure: Arc::clone(&self.failure),
         }))
     }
 
@@ -198,6 +245,7 @@ struct RemoteSchemeSigner {
     scheme: SignatureScheme,
     timeout: Duration,
     handle: Handle,
+    failure: FailureSlot,
 }
 
 impl fmt::Debug for RemoteSchemeSigner {
@@ -237,7 +285,11 @@ impl Signer for RemoteSchemeSigner {
     fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rustls::Error> {
         self.sign_blocking(message).map_err(|e| {
             tracing::warn!(error = %e, app = %self.context.app, "remote signing failed");
-            rustls::Error::General(format!("remote signing failed: {e}"))
+            let text = format!("remote signing failed: {e}");
+            if let Ok(mut slot) = self.failure.lock() {
+                *slot = Some(e);
+            }
+            rustls::Error::General(text)
         })
     }
 
@@ -252,6 +304,7 @@ impl Signer for RemoteSchemeSigner {
 pub struct RemoteClientCert {
     key: Arc<CertifiedKey>,
     schemes: Vec<SignatureScheme>,
+    failure: FailureSlot,
 }
 
 impl RemoteClientCert {
@@ -276,6 +329,7 @@ impl RemoteClientCert {
             return Err(SignError::UnknownCertificate);
         }
         let schemes = remote.schemes.clone();
+        let failure = FailureSlot::default();
         let key = RemoteSigningKey {
             signer,
             certificate,
@@ -284,11 +338,20 @@ impl RemoteClientCert {
             schemes: remote.schemes,
             timeout,
             handle: Handle::current(),
+            failure: Arc::clone(&failure),
         };
         Ok(Self {
             key: Arc::new(CertifiedKey::new(remote.chain, Arc::new(key))),
             schemes,
+            failure,
         })
+    }
+
+    /// The vault's answer if a signature made through this resolver failed
+    /// (rustls itself only reports a generic handshake error).
+    #[must_use]
+    pub fn take_failure(&self) -> Option<SignError> {
+        self.failure.lock().ok().and_then(|mut slot| slot.take())
     }
 }
 
@@ -309,6 +372,22 @@ impl ResolvesClientCert for RemoteClientCert {
     }
 }
 
+/// Never presents a client certificate: for tunnels the vault is not asked
+/// to sign for (unlisted hosts in observation mode, or no certificate
+/// allowed).
+#[derive(Debug, Default)]
+pub struct NoClientCert;
+
+impl ResolvesClientCert for NoClientCert {
+    fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        None
+    }
+
+    fn has_certs(&self) -> bool {
+        false
+    }
+}
+
 /// One signature made by [`InMemorySigner`], for test assertions.
 #[derive(Clone, Debug)]
 pub struct SignatureLog {
@@ -320,6 +399,8 @@ pub struct SignatureLog {
     pub app: AppId,
     /// Host the edge sent.
     pub host: String,
+    /// Device the edge sent.
+    pub device: String,
 }
 
 struct HeldKey {
@@ -332,6 +413,7 @@ struct HeldKey {
 #[derive(Default)]
 pub struct InMemorySigner {
     keys: HashMap<CertificateId, HeldKey>,
+    order: Vec<CertificateId>,
     denials: HashMap<CertificateId, Denial>,
     log: Mutex<Vec<SignatureLog>>,
 }
@@ -363,11 +445,14 @@ impl InMemorySigner {
         key: &PrivateKeyDer<'_>,
     ) -> Result<(), rustls::Error> {
         let key = rustls::crypto::aws_lc_rs::sign::any_supported_type(key)?;
+        if !self.order.contains(&id) {
+            self.order.push(id.clone());
+        }
         self.keys.insert(id, HeldKey { chain, key });
         Ok(())
     }
 
-    /// Makes every use of `id` fail with [`SignError::Denied`].
+    /// Makes every signature with `id` fail with [`SignError::Denied`].
     pub fn deny(&mut self, id: CertificateId, denial: Denial) {
         self.denials.insert(id, denial);
     }
@@ -380,15 +465,30 @@ impl InMemorySigner {
 }
 
 impl RemoteSigner for InMemorySigner {
+    fn allowed_certificates<'a>(
+        &'a self,
+        _context: &'a SigningContext,
+    ) -> BoxFuture<'a, Result<Vec<AllowedCertificate>, SignError>> {
+        let list = self
+            .order
+            .iter()
+            .map(|id| AllowedCertificate {
+                id: id.clone(),
+                holder_name: id.as_str().to_owned(),
+                holder_document: String::new(),
+                serial: String::new(),
+                not_after_unix: 0,
+            })
+            .collect();
+        Box::pin(async move { Ok(list) })
+    }
+
     fn certificate<'a>(
         &'a self,
         certificate: &'a CertificateId,
         _context: &'a SigningContext,
     ) -> BoxFuture<'a, Result<RemoteCertificate, SignError>> {
         Box::pin(async move {
-            if let Some(denial) = self.denials.get(certificate) {
-                return Err(SignError::Denied(denial.clone()));
-            }
             let held = self
                 .keys
                 .get(certificate)
@@ -428,6 +528,7 @@ impl RemoteSigner for InMemorySigner {
                     scheme: request.scheme,
                     app: request.context.app.clone(),
                     host: request.context.host.clone(),
+                    device: request.context.device.id.clone(),
                 });
             }
             Ok(signature)
@@ -436,11 +537,12 @@ impl RemoteSigner for InMemorySigner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustls_pki_types::PrivatePkcs8KeyDer;
+    use secrecy::ExposeSecret;
 
-    fn signer_with_key() -> (Arc<InMemorySigner>, CertificateId) {
+    fn signer_with_key() -> (InMemorySigner, CertificateId) {
         let key = rcgen::KeyPair::generate().unwrap();
         let cert = rcgen::CertificateParams::new(vec!["client.example".into()])
             .unwrap()
@@ -452,20 +554,35 @@ mod tests {
         signer
             .insert(id.clone(), vec![cert.der().clone()], &der)
             .unwrap();
-        (Arc::new(signer), id)
+        (signer, id)
     }
 
-    fn context() -> SigningContext {
+    pub(crate) fn context() -> SigningContext {
         SigningContext {
             app: AppId::new("br/test"),
             host: "portal.example".into(),
             session: SessionId::new(),
+            token: SecretString::from("token-secret"),
+            device: DeviceIdentity {
+                id: "pc-1".into(),
+                attested: false,
+            },
+            source_ip: None,
+            trace_id: "trace".into(),
         }
+    }
+
+    #[test]
+    fn context_debug_hides_the_token() {
+        let ctx = context();
+        assert_eq!(ctx.token.expose_secret(), "token-secret");
+        assert!(!format!("{ctx:?}").contains("token-secret"));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn signs_through_the_remote_signer() {
         let (signer, id) = signer_with_key();
+        let signer = Arc::new(signer);
         let resolver =
             RemoteClientCert::fetch(signer.clone(), id.clone(), context(), DEFAULT_SIGN_TIMEOUT)
                 .await
@@ -489,13 +606,44 @@ mod tests {
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].certificate, id);
         assert_eq!(log[0].host, "portal.example");
+        assert_eq!(log[0].device, "pc-1");
+        assert!(resolver.take_failure().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn keeps_the_vault_answer_of_a_failed_signature() {
+        let (mut signer, id) = signer_with_key();
+        signer.deny(
+            id.clone(),
+            Denial {
+                title: Some("Fora do horário".into()),
+                ..Denial::default()
+            },
+        );
+        let resolver =
+            RemoteClientCert::fetch(Arc::new(signer), id, context(), DEFAULT_SIGN_TIMEOUT)
+                .await
+                .unwrap();
+        let key = resolver
+            .resolve(&[], &[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .unwrap();
+        let s = key
+            .key
+            .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
+            .unwrap();
+        assert!(s.sign(b"handshake").is_err());
+        match resolver.take_failure() {
+            Some(SignError::Denied(d)) => assert_eq!(d.title.as_deref(), Some("Fora do horário")),
+            other => panic!("unexpected {other:?}"),
+        }
+        assert!(resolver.take_failure().is_none());
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn unknown_certificate_is_refused() {
         let (signer, _) = signer_with_key();
         let err = RemoteClientCert::fetch(
-            signer,
+            Arc::new(signer),
             CertificateId::new("nope"),
             context(),
             DEFAULT_SIGN_TIMEOUT,
@@ -508,9 +656,10 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn current_thread_runtime_fails_instead_of_panicking() {
         let (signer, id) = signer_with_key();
-        let resolver = RemoteClientCert::fetch(signer, id, context(), DEFAULT_SIGN_TIMEOUT)
-            .await
-            .unwrap();
+        let resolver =
+            RemoteClientCert::fetch(Arc::new(signer), id, context(), DEFAULT_SIGN_TIMEOUT)
+                .await
+                .unwrap();
         let key = resolver
             .resolve(&[], &[SignatureScheme::ECDSA_NISTP256_SHA256])
             .unwrap();
@@ -519,5 +668,6 @@ mod tests {
             .choose_scheme(&[SignatureScheme::ECDSA_NISTP256_SHA256])
             .unwrap();
         assert!(s.sign(b"handshake").is_err());
+        assert!(matches!(resolver.take_failure(), Some(SignError::Runtime)));
     }
 }

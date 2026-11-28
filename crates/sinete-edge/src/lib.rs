@@ -4,25 +4,48 @@
 //! Modules:
 //!
 //! - [`config`]: the `[edge]` table of `sinete.toml`.
-//! - [`apps`]: portal host to application resolution (exact hosts only).
+//! - [`apps`]: portal host to application resolution (exact hosts only),
+//!   and observation mode.
+//! - [`packs`]: country packs (`packs/*/pack.toml`) loaded into the apps.
+//! - [`identity`]: device mTLS and session tokens on the proxy listener.
 //! - [`ca`]: the company CA that mints leaf certificates for portal hosts.
 //! - [`signer`]: remote signing of TLS client handshakes by the vault.
-//! - [`recorder`]: recording of every request before it is forwarded.
+//! - [`grpc`]: the production signer, over the vault's gRPC service.
+//! - [`recorder`]: recording of every session and request.
+//! - [`content`]: encryption of recorded bodies.
+//! - [`ledger`]: the production recorder (ledger + `content_staging`).
 //! - [`proxy`]: the `CONNECT` proxy that ties them together.
+//!
+//! [`EdgeServer::serve`] runs the process with its production parts
+//! ([`EdgeDeps::production`]).
 
 pub mod apps;
 pub mod ca;
 pub mod config;
+pub mod content;
+pub mod grpc;
+pub mod identity;
+pub mod ledger;
+pub mod packs;
 pub mod proxy;
 pub mod recorder;
 pub mod signer;
 
 use std::future::Future;
+use std::sync::Arc;
+use std::time::Duration;
 
 use axum::{Router, http::StatusCode, routing::get};
+use sinete_core::crypto::KekProvider;
 use tokio::net::TcpListener;
+use tonic::client::GrpcService;
+use tonic::codegen::{Body, Bytes, StdError};
 
 pub use config::{Config, DEFAULT_PORT};
+
+use grpc::{GrpcRemoteSigner, PemDirectoryChains, VaultClientOptions};
+use ledger::PostgresRecorder;
+use proxy::{Proxy, ProxyDeps, ProxyError};
 
 /// HTTP routes of the process.
 pub fn router() -> Router {
@@ -31,12 +54,109 @@ pub fn router() -> Router {
         .route("/readyz", get(|| async { StatusCode::OK }))
 }
 
-/// Runs the process until `shutdown` resolves.
+/// Errors starting or running the edge.
+#[derive(Debug, thiserror::Error)]
+pub enum EdgeError {
+    /// The proxy configuration is invalid.
+    #[error("proxy: {0}")]
+    Proxy(#[from] ProxyError),
+    /// `[edge.vault] certificate_chains` is required with the proxy.
+    #[error("[edge.vault] certificate_chains is required when [edge.proxy] is configured")]
+    MissingCertificateChains,
+    /// A listener failed.
+    #[error("I/O: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// The production parts of the edge.
+#[derive(Clone, Debug)]
+pub struct EdgeDeps {
+    /// Vault signer, session verifier and recorder for the proxy.
+    pub proxy: ProxyDeps,
+}
+
+impl EdgeDeps {
+    /// The production parts:
+    ///
+    /// - `vault`: a transport to the vault's gRPC service, typically a
+    ///   `tonic::transport::Channel` already configured with the edge's
+    ///   mTLS identity and the vault's CA;
+    /// - `db`: a pool connected as the `sinete_edge` role
+    ///   (`sinete_db::Process::Edge`);
+    /// - `audit_kek`: the audit KEK provider that wraps the per-session
+    ///   content keys (not the certificates' KEK).
+    ///
+    /// The vault is both the [`proxy::ProxyDeps::signer`] and the
+    /// [`proxy::ProxyDeps::sessions`] verifier.
+    ///
+    /// # Errors
+    ///
+    /// [`EdgeError::MissingCertificateChains`] if the proxy is configured
+    /// without `[edge.vault] certificate_chains`.
+    pub fn production<T>(
+        vault: T,
+        db: sinete_db::Db,
+        audit_kek: Arc<dyn KekProvider>,
+        config: &Config,
+    ) -> Result<Self, EdgeError>
+    where
+        T: GrpcService<tonic::body::Body> + Clone + Send + Sync + 'static,
+        T::Future: Send,
+        T::Error: Into<StdError>,
+        T::ResponseBody: Body<Data = Bytes> + Send + 'static,
+        <T::ResponseBody as Body>::Error: Into<StdError> + Send,
+    {
+        let chains = match (&config.vault.certificate_chains, &config.proxy) {
+            (Some(dir), _) => PemDirectoryChains::new(dir.clone()),
+            (None, Some(_)) => return Err(EdgeError::MissingCertificateChains),
+            (None, None) => PemDirectoryChains::new(std::path::PathBuf::new()),
+        };
+        let signer = Arc::new(GrpcRemoteSigner::new(
+            vault,
+            Arc::new(chains),
+            VaultClientOptions::from(&config.vault),
+        ));
+        Ok(Self {
+            proxy: ProxyDeps {
+                signer: Arc::clone(&signer) as _,
+                sessions: signer,
+                recorder: Arc::new(PostgresRecorder::postgres(db, audit_kek)),
+            },
+        })
+    }
+}
+
+/// The edge process.
+#[derive(Debug)]
+pub struct EdgeServer;
+
+impl EdgeServer {
+    /// Runs the health endpoints and, if `[edge.proxy]` is configured, the
+    /// proxy with `deps`, until `shutdown` resolves.
+    ///
+    /// # Errors
+    ///
+    /// Fails if the proxy configuration is invalid, an address cannot be
+    /// bound, or a server stops with an I/O error.
+    pub async fn serve(
+        config: Config,
+        deps: EdgeDeps,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), EdgeError> {
+        let Some(proxy_config) = config.proxy.as_ref() else {
+            return Ok(run(config, shutdown).await?);
+        };
+        let proxy = Proxy::from_config(proxy_config, deps.proxy)?
+            .sign_timeout(Duration::from_millis(config.vault.sign_timeout_ms))
+            .build();
+        Ok(run_with_proxy(config, proxy, shutdown).await?)
+    }
+}
+
+/// Runs the health endpoints only, until `shutdown` resolves.
 ///
-/// Only the health endpoints run here. The proxy needs the vault (remote
-/// signer) and the ledger (recorder), which are not wired into the binary
-/// yet; if `[edge.proxy]` is configured this fails rather than starting a
-/// proxy that cannot sign or record. Use [`run_with_proxy`] to provide them.
+/// Refuses to start if `[edge.proxy]` is configured: a proxy needs the
+/// vault and the ledger, so use [`EdgeServer::serve`].
 ///
 /// # Errors
 ///
@@ -49,7 +169,7 @@ pub async fn run(
     if config.proxy.is_some() {
         return Err(std::io::Error::other(
             "[edge.proxy] is configured, but the vault signer and the ledger recorder \
-             are not wired into this build yet; refusing to start the proxy without them",
+             were not provided; use EdgeServer::serve",
         ));
     }
     let listener = TcpListener::bind(config.listen).await?;
@@ -69,7 +189,7 @@ pub async fn run(
 /// Fails if an address cannot be bound or a server stops with an I/O error.
 pub async fn run_with_proxy(
     config: Config,
-    proxy: proxy::Proxy,
+    proxy: Proxy,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
     let proxy_addr = config.proxy.as_ref().map_or_else(
@@ -123,6 +243,7 @@ mod tests {
             listen = "127.0.0.1:0"
             [proxy]
             ca = { cert = "ca.pem", key = "ca.key" }
+            client_auth = { kind = "insecure_dev", device_id = "dev" }
             "#,
         )
         .unwrap();

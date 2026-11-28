@@ -1,42 +1,80 @@
-//! End-to-end proxy tests, all on loopback: a fake portal that requires a
-//! client certificate, the edge proxy, and a browser-like client that sends
-//! `CONNECT` and trusts only the company CA.
+//! End-to-end proxy tests, all on loopback and in process:
+//!
+//! - a fake portal that asks for a client certificate;
+//! - a fake vault implementing the generated `Vault` gRPC service, called
+//!   through [`GrpcRemoteSigner`] (`ListAllowedCertificates`, `Sign`);
+//! - the edge proxy, with device mTLS or the development mode, the session
+//!   token check, and the ledger recorder over an in-memory ledger;
+//! - a PC-agent-like client that sends `CONNECT` and a browser-like client
+//!   inside it that trusts only the company CA.
 
 // Test helpers outside `#[test]` functions may unwrap too.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::too_many_lines,
+    clippy::struct_excessive_bools
+)]
 
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use bytes::Bytes;
-use http::{Request, StatusCode};
+use http::{HeaderMap, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
+use hyper::client::conn::http1::SendRequest;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
-use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, SanType};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use secrecy::SecretSlice;
+use sinete_core::audit::EventKind;
+use sinete_core::crypto::LocalKekProvider;
+use sinete_core::signing::{KeyAlgorithm, SignatureAlgorithm, SigningKey};
+use sinete_proto::v1::vault_server::{Vault, VaultServer};
+use sinete_proto::v1::{
+    ApplySignedChangeRequest, ApplySignedChangeResponse, CertificateSummary,
+    ListAllowedCertificatesRequest, ListAllowedCertificatesResponse, SignRequest, SignResponse,
+};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
+use tonic::metadata::MetadataValue;
 
 use sinete_edge::apps::AppRegistry;
 use sinete_edge::ca::{DevCa, LeafIssuer};
 use sinete_edge::config::AppConfig;
-use sinete_edge::proxy::Proxy;
-use sinete_edge::recorder::{
-    MemoryRecorder, RecordError, RecordedValue, RequestRecord, RequestRecorder, ResponseRecord,
-    sha256_hex,
+use sinete_edge::content::open_exchange;
+use sinete_edge::grpc::{
+    DENIAL_DETAIL_KEY, DENIAL_EVENT_KEY, DENIAL_RULE_KEY, DENIAL_TITLE_KEY, GrpcRemoteSigner,
+    StaticChains, VaultClientOptions,
 };
-use sinete_edge::signer::{BoxFuture, CertificateId, Denial, InMemorySigner};
+use sinete_edge::identity::ClientAuth;
+use sinete_edge::ledger::{LedgerRecorder, MemoryAuditStore};
+use sinete_edge::proxy::{Proxy, ProxyDeps};
+use sinete_edge::recorder::{
+    RecordError, RequestRecord, RequestRecorder, ResponseBodyRecord, ResponseRecord, SessionInfo,
+    SessionRecorder, SessionSummary,
+};
+use sinete_edge::signer::{BoxFuture, CertificateId};
 
 const PORTAL_HOST: &str = "portal.test";
+const OBSERVED_HOST: &str = "static.portal.test";
+const EDGE_HOST: &str = "edge.test";
+const TOKEN: &str = "sinete-session-token-secret";
 const BROWSER_COOKIE: &str = "SESSION=browser-secret-cookie";
-const BROWSER_AUTH: &str = "Bearer browser-secret-token";
 const PORTAL_SET_COOKIE: &str = "PORTAL=portal-secret-cookie; Secure; HttpOnly";
+const DEVICE_ID: &str = "pc-0042";
+const ATTESTED_OID: &str = "1.3.6.1.4.1.99999.7.1";
+const BIG_LEN: usize = 100 * 1024;
 
 type Events = Arc<Mutex<Vec<String>>>;
 
@@ -53,42 +91,111 @@ fn ca(name: &str) -> (CertificateDer<'static>, Issuer<'static, KeyPair>) {
     (cert.der().clone(), Issuer::new(params, key))
 }
 
+fn leaf_with(
+    issuer: &Issuer<'static, KeyPair>,
+    params: &CertificateParams,
+) -> (CertificateDer<'static>, PrivateKeyDer<'static>, Vec<u8>) {
+    let key = KeyPair::generate().unwrap();
+    let cert = params.signed_by(&key, issuer).unwrap();
+    let pkcs8 = key.serialize_der();
+    let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.clone()));
+    (cert.der().clone(), der, pkcs8)
+}
+
 fn leaf(
     issuer: &Issuer<'static, KeyPair>,
     sans: Vec<String>,
     cn: &str,
-) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
-    let key = KeyPair::generate().unwrap();
+) -> (CertificateDer<'static>, PrivateKeyDer<'static>, Vec<u8>) {
     let mut params = CertificateParams::new(sans).unwrap();
     params.distinguished_name.push(DnType::CommonName, cn);
-    let cert = params.signed_by(&key, issuer).unwrap();
-    let der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.serialize_der()));
-    (cert.der().clone(), der)
+    leaf_with(issuer, &params)
 }
 
-fn roots(cert: &CertificateDer<'static>) -> Arc<RootCertStore> {
+/// A device certificate with the device id URI and, optionally, the
+/// attested policy OID.
+fn device_cert(
+    issuer: &Issuer<'static, KeyPair>,
+    attested: bool,
+) -> (CertificateDer<'static>, PrivateKeyDer<'static>) {
+    let mut params = CertificateParams::default();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, DEVICE_ID);
+    params.subject_alt_names = vec![SanType::URI(
+        format!("urn:sinete:device:{DEVICE_ID}").try_into().unwrap(),
+    )];
+    if attested {
+        let oid = x509_oid(ATTESTED_OID);
+        let mut info = vec![0x06, u8::try_from(oid.len()).unwrap()];
+        info.extend_from_slice(&oid);
+        let mut seq = vec![0x30, u8::try_from(info.len()).unwrap()];
+        seq.extend_from_slice(&info);
+        let mut outer = vec![0x30, u8::try_from(seq.len()).unwrap()];
+        outer.extend_from_slice(&seq);
+        params
+            .custom_extensions
+            .push(rcgen::CustomExtension::from_oid_content(
+                &[2, 5, 29, 32],
+                outer,
+            ));
+    }
+    let (cert, key, _) = leaf_with(issuer, &params);
+    (cert, key)
+}
+
+/// DER content of a dotted OID (small arcs only, enough for tests).
+fn x509_oid(dotted: &str) -> Vec<u8> {
+    let arcs: Vec<u64> = dotted.split('.').map(|a| a.parse().unwrap()).collect();
+    let mut out = vec![u8::try_from(arcs[0] * 40 + arcs[1]).unwrap()];
+    for &arc in &arcs[2..] {
+        let mut bytes = vec![u8::try_from(arc & 0x7f).unwrap()];
+        let mut rest = arc >> 7;
+        while rest > 0 {
+            bytes.push(u8::try_from(rest & 0x7f).unwrap() | 0x80);
+            rest >>= 7;
+        }
+        bytes.reverse();
+        out.extend(bytes);
+    }
+    out
+}
+
+fn roots(certs: &[&CertificateDer<'static>]) -> Arc<RootCertStore> {
     let mut roots = RootCertStore::empty();
-    roots.add(cert.clone()).unwrap();
+    for cert in certs {
+        roots.add((*cert).clone()).unwrap();
+    }
     Arc::new(roots)
 }
+
+// ---------------------------------------------------------------- portal
 
 /// What the fake portal saw.
 #[derive(Default)]
 struct PortalLog {
-    client_certs: Vec<CertificateDer<'static>>,
+    /// Client certificate of each TLS connection (`None`: none presented).
+    client_certs: Vec<Option<CertificateDer<'static>>>,
     cookies: Vec<String>,
+    bodies: Vec<Vec<u8>>,
     versions: Vec<rustls::ProtocolVersion>,
 }
 
-/// A portal that requires a client certificate from `client_ca`.
+/// A portal that asks for (but does not require) a client certificate from
+/// `client_ca`, for `portal.test` and `static.portal.test`.
 async fn fake_portal(
     events: Events,
     client_ca: &CertificateDer<'static>,
     tls12_only: bool,
 ) -> (SocketAddr, CertificateDer<'static>, Arc<Mutex<PortalLog>>) {
     let (portal_ca, portal_issuer) = ca("Portal Root CA");
-    let (cert, key) = leaf(&portal_issuer, vec![PORTAL_HOST.into()], PORTAL_HOST);
-    let verifier = WebPkiClientVerifier::builder_with_provider(roots(client_ca), provider())
+    let (cert, key, _) = leaf(
+        &portal_issuer,
+        vec![PORTAL_HOST.into(), OBSERVED_HOST.into()],
+        PORTAL_HOST,
+    );
+    let verifier = WebPkiClientVerifier::builder_with_provider(roots(&[client_ca]), provider())
+        .allow_unauthenticated()
         .build()
         .unwrap();
     let versions: &[&rustls::SupportedProtocolVersion] = if tls12_only {
@@ -118,7 +225,7 @@ async fn fake_portal(
                     return;
                 };
                 let conn = tls.get_ref().1;
-                let peer = conn.peer_certificates().unwrap()[0].clone();
+                let peer = conn.peer_certificates().map(|c| c[0].clone());
                 let version = conn.protocol_version().unwrap();
                 log.lock().unwrap().client_certs.push(peer);
                 log.lock().unwrap().versions.push(version);
@@ -126,21 +233,26 @@ async fn fake_portal(
                     let log = Arc::clone(&log);
                     let events = Arc::clone(&events);
                     async move {
-                        events
-                            .lock()
-                            .unwrap()
-                            .push(format!("portal {}", req.uri().path()));
+                        let path = req.uri().path().to_owned();
+                        events.lock().unwrap().push(format!("portal {path}"));
                         if let Some(c) = req.headers().get("cookie") {
                             log.lock()
                                 .unwrap()
                                 .cookies
                                 .push(c.to_str().unwrap().to_owned());
                         }
+                        let body = req.into_body().collect().await.unwrap().to_bytes();
+                        log.lock().unwrap().bodies.push(body.to_vec());
+                        let content = if path == "/big" {
+                            Bytes::from(vec![b'x'; BIG_LEN])
+                        } else {
+                            Bytes::from_static(b"hello from portal")
+                        };
                         let res = hyper::Response::builder()
                             .status(200)
                             .header("set-cookie", PORTAL_SET_COOKIE)
                             .header("content-type", "text/plain")
-                            .body(Full::new(Bytes::from_static(b"hello from portal")))
+                            .body(Full::new(content))
                             .unwrap();
                         Ok::<_, Infallible>(res)
                     }
@@ -154,14 +266,155 @@ async fn fake_portal(
     (addr, portal_ca, log)
 }
 
-/// Records into memory and the shared event log; can be told to fail.
-struct TestRecorder {
-    inner: MemoryRecorder,
+// ----------------------------------------------------------------- vault
+
+/// One `Sign` the fake vault received.
+#[derive(Clone, Debug)]
+struct SignLog {
+    certificate: String,
+    algorithm: String,
+    token: String,
+    device: String,
+    attested: bool,
+    app: String,
+    host: String,
+    source_ip: String,
+    trace_id: String,
+}
+
+/// A fake vault: one token, keys held in memory, optional denial.
+struct FakeVault {
+    keys: HashMap<String, Vec<u8>>,
+    summaries: Vec<CertificateSummary>,
+    deny: Option<String>,
+    down: AtomicBool,
+    lists: AtomicUsize,
+    signs: Mutex<Vec<SignLog>>,
+}
+
+impl FakeVault {
+    fn check(&self, token: &str) -> Result<(), tonic::Status> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(tonic::Status::unavailable("vault down"));
+        }
+        if token == TOKEN {
+            Ok(())
+        } else {
+            Err(tonic::Status::unauthenticated("invalid session"))
+        }
+    }
+}
+
+#[tonic::async_trait]
+impl Vault for FakeVault {
+    async fn list_allowed_certificates(
+        &self,
+        request: tonic::Request<ListAllowedCertificatesRequest>,
+    ) -> Result<tonic::Response<ListAllowedCertificatesResponse>, tonic::Status> {
+        self.lists.fetch_add(1, Ordering::SeqCst);
+        let ctx = request.into_inner().context.unwrap();
+        self.check(&ctx.session_token)?;
+        Ok(tonic::Response::new(ListAllowedCertificatesResponse {
+            certificates: self.summaries.clone(),
+        }))
+    }
+
+    async fn sign(
+        &self,
+        request: tonic::Request<SignRequest>,
+    ) -> Result<tonic::Response<SignResponse>, tonic::Status> {
+        let req = request.into_inner();
+        let ctx = req.context.clone().unwrap();
+        self.check(&ctx.session_token)?;
+        if self.deny.as_deref() == Some(req.certificate_id.as_str()) {
+            let mut status = tonic::Status::permission_denied("denied by policy");
+            let md = status.metadata_mut();
+            md.insert_bin(
+                DENIAL_TITLE_KEY,
+                MetadataValue::from_bytes("Fora do horário liberado".as_bytes()),
+            );
+            md.insert_bin(
+                DENIAL_DETAIL_KEY,
+                MetadataValue::from_bytes(
+                    "Permitido das 8h às 19h. <b>Agora</b> são 22:47.".as_bytes(),
+                ),
+            );
+            md.insert_bin(
+                DENIAL_RULE_KEY,
+                MetadataValue::from_bytes(b"fiscal-<img alt=x>"),
+            );
+            md.insert_bin(
+                DENIAL_EVENT_KEY,
+                MetadataValue::from_bytes(b"evt 01JDQ9T2 & seq 184.488"),
+            );
+            return Err(status);
+        }
+        let pkcs8 = self
+            .keys
+            .get(&req.certificate_id)
+            .ok_or_else(|| tonic::Status::not_found("no such certificate"))?;
+        let algorithm: SignatureAlgorithm = req.algorithm.parse().unwrap();
+        let key =
+            SigningKey::from_pkcs8(KeyAlgorithm::EcdsaP256, &SecretSlice::from(pkcs8.clone()))
+                .unwrap();
+        let signature = key.sign_digest(algorithm, &req.digest).unwrap();
+        self.signs.lock().unwrap().push(SignLog {
+            certificate: req.certificate_id,
+            algorithm: req.algorithm,
+            token: ctx.session_token,
+            device: ctx.device_id,
+            attested: ctx.device_attested,
+            app: ctx.app_id,
+            host: ctx.host,
+            source_ip: ctx.source_ip,
+            trace_id: ctx.trace_id,
+        });
+        Ok(tonic::Response::new(SignResponse {
+            signature,
+            ledger_seq: 1,
+        }))
+    }
+
+    async fn apply_signed_change(
+        &self,
+        _request: tonic::Request<ApplySignedChangeRequest>,
+    ) -> Result<tonic::Response<ApplySignedChangeResponse>, tonic::Status> {
+        Err(tonic::Status::unimplemented("not in tests"))
+    }
+}
+
+// -------------------------------------------------------------- recorder
+
+/// Wraps the ledger recorder: logs to the shared events and can fail.
+struct Probe {
+    inner: LedgerRecorder<MemoryAuditStore>,
+    events: Events,
+    fail_requests: AtomicBool,
+}
+
+struct ProbeSession {
+    inner: Arc<dyn SessionRecorder>,
     events: Events,
     fail: bool,
 }
 
-impl RequestRecorder for TestRecorder {
+impl RequestRecorder for Probe {
+    fn open_session<'a>(
+        &'a self,
+        session: &'a SessionInfo,
+    ) -> BoxFuture<'a, Result<Arc<dyn SessionRecorder>, RecordError>> {
+        Box::pin(async move {
+            let inner = self.inner.open_session(session).await?;
+            Ok(Arc::new(ProbeSession {
+                inner,
+                events: Arc::clone(&self.events),
+                fail: self.fail_requests.load(Ordering::SeqCst),
+            }) as Arc<dyn SessionRecorder>)
+        })
+    }
+}
+
+impl SessionRecorder for ProbeSession {
     fn record_request<'a>(
         &'a self,
         record: &'a RequestRecord,
@@ -185,43 +438,115 @@ impl RequestRecorder for TestRecorder {
     ) -> BoxFuture<'a, Result<(), RecordError>> {
         self.inner.record_response(record)
     }
+
+    fn record_response_body(
+        &self,
+        record: ResponseBodyRecord,
+    ) -> BoxFuture<'_, Result<(), RecordError>> {
+        self.inner.record_response_body(record)
+    }
+
+    fn close(&self, summary: SessionSummary) -> BoxFuture<'_, Result<(), RecordError>> {
+        self.inner.close(summary)
+    }
+}
+
+// --------------------------------------------------------------- harness
+
+#[derive(Clone)]
+struct Opts {
+    mtls: bool,
+    tls12_only: bool,
+    allowed: Vec<&'static str>,
+    deny: Option<&'static str>,
+    observation: bool,
+    max_recorded: Option<usize>,
+    fail_ledger: bool,
+    fail_requests: bool,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self {
+            mtls: false,
+            tls12_only: false,
+            allowed: vec!["cert-1"],
+            deny: None,
+            observation: false,
+            max_recorded: None,
+            fail_ledger: false,
+            fail_requests: false,
+        }
+    }
+}
+
+struct Agent {
+    edge_ca: CertificateDer<'static>,
+    device: (CertificateDer<'static>, PrivateKeyDer<'static>),
+    foreign: (CertificateDer<'static>, PrivateKeyDer<'static>),
 }
 
 struct Harness {
     proxy: SocketAddr,
     company_ca: CertificateDer<'static>,
-    client_cert: CertificateDer<'static>,
+    client_certs: HashMap<&'static str, CertificateDer<'static>>,
     portal: Arc<Mutex<PortalLog>>,
-    signer: Arc<InMemorySigner>,
-    recorder: Arc<TestRecorder>,
+    vault: Arc<FakeVault>,
+    store: Arc<MemoryAuditStore>,
+    kek: Arc<LocalKekProvider>,
     events: Events,
+    agent: Option<Agent>,
 }
 
-async fn harness(recorder_fails: bool) -> Harness {
-    harness_with(recorder_fails, false, None).await
-}
-
-async fn harness_with(recorder_fails: bool, tls12_only: bool, deny: Option<Denial>) -> Harness {
+async fn harness(opts: Opts) -> Harness {
     let events: Events = Arc::default();
 
-    // The A1 certificate, held by the (test) vault.
+    // The A1 certificates, held by the (fake) vault.
     let (client_ca, client_issuer) = ca("Test ICP-Brasil AC");
-    let (client_cert, client_key) = leaf(&client_issuer, vec![], "EMPRESA TESTE:00000000000191");
-    let mut signer = InMemorySigner::new();
-    signer
-        .insert(
-            CertificateId::new("cert-1"),
-            vec![client_cert.clone()],
-            &client_key,
-        )
-        .unwrap();
-    if let Some(denial) = deny {
-        signer.deny(CertificateId::new("cert-1"), denial);
+    let mut keys = HashMap::new();
+    let mut client_certs = HashMap::new();
+    let mut chains = StaticChains::new();
+    let mut summaries = Vec::new();
+    for (id, name) in [
+        ("cert-1", "EMPRESA UM LTDA"),
+        ("cert-2", "EMPRESA DOIS LTDA"),
+    ] {
+        let (cert, _, pkcs8) = leaf(&client_issuer, vec![], name);
+        keys.insert(id.to_owned(), pkcs8);
+        chains = chains.with(CertificateId::new(id), vec![cert.clone()]);
+        client_certs.insert(id, cert);
+        if opts.allowed.contains(&id) {
+            summaries.push(CertificateSummary {
+                id: id.into(),
+                holder_name: name.into(),
+                holder_document: "00.000.000/0001-91".into(),
+                serial: "01".into(),
+                not_after_unix: 1_798_761_600,
+            });
+        }
     }
-    let signer = Arc::new(signer);
+    let vault = Arc::new(FakeVault {
+        keys,
+        summaries,
+        deny: opts.deny.map(str::to_owned),
+        down: AtomicBool::new(false),
+        lists: AtomicUsize::new(0),
+        signs: Mutex::default(),
+    });
+    let options = VaultClientOptions {
+        call_timeout: Duration::from_secs(5),
+        sign_timeout: Duration::from_secs(5),
+        attempts: 2,
+        backoff: Duration::from_millis(5),
+    };
+    let signer = Arc::new(GrpcRemoteSigner::new(
+        VaultServer::from_arc(Arc::clone(&vault)),
+        Arc::new(chains),
+        options,
+    ));
 
     let (portal_addr, portal_ca, portal) =
-        fake_portal(Arc::clone(&events), &client_ca, tls12_only).await;
+        fake_portal(Arc::clone(&events), &client_ca, opts.tls12_only).await;
 
     let apps = AppRegistry::new([
         AppConfig {
@@ -229,29 +554,76 @@ async fn harness_with(recorder_fails: bool, tls12_only: bool, deny: Option<Denia
             id: "br/test".into(),
             port: 443,
             connect_to: Some(portal_addr.to_string()),
-            certificate: "cert-1".into(),
+            certificate: None,
             legacy_tls: false,
+            observation: opts.observation,
+            observe_domains: if opts.observation {
+                vec![PORTAL_HOST.into()]
+            } else {
+                Vec::new()
+            },
         },
         AppConfig {
             host: "legacy.test".into(),
             id: "br/legacy".into(),
             port: 443,
             connect_to: Some(portal_addr.to_string()),
-            certificate: "cert-1".into(),
+            certificate: None,
             legacy_tls: true,
+            observation: false,
+            observe_domains: Vec::new(),
         },
     ])
     .unwrap();
+
+    let store = Arc::new(MemoryAuditStore::new());
+    store.fail_commits(opts.fail_ledger);
+    let kek = Arc::new(LocalKekProvider::generate("local:audit").unwrap());
+    let recorder = Arc::new(Probe {
+        inner: LedgerRecorder::new(Arc::clone(&store), kek.clone()),
+        events: Arc::clone(&events),
+        fail_requests: AtomicBool::new(opts.fail_requests),
+    });
+
+    let (client_auth, agent) = if opts.mtls {
+        let (device_ca, device_issuer) = ca("Device CA");
+        let (foreign_ca, foreign_issuer) = ca("Foreign CA");
+        let _ = foreign_ca;
+        let (edge_ca, edge_issuer) = ca("Edge listener CA");
+        let (server_cert, server_key, _) = leaf(&edge_issuer, vec![EDGE_HOST.into()], EDGE_HOST);
+        let auth = ClientAuth::mtls(
+            provider(),
+            vec![device_ca],
+            Vec::new(),
+            vec![server_cert],
+            server_key,
+            Some(ATTESTED_OID.parse().unwrap()),
+        )
+        .unwrap();
+        let agent = Agent {
+            edge_ca,
+            device: device_cert(&device_issuer, true),
+            foreign: device_cert(&foreign_issuer, false),
+        };
+        (auth, Some(agent))
+    } else {
+        (ClientAuth::insecure_dev("dev-pc", true).unwrap(), None)
+    };
+
     let company = Arc::new(DevCa::generate("Company CA").unwrap());
     let company_ca = company.ca_certificate().clone();
-    let recorder = Arc::new(TestRecorder {
-        inner: MemoryRecorder::new(),
-        events: Arc::clone(&events),
-        fail: recorder_fails,
-    });
-    let proxy = Proxy::builder(apps, company, signer.clone(), recorder.clone())
-        .upstream_roots(roots(&portal_ca))
-        .build();
+    let deps = ProxyDeps {
+        signer: Arc::clone(&signer) as _,
+        sessions: signer,
+        recorder,
+    };
+    let mut builder = Proxy::builder(apps, company, deps, client_auth)
+        .upstream_roots(roots(&[&portal_ca]))
+        .connect_override(OBSERVED_HOST, portal_addr.to_string());
+    if let Some(max) = opts.max_recorded {
+        builder = builder.max_recorded_response_body(max);
+    }
+    let proxy = builder.build();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
     tokio::spawn(proxy.serve(listener, std::future::pending()));
@@ -259,49 +631,177 @@ async fn harness_with(recorder_fails: bool, tls12_only: bool, deny: Option<Denia
     Harness {
         proxy: proxy_addr,
         company_ca,
-        client_cert,
+        client_certs,
         portal,
-        signer,
-        recorder,
+        vault,
+        store,
+        kek,
         events,
+        agent,
     }
 }
 
-/// Sends `CONNECT target` and returns the status and the open stream.
-async fn connect(proxy: SocketAddr, target: &str) -> (u16, TcpStream) {
-    let ((code, _), tcp) = connect_raw(proxy, target).await;
-    (code, tcp)
+trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+
+/// Which device credential the agent presents.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Device {
+    Registered,
+    None,
+    Foreign,
 }
 
-/// Sends `CONNECT target` and reads the whole response: status, lower-case
-/// head and body (the proxy always sends `content-length` on refusals).
-async fn connect_full(proxy: SocketAddr, target: &str) -> (u16, String, String) {
-    let ((code, head), mut tcp) = connect_raw(proxy, target).await;
-    let head = head.to_ascii_lowercase();
-    let len: usize = head
-        .lines()
-        .find_map(|l| l.strip_prefix("content-length:"))
-        .map_or(0, |v| v.trim().parse().unwrap());
-    let mut body = vec![0u8; len];
-    tcp.read_exact(&mut body).await.unwrap();
-    (code, head, String::from_utf8(body).unwrap())
+/// Connects like the PC agent: TCP, plus TLS with a device certificate in
+/// mTLS mode.
+async fn agent_io(h: &Harness, device: Device) -> std::io::Result<Box<dyn Io>> {
+    let tcp = TcpStream::connect(h.proxy).await?;
+    let Some(agent) = &h.agent else {
+        return Ok(Box::new(tcp));
+    };
+    let builder = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots(&[&agent.edge_ca]));
+    let config = match device {
+        Device::Registered => builder
+            .with_client_auth_cert(vec![agent.device.0.clone()], agent.device.1.clone_key())
+            .unwrap(),
+        Device::Foreign => builder
+            .with_client_auth_cert(vec![agent.foreign.0.clone()], agent.foreign.1.clone_key())
+            .unwrap(),
+        Device::None => builder.with_no_client_auth(),
+    };
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from(EDGE_HOST).unwrap(), tcp)
+        .await?;
+    Ok(Box::new(tls))
 }
 
-async fn connect_raw(proxy: SocketAddr, target: &str) -> ((u16, String), TcpStream) {
-    let mut tcp = TcpStream::connect(proxy).await.unwrap();
-    tcp.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n").as_bytes())
-        .await
-        .unwrap();
+/// Sends `CONNECT target` and reads the response head and, for refusals,
+/// the body (the proxy always sends `content-length` on refusals).
+async fn connect_via(
+    mut io: Box<dyn Io>,
+    target: &str,
+    token: Option<&str>,
+) -> std::io::Result<(u16, String, String, Box<dyn Io>)> {
+    let auth = token.map_or(String::new(), |t| {
+        format!("Proxy-Authorization: Bearer {t}\r\n")
+    });
+    io.write_all(format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{auth}\r\n").as_bytes())
+        .await?;
     let mut head = Vec::new();
     let mut byte = [0u8; 1];
     while !head.ends_with(b"\r\n\r\n") {
-        let n = tcp.read(&mut byte).await.unwrap();
-        assert_eq!(n, 1, "proxy closed during CONNECT response");
+        let n = io.read(&mut byte).await?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
         head.push(byte[0]);
     }
-    let head = String::from_utf8(head).unwrap();
-    let code = head.split(' ').nth(1).unwrap().parse().unwrap();
-    ((code, head), tcp)
+    let head = String::from_utf8(head).unwrap().to_ascii_lowercase();
+    let code: u16 = head.split(' ').nth(1).unwrap().parse().unwrap();
+    let mut body = String::new();
+    if code != 200 {
+        let len: usize = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .map_or(0, |v| v.trim().parse().unwrap());
+        let mut buf = vec![0u8; len];
+        io.read_exact(&mut buf).await?;
+        body = String::from_utf8(buf).unwrap();
+    }
+    Ok((code, head, body, io))
+}
+
+async fn connect(
+    h: &Harness,
+    target: &str,
+    token: Option<&str>,
+) -> (u16, String, String, Box<dyn Io>) {
+    let io = agent_io(h, Device::Registered).await.unwrap();
+    connect_via(io, target, token).await.unwrap()
+}
+
+/// The browser inside an open tunnel: TLS to `host`, trusting only the
+/// company CA.
+async fn browser(h: &Harness, io: Box<dyn Io>, host: &str) -> SendRequest<Full<Bytes>> {
+    let config = rustls::ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots(&[&h.company_ca]))
+        .with_no_client_auth();
+    let tls = TlsConnector::from(Arc::new(config))
+        .connect(ServerName::try_from(host.to_owned()).unwrap(), io)
+        .await
+        .expect("browser must trust the leaf minted by the company CA");
+    let (sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
+        .await
+        .unwrap();
+    tokio::spawn(conn);
+    sender
+}
+
+/// Opens a tunnel to `host` (with the token) and returns the browser.
+async fn tunnel(h: &Harness, host: &str) -> SendRequest<Full<Bytes>> {
+    let (code, _, body, io) = connect(h, &format!("{host}:443"), Some(TOKEN)).await;
+    assert_eq!(code, 200, "{body}");
+    browser(h, io, host).await
+}
+
+struct Reply {
+    status: StatusCode,
+    headers: HeaderMap,
+    body: Bytes,
+}
+
+impl Reply {
+    fn text(&self) -> String {
+        String::from_utf8(self.body.to_vec()).unwrap()
+    }
+
+    fn head(&self) -> String {
+        let mut out = String::new();
+        for (k, v) in &self.headers {
+            writeln!(out, "{k}: {}", v.to_str().unwrap()).unwrap();
+        }
+        out
+    }
+}
+
+async fn send(
+    sender: &mut SendRequest<Full<Bytes>>,
+    host: &str,
+    method: &str,
+    path: &str,
+    body: &'static [u8],
+    extra: &[(&str, &str)],
+) -> Reply {
+    let mut req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("host", host)
+        .header("cookie", BROWSER_COOKIE)
+        .header("accept", "text/html");
+    for (k, v) in extra {
+        req = req.header(*k, *v);
+    }
+    let res = sender
+        .send_request(req.body(Full::new(Bytes::from_static(body))).unwrap())
+        .await
+        .unwrap();
+    let status = res.status();
+    let headers = res.headers().clone();
+    let body = res.into_body().collect().await.unwrap().to_bytes();
+    Reply {
+        status,
+        headers,
+        body,
+    }
+}
+
+async fn get(sender: &mut SendRequest<Full<Bytes>>, path: &str) -> Reply {
+    send(sender, PORTAL_HOST, "GET", path, b"", &[]).await
 }
 
 /// Asserts the block page invariants: HTML, strict CSP, nothing external.
@@ -323,70 +823,64 @@ fn assert_block_page(head: &str, body: &str) {
     assert!(body.contains("Nenhuma assinatura foi feita e nada foi enviado ao portal"));
 }
 
-/// Browser side: TLS through the tunnel, trusting only the company CA, then
-/// one GET with credentials.
-async fn browse(h: &Harness, path: &str) -> (StatusCode, Vec<String>, String) {
-    let (status, head, body) = browse_full(h, path).await;
-    let set_cookies = head
-        .get_all("set-cookie")
-        .iter()
-        .map(|v| v.to_str().unwrap().to_owned())
-        .collect();
-    (status, set_cookies, body)
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
 }
 
-/// [`browse`], returning the response headers.
-async fn browse_full(h: &Harness, path: &str) -> (StatusCode, http::HeaderMap, String) {
-    let (code, tcp) = connect(h.proxy, &format!("{PORTAL_HOST}:443")).await;
-    assert_eq!(code, 200);
-    let config = rustls::ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots(&h.company_ca))
-        .with_no_client_auth();
-    let tls = TlsConnector::from(Arc::new(config))
-        .connect(ServerName::try_from(PORTAL_HOST).unwrap(), tcp)
-        .await
-        .expect("browser must trust the leaf minted by the company CA");
-    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls))
-        .await
-        .unwrap();
-    tokio::spawn(conn);
-    let req = Request::get(path)
-        .header("host", PORTAL_HOST)
-        .header("cookie", BROWSER_COOKIE)
-        .header("authorization", BROWSER_AUTH)
-        .header("accept", "text/html")
-        .body(Full::new(Bytes::new()))
-        .unwrap();
-    let res = sender.send_request(req).await.unwrap();
-    let status = res.status();
-    let headers = res.headers().clone();
-    let body = res.into_body().collect().await.unwrap().to_bytes();
-    (status, headers, String::from_utf8(body.to_vec()).unwrap())
+/// Waits until `n` objects are staged (response bodies are recorded after
+/// they were streamed).
+async fn staged(h: &Harness, n: usize) -> Vec<sinete_edge::ledger::StagedObject> {
+    for _ in 0..200 {
+        let staged = h.store.staged();
+        if staged.len() >= n {
+            return staged;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "expected {n} staged objects, got {}",
+        h.store.staged().len()
+    );
 }
+
+// ----------------------------------------------------------------- tests
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn proxies_with_remote_client_auth_and_records_first() {
-    let h = harness(false).await;
-    let (status, set_cookies, body) = browse(&h, "/ecac/inicio?x=1").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, "hello from portal");
-    assert_eq!(set_cookies, vec![PORTAL_SET_COOKIE.to_owned()]);
+async fn allowed_flow_signs_via_grpc_and_records_first() {
+    let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/ecac/inicio?x=1").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text(), "hello from portal");
+    assert_eq!(reply.headers["set-cookie"], PORTAL_SET_COOKIE);
 
     // The portal saw the vault's certificate and the browser's cookie.
     {
         let portal = h.portal.lock().unwrap();
-        assert_eq!(portal.client_certs, vec![h.client_cert.clone()]);
+        assert_eq!(
+            portal.client_certs,
+            vec![Some(h.client_certs["cert-1"].clone())]
+        );
         assert_eq!(portal.cookies, vec![BROWSER_COOKIE.to_owned()]);
     }
 
-    // The handshake was signed remotely, for the right site.
-    let sigs = h.signer.signatures();
-    assert_eq!(sigs.len(), 1);
-    assert_eq!(sigs[0].certificate.as_str(), "cert-1");
-    assert_eq!(sigs[0].app.as_str(), "br/test");
-    assert_eq!(sigs[0].host, PORTAL_HOST);
+    // The handshake was signed by the vault over gRPC, with the full context.
+    let signs = h.vault.signs.lock().unwrap().clone();
+    assert_eq!(signs.len(), 1);
+    let s = &signs[0];
+    assert_eq!(s.certificate, "cert-1");
+    assert_eq!(s.algorithm, "ecdsa-p256-sha256");
+    assert_eq!(s.token, TOKEN);
+    assert_eq!(s.device, "dev-pc");
+    assert!(!s.attested);
+    assert_eq!(s.app, "br/test");
+    assert_eq!(s.host, PORTAL_HOST);
+    assert_eq!(s.source_ip, "127.0.0.1");
+    assert_eq!(s.trace_id.len(), 32);
+    // Once to verify the token on CONNECT; the tunnel reuses that list.
+    assert_eq!(h.vault.lists.load(Ordering::SeqCst), 1);
 
     // Recorded before the portal received it.
     assert_eq!(
@@ -397,114 +891,73 @@ async fn proxies_with_remote_client_auth_and_records_first() {
         ]
     );
 
-    // Records hold hashes, never credential values.
-    let requests = h.recorder.inner.requests();
-    assert_eq!(requests.len(), 1);
-    let r = &requests[0];
-    assert_eq!(r.app.as_str(), "br/test");
-    assert_eq!(r.method, "GET");
-    assert_eq!(r.target, "/ecac/inicio?x=1");
-    assert_eq!(r.body_len, 0);
-    let value = |name: &str| {
-        r.headers
-            .iter()
-            .find(|x| x.name == name)
-            .map(|x| x.value.clone())
-            .unwrap()
-    };
-    assert!(value("cookie") == RecordedValue::Sha256(sha256_hex(BROWSER_COOKIE.as_bytes())));
-    assert!(value("authorization") == RecordedValue::Sha256(sha256_hex(BROWSER_AUTH.as_bytes())));
-    assert!(value("accept") == RecordedValue::Plain("text/html".into()));
-
-    let responses = h.recorder.inner.responses();
-    assert_eq!(responses.len(), 1);
-    assert_eq!(responses[0].status, 200);
-    let set_cookie = responses[0]
-        .headers
-        .iter()
-        .find(|x| x.name == "set-cookie")
-        .unwrap();
-    assert!(set_cookie.value == RecordedValue::Sha256(sha256_hex(PORTAL_SET_COOKIE.as_bytes())));
-
-    for header in requests[0].headers.iter().chain(&responses[0].headers) {
-        if let RecordedValue::Plain(v) = &header.value {
-            assert!(
-                !v.contains("secret"),
-                "credential leaked in {}",
-                header.name
-            );
+    // The ledger holds the session and the request, never credentials, the
+    // query or the token.
+    drop(b);
+    let staged = staged(&h, 2).await;
+    let entries = h.store.entries();
+    assert_eq!(entries[0].0, EventKind::SessionOpened);
+    assert_eq!(entries[1].0, EventKind::RequestForwarded);
+    assert!(contains(&entries[1].1, "/ecac/inicio"));
+    assert!(contains(&entries[1].1, "cert-1"));
+    for (_, payload) in &entries {
+        for secret in [
+            TOKEN,
+            "browser-secret-cookie",
+            "portal-secret-cookie",
+            "x=1",
+        ] {
+            assert!(!contains(payload, secret), "{secret} in the ledger");
         }
     }
+    let (meta, _) =
+        open_exchange(h.kek.as_ref(), &staged[0].object_key, &staged[0].ciphertext).unwrap();
+    assert_eq!(meta["target"], "/ecac/inicio?x=1");
+    let cookie = meta["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["name"] == "cookie")
+        .unwrap();
+    assert_eq!(
+        cookie["sha256"],
+        sinete_edge::recorder::sha256_hex(BROWSER_COOKIE.as_bytes())
+    );
+    assert!(cookie.get("value").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_client_auth_works_over_tls12() {
-    let h = harness_with(false, true, None).await;
-    let (status, _, body) = browse(&h, "/").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, "hello from portal");
+    let h = harness(Opts {
+        tls12_only: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/").await;
+    assert_eq!(reply.status, StatusCode::OK);
     let portal = h.portal.lock().unwrap();
     assert_eq!(portal.versions, vec![rustls::ProtocolVersion::TLSv1_2]);
-    assert_eq!(portal.client_certs, vec![h.client_cert.clone()]);
-    assert_eq!(h.signer.signatures().len(), 1);
+    assert_eq!(
+        portal.client_certs,
+        vec![Some(h.client_certs["cert-1"].clone())]
+    );
+    assert_eq!(h.vault.signs.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn refuses_unknown_hosts() {
-    let h = harness(false).await;
-    for target in [
-        "evil.test:443",
-        "x.portal.test:443",
-        "portal.test.evil:443",
-        "127.0.0.1:443",
-        "portal.test:8443",
-    ] {
-        let (code, _) = connect(h.proxy, target).await;
-        assert_eq!(code, 403, "{target}");
-    }
-    assert!(h.signer.signatures().is_empty());
-    assert!(h.portal.lock().unwrap().client_certs.is_empty());
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn refuses_legacy_apps_without_a_legacy_connector() {
-    let h = harness(false).await;
-    let (code, head, body) = connect_full(h.proxy, "legacy.test:443").await;
-    assert_eq!(code, 501);
-    assert_block_page(&head, &body);
-    assert!(body.contains("Portal ainda não suportado"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn unknown_host_gets_the_block_page() {
-    let h = harness(false).await;
-    let (code, head, body) = connect_full(h.proxy, "evil.test:443").await;
-    assert_eq!(code, 403);
-    assert_block_page(&head, &body);
-    assert!(body.contains("Site não liberado"));
-    assert!(body.contains("evil.test:443"));
-    let (code, _, body) = connect_full(h.proxy, "portal.test:8443").await;
-    assert_eq!(code, 403);
-    assert!(body.contains("Porta não liberada"));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn policy_denial_gets_an_escaped_block_page() {
-    let denial = Denial {
-        title: Some("Fora do horário liberado".into()),
-        detail: Some("Permitido das 8h às 19h. <b>Agora</b> são 22:47.".into()),
-        rule: Some("fiscal-<img alt=x>".into()),
-        event: Some("evt 01JDQ9T2 & seq 184.488".into()),
-    };
-    let h = harness_with(false, false, Some(denial)).await;
-    let (status, headers, body) = browse_full(&h, "/ecac/inicio").await;
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(!headers.contains_key("set-cookie"));
-    let mut head = String::new();
-    for (k, v) in &headers {
-        writeln!(head, "{k}: {}", v.to_str().unwrap()).unwrap();
-    }
-    assert_block_page(&head, &body);
+async fn policy_denial_shows_the_vault_reason() {
+    let h = harness(Opts {
+        deny: Some("cert-1"),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/ecac/inicio").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert!(!reply.headers.contains_key("set-cookie"));
+    let body = reply.text();
+    assert_block_page(&reply.head(), &body);
     assert!(body.contains("<h1>Fora do horário liberado</h1>"));
     assert!(body.contains("&lt;b&gt;Agora&lt;/b&gt; são 22:47."));
     assert!(body.contains("fiscal-&lt;img alt=x&gt;"));
@@ -518,25 +971,391 @@ async fn policy_denial_gets_an_escaped_block_page() {
         *h.events.lock().unwrap(),
         vec!["recorded /ecac/inicio".to_owned()]
     );
+    assert!(h.portal.lock().unwrap().bodies.is_empty());
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn connect_needs_a_valid_session_token() {
+    let h = harness(Opts::default()).await;
+    let (code, head, body, _) = connect(&h, "portal.test:443", None).await;
+    assert_eq!(code, 407);
+    assert!(
+        head.contains("proxy-authenticate: bearer realm=\"sinete\""),
+        "{head}"
+    );
+    assert_block_page(&head, &body);
+    assert!(body.contains("Entre no Sinete"));
+
+    let (code, head, body, _) = connect(&h, "portal.test:443", Some("not-a-session")).await;
+    assert_eq!(code, 403);
+    assert_block_page(&head, &body);
+    assert!(body.contains("Sessão expirada"));
+
+    h.vault.down.store(true, Ordering::SeqCst);
+    let (code, _, body, _) = connect(&h, "portal.test:443", Some(TOKEN)).await;
+    assert_eq!(code, 503);
+    assert!(body.contains("Sinete indisponível"));
+    // Bounded retries of the idempotent call: 3 lists (1 + 2 attempts).
+    assert_eq!(h.vault.lists.load(Ordering::SeqCst), 3);
+
     assert!(h.portal.lock().unwrap().client_certs.is_empty());
-    assert!(h.signer.signatures().is_empty());
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+    assert!(h.store.entries().is_empty(), "no tunnel was opened");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn device_mtls_identifies_the_device() {
+    let h = harness(Opts {
+        mtls: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(get(&mut b, "/").await.status, StatusCode::OK);
+    let signs = h.vault.signs.lock().unwrap().clone();
+    assert_eq!(signs[0].device, DEVICE_ID);
+    assert!(
+        signs[0].attested,
+        "the device certificate carries the attested OID"
+    );
+
+    // No device certificate: the CONNECT is refused with the block page.
+    let io = agent_io(&h, Device::None).await.unwrap();
+    let (code, head, body, _) = connect_via(io, "portal.test:443", Some(TOKEN))
+        .await
+        .unwrap();
+    assert_eq!(code, 403);
+    assert_block_page(&head, &body);
+    assert!(body.contains("Computador não reconhecido"));
+
+    // A certificate from another CA never gets a CONNECT answered.
+    let refused = match agent_io(&h, Device::Foreign).await {
+        Err(_) => true,
+        Ok(io) => connect_via(io, "portal.test:443", Some(TOKEN))
+            .await
+            .is_err(),
+    };
+    assert!(refused);
+    assert_eq!(h.vault.signs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn refuses_unknown_hosts_with_the_block_page() {
+    let h = harness(Opts::default()).await;
+    for target in [
+        "evil.test:443",
+        "x.portal.test:443",
+        "portal.test.evil:443",
+        "127.0.0.1:443",
+        "portal.test:8443",
+    ] {
+        let (code, head, body, _) = connect(&h, target, Some(TOKEN)).await;
+        assert_eq!(code, 403, "{target}");
+        assert_block_page(&head, &body);
+    }
+    let (_, _, body, _) = connect(&h, "evil.test:443", Some(TOKEN)).await;
+    assert!(body.contains("Site não liberado"));
+    assert!(body.contains("evil.test:443"));
+    let (_, _, body, _) = connect(&h, "portal.test:8443", Some(TOKEN)).await;
+    assert!(body.contains("Porta não liberada"));
+    let (code, head, body, _) = connect(&h, "legacy.test:443", Some(TOKEN)).await;
+    assert_eq!(code, 501);
+    assert_block_page(&head, &body);
+    assert!(body.contains("Portal ainda não suportado"));
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+    assert!(h.portal.lock().unwrap().client_certs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn chooser_flow_remembers_the_choice() {
+    let h = harness(Opts {
+        allowed: vec!["cert-1", "cert-2"],
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+
+    // Several certificates: the chooser page, served by the edge.
+    let page = get(&mut b, "/inicio?a=1").await;
+    assert_eq!(page.status, StatusCode::OK);
+    let csp = page.headers["content-security-policy"].to_str().unwrap();
+    assert!(
+        csp.starts_with("default-src 'none'; style-src 'sha256-"),
+        "{csp}"
+    );
+    assert!(csp.contains("form-action 'self'"));
+    let html = page.text();
+    assert!(html.contains("Escolha o certificado"));
+    assert!(html.contains("EMPRESA UM LTDA") && html.contains("EMPRESA DOIS LTDA"));
+    for needle in ["http:", "https:", "src=", "href=", "<script", "<link"] {
+        assert!(!html.contains(needle), "chooser contains {needle}");
+    }
+    let start = html.find("name=\"token\" value=\"").unwrap() + "name=\"token\" value=\"".len();
+    let token = html[start..start + 64].to_owned();
+    // Nothing was recorded or forwarded for the chooser.
+    assert!(h.events.lock().unwrap().is_empty());
+
+    let form = |t: &str, c: &str| -> &'static [u8] {
+        Box::leak(
+            format!("token={t}&certificate={c}")
+                .into_bytes()
+                .into_boxed_slice(),
+        )
+    };
+    let post = |body| {
+        (
+            "POST",
+            "/.sinete/choose",
+            body,
+            [("content-type", "application/x-www-form-urlencoded")],
+        )
+    };
+
+    // A wrong token, a foreign origin or a certificate not allowed: refused.
+    let (m, p, body, hdr) = post(form("0".repeat(64).as_str(), "cert-2"));
+    let bad = send(&mut b, PORTAL_HOST, m, p, body, &hdr).await;
+    assert_eq!(bad.status, StatusCode::FORBIDDEN);
+    assert!(bad.text().contains("Escolha inválida"));
+    let (m, p, body, _) = post(form(&token, "cert-2"));
+    let foreign = send(
+        &mut b,
+        PORTAL_HOST,
+        m,
+        p,
+        body,
+        &[("origin", "https://evil.test")],
+    )
+    .await;
+    assert_eq!(foreign.status, StatusCode::FORBIDDEN);
+    let (m, p, body, hdr) = post(form(&token, "cert-9"));
+    let unknown = send(&mut b, PORTAL_HOST, m, p, body, &hdr).await;
+    assert_eq!(unknown.status, StatusCode::FORBIDDEN);
+
+    // The right token: back to the page first asked for.
+    let (m, p, body, _) = post(form(&token, "cert-2"));
+    let chosen = send(
+        &mut b,
+        PORTAL_HOST,
+        m,
+        p,
+        body,
+        &[
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("origin", "https://portal.test"),
+        ],
+    )
+    .await;
+    assert_eq!(chosen.status, StatusCode::SEE_OTHER);
+    assert_eq!(chosen.headers["location"], "/inicio?a=1");
+    // A token is good for one choice.
+    let (m, p, body, hdr) = post(form(&token, "cert-1"));
+    assert_eq!(
+        send(&mut b, PORTAL_HOST, m, p, body, &hdr).await.status,
+        StatusCode::FORBIDDEN
+    );
+
+    let reply = get(&mut b, "/inicio?a=1").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text(), "hello from portal");
+    // A new tunnel (another browser connection) keeps the choice.
+    let mut b2 = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(get(&mut b2, "/outra").await.status, StatusCode::OK);
+
+    let portal = h.portal.lock().unwrap();
+    let cert2 = Some(h.client_certs["cert-2"].clone());
+    assert_eq!(portal.client_certs, vec![cert2.clone(), cert2]);
+    let signs = h.vault.signs.lock().unwrap();
+    assert!(signs.iter().all(|s| s.certificate == "cert-2"));
+    assert_eq!(
+        *h.events.lock().unwrap(),
+        vec![
+            "recorded /inicio?a=1".to_owned(),
+            "portal /inicio".to_owned(),
+            "recorded /outra".to_owned(),
+            "portal /outra".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn observation_mode_records_and_forwards_without_signing_for_unlisted_hosts() {
+    let h = harness(Opts {
+        observation: true,
+        allowed: Vec::new(),
+        ..Opts::default()
+    })
+    .await;
+    // Listed host, no certificate allowed: forwarded without one.
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/login").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    // Unlisted host under the observed domain: tunneled and recorded.
+    let mut o = tunnel(&h, OBSERVED_HOST).await;
+    let reply = send(&mut o, OBSERVED_HOST, "GET", "/app.js", b"", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    // Outside the observed domain: still refused.
+    let (code, _, _, _) = connect(&h, "other.test:443", Some(TOKEN)).await;
+    assert_eq!(code, 403);
+
+    assert_eq!(h.portal.lock().unwrap().client_certs, vec![None, None]);
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+    assert_eq!(
+        *h.events.lock().unwrap(),
+        vec![
+            "recorded /login".to_owned(),
+            "portal /login".to_owned(),
+            "recorded /app.js".to_owned(),
+            "portal /app.js".to_owned(),
+        ]
+    );
+    let opened: Vec<Vec<u8>> = h
+        .store
+        .entries()
+        .into_iter()
+        .filter(|(k, p)| *k == EventKind::SessionOpened && contains(p, "opened"))
+        .map(|(_, p)| p)
+        .collect();
+    assert_eq!(opened.len(), 2);
+    assert!(opened.iter().any(|p| contains(p, OBSERVED_HOST)));
+    assert!(opened.iter().all(|p| contains(p, "observation")));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn observation_mode_still_obeys_vault_denials() {
+    let h = harness(Opts {
+        observation: true,
+        deny: Some("cert-1"),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/login").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert!(reply.text().contains("Fora do horário liberado"));
+    assert!(h.portal.lock().unwrap().bodies.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bodies_are_staged_encrypted() {
+    let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = send(
+        &mut b,
+        PORTAL_HOST,
+        "POST",
+        "/login",
+        b"cpf=12345678909&senha=hunter2",
+        &[("content-type", "application/x-www-form-urlencoded")],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        h.portal.lock().unwrap().bodies,
+        vec![b"cpf=12345678909&senha=hunter2".to_vec()]
+    );
+    let staged = staged(&h, 2).await;
+    for object in &staged {
+        assert!(!contains(&object.ciphertext, "hunter2"));
+        assert!(!contains(&object.ciphertext, "hello from portal"));
+    }
+    let request = staged
+        .iter()
+        .find(|o| o.object_key.ends_with("-request"))
+        .unwrap();
+    let (meta, body) =
+        open_exchange(h.kek.as_ref(), &request.object_key, &request.ciphertext).unwrap();
+    assert_eq!(body.as_slice(), b"cpf=12345678909&senha=hunter2");
+    assert_eq!(meta["method"], "POST");
+    let response = staged
+        .iter()
+        .find(|o| o.object_key.ends_with("-response"))
+        .unwrap();
+    let (meta, body) =
+        open_exchange(h.kek.as_ref(), &response.object_key, &response.ciphertext).unwrap();
+    assert_eq!(body.as_slice(), b"hello from portal");
+    assert_eq!(meta["status"], 200);
+    assert_eq!(meta["truncated"], false);
+    // Another key cannot open it, nor can another object name.
+    let other = LocalKekProvider::generate("local:audit").unwrap();
+    assert!(open_exchange(&other, &request.object_key, &request.ciphertext).is_err());
+    assert!(open_exchange(h.kek.as_ref(), &response.object_key, &request.ciphertext).is_err());
+    for (_, payload) in h.store.entries() {
+        assert!(!contains(&payload, "hunter2"));
+        assert!(!contains(&payload, "12345678909"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_responses_are_forwarded_whole_and_recorded_truncated() {
+    let h = harness(Opts {
+        max_recorded: Some(1024),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/big").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body.len(), BIG_LEN);
+    let staged = staged(&h, 2).await;
+    let response = staged
+        .iter()
+        .find(|o| o.object_key.ends_with("-response"))
+        .unwrap();
+    let (meta, body) =
+        open_exchange(h.kek.as_ref(), &response.object_key, &response.ciphertext).unwrap();
+    assert_eq!(body.len(), 1024);
+    assert_eq!(meta["truncated"], true);
+    assert_eq!(meta["complete"], true);
+    assert_eq!(meta["body_len"], BIG_LEN);
+    assert_eq!(
+        meta["body_sha256"],
+        sinete_edge::recorder::sha256_hex(&vec![b'x'; BIG_LEN])
+    );
+    let event = h
+        .store
+        .entries()
+        .into_iter()
+        .find(|(_, p)| contains(p, "response"))
+        .unwrap();
+    assert!(contains(&event.1, "truncated"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn failing_recorder_blocks_forwarding() {
-    let h = harness(true).await;
-    let (status, set_cookies, _) = browse(&h, "/ecac/inicio").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(set_cookies.is_empty());
-    // Nothing reached the portal, and the vault signed nothing.
+    // The ledger is down: the session cannot be opened.
+    let h = harness(Opts {
+        fail_ledger: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(
+        get(&mut b, "/ecac/inicio").await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(h.portal.lock().unwrap().client_certs.is_empty());
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+
+    // The request record fails: not forwarded, nothing signed.
+    let h = harness(Opts {
+        fail_requests: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(
+        get(&mut b, "/ecac/inicio").await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     assert!(h.events.lock().unwrap().is_empty());
     assert!(h.portal.lock().unwrap().client_certs.is_empty());
-    assert!(h.signer.signatures().is_empty());
+    assert!(h.vault.signs.lock().unwrap().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn plain_requests_are_not_proxied() {
-    let h = harness(false).await;
+    let h = harness(Opts::default()).await;
     let mut tcp = TcpStream::connect(h.proxy).await.unwrap();
     tcp.write_all(b"GET http://portal.test/ HTTP/1.1\r\nHost: portal.test\r\n\r\n")
         .await
@@ -544,4 +1363,23 @@ async fn plain_requests_are_not_proxied() {
     let mut buf = [0u8; 12];
     tcp.read_exact(&mut buf).await.unwrap();
     assert_eq!(&buf, b"HTTP/1.1 405");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn session_close_is_recorded() {
+    let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(get(&mut b, "/").await.status, StatusCode::OK);
+    drop(b);
+    for _ in 0..200 {
+        if h.store
+            .entries()
+            .iter()
+            .any(|(k, p)| *k == EventKind::SessionOpened && contains(p, "closed"))
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("session close not recorded");
 }
