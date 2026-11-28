@@ -15,11 +15,13 @@ workspace = true
 [dependencies]
 aws-lc-rs.workspace = true
 cedar-policy.workspace = true
-der.workspace = true
+cms.workspace = true
+der = { workspace = true, features = ["alloc", "derive", "oid"] }
 p12-keystore.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+spki.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 x509-cert.workspace = true

@@ -17,7 +17,8 @@ sinete-core.workspace = true
 secrecy.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }

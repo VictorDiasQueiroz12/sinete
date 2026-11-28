@@ -6,13 +6,22 @@
 //!   timeouts, one `application_name` per process) and runs [`MIGRATOR`].
 //! - [`ledger::LedgerStore`] appends audit events to the chain and verifies
 //!   stored ranges.
+//! - [`checkpoint::CheckpointStore`] stores signed, time-stamped Merkle
+//!   checkpoints and reads entry pages for the checkpointer and verifier.
+//! - [`export::ExportStore`] reads the export outbox per destination cursor.
+//! - [`content::ContentStore`] claims staged content for upload to S3.
+//! - [`lock`] gives each background task one owner (advisory locks).
 //!
 //! The schema and the role privileges live in `migrations/`; each file
 //! explains what it protects and from whom.
 
+pub mod checkpoint;
+pub mod content;
 mod db;
 mod error;
+pub mod export;
 pub mod ledger;
+pub mod lock;
 
 pub use db::{Db, DbConfig, Process, Tls};
 pub use error::Error;

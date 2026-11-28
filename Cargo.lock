@@ -4922,12 +4922,14 @@ version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
  "cedar-policy",
+ "cms",
  "der",
  "p12-keystore",
  "rcgen",
  "secrecy",
  "serde",
  "serde_json",
+ "spki",
  "thiserror 2.0.21",
  "uuid",
  "x509-cert",
@@ -4942,6 +4944,7 @@ dependencies = [
  "sinete-core",
  "sqlx",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "uuid",
 ]
@@ -4998,6 +5001,41 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tonic-prost-build",
+]
+
+[[package]]
+name = "sinete-tasks"
+version = "0.0.0"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.22.1",
+ "bytes",
+ "cms",
+ "der",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "prost",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sinete-core",
+ "sinete-db",
+ "spki",
+ "sqlx",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "uuid",
+ "webpki-roots",
+ "x509-cert",
+ "zeroize",
 ]
 
 [[package]]

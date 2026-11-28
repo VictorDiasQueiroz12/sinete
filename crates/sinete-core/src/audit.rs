@@ -17,6 +17,8 @@
 //! let leaked = format!("{event}"); // does not compile: no Display
 //! ```
 
+pub mod decode;
+
 use crate::id::{ActorId, EventId};
 
 /// What happened. The kind itself is not sensitive and can be logged.

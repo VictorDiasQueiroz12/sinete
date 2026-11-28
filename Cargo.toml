@@ -11,6 +11,7 @@ default-members = [
     "crates/sinete-vault",
     "crates/sinete-edge",
     "crates/sinete-console",
+    "crates/sinete-tasks",
 ]
 
 [workspace.package]
@@ -29,6 +30,7 @@ sinete-proto = { path = "crates/sinete-proto" }
 sinete-vault = { path = "crates/sinete-vault" }
 sinete-edge = { path = "crates/sinete-edge" }
 sinete-console = { path = "crates/sinete-console" }
+sinete-tasks = { path = "crates/sinete-tasks" }
 sinete-agent = { path = "crates/sinete-agent" }
 
 # Every third-party dependency is declared here once, with its version, and
@@ -56,6 +58,9 @@ p12-keystore = "0.4.1"
 webpki-roots = "1.0.10"
 x509-cert = "0.3.1"
 der = "0.8.3"
+spki = "0.8.1"
+# CMS SignedData parsing for RFC 3161 time-stamp tokens (already a p12-keystore dependency).
+cms = { version = "=0.3.0-rc.2", default-features = false }
 
 # Crypto and secrets
 aws-lc-rs = "1.19.0"
@@ -89,6 +94,8 @@ png = "0.18.1"
 # Data, errors, observability, CLI
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# Ledger bundles and S3 checksum headers (already in the tree via other crates).
+base64 = "0.22.1"
 toml = "1.2.3"
 time = "0.3.55"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }
