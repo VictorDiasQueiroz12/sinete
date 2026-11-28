@@ -14,9 +14,13 @@ use secrecy::SecretString;
 use time::{Date, Duration, OffsetDateTime, Time, UtcOffset};
 
 use crate::Services;
-use crate::approvals::{Approval, DiffKind, DiffLine, InMemoryApprovals, Proposal, ProposalKind};
+use crate::approvals::{
+    Approval, DiffKind, DiffLine, InMemoryApprovals, Proposal, ProposalKind, ProposalStatus,
+};
+use crate::auth::webauthn::SoftAuthenticator;
 use crate::auth::{
-    InMemoryRateLimiter, InMemoryUserDirectory, PasswordHasher, StaticCodes, UserId, UserRecord,
+    InMemoryPasskeys, InMemoryRateLimiter, InMemoryUserDirectory, PasswordHasher, StaticCodes,
+    StoredPasskey, UserId, UserRecord,
 };
 use crate::certificates::{Certificate, CertificateKind, InMemoryCertificates, Revocation};
 use crate::history::{
@@ -31,6 +35,7 @@ use crate::replay::{
 use crate::rules::{Effect, InMemoryRules, Rule, Schedule};
 use crate::session::InMemorySessionStore;
 use crate::store::StoreError;
+use crate::vault::NoVault;
 
 /// E-mail of the demo user (Ana Lima, administrator).
 pub const EMAIL: &str = "ana.lima@silvacontabil.com.br";
@@ -74,20 +79,42 @@ pub fn services(hasher: PasswordHasher) -> Result<Services, crate::Error> {
     let today = now.date();
     let users = InMemoryUserDirectory::new();
     let ana = UserId::new(USER_ID);
-    users.insert(UserRecord {
-        id: ana.clone(),
-        email: EMAIL.to_owned(),
-        display_name: ANA.to_owned(),
-        password: Some(hasher.hash(&SecretString::from(PASSWORD))?),
-        enabled: true,
-    })?;
+    let mut record = UserRecord::local(
+        ana.clone(),
+        EMAIL,
+        ANA,
+        Some(hasher.hash(&SecretString::from(PASSWORD))?),
+    )?;
+    record.admin = true;
+    record.groups = vec!["Administradores".to_owned()];
+    let handle = record.webauthn_handle.clone();
+    users.insert(record)?;
     let codes = StaticCodes::new();
-    codes.set(ana, SecretString::from(CODE))?;
+    codes.set(ana.clone(), SecretString::from(CODE))?;
+    // A software passkey so the approval screens look as designed. Its key
+    // lives only in this process: browsers cannot use it.
+    let passkeys = InMemoryPasskeys::new();
+    let soft = SoftAuthenticator::new(&handle)?;
+    let point = soft.public_key();
+    passkeys.insert(StoredPasskey {
+        credential_id: soft.credential_id.clone(),
+        user: ana,
+        cose_key: soft.cose_key(),
+        public_key: point,
+        sign_count: 0,
+        aaguid: [0; 16],
+        label: "Demo".to_owned(),
+        created_at: OffsetDateTime::now_utc(),
+        last_used_at: None,
+    })?;
 
     Ok(Services {
         sessions: Arc::new(InMemorySessionStore::new()),
         users: Arc::new(users),
         second_factor: Arc::new(codes),
+        passkeys: Arc::new(passkeys),
+        vault: Arc::new(NoVault),
+        oidc: None,
         rate_limiter: Arc::new(InMemoryRateLimiter::default()),
         history: Arc::new(history(today)?),
         overview: Arc::new(overview(now, today)),
@@ -489,6 +516,9 @@ fn approvals(today: Date) -> InMemoryApprovals {
                 by_name: CARLOS.to_owned(),
                 at: at(today, 8, 52, 0),
             }],
+            status: ProposalStatus::Pending,
+            change_sha256: [0; 32],
+            last_error: None,
         },
         Proposal {
             id: "p-0043".to_owned(),
@@ -503,6 +533,9 @@ fn approvals(today: Date) -> InMemoryApprovals {
             impact: Vec::new(),
             required: 2,
             approvals: Vec::new(),
+            status: ProposalStatus::Pending,
+            change_sha256: [0; 32],
+            last_error: None,
         },
     ])
 }

@@ -16,9 +16,11 @@ use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
 use axum::http::{HeaderMap, HeaderValue, header};
+use sinete_core::audit::{AuditEvent, EventKind};
 use zeroize::Zeroizing;
 
 use crate::auth::UserId;
+use crate::auth::webauthn::Challenge;
 use crate::store::{
     BoxFuture, RandomError, StoreError, constant_time_eq, fill_random, hex, sha256,
 };
@@ -32,14 +34,14 @@ pub const SESSION_COOKIE: &str = "__Host-sinete_session";
 const TOKEN_BYTES: usize = 32;
 
 /// Generates a fresh hex-encoded random token.
-fn random_token() -> Result<Zeroizing<String>, RandomError> {
+pub(crate) fn random_token() -> Result<Zeroizing<String>, RandomError> {
     let mut buf = Zeroizing::new([0u8; TOKEN_BYTES]);
     fill_random(buf.as_mut())?;
     Ok(Zeroizing::new(hex(buf.as_ref())))
 }
 
 /// Whether `s` has the exact shape of a token produced by [`random_token`].
-fn is_token_shape(s: &str) -> bool {
+pub(crate) fn is_token_shape(s: &str) -> bool {
     s.len() == TOKEN_BYTES * 2 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -129,6 +131,12 @@ impl SessionKey {
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
+
+    /// A key read back from storage.
+    #[must_use]
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
 }
 
 impl fmt::Debug for SessionKey {
@@ -179,26 +187,118 @@ impl fmt::Debug for CsrfToken {
     }
 }
 
+/// The first factor that put a session in
+/// [`AuthState::PendingSecondFactor`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FirstFactor {
+    /// Password (Argon2id).
+    Password,
+    /// OIDC SSO whose ID token did not prove multi-factor authentication.
+    Sso,
+}
+
+impl FirstFactor {
+    /// Stable name, stored and recorded in the ledger.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Password => "password",
+            Self::Sso => "sso",
+        }
+    }
+
+    /// Parses [`as_str`](Self::as_str).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "password" => Some(Self::Password),
+            "sso" => Some(Self::Sso),
+            _ => None,
+        }
+    }
+}
+
+/// What a `WebAuthn` challenge stored in a session is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChallengePurpose {
+    /// Passkey sign-in from the login page.
+    Login,
+    /// Passkey as the second factor.
+    SecondFactor,
+    /// Registering a new passkey.
+    Register,
+}
+
+impl ChallengePurpose {
+    /// Stable name, stored.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Login => "login",
+            Self::SecondFactor => "second_factor",
+            Self::Register => "register",
+        }
+    }
+
+    /// Parses [`as_str`](Self::as_str).
+    #[must_use]
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "login" => Some(Self::Login),
+            "second_factor" => Some(Self::SecondFactor),
+            "register" => Some(Self::Register),
+            _ => None,
+        }
+    }
+}
+
+/// A `WebAuthn` challenge waiting for its response. Single use: the request
+/// that verifies it clears it first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingChallenge {
+    /// The challenge.
+    pub challenge: Challenge,
+    /// What it is for.
+    pub purpose: ChallengePurpose,
+    /// When it was issued.
+    pub issued_at: SystemTime,
+}
+
 /// What a session is allowed to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AuthState {
     /// Not signed in. Exists so the login form has a CSRF token.
     Anonymous,
-    /// The password was accepted; a second factor is still required. Grants
-    /// access to nothing but the second-factor form.
+    /// The first factor was accepted; a second factor is still required.
+    /// Grants access to nothing but the second-factor form.
     PendingSecondFactor {
         /// The user who passed the first factor.
         user: UserId,
-        /// When the password was accepted.
+        /// Which first factor.
+        first_factor: FirstFactor,
+        /// When the first factor was accepted.
         started_at: SystemTime,
         /// Wrong second-factor codes entered so far.
         failed_attempts: u32,
     },
-    /// Fully signed in with two factors.
+    /// Fully signed in with two factors (or a user-verified passkey).
     Authenticated {
         /// The signed-in user.
         user: UserId,
+        /// How, such as `password+totp`, `passkey` or `sso+mfa`.
+        method: String,
     },
+}
+
+impl AuthState {
+    /// The user, unless anonymous.
+    #[must_use]
+    pub fn user(&self) -> Option<&UserId> {
+        match self {
+            Self::Anonymous => None,
+            Self::PendingSecondFactor { user, .. } | Self::Authenticated { user, .. } => Some(user),
+        }
+    }
 }
 
 /// A server-side session.
@@ -214,6 +314,8 @@ pub struct Session {
     pub created_at: SystemTime,
     /// Last request; the idle timeout counts from here.
     pub last_seen_at: SystemTime,
+    /// `WebAuthn` challenge waiting for its response.
+    pub challenge: Option<PendingChallenge>,
 }
 
 impl Session {
@@ -231,6 +333,7 @@ impl Session {
             state,
             created_at: now,
             last_seen_at: now,
+            challenge: None,
         };
         Ok((id, session))
     }
@@ -295,6 +398,107 @@ pub trait SessionStore: Send + Sync {
 
     /// Removes a session. Removing a missing session is not an error.
     fn remove(&self, key: SessionKey) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Replaces session `old` (if any) by `new` and records `event` (if
+    /// any), atomically: a sign-in is in the ledger if and only if its
+    /// session exists. On error nothing changed.
+    fn rotate(
+        &self,
+        old: Option<SessionKey>,
+        new: Session,
+        event: Option<AuditEvent>,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Removes every session of `user` (sign out everywhere, or after the
+    /// account was disabled). Returns how many were removed.
+    fn remove_for_user<'a>(&'a self, user: &'a UserId) -> BoxFuture<'a, Result<u64, StoreError>>;
+
+    /// Stores OIDC state under `key` (SHA-256 of the pre-auth cookie).
+    fn put_preauth(
+        &self,
+        key: [u8; 32],
+        pending: OidcPending,
+    ) -> BoxFuture<'_, Result<(), StoreError>>;
+
+    /// Removes and returns the OIDC state under `key` if it is younger than
+    /// `max_age`. One use only.
+    fn take_preauth(
+        &self,
+        key: [u8; 32],
+        max_age: Duration,
+    ) -> BoxFuture<'_, Result<Option<OidcPending>, StoreError>>;
+}
+
+/// Name of the OIDC pre-auth cookie. `SameSite=Lax`, because the provider
+/// sends the browser back with a cross-site top-level `GET`, on which the
+/// session cookie (`Strict`) is not sent.
+pub const PREAUTH_COOKIE: &str = "__Host-sinete_oidc";
+
+/// How long an OIDC login may take.
+pub const PREAUTH_TTL: Duration = Duration::from_mins(10);
+
+/// OIDC state kept server side between the redirect and the callback.
+pub struct OidcPending {
+    /// `state` sent to the provider.
+    pub state: [u8; 32],
+    /// `nonce` expected in the ID token.
+    pub nonce: [u8; 32],
+    /// PKCE verifier.
+    pub code_verifier: secrecy::SecretString,
+    /// When the login started.
+    pub created_at: SystemTime,
+}
+
+impl fmt::Debug for OidcPending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OidcPending(<redacted>)")
+    }
+}
+
+/// `Set-Cookie` for a new pre-auth cookie, and the store key for it.
+///
+/// # Errors
+///
+/// Fails if the random number generator fails.
+pub(crate) fn new_preauth_cookie() -> Result<(HeaderValue, [u8; 32]), RandomError> {
+    let token = random_token()?;
+    let mut value = HeaderValue::from_str(&format!(
+        "{PREAUTH_COOKIE}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
+        token.as_str(),
+        PREAUTH_TTL.as_secs()
+    ))
+    .map_err(|_| RandomError)?;
+    value.set_sensitive(true);
+    Ok((value, sha256(token.as_bytes())))
+}
+
+/// Store key of the pre-auth cookie in `headers`, if exactly one well-formed
+/// one is present.
+pub(crate) fn preauth_key(headers: &HeaderMap) -> Option<[u8; 32]> {
+    let mut found = None;
+    for value in headers.get_all(header::COOKIE) {
+        let Ok(value) = value.to_str() else { continue };
+        for pair in value.split(';') {
+            if let Some((name, v)) = pair.trim().split_once('=')
+                && name == PREAUTH_COOKIE
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(v);
+            }
+        }
+    }
+    found
+        .filter(|v| is_token_shape(v))
+        .map(|v| sha256(v.as_bytes()))
+}
+
+/// `Set-Cookie` that deletes the pre-auth cookie.
+pub(crate) fn clear_preauth_cookie() -> HeaderValue {
+    HeaderValue::from_static(
+        "__Host-sinete_oidc=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+    )
 }
 
 /// In-memory [`SessionStore`] for tests and development. Not shared between
@@ -302,6 +506,8 @@ pub trait SessionStore: Send + Sync {
 #[derive(Default)]
 pub struct InMemorySessionStore {
     sessions: Mutex<HashMap<SessionKey, Session>>,
+    recorded: Mutex<Vec<EventKind>>,
+    preauth: Mutex<HashMap<[u8; 32], OidcPending>>,
 }
 
 impl InMemorySessionStore {
@@ -331,6 +537,20 @@ impl InMemorySessionStore {
     /// Fails if the lock was poisoned.
     pub fn is_empty(&self) -> Result<bool, StoreError> {
         self.len().map(|n| n == 0)
+    }
+
+    /// Kinds of the events recorded with rotations (there is no ledger in
+    /// memory).
+    ///
+    /// # Errors
+    ///
+    /// Fails if the lock was poisoned.
+    pub fn recorded(&self) -> Result<Vec<EventKind>, StoreError> {
+        Ok(self
+            .recorded
+            .lock()
+            .map_err(|_| StoreError::poisoned())?
+            .clone())
     }
 
     fn with<T>(
@@ -368,6 +588,74 @@ impl SessionStore for InMemorySessionStore {
         let result = self.with(|m| {
             m.remove(&key);
         });
+        Box::pin(async move { result })
+    }
+
+    fn rotate(
+        &self,
+        old: Option<SessionKey>,
+        new: Session,
+        event: Option<AuditEvent>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        let result = self
+            .recorded
+            .lock()
+            .map_err(|_| StoreError::poisoned())
+            .and_then(|mut recorded| {
+                self.with(|m| {
+                    if let Some(old) = old {
+                        m.remove(&old);
+                    }
+                    m.insert(new.key, new);
+                })?;
+                if let Some(event) = event {
+                    recorded.push(event.kind());
+                }
+                Ok(())
+            });
+        Box::pin(async move { result })
+    }
+
+    fn remove_for_user<'a>(&'a self, user: &'a UserId) -> BoxFuture<'a, Result<u64, StoreError>> {
+        let result = self.with(|m| {
+            let before = m.len();
+            m.retain(|_, s| s.state.user() != Some(user));
+            u64::try_from(before - m.len()).unwrap_or(u64::MAX)
+        });
+        Box::pin(async move { result })
+    }
+
+    fn put_preauth(
+        &self,
+        key: [u8; 32],
+        pending: OidcPending,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        let result = self
+            .preauth
+            .lock()
+            .map_err(|_| StoreError::poisoned())
+            .map(|mut m| {
+                m.insert(key, pending);
+            });
+        Box::pin(async move { result })
+    }
+
+    fn take_preauth(
+        &self,
+        key: [u8; 32],
+        max_age: Duration,
+    ) -> BoxFuture<'_, Result<Option<OidcPending>, StoreError>> {
+        let now = SystemTime::now();
+        let result = self
+            .preauth
+            .lock()
+            .map_err(|_| StoreError::poisoned())
+            .map(|mut m| {
+                m.remove(&key).filter(|p| {
+                    now.duration_since(p.created_at)
+                        .is_ok_and(|age| age <= max_age)
+                })
+            });
         Box::pin(async move { result })
     }
 }
@@ -422,6 +710,7 @@ mod tests {
         let s = session_at(
             AuthState::PendingSecondFactor {
                 user: UserId::new("user:a"),
+                first_factor: FirstFactor::Password,
                 started_at: t0,
                 failed_attempts: 0,
             },

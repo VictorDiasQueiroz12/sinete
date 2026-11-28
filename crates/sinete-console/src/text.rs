@@ -56,7 +56,6 @@ pub(crate) const LOGIN_POINTS: [(&str, &str); 3] = [
 pub(crate) const LOGIN_LEAD: &str = "Use a passkey deste computador ou a conta da empresa.";
 pub(crate) const LOGIN_PASSKEY: &str = "Entrar com passkey";
 pub(crate) const LOGIN_SSO: &str = "Entrar com a conta da empresa";
-pub(crate) const LOGIN_SOON: &str = "Passkey e conta da empresa chegam em breve.";
 pub(crate) const LOGIN_OR_PASSWORD: &str = "ou com e-mail e senha";
 pub(crate) const EMAIL: &str = "E-mail";
 pub(crate) const PASSWORD: &str = "Senha";
@@ -79,7 +78,6 @@ pub(crate) const MFA_TITLE: &str = "Confirme que é você";
 pub(crate) const MFA_LEAD_BEFORE: &str = "A senha de ";
 pub(crate) const MFA_LEAD_AFTER: &str = " está certa. Falta o segundo fator para liberar o acesso.";
 pub(crate) const MFA_PASSKEY: &str = "Usar passkey";
-pub(crate) const MFA_PASSKEY_SOON: &str = "Passkey chega em breve; use o código.";
 pub(crate) const MFA_OR_CODE: &str = "ou código do app autenticador";
 pub(crate) const MFA_CODE: &str = "Código de 6 dígitos";
 pub(crate) const MFA_VERIFY: &str = "Confirmar";
@@ -651,6 +649,115 @@ pub(crate) fn time_span(start: OffsetDateTime, end: Option<OffsetDateTime>) -> S
         None => format!("{}, desde {}", day_month(start), hm(start)),
     }
 }
+
+// ----- passkeys, SSO and the account -------------------------------------------
+
+pub(crate) const PASSKEY_UNAVAILABLE: &str =
+    "Não foi possível usar a passkey neste navegador. Tente de novo ou use outro método.";
+pub(crate) const MFA_NONE: &str =
+    "Você ainda não tem passkey nem código no Sinete. Peça a um administrador para cadastrar um.";
+pub(crate) const SSO_FAILED_TITLE: &str = "Não foi possível entrar com a conta da empresa";
+pub(crate) const SSO_FAILED_TEXT: &str = "O login pela conta da empresa não foi aceito. Tente de novo; se continuar, fale com um administrador.";
+pub(crate) const SSO_CONTINUE_TITLE: &str = "Entrando no Sinete";
+pub(crate) const NAV_ACCOUNT: &str = "Minha conta";
+pub(crate) const ACCOUNT_LEAD: &str = "Passkeys, código de verificação e sessões abertas.";
+pub(crate) const ACCOUNT_PASSKEYS: &str = "Passkeys";
+pub(crate) const ACCOUNT_NO_PASSKEYS: &str =
+    "Nenhuma passkey ainda. Administradores precisam de uma para aprovar mudanças.";
+pub(crate) const ACCOUNT_ADD_PASSKEY: &str = "Cadastrar passkey";
+pub(crate) const PASSKEY_LABEL: &str = "Nome da passkey";
+pub(crate) const PASSKEY_DEFAULT_LABEL: &str = "Passkey";
+pub(crate) const ACCOUNT_TOTP: &str = "Código de verificação (TOTP)";
+pub(crate) const TOTP_ACTIVE: &str = "Ativo";
+pub(crate) const TOTP_NONE: &str = "Use um aplicativo autenticador como segundo fator.";
+pub(crate) const TOTP_START: &str = "Configurar aplicativo";
+pub(crate) const TOTP_ENROLL_LEAD: &str = "Adicione esta chave ao aplicativo autenticador e digite o código que ele mostrar. Ela não será mostrada de novo.";
+pub(crate) const TOTP_SECRET: &str = "Chave";
+pub(crate) const TOTP_URI: &str = "Endereço otpauth";
+pub(crate) const TOTP_EXISTS_TITLE: &str = "Código já configurado";
+pub(crate) const TOTP_EXISTS_TEXT: &str = "Este usuário já tem um código de verificação ativo.";
+pub(crate) const TOTP_FAILED_TITLE: &str = "Código não aceito";
+pub(crate) const TOTP_FAILED_TEXT: &str = "O código não confere. Configure o aplicativo de novo.";
+pub(crate) const ACCOUNT_SESSIONS: &str = "Sessões";
+pub(crate) const ACCOUNT_SESSIONS_LEAD: &str = "Encerra todas as suas sessões, inclusive esta.";
+pub(crate) const ACCOUNT_REVOKE: &str = "Sair de todos os lugares";
+pub(crate) const STALE_TITLE: &str = "Entre de novo";
+pub(crate) const STALE_TEXT: &str =
+    "Para mudar passkeys ou códigos, entre de novo: só sessões abertas há pouco podem fazer isso.";
+pub(crate) const PASSKEY_FAILED_TITLE: &str = "Passkey não aceita";
+pub(crate) const PASSKEY_FAILED_TEXT: &str = "A passkey não foi aceita. Nada foi alterado.";
+pub(crate) const ADMIN_ONLY_TITLE: &str = "Só administradores";
+pub(crate) const ADMIN_ONLY_TEXT: &str = "Esta ação é reservada a administradores.";
+
+/// "Cadastrada em 27/11/2026".
+pub(crate) fn passkey_added(date: &str) -> String {
+    format!("cadastrada em {date}")
+}
+
+// ----- proposals ---------------------------------------------------------------
+
+pub(crate) const RULE_EDITOR_LEAD: &str =
+    "A mudança vira uma proposta: só vale depois das aprovações com passkey.";
+pub(crate) const RULE_ID: &str = "Identificador da regra";
+pub(crate) const RULE_CEDAR_FIELD: &str = "Regra (Cedar)";
+pub(crate) const RULE_NOTE: &str = "O que muda, em uma frase";
+pub(crate) const RULE_NOT_VALID: &str = "A regra não é válida em Cedar para o esquema do Sinete.";
+pub(crate) const RULE_ID_INVALID: &str =
+    "Use só letras minúsculas, números e hífens no identificador.";
+
+/// "Alterar a regra fiscal-carteira-a".
+pub(crate) fn rule_proposal_title(id: &str) -> String {
+    format!("Alterar a regra {id}")
+}
+
+pub(crate) const IMPORT_LEAD: &str = "O arquivo e a senha seguem cifrados até o cofre, que importa o certificado depois das aprovações.";
+pub(crate) const IMPORT_FILE: &str = "Arquivo .pfx";
+pub(crate) const IMPORT_SIZE: &str = "Tamanho";
+pub(crate) const IMPORT_PASSWORD: &str = "Senha do arquivo";
+pub(crate) const IMPORT_SUBMIT: &str = "Propor importação";
+pub(crate) const IMPORT_INVALID: &str = "Envie o arquivo .pfx e a senha dele.";
+pub(crate) const IMPORT_TOO_LARGE: &str = "O arquivo é grande demais para um certificado A1.";
+
+/// "Até 64 KB".
+pub(crate) fn import_limit(max: usize) -> String {
+    format!("Até {}", bytes(max as u64))
+}
+
+/// "Importar certificado empresa.pfx".
+pub(crate) fn import_title(file: &str) -> String {
+    format!("Importar certificado {file}")
+}
+
+pub(crate) const ACCESS_VALID: &str = "Válido por";
+pub(crate) const ACCESS_REQUESTED_TITLE: &str = "Pedido enviado";
+pub(crate) const ACCESS_REQUESTED_TEXT: &str =
+    "Outra pessoa precisa aprovar o acesso. Quando aprovarem, volte aqui para abrir o conteúdo.";
+pub(crate) const ACCESS_WAITING_TITLE: &str = "Aguardando aprovação";
+pub(crate) const ACCESS_WAITING_TEXT: &str = "Seu pedido de acesso ainda não foi aprovado.";
+pub(crate) const ACCESS_EXPIRED_TITLE: &str = "Acesso expirado";
+pub(crate) const ACCESS_EXPIRED_TEXT: &str = "O acesso aprovado expirou. Peça de novo.";
+pub(crate) const ACCESS_OPEN_TITLE: &str = "Conteúdo liberado";
+pub(crate) const ACCESS_OPEN_TEXT: &str =
+    "Esta abertura ficou registrada no histórico. O conteúdo é decifrado pelo arquivo de sessões.";
+
+/// "Acesso ao conteúdo: DCTFWeb.xml".
+pub(crate) fn access_title(label: &str) -> String {
+    format!("Acesso ao conteúdo: {label}")
+}
+
+pub(crate) const ADMINS_APPROVE: &str = "aprovada por administradores";
+pub(crate) const APPROVE_NEEDS_PASSKEY: &str = "Cadastre uma passkey para aprovar";
+pub(crate) const APPROVE_NOT_ALLOWED_TITLE: &str = "Não é possível aprovar";
+pub(crate) const APPROVE_NOT_ALLOWED_TEXT: &str =
+    "Esta proposta já foi decidida, é sua, ou você já a aprovou.";
+pub(crate) const APPLY_RETRY: &str = "Aplicar no cofre";
+pub(crate) const APPLY_FAILED_TITLE: &str = "Mudança não aplicada";
+pub(crate) const APPLY_FAILED: &str = "O cofre não aplicou a mudança.";
+pub(crate) const APPLY_NOT_READY: &str = "A proposta ainda não tem as aprovações necessárias.";
+pub(crate) const APPLY_UNAVAILABLE: &str =
+    "O cofre não respondeu. As aprovações estão guardadas; tente aplicar de novo.";
+pub(crate) const APPLY_REJECTED: &str =
+    "O cofre recusou a mudança. As aprovações não bastam ou a mudança não é válida.";
 
 #[cfg(test)]
 mod tests {

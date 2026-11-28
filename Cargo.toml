@@ -66,6 +66,11 @@ argon2 = { version = "0.6.0", default-features = false }
 # Policy, auth
 cedar-policy = "4.15.0"
 webauthn-rs = "0.6.2"
+# Passkeys: CBOR of WebAuthn attestation objects and COSE keys (the console
+# verifies the WebAuthn subset it needs with aws-lc-rs, see
+# sinete-console/src/auth/webauthn.rs; webauthn-rs pulls in openssl).
+ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 
 # Database
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "macros", "migrate", "uuid", "time"] }

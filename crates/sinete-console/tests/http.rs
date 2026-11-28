@@ -47,13 +47,15 @@ fn app() -> TestApp {
     let users = InMemoryUserDirectory::new();
     let maria = UserId::new("user:maria");
     users
-        .insert(UserRecord {
-            id: maria.clone(),
-            email: EMAIL.to_owned(),
-            display_name: format!("Maria {XSS}"),
-            password: Some(hasher.hash(&SecretString::from(PASSWORD)).unwrap()),
-            enabled: true,
-        })
+        .insert(
+            UserRecord::local(
+                maria.clone(),
+                EMAIL,
+                format!("Maria {XSS}"),
+                Some(hasher.hash(&SecretString::from(PASSWORD)).unwrap()),
+            )
+            .unwrap(),
+        )
         .unwrap();
     let codes = StaticCodes::new();
     codes.set(maria, SecretString::from(CODE)).unwrap();
@@ -655,10 +657,12 @@ async fn pages_have_no_inline_code_and_configure_htmx() {
     assert!(pages[1].1.contains(&format!(
         "<body hx-headers=\"{{&quot;X-CSRF-Token&quot;:&quot;{csrf}&quot;}}\""
     )));
-    // Login page: e-mail/password form and a passkey placeholder.
+    // Login page: e-mail/password form and the passkey form, whose script
+    // is self-hosted.
     assert!(pages[0].1.contains("name=\"email\""));
     assert!(pages[0].1.contains("type=\"password\""));
-    assert!(pages[0].1.contains("id=\"passkey\""));
+    assert!(pages[0].1.contains("data-passkey=\"get\""));
+    assert!(pages[0].1.contains(assets::passkey_script().path()));
 }
 
 #[tokio::test]

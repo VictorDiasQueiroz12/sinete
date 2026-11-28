@@ -6,13 +6,49 @@ use super::{bare, csrf_input, icons};
 use crate::session::CsrfToken;
 use crate::text;
 
-/// Login page: hero on ink, then passkey/SSO (not wired yet) and the
-/// e-mail and password form.
+/// What a passkey form needs (rendered as data attributes for
+/// `assets/passkey.js`).
+pub(crate) struct PasskeyForm {
+    /// base64url challenge.
+    pub(crate) challenge: String,
+    /// RP ID.
+    pub(crate) rp_id: String,
+    /// base64url credential ids allowed (or, for registration, excluded).
+    pub(crate) allow: Vec<String>,
+}
+
+/// A form that gets a passkey assertion and posts it to `action`.
+pub(crate) fn passkey_get_form(
+    csrf: &CsrfToken,
+    action: &str,
+    form: &PasskeyForm,
+    button_class: &str,
+    label: &Markup,
+) -> Markup {
+    html! {
+        form.inline-form.passkey-form method="post" action=(action) data-passkey="get"
+            data-challenge=(form.challenge) data-rp-id=(form.rp_id) data-allow=(form.allow.join(" ")) {
+            (csrf_input(csrf))
+            input type="hidden" name="credential_id" value="";
+            input type="hidden" name="authenticator_data" value="";
+            input type="hidden" name="client_data_json" value="";
+            input type="hidden" name="signature" value="";
+            input type="hidden" name="user_handle" value="";
+            button type="submit" class=(button_class) { (label) }
+            p.small.text-bad data-passkey-error hidden role="alert" { (text::PASSKEY_UNAVAILABLE) }
+        }
+    }
+}
+
+/// Login page: hero on ink, then passkey/SSO and the e-mail and password
+/// form.
 pub(crate) fn login(
     csrf: &CsrfToken,
     organization: Option<&str>,
     email: &str,
     error: Option<&str>,
+    passkey: &PasskeyForm,
+    sso: bool,
 ) -> Markup {
     let content = html! {
         div.split {
@@ -44,15 +80,13 @@ pub(crate) fn login(
                         p.lead { (text::LOGIN_LEAD) }
                     }
                     div.stack {
-                        button #passkey .btn.btn-primary.btn-lg.btn-block type="button" disabled
-                            aria-describedby="passkey-note" {
-                            (icons::passkey(20)) (text::LOGIN_PASSKEY)
+                        (passkey_get_form(csrf, "/login/passkey", passkey, "btn btn-primary btn-lg btn-block",
+                            &html! { (icons::passkey(20)) (text::LOGIN_PASSKEY) }))
+                        @if sso {
+                            a #sso .btn.btn-ghost.btn-lg.btn-block href="/login/oidc" {
+                                (icons::company(20)) (text::LOGIN_SSO)
+                            }
                         }
-                        button #sso .btn.btn-ghost.btn-lg.btn-block type="button" disabled
-                            aria-describedby="passkey-note" {
-                            (icons::company(20)) (text::LOGIN_SSO)
-                        }
-                        p #passkey-note .small.muted { (text::LOGIN_SOON) }
                     }
                     p.divider { (text::LOGIN_OR_PASSWORD) }
                     @if let Some(error) = error {
@@ -63,7 +97,7 @@ pub(crate) fn login(
                         div.field {
                             label for="email" { (text::EMAIL) }
                             input #email .input type="email" name="email" value=(email)
-                                autocomplete="username" required maxlength="254";
+                                autocomplete="username webauthn" required maxlength="254";
                         }
                         div.field {
                             label for="password" { (text::PASSWORD) }
@@ -91,9 +125,13 @@ pub(crate) struct SecondFactorView<'a> {
     pub(crate) seconds_left: u64,
     pub(crate) max_attempts: u32,
     pub(crate) error: Option<&'a str>,
+    /// The user's passkeys, if any.
+    pub(crate) passkey: Option<&'a PasskeyForm>,
+    /// Whether the user has TOTP.
+    pub(crate) totp: bool,
 }
 
-/// Second-factor page shown after the password was accepted.
+/// Second-factor page shown after the first factor was accepted.
 pub(crate) fn second_factor(csrf: &CsrfToken, view: &SecondFactorView<'_>) -> Markup {
     let left = format!(
         "{:02}:{:02}",
@@ -111,22 +149,28 @@ pub(crate) fn second_factor(csrf: &CsrfToken, view: &SecondFactorView<'_>) -> Ma
                         (text::MFA_LEAD_BEFORE) strong { (view.email) } (text::MFA_LEAD_AFTER)
                     }
                 }
-                button #passkey .btn.btn-primary.btn-lg.btn-block type="button" disabled
-                    aria-describedby="mfa-passkey-note" { (text::MFA_PASSKEY) }
-                p #mfa-passkey-note .sr-only { (text::MFA_PASSKEY_SOON) }
-                p.divider { (text::MFA_OR_CODE) }
+                @if let Some(form) = view.passkey {
+                    (passkey_get_form(csrf, "/login/second-factor/passkey", form,
+                        "btn btn-primary btn-lg btn-block", &html! { (text::MFA_PASSKEY) }))
+                    p.divider { (text::MFA_OR_CODE) }
+                }
                 @if let Some(error) = view.error {
                     p.alert.alert-bad role="alert" { (error) }
                 }
-                form.stack method="post" action="/login/second-factor" {
-                    (csrf_input(csrf))
-                    div.field {
-                        label for="code" { (text::MFA_CODE) }
-                        input #code .code-input type="text" name="code" inputmode="numeric"
-                            autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"
-                            required autofocus;
+                @if view.totp || view.passkey.is_none() {
+                    form.stack method="post" action="/login/second-factor" {
+                        (csrf_input(csrf))
+                        div.field {
+                            label for="code" { (text::MFA_CODE) }
+                            input #code .code-input type="text" name="code" inputmode="numeric"
+                                autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"
+                                required autofocus;
+                        }
+                        button.btn.btn-primary.btn-lg.btn-block type="submit" { (text::MFA_VERIFY) }
                     }
-                    button.btn.btn-primary.btn-lg.btn-block type="submit" { (text::MFA_VERIFY) }
+                }
+                @if !view.totp && view.passkey.is_none() {
+                    p.small.muted { (text::MFA_NONE) }
                 }
                 div.mfa-foot {
                     span { (text::MFA_EXPIRES) span.mono.strong { (left) } }

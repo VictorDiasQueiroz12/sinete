@@ -8,6 +8,8 @@
 //!
 //! Copy comes from [`crate::text`].
 
+pub(crate) mod account;
+pub(crate) mod actions;
 pub(crate) mod approvals;
 pub(crate) mod auth;
 pub(crate) mod certificates;
@@ -52,6 +54,7 @@ pub(crate) enum Nav {
     Certificates,
     Rules,
     Approvals,
+    Account,
 }
 
 /// The signed-in user and what the sidebar shows on every console page.
@@ -80,6 +83,7 @@ fn head(title: &str) -> Markup {
             link rel="preload" href=(assets::geist().path()) as="font" type="font/woff2" crossorigin="anonymous";
             link rel="stylesheet" href=(assets::stylesheet().path());
             script src=(assets::htmx().path()) defer {}
+            script src=(assets::passkey_script().path()) defer {}
         }
     }
 }
@@ -195,7 +199,7 @@ fn sidebar(chrome: &Chrome<'_>, nav: Option<Nav>) -> Markup {
                 }
                 div.me {
                     (avatar(chrome.user_name, ""))
-                    span.me-text {
+                    a.me-text href="/account" title=(text::NAV_ACCOUNT) {
                         span.me-name { (chrome.user_name) }
                         span.me-sub { (chrome.user_email) }
                     }
@@ -326,6 +330,39 @@ pub(crate) fn error(title: &str, message: &str) -> Markup {
         }
     };
     bare(title, None, "auth", &content)
+}
+
+/// A page that moves the browser on to `next` (one of our own paths) with a
+/// `<meta http-equiv="refresh">`, plus a link. Used after the OIDC callback:
+/// the following request then starts on our origin, so the browser sends the
+/// new `SameSite=Strict` session cookie, which a redirect from the
+/// provider's cross-site navigation would not.
+pub(crate) fn continue_to(next: &'static str) -> Markup {
+    let content = html! {
+        div.center {
+            div.center-brand { (icons::mark(false, 28)) span.wordmark { "sinete" } }
+            section.card.card-pad.notice-card {
+                h1.card-title { (text::SSO_CONTINUE_TITLE) }
+                p { a.btn.btn-primary href=(next) { (text::CONTINUE) } }
+            }
+        }
+    };
+    html! {
+        (trusted::DOCTYPE)
+        html lang=(text::LANG) {
+            head {
+                meta charset="utf-8";
+                meta name="viewport" content="width=device-width, initial-scale=1";
+                meta name="referrer" content="no-referrer";
+                meta http-equiv="refresh" content=(format!("0;url={next}"));
+                title { (text::SSO_CONTINUE_TITLE) (text::TITLE_SUFFIX) }
+                link rel="stylesheet" href=(assets::stylesheet().path());
+            }
+            body class="auth" {
+                main #main { (content) }
+            }
+        }
+    }
 }
 
 /// The answer to a form whose action does not exist yet (501).
