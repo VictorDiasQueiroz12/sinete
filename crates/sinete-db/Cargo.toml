@@ -17,6 +17,7 @@ sinete-core.workspace = true
 secrecy.workspace = true
 sqlx.workspace = true
 thiserror.workspace = true
+time.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
