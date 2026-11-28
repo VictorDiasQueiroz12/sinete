@@ -14,12 +14,15 @@
 //! - [`policy`] evaluates Cedar policies, deny by default.
 //! - [`shamir`] and [`sealed_kek`] keep the KEK keyring in a file sealed by
 //!   an m-of-n split secret, opened with an [`sealed_kek::Unsealer`].
+//! - [`pki`] is the internal CA and the mTLS configuration between the
+//!   processes.
 
 pub mod audit;
 pub mod crypto;
 pub mod id;
 pub mod ledger;
 pub mod pkcs12;
+pub mod pki;
 pub mod policy;
 pub mod sealed_kek;
 pub mod shamir;

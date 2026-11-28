@@ -17,13 +17,16 @@ aws-lc-rs.workspace = true
 cedar-policy.workspace = true
 der.workspace = true
 p12-keystore.workspace = true
+rcgen = { workspace = true, features = ["x509-parser"] }
+rustls.workspace = true
+rustls-pki-types = { workspace = true, features = ["std"] }
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+time.workspace = true
 uuid.workspace = true
 x509-cert.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-rcgen.workspace = true
