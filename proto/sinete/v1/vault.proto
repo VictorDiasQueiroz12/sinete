@@ -12,10 +12,28 @@ service Vault {
 
   // Sign a hash. The vault evaluates the policy, records the event in the
   // ledger and only returns the signature after the commit.
+  //
+  // Errors: UNAUTHENTICATED only for a missing, unknown or expired session
+  // token; UNAVAILABLE for a sealed vault or a backend outage (sessions,
+  // store, ledger); PERMISSION_DENIED for a policy denial, with binary
+  // metadata (UTF-8) for the edge's block page:
+  //   sinete-denial-title-bin   short reason in plain Portuguese
+  //   sinete-denial-detail-bin  one-sentence explanation in Portuguese
+  //   sinete-denial-rule-bin    @id of the deciding Cedar policies (comma
+  //                             separated; empty for the default deny)
+  //   sinete-denial-event-bin   ledger event id (UUID) of the denial
   rpc Sign(SignRequest) returns (SignResponse);
 
-  // Apply a sensitive change (rule, grant, import, revocation). The change
-  // must carry the WebAuthn assertions required by the quorum policy.
+  // Apply a change approved in the console (sinete_core::change encoding;
+  // kinds rule.set and certificate.import). `approvals` are WebAuthn ES256
+  // assertions over SHA-256(change) by the console passkeys of at least
+  // `approvals.required` distinct admins other than the proposer.
+  //
+  // Errors: PERMISSION_DENIED for a malformed change, a kind the vault does
+  // not apply (content.access) or bad approvals (recorded in the ledger);
+  // FAILED_PRECONDITION for a stale rule version, an invalid rule or a bad
+  // .pfx; ALREADY_EXISTS for a change already applied; UNAVAILABLE for a
+  // sealed vault (imports) or a backend outage.
   rpc ApplySignedChange(ApplySignedChangeRequest) returns (ApplySignedChangeResponse);
 }
 
@@ -39,6 +57,9 @@ message CertificateSummary {
   string holder_document = 3;
   string serial = 4;
   int64 not_after_unix = 5;
+  // Public certificate chain, DER, leaf first: what the edge presents in
+  // TLS client authentication.
+  repeated bytes chain = 6;
 }
 
 message ListAllowedCertificatesResponse {
@@ -73,7 +94,7 @@ message SignResponse {
 }
 
 message WebAuthnAssertion {
-  string credential_id = 1;
+  string credential_id = 1;   // unpadded base64url of the raw credential id
   bytes authenticator_data = 2;
   bytes client_data_json = 3;
   bytes signature = 4;
@@ -87,4 +108,79 @@ message ApplySignedChangeRequest {
 message ApplySignedChangeResponse {
   uint64 policy_version = 1;
   uint64 ledger_seq = 2;
+}
+
+// Operator commands for the vault (`sinete unseal`, `import-pfx`, `revoke`,
+// `kek rotate`). Served next to `Vault` on the same mTLS port, but only to
+// peers whose certificate carries the operator identity
+// (spiffe://sinete/operator). Requests carrying secrets (shares, PFX
+// passwords) have redacted Debug output.
+service VaultAdmin {
+  // Whether the vault is sealed, and the unseal progress.
+  rpc SealStatus(SealStatusRequest) returns (SealStatusResponse);
+
+  // Submit one Shamir share of the unseal secret.
+  rpc Unseal(UnsealRequest) returns (UnsealResponse);
+
+  // Import a PKCS#12 file: sealed with the current KEK and recorded in the
+  // ledger in one transaction.
+  rpc ImportPkcs12(ImportPkcs12Request) returns (ImportPkcs12Response);
+
+  // Revoke a certificate (one-way).
+  rpc RevokeCertificate(RevokeCertificateRequest) returns (RevokeCertificateResponse);
+
+  // Add a KEK version, write the sealed file, then rewrap every envelope.
+  rpc RotateKek(RotateKekRequest) returns (RotateKekResponse);
+}
+
+message SealStatusRequest {}
+
+message SealStatusResponse {
+  bool sealed = 1;
+  uint32 shares_submitted = 2;
+  uint32 threshold = 3;
+  string kek_id = 4;          // empty while sealed
+  uint32 kek_version = 5;     // 0 while sealed
+}
+
+message UnsealRequest {
+  string share = 1;           // "sinete-share-1-..." (secret)
+}
+
+message UnsealResponse {
+  bool sealed = 1;
+  uint32 shares_submitted = 2;
+  uint32 threshold = 3;
+}
+
+message ImportPkcs12Request {
+  bytes pfx = 1;              // secret
+  string password = 2;        // secret
+  repeated string groups = 3; // Cedar CertGroup ids
+  string operator = 4;        // who runs the command, recorded in the ledger
+}
+
+message ImportPkcs12Response {
+  string certificate_id = 1;
+  uint64 ledger_seq = 2;
+}
+
+message RevokeCertificateRequest {
+  string certificate_id = 1;
+  string reason = 2;
+  string operator = 3;
+}
+
+message RevokeCertificateResponse {
+  uint64 ledger_seq = 1;
+}
+
+message RotateKekRequest {
+  string operator = 1;
+}
+
+message RotateKekResponse {
+  string kek_id = 1;
+  uint32 kek_version = 2;
+  uint64 rewrapped = 3;
 }

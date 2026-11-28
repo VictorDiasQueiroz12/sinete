@@ -17,6 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Transport (connect helpers) is chosen by the crates that serve or
         // dial, not by the contract.
         .build_transport(false)
+        // Messages that carry secrets get a redacted Debug in lib.rs.
+        .skip_debug(["sinete.v1.UnsealRequest", "sinete.v1.ImportPkcs12Request"])
         .compile_fds(fds)?;
     Ok(())
 }

@@ -23,6 +23,12 @@ pub trait AuditSink: Send + Sync + 'static {
     fn commit(&self, event: AuditEvent) -> impl Future<Output = Result<u64, AuditError>> + Send;
 }
 
+impl<T: AuditSink> AuditSink for std::sync::Arc<T> {
+    fn commit(&self, event: AuditEvent) -> impl Future<Output = Result<u64, AuditError>> + Send {
+        T::commit(self, event)
+    }
+}
+
 struct Chain {
     head: Head,
     entries: Vec<Entry>,

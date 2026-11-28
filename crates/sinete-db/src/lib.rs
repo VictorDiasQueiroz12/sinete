@@ -14,10 +14,18 @@
 //! - [`export::ExportStore`] reads the export outbox per destination cursor.
 //! - [`content::ContentStore`] claims staged content for upload to S3.
 //! - [`lock`] gives each background task one owner (advisory locks).
+//! - [`certificates::CertificateRepo`] imports, reads, revokes and rewraps
+//!   sealed certificates.
+//! - [`policies::PolicyStore`] keeps versioned Cedar policy sets and
+//!   [`policies::PolicyListener`] follows their changes.
+//! - [`changes`] reads the console's administrator passkeys and applies quorum-approved
+//!   changes.
 //!
 //! The schema and the role privileges live in `migrations/`; each file
 //! explains what it protects and from whom.
 
+pub mod certificates;
+pub mod changes;
 pub mod checkpoint;
 pub mod console_store;
 pub mod content;
@@ -26,6 +34,7 @@ mod error;
 pub mod export;
 pub mod ledger;
 pub mod lock;
+pub mod policies;
 
 pub use db::{Db, DbConfig, Process, Tls};
 pub use error::Error;

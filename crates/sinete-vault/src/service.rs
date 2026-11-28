@@ -11,19 +11,39 @@
 //! 5. commit `CertificateUsed` to the ledger and only then return the
 //!    signature. If the commit fails, the signature is discarded (fail
 //!    closed).
+//!
+//! While the KEK is sealed ([`crate::kek::KekSlot`]) `Sign` answers
+//! `UNAVAILABLE` before doing anything else.
+//!
+//! `ApplySignedChange` accepts a change only with the configured number of
+//! distinct administrator approvals:
+//!
+//! 1. the bytes must be a canonical change ([`sinete_core::change`], the
+//!    console's format) of a kind the vault applies (`rule.set`,
+//!    `certificate.import`) with exactly its fields;
+//! 2. every approval is a `WebAuthn` assertion over `SHA-256(change)` by a
+//!    passkey of an enabled, local admin of this organization other than
+//!    the proposer, verified in full
+//!    ([`sinete_core::webauthn::verify_quorum`]); one bad approval rejects
+//!    the request;
+//! 3. a rule must validate against the Cedar schema and be named after its
+//!    id ([`sinete_core::policy::validate_rule`]);
+//! 4. the [`ChangeStore`] applies it and records it in the ledger in one
+//!    transaction; a refused attempt is recorded as `PolicyDenied`.
 
 use std::net::IpAddr;
 use std::sync::Arc;
 
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::crypto::{self, KekProvider};
+use sinete_core::change::{ApprovedChange, ChangeError, ChangeKind, challenge_of};
+use sinete_core::crypto;
 use sinete_core::id::ActorId;
 use sinete_core::policy::{
-    Action, AuthContext, Decision, DeviceContext, LocalTime, PolicyEngine, ProcessContext,
-    UseContext, UseRequest,
+    Action, AuthContext, Decision, DeviceContext, LocalTime, ProcessContext, UseContext, UseRequest,
 };
 use sinete_core::signing::{SignatureAlgorithm, SigningKey};
+use sinete_core::webauthn::{self, Assertion};
 use sinete_proto::v1::vault_server::{Vault, VaultServer};
 use sinete_proto::v1::{
     ApplySignedChangeRequest, ApplySignedChangeResponse, CertificateSummary,
@@ -31,10 +51,14 @@ use sinete_proto::v1::{
     SignRequest, SignResponse,
 };
 use time::{OffsetDateTime, UtcOffset};
+use tonic::metadata::MetadataValue;
 use tonic::{Request, Response, Status};
 
 use crate::audit::AuditSink;
-use crate::session::{Session, SessionVerifier};
+use crate::changes::{ApprovalSettings, ChangeStore, ChangeStoreError};
+use crate::kek::KekSlot;
+use crate::policy::PolicyHandle;
+use crate::session::{Session, SessionError, SessionVerifier};
 use crate::store::{CertificateStore, StoredCertificate};
 
 /// The vault's notion of "now".
@@ -71,17 +95,21 @@ impl GeoIp for UnknownGeoIp {
 }
 
 /// Everything the service needs.
-pub struct Parts<S, A, V> {
+pub struct Parts<S, A, V, C> {
     /// Certificate catalog.
     pub store: S,
     /// Audit ledger.
     pub audit: A,
     /// Session verification.
     pub sessions: V,
-    /// Validated policies.
-    pub policy: Arc<PolicyEngine>,
-    /// KEKs that unwrap the certificates' DEKs.
-    pub kek: Arc<dyn KekProvider>,
+    /// Admin passkeys and change application.
+    pub changes: C,
+    /// How change approvals are checked.
+    pub approvals: ApprovalSettings,
+    /// Validated policies, replaceable at runtime.
+    pub policy: Arc<PolicyHandle>,
+    /// KEKs that unwrap the certificates' DEKs; sealed until unsealed.
+    pub kek: Arc<KekSlot>,
     /// Clock.
     pub clock: Arc<dyn Clock>,
     /// Source address to country.
@@ -91,20 +119,58 @@ pub struct Parts<S, A, V> {
 }
 
 /// The `Vault` gRPC service.
-pub struct VaultService<S, A, V> {
-    parts: Parts<S, A, V>,
+pub struct VaultService<S, A, V, C> {
+    parts: Parts<S, A, V, C>,
 }
 
-impl<S, A, V> VaultService<S, A, V>
+impl<S, A, V, C> VaultService<S, A, V, C>
 where
     S: CertificateStore,
     A: AuditSink,
     V: SessionVerifier,
+    C: ChangeStore,
 {
     /// Builds the service.
     #[must_use]
-    pub fn new(parts: Parts<S, A, V>) -> Self {
+    pub fn new(parts: Parts<S, A, V, C>) -> Self {
         Self { parts }
+    }
+
+    /// Evaluates with the current policies; no policies means deny.
+    fn decide(&self, req: &UseRequest) -> Decision {
+        match self.parts.policy.engine() {
+            Some(engine) => engine.decide(req),
+            None => Decision::Deny {
+                policies: Vec::new(),
+                errors: true,
+            },
+        }
+    }
+
+    /// Records a refused change attempt. Returns the status to answer.
+    async fn record_refused_change(
+        &self,
+        change: Option<&ApprovedChange>,
+        hash: &[u8],
+        reason: &str,
+    ) -> Status {
+        let actor =
+            ActorId::new(change.map_or_else(|| "unknown".to_owned(), |c| c.proposed_by.clone()));
+        let event = AuditEvent::new(EventKind::PolicyDenied, actor)
+            .with("action", "apply_signed_change")
+            .with("change", change.map_or("unknown", |c| c.kind.name()))
+            .with(
+                "proposal",
+                change.map_or("unknown", |c| c.proposal_id.as_str()),
+            )
+            .with("change_sha256", hex(hash))
+            .with("reason", reason);
+        if self.parts.audit.commit(event).await.is_ok() {
+            Status::permission_denied("change refused")
+        } else {
+            tracing::error!("audit commit failed for a refused change");
+            Status::unavailable("audit ledger unavailable")
+        }
     }
 
     /// Wraps the service in the generated tonic server.
@@ -119,7 +185,10 @@ where
             .sessions
             .verify(&token)
             .await
-            .map_err(|_| Status::unauthenticated("invalid session"))
+            .map_err(|e| match e {
+                SessionError::Invalid => Status::unauthenticated("invalid session"),
+                SessionError::Unavailable => Status::unavailable("session backend unavailable"),
+            })
     }
 
     fn use_context(
@@ -194,13 +263,48 @@ where
             .with("trace_id", ctx.trace_id.as_str())
             .with("reason", reason)
             .with("policies", policies.join(","));
+        let event_id = event.id();
         if self.parts.audit.commit(event).await.is_ok() {
-            Status::permission_denied("denied by policy")
+            denial_status(reason, policies, &event_id.as_uuid().to_string())
         } else {
             tracing::error!("audit commit failed for a policy denial");
             Status::unavailable("audit ledger unavailable")
         }
     }
+}
+
+/// `PERMISSION_DENIED` with the block-page metadata (UTF-8, binary keys):
+/// a plain-Portuguese title and detail, the deciding policy ids and the
+/// ledger event id. The texts never say whether a certificate id exists.
+fn denial_status(reason: &str, policies: &[String], event_id: &str) -> Status {
+    let (title, detail) = match reason {
+        "evaluation_error" => (
+            "Regra não pôde ser avaliada",
+            "Uma regra falhou ao ser avaliada e, por segurança, o uso do certificado foi bloqueado.",
+        ),
+        "policy" if !policies.is_empty() => (
+            "Uso bloqueado por uma regra",
+            "Uma regra da sua organização proíbe usar este certificado neste aplicativo, dispositivo ou horário.",
+        ),
+        _ => (
+            "Nenhuma regra permite este uso",
+            "Nenhuma regra da sua organização libera este certificado para você neste aplicativo, dispositivo e horário.",
+        ),
+    };
+    let mut status = Status::permission_denied("denied by policy");
+    let meta = status.metadata_mut();
+    for (key, value) in [
+        ("sinete-denial-title-bin", title.as_bytes()),
+        ("sinete-denial-detail-bin", detail.as_bytes()),
+        ("sinete-denial-event-bin", event_id.as_bytes()),
+    ] {
+        meta.insert_bin(key, MetadataValue::from_bytes(value));
+    }
+    meta.insert_bin(
+        "sinete-denial-rule-bin",
+        MetadataValue::from_bytes(policies.join(",").as_bytes()),
+    );
+    status
 }
 
 fn action_for(purpose: i32) -> Result<Action, Status> {
@@ -225,11 +329,12 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 #[tonic::async_trait]
-impl<S, A, V> Vault for VaultService<S, A, V>
+impl<S, A, V, C> Vault for VaultService<S, A, V, C>
 where
     S: CertificateStore,
     A: AuditSink,
     V: SessionVerifier,
+    C: ChangeStore,
 {
     async fn list_allowed_certificates(
         &self,
@@ -251,9 +356,7 @@ where
             .into_iter()
             .filter(|cert| {
                 Action::ALL.iter().any(|&action| {
-                    self.parts
-                        .policy
-                        .decide(&Self::use_request(&session, cert, action, context.clone()))
+                    self.decide(&Self::use_request(&session, cert, action, context.clone()))
                         .is_allowed()
                 })
             })
@@ -263,6 +366,7 @@ where
                 holder_document: cert.holder_document,
                 serial: cert.serial,
                 not_after_unix: cert.not_after_unix,
+                chain: cert.chain,
             })
             .collect();
         Ok(Response::new(ListAllowedCertificatesResponse {
@@ -271,6 +375,9 @@ where
     }
 
     async fn sign(&self, request: Request<SignRequest>) -> Result<Response<SignResponse>, Status> {
+        if self.parts.kek.is_sealed() {
+            return Err(Status::unavailable("vault is sealed"));
+        }
         let req = request.into_inner();
         let ctx = req
             .context
@@ -311,10 +418,7 @@ where
 
         let publisher = req.process.as_ref().map(|p| p.publisher.as_str());
         let context = self.use_context(ctx, &session, publisher);
-        let decision = self
-            .parts
-            .policy
-            .decide(&Self::use_request(&session, &cert, action, context));
+        let decision = self.decide(&Self::use_request(&session, &cert, action, context));
         let policies = match decision {
             Decision::Allow { policies } => policies,
             Decision::Deny { policies, errors } => {
@@ -375,10 +479,104 @@ where
 
     async fn apply_signed_change(
         &self,
-        _request: Request<ApplySignedChangeRequest>,
+        request: Request<ApplySignedChangeRequest>,
     ) -> Result<Response<ApplySignedChangeResponse>, Status> {
-        Err(Status::unimplemented(
-            "ApplySignedChange is not implemented yet: WebAuthn quorum verification arrives in a later phase",
-        ))
+        let req = request.into_inner();
+        let hash = challenge_of(&req.change);
+        let settings = &self.parts.approvals;
+        let change = match ApprovedChange::parse(&req.change) {
+            Ok(change) => change,
+            Err(e) => {
+                let reason = match e {
+                    ChangeError::UnknownKind => "unknown_kind",
+                    ChangeError::Field(_) => "invalid_field",
+                    _ => "malformed",
+                };
+                return Err(self.record_refused_change(None, &hash, reason).await);
+            }
+        };
+        // Dropped now: a certificate.import carries the .pfx and password.
+        drop(req.change);
+        if matches!(change.kind, ChangeKind::ContentAccess { .. }) {
+            return Err(self
+                .record_refused_change(Some(&change), &hash, "applied_by_console")
+                .await);
+        }
+        if let ChangeKind::RuleSet { rule_id, cedar, .. } = &change.kind
+            && sinete_core::policy::validate_rule(rule_id, cedar).is_err()
+        {
+            return Err(self
+                .record_refused_change(Some(&change), &hash, "invalid_rule")
+                .await);
+        }
+
+        // The proposer's own passkeys never count: a change needs
+        // `required` other administrators.
+        let credentials: Vec<_> = self
+            .parts
+            .changes
+            .credentials(&settings.org)
+            .await
+            .map_err(|_| Status::unavailable("change store unavailable"))?
+            .into_iter()
+            .filter(|c| c.admin_id != change.proposed_by)
+            .collect();
+        // credential_id is the unpadded base64url of the raw id, as in
+        // WebAuthn's JSON.
+        let assertions: Option<Vec<Assertion>> = req
+            .approvals
+            .into_iter()
+            .map(|a| {
+                Some(Assertion {
+                    credential_id: webauthn::base64url_decode(&a.credential_id)?,
+                    authenticator_data: a.authenticator_data,
+                    client_data_json: a.client_data_json,
+                    signature: a.signature,
+                })
+            })
+            .collect();
+        let Some(assertions) = assertions else {
+            return Err(self
+                .record_refused_change(Some(&change), &hash, "malformed_credential_id")
+                .await);
+        };
+        let approvals = match webauthn::verify_quorum(
+            &settings.rp,
+            &credentials,
+            &assertions,
+            &hash,
+            settings.required,
+        ) {
+            Ok(approvals) => approvals,
+            Err(e) => {
+                tracing::warn!(error = %e, "change approvals rejected");
+                return Err(self
+                    .record_refused_change(Some(&change), &hash, "approvals")
+                    .await);
+            }
+        };
+
+        let applied = match self
+            .parts
+            .changes
+            .apply(self.parts.kek.clone(), change, hash, approvals)
+            .await
+        {
+            Ok(applied) => applied,
+            Err(ChangeStoreError::AlreadyApplied) => {
+                return Err(Status::already_exists("change already applied"));
+            }
+            Err(ChangeStoreError::Rejected(reason)) => {
+                return Err(Status::failed_precondition(reason));
+            }
+            Err(ChangeStoreError::Sealed) => return Err(Status::unavailable("vault is sealed")),
+            Err(_) => return Err(Status::unavailable("change store unavailable")),
+        };
+        // A new policy set is loaded by the NOTIFY listener
+        // (crate::policy), which receives it on commit.
+        Ok(Response::new(ApplySignedChangeResponse {
+            policy_version: applied.policy_version.unwrap_or(0),
+            ledger_seq: applied.ledger_seq,
+        }))
     }
 }

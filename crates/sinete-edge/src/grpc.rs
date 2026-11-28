@@ -36,8 +36,9 @@
 //!
 //! # Certificate chains
 //!
-//! The vault API does not return certificate chains yet, so the edge reads
-//! them from a [`CertificateChains`] source: [`PemDirectoryChains`] in
+//! The vault returns each certificate's public chain with
+//! `ListAllowedCertificates`, and the edge prefers it. A
+//! [`CertificateChains`] source is the fallback: [`PemDirectoryChains`] in
 //! production, [`StaticChains`] in tests. Chains are public data.
 
 use std::collections::HashMap;
@@ -301,6 +302,10 @@ pub struct GrpcRemoteSigner<T> {
     client: VaultClient<T>,
     chains: Arc<dyn CertificateChains>,
     options: VaultClientOptions,
+    /// Chains the vault returned with `ListAllowedCertificates`, preferred
+    /// over [`CertificateChains`].
+    vault_chains:
+        std::sync::Mutex<std::collections::HashMap<CertificateId, Vec<CertificateDer<'static>>>>,
 }
 
 impl<T> fmt::Debug for GrpcRemoteSigner<T> {
@@ -331,6 +336,7 @@ where
             client: VaultClient::new(transport),
             chains,
             options,
+            vault_chains: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -355,6 +361,7 @@ where
             .certificates
             .into_iter()
             .filter(|c| !c.id.is_empty())
+            .inspect(|c| self.remember_chain(&c.id, &c.chain))
             .map(|c| AllowedCertificate {
                 id: CertificateId::new(c.id),
                 holder_name: c.holder_name,
@@ -363,6 +370,23 @@ where
                 not_after_unix: c.not_after_unix,
             })
             .collect())
+    }
+
+    fn remember_chain(&self, id: &str, chain: &[Vec<u8>]) {
+        if chain.is_empty() {
+            return;
+        }
+        let chain = chain
+            .iter()
+            .map(|der| CertificateDer::from(der.clone()))
+            .collect();
+        if let Ok(mut map) = self.vault_chains.lock() {
+            map.insert(CertificateId::new(id), chain);
+        }
+    }
+
+    fn vault_chain(&self, id: &CertificateId) -> Option<Vec<CertificateDer<'static>>> {
+        self.vault_chains.lock().ok()?.get(id).cloned()
     }
 
     async fn list(&self, ctx: &SigningContext) -> Result<Vec<AllowedCertificate>, SignError> {
@@ -404,7 +428,10 @@ where
         _context: &'a SigningContext,
     ) -> BoxFuture<'a, Result<RemoteCertificate, SignError>> {
         Box::pin(async move {
-            let chain = self.chains.chain(certificate).await?;
+            let chain = match self.vault_chain(certificate) {
+                Some(chain) => chain,
+                None => self.chains.chain(certificate).await?,
+            };
             let leaf = chain.first().ok_or(SignError::UnknownCertificate)?;
             let key = key_algorithm_of(leaf).ok_or(SignError::UnsupportedScheme)?;
             let algorithm = match key {

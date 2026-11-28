@@ -12,13 +12,24 @@
 //! - [`pkcs12`] imports `.pfx` files into a certificate chain and key.
 //! - [`signing`] signs precomputed digests with a decrypted key.
 //! - [`policy`] evaluates Cedar policies, deny by default.
+//! - [`shamir`] and [`sealed_kek`] keep the KEK keyring in a file sealed by
+//!   an m-of-n split secret, opened with an [`sealed_kek::Unsealer`].
+//! - [`pki`] is the internal CA and the mTLS configuration between the
+//!   processes.
+//! - [`change`] is the canonical encoding of sensitive changes and
+//!   [`webauthn`] verifies the administrators' passkey approvals of them.
 
 pub mod audit;
+pub mod change;
 pub mod crypto;
 pub mod id;
 pub mod ledger;
 pub mod merkle;
 pub mod pkcs12;
+pub mod pki;
 pub mod policy;
+pub mod sealed_kek;
+pub mod shamir;
 pub mod signing;
 pub mod tsa;
+pub mod webauthn;

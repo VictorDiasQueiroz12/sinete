@@ -522,6 +522,7 @@ async fn harness(opts: Opts) -> Harness {
                 holder_document: "00.000.000/0001-91".into(),
                 serial: "01".into(),
                 not_after_unix: 1_798_761_600,
+                chain: Vec::new(),
             });
         }
     }

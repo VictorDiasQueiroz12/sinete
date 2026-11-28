@@ -176,6 +176,39 @@ pub enum PolicyError {
     /// The request does not conform to the schema.
     #[error("invalid request: {0}")]
     Request(String),
+    /// A policy of a rule is not named after the rule.
+    #[error("policy {0} is not named after its rule")]
+    RuleId(String),
+}
+
+/// Checks that `cedar` is a valid rule named `rule_id`: it validates on its
+/// own, and every policy in it carries an `@id` equal to `rule_id` or
+/// starting with `rule_id/`. Rules named this way can be combined into one
+/// policy set without clashing ids, and a denial names the rule.
+///
+/// # Errors
+///
+/// As [`PolicyEngine::new`], or [`PolicyError::RuleId`].
+pub fn validate_rule(rule_id: &str, cedar: &str) -> Result<(), PolicyError> {
+    if rule_id.is_empty() || rule_id.contains('/') {
+        return Err(PolicyError::RuleId(rule_id.to_owned()));
+    }
+    PolicyEngine::new(cedar)?;
+    let parsed = PolicySet::from_str(cedar).map_err(|e| PolicyError::Parse(e.to_string()))?;
+    for policy in parsed.policies() {
+        let named = policy.annotation("id").is_some_and(|id| {
+            id == rule_id
+                || id
+                    .strip_prefix(rule_id)
+                    .is_some_and(|rest| rest.len() > 1 && rest.starts_with('/'))
+        });
+        if !named {
+            return Err(PolicyError::RuleId(
+                policy.annotation("id").unwrap_or("(none)").to_owned(),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Validated policies, ready to evaluate requests. Deny by default.
@@ -357,6 +390,31 @@ fn context_json(ctx: &UseContext) -> Value {
         );
     }
     value
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    #[test]
+    fn rules_must_name_their_policies() {
+        let ok = r#"@id("fiscal") permit(principal, action, resource);
+                    @id("fiscal/night") forbid(principal, action, resource);"#;
+        validate_rule("fiscal", ok).unwrap();
+        for bad in [
+            "permit(principal, action, resource);",
+            r#"@id("other") permit(principal, action, resource);"#,
+            r#"@id("fiscalx") permit(principal, action, resource);"#,
+            r#"@id("fiscal/") permit(principal, action, resource);"#,
+        ] {
+            assert!(matches!(
+                validate_rule("fiscal", bad),
+                Err(PolicyError::RuleId(_))
+            ));
+        }
+        assert!(validate_rule("a/b", ok).is_err());
+        assert!(validate_rule("fiscal", "permit(").is_err());
+    }
 }
 
 #[cfg(test)]

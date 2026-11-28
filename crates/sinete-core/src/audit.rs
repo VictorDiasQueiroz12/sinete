@@ -45,6 +45,10 @@ pub enum EventKind {
     ReportExported,
     /// A Sinete process started.
     ProcessStarted,
+    /// A proxied session to a portal was closed.
+    SessionClosed,
+    /// A portal response inside a proxied session was recorded.
+    ResponseRecorded,
 }
 
 impl EventKind {
@@ -62,6 +66,8 @@ impl EventKind {
             Self::ContentRead => "sinete.content.read",
             Self::ReportExported => "sinete.report.exported",
             Self::ProcessStarted => "sinete.process.started",
+            Self::SessionClosed => "sinete.session.closed",
+            Self::ResponseRecorded => "sinete.response.recorded",
         }
     }
 
