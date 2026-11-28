@@ -88,3 +88,78 @@ message ApplySignedChangeResponse {
   uint64 policy_version = 1;
   uint64 ledger_seq = 2;
 }
+
+// Operator commands for the vault (`sinete unseal`, `import-pfx`, `revoke`,
+// `kek rotate`). Served next to `Vault` on the same mTLS port, but only to
+// peers whose certificate carries the operator identity
+// (spiffe://sinete/operator). Requests carrying secrets (shares, PFX
+// passwords) have redacted Debug output.
+service VaultAdmin {
+  // Whether the vault is sealed, and the unseal progress.
+  rpc SealStatus(SealStatusRequest) returns (SealStatusResponse);
+
+  // Submit one Shamir share of the unseal secret.
+  rpc Unseal(UnsealRequest) returns (UnsealResponse);
+
+  // Import a PKCS#12 file: sealed with the current KEK and recorded in the
+  // ledger in one transaction.
+  rpc ImportPkcs12(ImportPkcs12Request) returns (ImportPkcs12Response);
+
+  // Revoke a certificate (one-way).
+  rpc RevokeCertificate(RevokeCertificateRequest) returns (RevokeCertificateResponse);
+
+  // Add a KEK version, write the sealed file, then rewrap every envelope.
+  rpc RotateKek(RotateKekRequest) returns (RotateKekResponse);
+}
+
+message SealStatusRequest {}
+
+message SealStatusResponse {
+  bool sealed = 1;
+  uint32 shares_submitted = 2;
+  uint32 threshold = 3;
+  string kek_id = 4;          // empty while sealed
+  uint32 kek_version = 5;     // 0 while sealed
+}
+
+message UnsealRequest {
+  string share = 1;           // "sinete-share-1-..." (secret)
+}
+
+message UnsealResponse {
+  bool sealed = 1;
+  uint32 shares_submitted = 2;
+  uint32 threshold = 3;
+}
+
+message ImportPkcs12Request {
+  bytes pfx = 1;              // secret
+  string password = 2;        // secret
+  repeated string groups = 3; // Cedar CertGroup ids
+  string operator = 4;        // who runs the command, recorded in the ledger
+}
+
+message ImportPkcs12Response {
+  string certificate_id = 1;
+  uint64 ledger_seq = 2;
+}
+
+message RevokeCertificateRequest {
+  string certificate_id = 1;
+  string reason = 2;
+  string operator = 3;
+}
+
+message RevokeCertificateResponse {
+  uint64 ledger_seq = 1;
+}
+
+message RotateKekRequest {
+  string operator = 1;
+}
+
+message RotateKekResponse {
+  string kek_id = 1;
+  uint32 kek_version = 2;
+  uint64 rewrapped = 3;
+}
