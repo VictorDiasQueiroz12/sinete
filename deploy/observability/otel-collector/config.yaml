@@ -1,0 +1,162 @@
+# OpenTelemetry Collector (contrib distribution) for Sinete audit events.
+#
+# Sinete's console exports every ledger entry as one OTLP log record over
+# OTLP/HTTP (protobuf, POST /v1/logs) with:
+#   event.name                sinete.certificate.used, sinete.policy.denied, ...
+#   sinete.ledger.chain/seq/hash/prev_hash   never masked
+#   sinete.event.id, sinete.actor, sinete.event.<key>  masked per destination
+# Delivery is at least once; deduplicate on (sinete.ledger.chain,
+# sinete.ledger.seq). See crates/sinete-tasks/src/export.rs.
+#
+# This example:
+#   - receives OTLP over mTLS (the console presents a client certificate;
+#     configure it as the destination's TLS identity),
+#   - derives counters from the audit records (count connector) for the
+#     Prometheus alert rules and dashboards,
+#   - computes the export lag of every record,
+#   - sends logs to Loki, metrics to Mimir, traces to Tempo and a copy of the
+#     audit records to a SIEM over OTLP.
+#
+# Validate: otelcol-contrib validate --config=config.yaml
+# Secrets come from files or environment variables, never from this file.
+
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:4318
+        tls:
+          cert_file: /etc/otelcol/tls/tls.crt
+          key_file: /etc/otelcol/tls/tls.key
+          # Requiring a client certificate turns this into mTLS: only the
+          # Sinete console (certificate from this CA) may send.
+          client_ca_file: /etc/otelcol/tls/client-ca.crt
+          min_version: "1.3"
+      grpc:
+        # Traces from instrumented services; Sinete itself uses HTTP.
+        endpoint: 0.0.0.0:4317
+        tls:
+          cert_file: /etc/otelcol/tls/tls.crt
+          key_file: /etc/otelcol/tls/tls.key
+          client_ca_file: /etc/otelcol/tls/client-ca.crt
+          min_version: "1.3"
+
+processors:
+  memory_limiter:
+    check_interval: 1s
+    limit_percentage: 80
+    spike_limit_percentage: 20
+
+  # Only Sinete audit records go down the audit pipeline.
+  filter/sinete_audit:
+    error_mode: ignore
+    logs:
+      log_record:
+        - 'not IsMatch(attributes["event.name"], "^sinete\\.")'
+
+  # Export lag: time between the ledger commit (time_unix_nano, set by
+  # Sinete from the stored entry) and the export (observed_time_unix_nano).
+  transform/sinete_lag:
+    error_mode: ignore
+    log_statements:
+      - context: log
+        statements:
+          - set(attributes["sinete.export.lag_ms"], (observed_time_unix_nano - time_unix_nano) / 1000000) where time_unix_nano > 0 and observed_time_unix_nano > 0
+
+  # Loki: keep the record in its own tenant/stream for audit.
+  resource/sinete_audit:
+    attributes:
+      - key: sinete.stream
+        value: audit
+        action: upsert
+
+  batch:
+    send_batch_size: 1000
+    send_batch_max_size: 2000
+    timeout: 5s
+
+connectors:
+  # One counter per event name and the dimensions dashboards and alerts use.
+  # Becomes `sinete_audit_events_total` in Prometheus/Mimir.
+  count/sinete:
+    logs:
+      sinete.audit.events:
+        description: Sinete audit events exported from the ledger.
+        conditions:
+          - 'IsMatch(attributes["event.name"], "^sinete\\.")'
+        attributes:
+          - key: event.name
+          - key: sinete.event.app
+            default_value: none
+          - key: sinete.event.reason
+            default_value: none
+          - key: sinete.event.outcome
+            default_value: none
+          - key: sinete.event.stage
+            default_value: none
+          - key: sinete.event.phase
+            default_value: none
+          - key: sinete.payload.invalid
+            default_value: "false"
+
+exporters:
+  # Loki 3.x native OTLP ingestion. Attributes become structured metadata
+  # with dots replaced by underscores (event_name, sinete_actor, ...).
+  otlphttp/loki:
+    endpoint: https://loki.observability.svc:3100/otlp
+    headers:
+      X-Scope-OrgID: sinete
+    tls:
+      ca_file: /etc/otelcol/tls/backends-ca.crt
+
+  # Mimir native OTLP ingestion (or use prometheusremotewrite).
+  otlphttp/mimir:
+    endpoint: https://mimir.observability.svc:8080/otlp
+    headers:
+      X-Scope-OrgID: sinete
+    tls:
+      ca_file: /etc/otelcol/tls/backends-ca.crt
+
+  otlp/tempo:
+    endpoint: tempo.observability.svc:4317
+    tls:
+      ca_file: /etc/otelcol/tls/backends-ca.crt
+
+  # The customer's SIEM (any OTLP endpoint). Keep the Sinete fields as they
+  # are; map to OCSF in the SIEM (deploy/observability/ocsf-mapping.md).
+  otlphttp/siem:
+    endpoint: https://siem.example.com:4318
+    headers:
+      # Read from the environment, never written here.
+      Authorization: "Bearer ${env:SIEM_TOKEN}"
+    tls:
+      ca_file: /etc/otelcol/tls/siem-ca.crt
+    sending_queue:
+      enabled: true
+      queue_size: 10000
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 0 # retry forever: audit records must not be dropped
+
+extensions:
+  health_check:
+    endpoint: 0.0.0.0:13133
+
+service:
+  extensions: [health_check]
+  telemetry:
+    logs:
+      level: info
+  pipelines:
+    logs/sinete:
+      receivers: [otlp]
+      processors: [memory_limiter, filter/sinete_audit, transform/sinete_lag, resource/sinete_audit, batch]
+      exporters: [otlphttp/loki, otlphttp/siem, count/sinete]
+    metrics/sinete:
+      receivers: [count/sinete]
+      processors: [memory_limiter, batch]
+      exporters: [otlphttp/mimir]
+    traces:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [otlp/tempo]

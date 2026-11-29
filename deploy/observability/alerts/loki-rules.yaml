@@ -1,0 +1,109 @@
+# Loki ruler alert rules for Sinete.
+#
+# Two log sources:
+#   - audit records exported over OTLP (otel-collector/config.yaml); in Loki
+#     3.x OTLP ingestion the resource attribute service.name becomes the
+#     stream label `service_name="sinete"`, log attributes become structured
+#     metadata with dots replaced by underscores (event_name, sinete_actor,
+#     sinete_event_app, sinete_export_lag_ms, ...).
+#   - the processes' own JSON logs on stderr (SINETE_LOG_FORMAT=json),
+#     collected by the cluster's log agent with the usual Kubernetes labels
+#     (namespace, container). They never carry audit data.
+#
+# Load into the ruler for the tenant `sinete` (X-Scope-OrgID).
+groups:
+  - name: sinete.audit
+    rules:
+      - alert: SineteExportLagging
+        # Time between the ledger commit and the export, per record.
+        expr: |
+          max_over_time({service_name="sinete"} | event_name=~"sinete\\..+" | unwrap sinete_export_lag_ms [10m]) > 300000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Sinete audit export is more than 5 minutes behind the ledger"
+
+      - alert: SineteRepeatedBlocksByUser
+        expr: |
+          sum by (sinete_actor, sinete_event_reason) (
+            count_over_time({service_name="sinete"} | event_name="sinete.policy.denied" [15m])
+          ) > 5
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.sinete_actor }} was blocked repeatedly ({{ $labels.sinete_event_reason }})"
+
+      - alert: SineteNewDeviceForUser
+        # Out-of-pattern use: a user signing from a device not seen in the
+        # previous 7 days.
+        expr: |
+          sum by (sinete_actor, sinete_event_device) (
+            count_over_time({service_name="sinete"} | event_name="sinete.certificate.used" [1h])
+          )
+          unless
+          sum by (sinete_actor, sinete_event_device) (
+            count_over_time({service_name="sinete"} | event_name="sinete.certificate.used" [7d] offset 1h)
+          )
+        labels:
+          severity: info
+        annotations:
+          summary: "{{ $labels.sinete_actor }} used a certificate from a new device"
+
+      - alert: SineteLedgerPayloadInvalid
+        expr: |
+          sum(count_over_time({service_name="sinete"} | sinete_payload_invalid="true" [15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "An exported ledger entry does not decode; run `sinete ledger verify`"
+
+  - name: sinete.process-logs
+    rules:
+      - alert: SineteLedgerVerificationFailed
+        # The checkpointer verifies the chain before every checkpoint and
+        # refuses to sign over a broken one ("ledger chain does not verify").
+        expr: |
+          sum by (namespace) (
+            count_over_time({container="console"} |= "ledger chain does not verify" [10m])
+          ) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ledger chain verification failed in {{ $labels.namespace }}"
+          description: The chain stored in Postgres no longer verifies. Treat as possible tampering; keep the S3 checkpoints and run `sinete ledger verify`.
+
+      - alert: SineteCheckpointStale
+        # Entries keep arriving but no checkpoint was stored for 30 minutes.
+        expr: |
+          (sum(count_over_time({service_name="sinete"} | event_name=~"sinete\\..+" [30m])) > 0)
+          unless
+          (sum(count_over_time({container="console"} |= "ledger checkpoint stored" [30m])) > 0)
+        labels:
+          severity: critical
+        annotations:
+          summary: "No ledger checkpoint stored in 30 minutes while events are recorded"
+
+      - alert: SineteUnsealShareRejected
+        expr: |
+          sum by (namespace, pod) (count_over_time({container="vault"} |= "unseal share rejected" [10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "A wrong unseal share was submitted to {{ $labels.pod }}"
+
+      - alert: SineteUnsealNotRecorded
+        expr: |
+          sum by (namespace, pod) (count_over_time({container="vault"} |= "cannot record the unseal" [10m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Vault {{ $labels.pod }} could not record its unseal in the ledger and sealed again"
+
+      - alert: SineteTaskFailing
+        expr: |
+          sum by (namespace) (count_over_time({container="console"} |= "task step failed" [15m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Console background tasks (upload, checkpoint, export) keep failing"

@@ -1,0 +1,166 @@
+# Prometheus / Mimir alert rules for Sinete.
+#
+# Inputs:
+#   sinete_audit_events_total   counter derived from the exported audit
+#                               records by the collector's count connector
+#                               (otel-collector/config.yaml); labels
+#                               event_name, sinete_event_app,
+#                               sinete_event_reason, sinete_event_outcome,
+#                               sinete_event_stage, sinete_event_phase,
+#                               sinete_payload_invalid.
+#   kube_*                      kube-state-metrics.
+#   sinete_certificate_*,
+#   sinete_ledger_*             NOT emitted yet (the processes expose no
+#                               /metrics); the "planned" group documents the
+#                               intended metrics and stays silent until then.
+#
+# Validate: promtool check rules prometheus-rules.yaml
+#           promtool test rules prometheus-rules.test.yaml
+#
+# Time-of-day rules use UTC (PromQL hour()); the business hours below are
+# 08:00-20:00 in America/Sao_Paulo (UTC-3), i.e. 11:00-23:00 UTC. Adjust per
+# organization.
+groups:
+  - name: sinete.vault
+    rules:
+      - alert: SineteVaultSealed
+        # A vault pod that is running but not Ready is sealed (its /readyz is
+        # 503 until custodians unseal it) or has not loaded its policies.
+        expr: |
+          max by (namespace, pod) (
+            kube_pod_status_ready{condition="false", pod=~".*-vault-[a-z0-9]+-[a-z0-9]+"}
+          ) == 1
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Vault pod {{ $labels.pod }} is sealed or not ready"
+          description: >-
+            The pod has not been Ready for 10 minutes. A restarted vault starts
+            sealed and needs the custodians' Shamir shares.
+      - alert: SineteNoVaultUnsealed
+        expr: |
+          max by (namespace, deployment) (kube_deployment_status_replicas_available{deployment=~".*-vault"}) == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "No unsealed vault in {{ $labels.namespace }}"
+          description: >-
+            No vault replica is available: every certificate use is refused
+            until a vault is unsealed.
+
+  - name: sinete.usage
+    rules:
+      - record: sinete:certificate_used:increase10m
+        expr: sum by (sinete_event_app) (increase(sinete_audit_events_total{event_name="sinete.certificate.used"}[10m]))
+      - record: sinete:policy_denied:increase15m
+        expr: sum by (sinete_event_app, sinete_event_reason) (increase(sinete_audit_events_total{event_name="sinete.policy.denied"}[15m]))
+
+      - alert: SineteRepeatedBlocks
+        expr: sinete:policy_denied:increase15m > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Repeated policy denials for {{ $labels.sinete_event_app }}"
+          description: >-
+            {{ $value | humanize }} denials in 15 minutes (reason
+            {{ $labels.sinete_event_reason }}). Someone may be probing the
+            rules or a rule is blocking legitimate work.
+
+      - alert: SineteCertificateUseOutsideHours
+        # Out-of-pattern use: any certificate use outside business hours.
+        expr: |
+          sum(sinete:certificate_used:increase10m) > 0
+          and on () (hour() < 11 or hour() >= 23)
+        labels:
+          severity: warning
+        annotations:
+          summary: "Certificate used outside business hours"
+          description: "{{ $value | humanize }} certificate uses in the last 10 minutes outside 08:00-20:00 (UTC-3)."
+
+      - alert: SineteCertificateUseSpike
+        # Out-of-pattern use: hourly volume three times the same hour last week.
+        expr: |
+          sum by (sinete_event_app) (increase(sinete_audit_events_total{event_name="sinete.certificate.used"}[1h])) > 20
+          and
+          sum by (sinete_event_app) (increase(sinete_audit_events_total{event_name="sinete.certificate.used"}[1h]))
+            > 3 * sum by (sinete_event_app) (increase(sinete_audit_events_total{event_name="sinete.certificate.used"}[1h] offset 1w))
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unusual volume of certificate use for {{ $labels.sinete_event_app }}"
+
+      - alert: SineteConsoleLoginFailures
+        expr: sum(increase(sinete_audit_events_total{event_name="sinete.console.login", sinete_event_outcome="failure"}[15m])) > 10
+        labels:
+          severity: warning
+        annotations:
+          summary: "Many failed console logins"
+
+  - name: sinete.changes
+    rules:
+      - alert: SineteRuleChanged
+        # Threat model: a malicious admin proposing a rule raises an
+        # immediate alert. Every stage (proposed, approved, applied) fires.
+        expr: sum by (sinete_event_stage) (increase(sinete_audit_events_total{event_name="sinete.rule.changed"}[5m])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "Sinete rule or grant changed (stage {{ $labels.sinete_event_stage }})"
+          description: "Review the change in the console history."
+      - alert: SineteContentRead
+        expr: sum(increase(sinete_audit_events_total{event_name="sinete.content.read"}[5m])) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: "Recorded session content was opened"
+
+  - name: sinete.ledger
+    rules:
+      - alert: SineteLedgerPayloadInvalid
+        # The exporter flags a ledger entry whose payload does not decode;
+        # run `sinete ledger verify`.
+        expr: sum(increase(sinete_audit_events_total{sinete_payload_invalid="true"}[15m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ledger entry with an undecodable payload exported"
+          description: Possible tampering or a version mismatch. Verify the chain now.
+
+  # Planned metrics: these rules evaluate to nothing until the processes
+  # export them. Kept so the thresholds are reviewed with the docs.
+  - name: sinete.planned
+    rules:
+      - alert: SineteCertificateExpiring
+        expr: (min by (certificate) (sinete_certificate_not_after_timestamp_seconds) - time()) < 30 * 86400
+        labels:
+          severity: warning
+        annotations:
+          summary: "Certificate {{ $labels.certificate }} expires in less than 30 days"
+      - alert: SineteCertificateExpiringSoon
+        expr: (min by (certificate) (sinete_certificate_not_after_timestamp_seconds) - time()) < 7 * 86400
+        labels:
+          severity: critical
+        annotations:
+          summary: "Certificate {{ $labels.certificate }} expires in less than 7 days"
+      - alert: SineteExportLagging
+        expr: max by (destination) (sinete_export_lag_seconds) > 300
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "OTLP export to {{ $labels.destination }} is more than 5 minutes behind"
+      - alert: SineteCheckpointStale
+        expr: (time() - max by (chain) (sinete_ledger_checkpoint_last_timestamp_seconds)) > 1800
+          and on (chain) max by (chain) (sinete_ledger_unanchored_entries) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "No ledger checkpoint for chain {{ $labels.chain }} in 30 minutes"
+      - alert: SineteLedgerVerifyFailed
+        expr: increase(sinete_ledger_verify_failures_total[1h]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Ledger verification failed"

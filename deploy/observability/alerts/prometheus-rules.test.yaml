@@ -1,0 +1,48 @@
+# promtool test rules prometheus-rules.test.yaml
+rule_files:
+  - prometheus-rules.yaml
+evaluation_interval: 1m
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'sinete_audit_events_total{event_name="sinete.policy.denied", sinete_event_app="br/ecac", sinete_event_reason="outside-hours"}'
+        values: '0+2x30'
+      - series: 'sinete_audit_events_total{event_name="sinete.rule.changed", sinete_event_stage="applied"}'
+        values: '0 0 0 1 1 1 1 1 1 1'
+      - series: 'kube_pod_status_ready{namespace="sinete", pod="sinete-vault-6d9f7c5b8-abcde", condition="false"}'
+        values: '1x20'
+      - series: 'kube_deployment_status_replicas_available{namespace="sinete", deployment="sinete-vault"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: SineteRepeatedBlocks
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              sinete_event_app: br/ecac
+              sinete_event_reason: outside-hours
+            exp_annotations:
+              summary: "Repeated policy denials for br/ecac"
+              description: "30 denials in 15 minutes (reason outside-hours). Someone may be probing the rules or a rule is blocking legitimate work."
+      - eval_time: 5m
+        alertname: SineteRuleChanged
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              sinete_event_stage: applied
+            exp_annotations:
+              summary: "Sinete rule or grant changed (stage applied)"
+              description: "Review the change in the console history."
+      - eval_time: 15m
+        alertname: SineteVaultSealed
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              namespace: sinete
+              pod: sinete-vault-6d9f7c5b8-abcde
+            exp_annotations:
+              summary: "Vault pod sinete-vault-6d9f7c5b8-abcde is sealed or not ready"
+              description: "The pod has not been Ready for 10 minutes. A restarted vault starts sealed and needs the custodians' Shamir shares."
+      - eval_time: 15m
+        alertname: SineteNoVaultUnsealed
+        exp_alerts: []
