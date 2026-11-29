@@ -1,0 +1,51 @@
+# Country pack: European Union, eIDAS qualified certificates (generic).
+# Data only, read by `sinete_edge::packs`. This pack offers no portal: it
+# records where the EU trust lists are and what an eIDAS qualified
+# certificate looks like, for the national packs (es-fnmt, pt, ...) to
+# build on. See docs/packs.md.
+id = "eu-eidas"
+name = "European Union · eIDAS"
+locale = "en"
+timezone = "Europe/Brussels"
+
+# Trust list pointers (not read by the loader yet).
+#
+# EU List of Trusted Lists (LOTL), signed XML that points to every Member
+# State trusted list and the certificates that sign them:
+#   https://ec.europa.eu/tools/lotl/eu-lotl.xml
+# Explanation of the LOTL and its "pivot" versions:
+#   https://ec.europa.eu/tools/lotl/pivot-lotl-explanation.html
+# Human-readable summary of the lists (Commission DSS demo, "TL info"):
+#   https://ec.europa.eu/digital-building-blocks/DSS/webapp-demo/tl-info
+# Technical specification of the lists: Commission Implementing Decision
+# (EU) 2015/1505 (ETSI TS 119 612).
+#
+# Sinete does not fetch or validate trusted lists. Upstream TLS is verified
+# with `upstream_roots` (Mozilla roots by default); the qualified status of a
+# certificate imported into the vault is not checked against the LOTL.
+
+# Generic qualified certificate profile (ETSI EN 319 412-1/-2/-3/-5,
+# EN 319 411-2). `[certificate_profile]` only has the ICP-Brasil fields
+# today, so this is documentation. Verify against the edition in force.
+#
+#   QcStatements (EN 319 412-5), extension 1.3.6.1.5.5.7.1.3:
+#     0.4.0.1862.1.1   id-etsi-qcs-QcCompliance (EU qualified certificate)
+#     0.4.0.1862.1.4   id-etsi-qcs-QcSSCD (key in a QSCD; A3-like, out of scope)
+#     0.4.0.1862.1.6   id-etsi-qcs-QcType (esign / eseal / web)
+#   Certificate policies (EN 319 411-2):
+#     0.4.0.194112.1.0 QCP-n       natural person
+#     0.4.0.194112.1.1 QCP-l       legal person
+#     0.4.0.194112.1.2 QCP-n-qscd  natural person, key in a QSCD
+#     0.4.0.194112.1.3 QCP-l-qscd  legal person, key in a QSCD
+#   Holder identifiers (EN 319 412-1, semantics identifiers):
+#     natural person: subject serialNumber (2.5.4.5), e.g. "IDCES-12345678Z",
+#       "PNOPT-...", "TINIT-..."
+#     legal person: organizationIdentifier (2.5.4.97), e.g. "VATES-B12345678"
+#
+# Sources:
+#   https://www.etsi.org/deliver/etsi_EN/319400_319499/31941201/01.05.01_60/en_31941201v010501p.pdf
+#   https://www.etsi.org/deliver/etsi_en/319400_319499/31941102/02.06.00_20/en_31941102v020600a.pdf
+#
+# Status: draft. The OIDs above come from the ETSI deliverables and CA
+# documents that quote them; they have not been checked line by line
+# against the latest published editions.
