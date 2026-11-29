@@ -1,0 +1,39 @@
+# CI: data plane and control plane in separate namespaces, digest-pinned
+# image, CloudNativePG, ingress, operator access and in-cluster OTLP.
+image:
+  digest: "sha256:0000000000000000000000000000000000000000000000000000000000000000"
+namespaces:
+  create: true
+  dataPlane: sinete-data
+  controlPlane: sinete-control
+cnpg:
+  enabled: true
+networkPolicy:
+  operator:
+    namespace: sinete-ops
+    podSelector:
+      app.kubernetes.io/name: sinete-operator
+  edgeProxyFrom: ["203.0.113.0/24"]
+  consoleEgress:
+    - name: s3
+      cidrs: ["198.51.100.10/32"]
+      ports: [443]
+    - name: tsa
+      cidrs: ["192.0.2.20/32"]
+      ports: [80, 443]
+  consoleEgressPods:
+    - namespace: observability
+      podSelector:
+        app.kubernetes.io/name: opentelemetry-collector
+      ports: [4318]
+console:
+  ingress:
+    enabled: true
+  existingSecrets:
+    oidcClientSecret:
+      name: sinete-console-oidc
+edge:
+  certificateChains: sinete-chains
+  packsConfigMap: sinete-packs
+  service:
+    loadBalancerSourceRanges: ["203.0.113.0/24"]
