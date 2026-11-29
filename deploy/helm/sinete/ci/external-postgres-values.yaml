@@ -1,0 +1,12 @@
+# CI: one namespace, managed Postgres reached by CIDR, no autoscaling.
+postgres:
+  cidrs: ["10.20.0.0/24"]
+  caSecret:
+    name: managed-postgres-ca
+edge:
+  hpa:
+    enabled: false
+  replicas: 3
+console:
+  hpa:
+    enabled: false

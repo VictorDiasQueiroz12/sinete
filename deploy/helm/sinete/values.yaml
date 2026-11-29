@@ -1,0 +1,375 @@
+# Sinete, mode 2 (high availability). See README.md next to this file.
+#
+# The chart creates no Secret. Every secret (database URLs, mTLS keys, the
+# sealed KEK, OIDC client secret) is an existing Secret you name here, and is
+# mounted as files: nothing secret goes through environment variables or the
+# ConfigMap.
+
+image:
+  repository: ghcr.io/ryro-hq/sinete
+  # Defaults to the chart's appVersion.
+  tag: ""
+  # Pin by digest (recommended): "sha256:<64 hex>". When set, the image is
+  # referenced as repository@digest and `tag` is ignored. Verify the digest
+  # with cosign first (docs/ci.md).
+  digest: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# Namespaces. Data plane: vault and edge. Control plane: console
+# (docs/architecture.md, "Deployment"). Empty means the release namespace,
+# so by default everything runs in one namespace, separated by labels and
+# NetworkPolicies.
+namespaces:
+  dataPlane: ""
+  controlPlane: ""
+  # Create the namespaces (with Pod Security Admission labels). Leave false
+  # when they are managed elsewhere; then label them yourself.
+  create: false
+  podSecurity:
+    enforce: restricted
+    enforceVersion: latest
+  labels: {}
+
+# Extra labels on every object.
+commonLabels: {}
+
+# Where each pod finds sinete.toml (SINETE_CONFIG).
+configPath: /etc/sinete/config/sinete.toml
+
+# Applied to every pod and container. Matches Pod Security "restricted"; the
+# image runs as 65532 (distroless nonroot).
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 65532
+  runAsGroup: 65532
+  fsGroup: 65532
+  fsGroupChangePolicy: OnRootMismatch
+  seccompProfile:
+    type: RuntimeDefault
+containerSecurityContext:
+  runAsNonRoot: true
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  privileged: false
+  capabilities:
+    drop: ["ALL"]
+  seccompProfile:
+    type: RuntimeDefault
+
+# Spread replicas across zones (and nodes). `DoNotSchedule` for zones keeps a
+# single-zone failure from taking every replica; use `ScheduleAnyway` on
+# single-zone clusters.
+topologySpread:
+  zone:
+    topologyKey: topology.kubernetes.io/zone
+    whenUnsatisfiable: DoNotSchedule
+  node:
+    topologyKey: kubernetes.io/hostname
+    whenUnsatisfiable: ScheduleAnyway
+
+# Mode of every Secret volume.
+secretDefaultMode: 0440
+
+# Postgres, as seen by the pods (for the NetworkPolicies and the CA file).
+postgres:
+  port: 5432
+  # In-cluster Postgres: pods matching these labels in `namespace` (default:
+  # data plane namespace). The default matches the CloudNativePG cluster
+  # below (`cnpg.name`); change it for another in-cluster Postgres.
+  podSelector:
+    cnpg.io/cluster: sinete-pg
+  namespace: ""
+  # External Postgres (managed service): CIDRs the pods may reach on `port`.
+  # When set, takes precedence over podSelector.
+  cidrs: []
+  # Secret with the CA certificate that signed the server certificate
+  # (full verification is always on). Default with cnpg.enabled:
+  # "<cnpg.name>-ca".
+  caSecret:
+    name: ""
+    key: ca.crt
+
+# Optional CloudNativePG cluster (needs the CNPG operator, >= 1.25, which
+# introduced `postgresql.synchronous.dataDurability`). A committed audit
+# event must survive failover (ADR 0003): one synchronous standby with
+# `dataDurability: required` makes commits wait for it.
+cnpg:
+  enabled: false
+  name: sinete-pg
+  # Default: data plane namespace.
+  namespace: ""
+  instances: 3
+  # Pin by digest in production, e.g. ghcr.io/cloudnative-pg/postgresql:18@sha256:...
+  imageName: ghcr.io/cloudnative-pg/postgresql:18
+  synchronous:
+    method: any
+    number: 1
+    dataDurability: required
+  storage:
+    size: 20Gi
+    storageClass: ""
+  walStorage:
+    size: 10Gi
+    storageClass: ""
+  # Owner of the schema: runs the migrations, never used by a process.
+  owner: sinete_owner
+  database: sinete
+  # Login roles, members of the per-process roles the migrations create
+  # (crates/sinete-db/migrations/20261127000001_roles.sql). Each password is
+  # an existing `kubernetes.io/basic-auth` Secret. CNPG retries until the
+  # migrations have created the group roles.
+  roles:
+    - name: sinete_vault_login
+      inRoles: [sinete_vault]
+      passwordSecret: sinete-pg-vault
+    - name: sinete_edge_login
+      inRoles: [sinete_edge]
+      passwordSecret: sinete-pg-edge
+    - name: sinete_console_login
+      inRoles: [sinete_console]
+      passwordSecret: sinete-pg-console
+  parameters:
+    # Statement timeouts are set by the processes; these are server limits.
+    max_connections: "200"
+    password_encryption: scram-sha-256
+    ssl_min_protocol_version: TLSv1.3
+  resources: {}
+  backup: {}
+  # Example (barmanObjectStore is deprecated in CNPG 1.26 in favour of the
+  # Barman Cloud plugin; configure that plugin outside this chart):
+  #   retentionPolicy: "30d"
+
+networkPolicy:
+  enabled: true
+  # Cluster DNS. Every pod may resolve names.
+  dns:
+    namespaceSelector:
+      kubernetes.io/metadata.name: kube-system
+    podSelector:
+      k8s-app: kube-dns
+    port: 53
+  # Where operators run `VaultAdmin` (unseal, import, rotate) from: pods with
+  # these labels in this namespace may reach the vault gRPC port. Empty
+  # means only `kubectl port-forward` (which NetworkPolicies do not see).
+  operator:
+    namespace: ""
+    podSelector: {}
+  # Sources allowed to reach the edge proxy (PCs, through the LoadBalancer).
+  # Empty: anywhere. Narrow to the offices' egress ranges when possible.
+  edgeProxyFrom: []
+  # Portals the edge connects to (government sites: public internet).
+  edgePortalEgress:
+    cidrs: ["0.0.0.0/0"]
+    except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
+    ports: [443]
+  # Who may reach the console HTTP port: the ingress controller.
+  consoleFrom:
+    namespaceSelector:
+      kubernetes.io/metadata.name: ingress-nginx
+    podSelector: {}
+  # Console egress besides vault, Postgres and DNS: S3 (Object Lock), TSA,
+  # OTLP collectors, OIDC provider. Each entry: name, cidrs, except, ports.
+  # Keep the list exact; anything not here is denied.
+  consoleEgress:
+    - name: s3
+      cidrs: ["0.0.0.0/0"]
+      except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
+      ports: [443]
+    - name: tsa
+      cidrs: []
+      ports: [80, 443]
+    - name: otlp
+      cidrs: []
+      ports: [4318]
+    - name: oidc
+      cidrs: []
+      ports: [443]
+  # In-cluster destinations for console egress (e.g. the OTel collector).
+  consoleEgressPods: []
+  # - namespace: observability
+  #   podSelector: {app.kubernetes.io/name: opentelemetry-collector}
+  #   ports: [4318]
+
+# Internal mTLS (docs: crates/sinete-core/src/pki.rs). Leaves are short-lived
+# (24 h) and re-read from disk (vault.tls.reload_interval_seconds), so a
+# rotated Secret is picked up without a restart. Each Secret holds the
+# internal CA certificate and the process leaf: keys `ca.crt`, `tls.crt`,
+# `tls.key` (PKCS#8).
+pkiMountPath: /etc/sinete/pki
+
+vault:
+  replicas: 2
+  ports:
+    health: 7401
+    grpc: 7411
+  existingSecrets:
+    tls: sinete-vault-tls
+    databaseUrl:
+      name: sinete-vault-db
+      key: url
+    # The sealed KEK file (sinete_core::sealed_kek). Mounted read-only:
+    # `kek rotate` writes a new sealed file, which must be put back into this
+    # Secret by the operator (see README, "KEK rotation").
+    kek:
+      name: sinete-kek-sealed
+      key: kek.sealed
+  # `[vault]` table of sinete.toml (crates/sinete-vault/src/config.rs).
+  # Rendered with `tpl`. Listeners bind 0.0.0.0 because probes and peers
+  # reach the pod IP; access is limited by the NetworkPolicies.
+  config: |
+    [vault]
+    listen = "0.0.0.0:{{ .Values.vault.ports.health }}"
+    grpc_listen = "0.0.0.0:{{ .Values.vault.ports.grpc }}"
+    organization = "default"
+
+    [vault.database]
+    url_file = "/run/secrets/sinete/database/url"
+    {{- if include "sinete.postgresCaSecret" . }}
+    ca_cert = "/etc/sinete/postgres/ca.crt"
+    {{- end }}
+
+    [vault.tls]
+    ca_cert = "{{ .Values.pkiMountPath }}/ca.crt"
+    cert = "{{ .Values.pkiMountPath }}/tls.crt"
+    key = "{{ .Values.pkiMountPath }}/tls.key"
+
+    [vault.kek]
+    sealed_file = "/run/secrets/sinete/kek/kek.sealed"
+
+    [vault.approvals]
+    required = 2
+    rp_id = "sinete.example.com"
+    origins = ["https://sinete.example.com"]
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  pdb:
+    minAvailable: 1
+  # A new vault pod starts sealed and only becomes Ready after custodians
+  # unseal it, so a rollout waits for them.
+  progressDeadlineSeconds: 3600
+  extraSecretMounts: []
+  # - name: extra
+  #   secretName: my-secret
+  #   mountPath: /run/secrets/sinete/extra
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  priorityClassName: ""
+
+edge:
+  replicas: 2
+  ports:
+    health: 7402
+    proxy: 7404
+  # L4 LoadBalancer for the proxy port: TLS (device mTLS) terminates in the
+  # edge pods, never in a load balancer.
+  service:
+    type: LoadBalancer
+    # Keeps the PC's source IP (recorded as `source_ip`) and avoids a second
+    # hop between nodes.
+    externalTrafficPolicy: Local
+    loadBalancerClass: ""
+    loadBalancerSourceRanges: []
+    annotations: {}
+  existingSecrets:
+    tls: sinete-edge-tls
+    databaseUrl:
+      name: sinete-edge-db
+      key: url
+    # Listener certificate the agents verify: `tls.crt`, `tls.key`.
+    proxyServerTls: sinete-edge-proxy-tls
+    # Device CA (`ca.crt`) and, optionally, its CRL (`crl.pem`).
+    deviceCa: sinete-device-ca
+    # Company CA that mints the portal leaves: `tls.crt`, `tls.key`.
+    # Development only per crates/sinete-edge/src/ca.rs: in production the
+    # key belongs in the vault or an HSM.
+    companyCa: sinete-company-ca
+    # Public chains of vault certificates, `<certificate id>.pem` (optional).
+    certificateChains: ""
+  # Country packs: the image does not ship packs/ yet, so mount them from a
+  # ConfigMap with one key per pack, e.g.
+  #   kubectl create configmap sinete-packs --from-file=br-icp.toml=packs/br-icp/pack.toml
+  # and reference /usr/share/sinete/packs/br-icp.toml in `[[edge.proxy.packs]]`.
+  packsConfigMap: ""
+  # `[edge]` table of sinete.toml (crates/sinete-edge/src/config.rs).
+  config: |
+    [edge]
+    listen = "0.0.0.0:{{ .Values.edge.ports.health }}"
+
+    [edge.proxy]
+    listen = "0.0.0.0:{{ .Values.edge.ports.proxy }}"
+    ca = { cert = "/run/secrets/sinete/company-ca/tls.crt", key = "/run/secrets/sinete/company-ca/tls.key" }
+    upstream_roots = { kind = "webpki" }
+    client_auth = { kind = "mtls", device_ca = "/run/secrets/sinete/device-ca/ca.crt", server_cert = "/run/secrets/sinete/proxy-tls/tls.crt", server_key = "/run/secrets/sinete/proxy-tls/tls.key" }
+  resources:
+    requests: {cpu: 200m, memory: 128Mi}
+    limits: {memory: 1Gi}
+  pdb:
+    minAvailable: 1
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+  # Long-lived tunnels: give them time to drain.
+  terminationGracePeriodSeconds: 60
+  extraSecretMounts: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  priorityClassName: ""
+
+console:
+  replicas: 2
+  ports:
+    http: 7403
+  service:
+    type: ClusterIP
+  # HTTPS for administrators terminates at the ingress controller; the
+  # console itself serves plain HTTP on the pod network (see README, gaps).
+  ingress:
+    enabled: false
+    className: nginx
+    host: sinete.example.com
+    tlsSecret: sinete-console-https
+    annotations: {}
+  existingSecrets:
+    tls: sinete-console-tls
+    databaseUrl:
+      name: sinete-console-db
+      key: url
+    # OIDC client secret (`client_secret`), optional.
+    oidcClientSecret:
+      name: ""
+      key: client_secret
+  # `[console]` table of sinete.toml (crates/sinete-console/src/lib.rs).
+  config: |
+    [console]
+    listen = "0.0.0.0:{{ .Values.console.ports.http }}"
+    public_origin = "https://{{ .Values.console.ingress.host }}"
+    database_url_file = "/run/secrets/sinete/database/url"
+    {{- if include "sinete.postgresCaSecret" . }}
+    database_ca_file = "/etc/sinete/postgres/ca.crt"
+    {{- end }}
+    vault_endpoint = "https://{{ include "sinete.fullname" . }}-vault.{{ include "sinete.dataPlaneNamespace" . }}.svc:{{ .Values.vault.ports.grpc }}"
+    approval_quorum = 2
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  pdb:
+    minAvailable: 1
+  hpa:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 6
+    targetCPUUtilizationPercentage: 70
+  extraSecretMounts: []
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  podAnnotations: {}
+  priorityClassName: ""

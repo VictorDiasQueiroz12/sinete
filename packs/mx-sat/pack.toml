@@ -1,0 +1,55 @@
+# Country pack: Mexico, SAT (Servicio de Administración Tributaria) and the
+# e.firma (formerly FIEL).
+# Data only, read by `sinete_edge::packs`. Nothing here is enabled by
+# itself: `[[edge.proxy.packs]]` must name each application id.
+# See docs/packs.md.
+id = "mx-sat"
+name = "México · SAT / e.firma"
+locale = "es-MX"
+timezone = "America/Mexico_City"
+
+# How the SAT portals authenticate matters for Sinete.
+#
+# The SAT portals that accept the e.firma ask for the certificate (.cer),
+# the private key file (.key) and its password *in the web page*, which
+# signs a challenge in the browser. That is not a TLS client certificate
+# handshake, so the edge is never asked for a client certificate and the
+# vault cannot sign for it (ADR 0001). Using the e.firma through Sinete needs
+# a page-level signing flow that does not exist yet. The entries below are
+# therefore `draft` even where the host itself is documented.
+# Source (SAT, "Manual para el Portal Privado del Contribuyente", section
+# "Autenticación FIEL": password, *.key and *.cer):
+#   http://omawww.sat.gob.mx/informacion_fiscal/factura_electronica/Documents/cfdi/ManualUsuarioPortalPrivado.pdf
+# (served over http only; the loader requires https:// sources only for
+# confirmed entries).
+#
+# Certificate profile (not read by the loader: `[certificate_profile]` only
+# has the ICP-Brasil fields today):
+#   x500UniqueIdentifier (2.5.4.45)  holder's RFC (company RFC for a
+#                                    legal person)
+#   serialNumber (2.5.4.5)           holder's CURP (natural person; for a
+#                                    legal person, the representative's)
+# Sources: DOF/SIDOF document describing the subject fields of the SAT
+# certificates, and third-party parsers that read them in practice:
+#   https://sidof.segob.gob.mx/notas/docFuente/5457756
+# Draft: not confirmed against a current SAT technical annex.
+
+# CFDI portal ("Consulta y recuperación de comprobantes"), e.firma or
+# password. Host named in the SAT manual above.
+[[application]]
+id = "mx/sat-portalcfdi"
+name = "SAT, Factura electrónica (portal CFDI)"
+hosts = ["portalcfdi.facturaelectronica.sat.gob.mx"]
+status = "draft"
+sources = [
+  "https://wwwmat.sat.gob.mx/consultas/42968/consulta-y-recuperacion-de-comprobantes-(nuevo)",
+]
+observe_domains = ["sat.gob.mx"]
+
+# SAT central login with e.firma. Seen in third-party client libraries, not
+# in an official SAT document.
+[[application]]
+id = "mx/sat-login"
+name = "SAT, acceso con e.firma"
+hosts = ["loginda.siat.sat.gob.mx", "cfdiau.sat.gob.mx"]
+status = "draft"
