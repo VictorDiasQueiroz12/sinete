@@ -33,11 +33,18 @@ impl IpcClient {
     /// running) or the socket cannot be opened.
     pub async fn connect(path: &Path) -> Result<Self, IpcError> {
         let stream = UnixStream::connect(path).await?;
-        Ok(Self {
+        Ok(Self::from_stream(stream))
+    }
+
+    /// Wraps an existing connection without reopening the socket.
+    /// The caller must verify the peer first if authentication is required.
+    #[must_use]
+    pub fn from_stream(stream: UnixStream) -> Self {
+        Self {
             stream,
             next_id: 1,
             events: Vec::new(),
-        })
+        }
     }
 
     /// Sends `request` and waits for its reply. Events received meanwhile

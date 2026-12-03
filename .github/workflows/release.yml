@@ -1,9 +1,6 @@
-# Release binaries for a `v*` tag, as a GitHub release *draft*.
-#
-#   build    one job per target, no caches (a release never reuses state
-#            written by other workflows)
-#   attest   SHA256SUMS, SBOM, build provenance (Sigstore via GitHub)
-#   publish  draft release with every file; a maintainer reviews and publishes
+# Build and verify release archives on PRs and manual runs.
+# Version tags also create a draft with SHA256SUMS, an SBOM, and build provenance
+# when GitHub artifact attestations are available. Desktop demos ship in prereleases.
 #
 # The container image for the same tag is built by image.yml.
 name: release
@@ -11,12 +8,27 @@ name: release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "crates/**"
+      - "proto/**"
+      - "packs/**"
+      - "assets/brand/**"
+      - "deploy/macos-preview/**"
+      - "deploy/windows-preview/**"
+      - "LICENSE*"
+      - "LICENSES/**"
+  workflow_dispatch:
 
 permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -24,8 +36,8 @@ env:
   SQLX_OFFLINE: "true"
 
 jobs:
-  build:
-    name: build (${{ matrix.target }})
+  linux:
+    name: server (${{ matrix.target }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -44,12 +56,20 @@ jobs:
           persist-credentials: false
 
       - name: Check that the tag matches the workspace version
+        if: github.event_name == 'push'
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n1)
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "tag $GITHUB_REF_NAME does not match workspace version $version" >&2
-            exit 1
-          fi
+          python3 - <<'PYTHON'
+          import os
+          import re
+          import tomllib
+
+          with open("Cargo.toml", "rb") as manifest:
+              version = tomllib.load(manifest)["workspace"]["package"]["version"]
+          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?", version):
+              raise SystemExit("Expected a workspace version such as 1.2.3 or 1.2.3-rc.1.")
+          if os.environ["GITHUB_REF_NAME"] != f"v{version}":
+              raise SystemExit("Tag must match the workspace version prefixed with v.")
+          PYTHON
 
       - name: Install toolchain (rust-toolchain.toml) and target
         run: |
@@ -73,7 +93,12 @@ jobs:
 
       - name: Package
         run: |
-          name="sinete-${GITHUB_REF_NAME}-${TARGET}"
+          version="ci-${GITHUB_SHA:0:12}"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            version=$GITHUB_REF_NAME
+          fi
+          name="sinete-${version}-${TARGET}"
+          "target/$TARGET/release/sinete" --version
           mkdir -p "dist/$name"
           cp "target/$TARGET/release/sinete" "dist/$name/"
           cp LICENSE README.md SECURITY.md "dist/$name/"
@@ -87,12 +112,82 @@ jobs:
         with:
           name: dist-${{ matrix.target }}
           path: dist/*.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  macos:
+    name: desktop preview (macOS Apple Silicon)
+    if: github.event_name != 'push' || contains(github.ref_name, '-')
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Test the macOS demo service
+        run: cargo test --locked -p sinete-agent --test service macos_
+
+      - name: Build and package the demo
+        run: |
+          cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
+          mkdir -p dist
+          deploy/macos-preview/package.sh target/release dist
+          deploy/macos-preview/verify.sh dist/sinete-macos-arm64-preview.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos-arm64
+          path: dist/sinete-macos-arm64-preview.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  windows:
+    name: desktop preview (Windows x64)
+    if: github.event_name != 'push' || contains(github.ref_name, '-')
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Test the Windows demo mode
+        run: cargo test --locked -p sinete-agent-ui --no-default-features windows_demo_uses_simulated_agent_without_socket_and_disables_login
+
+      - name: Build and package the demo
+        run: |
+          cargo build --release --locked -p sinete-agent-ui --no-default-features
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./deploy/windows-preview/package.ps1 -BinaryDirectory target/release -OutputDirectory dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-windows-x86_64
+          path: dist/sinete-windows-x86_64-preview.zip
+          compression-level: 0
           if-no-files-found: error
           retention-days: 7
 
   attest:
     name: checksums, SBOM and provenance
-    needs: build
+    needs: [linux, macos, windows]
+    if: >-
+      !cancelled() && github.event_name == 'push' && needs.linux.result == 'success' &&
+      (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
+      (needs.windows.result == 'success' || needs.windows.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -112,7 +207,18 @@ jobs:
 
       - name: Checksums
         working-directory: dist
-        run: sha256sum -- *.tar.gz > SHA256SUMS && cat SHA256SUMS
+        run: |
+          shopt -s nullglob
+          archives=(*.tar.gz *.zip)
+          expected=2
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            expected=4
+            test -f sinete-macos-arm64-preview.zip
+            test -f sinete-windows-x86_64-preview.zip
+          fi
+          test "${#archives[@]}" -eq "$expected"
+          sha256sum -- "${archives[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
 
       # SBOM of the source dependency graph (Cargo.lock) for this tag.
       - name: SBOM (SPDX)
@@ -125,18 +231,21 @@ jobs:
           upload-release-assets: false
 
       - name: Build provenance attestation
+        if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true'
         id: provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/SHA256SUMS
 
       - name: SBOM attestation
+        if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-checksums: dist/SHA256SUMS
           sbom-path: dist/sinete-${{ github.ref_name }}.spdx.json
 
       - name: Keep the provenance bundle next to the files
+        if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true'
         env:
           BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
         run: cp "$BUNDLE" "dist/sinete-${GITHUB_REF_NAME}.intoto.jsonl"
@@ -165,9 +274,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          release_flags=(--draft)
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            release_flags+=(--prerelease)
+          fi
           gh release create "$GITHUB_REF_NAME" dist/* \
             --repo "$GITHUB_REPOSITORY" \
-            --draft \
+            "${release_flags[@]}" \
             --verify-tag \
             --title "Sinete $GITHUB_REF_NAME" \
             --generate-notes

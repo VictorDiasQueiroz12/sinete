@@ -26,7 +26,9 @@ fn main() -> iced::Result {
         .init();
 
     let (width, height) = screens::WINDOW;
-    let mut application = iced::application(app::App::boot, app::App::update, app::App::view)
+    let demo = cfg!(any(target_os = "macos", windows))
+        && std::env::args_os().skip(1).any(|arg| arg == "--demo");
+    let mut application = iced::application(move || app::App::boot(demo), app::App::update, app::App::view)
         .title(app::App::title)
         .theme(app::App::theme)
         .subscription(app::App::subscription)

@@ -95,6 +95,21 @@ impl App {
             Screen::Picker => self.view_picker(s),
             Screen::Status | Screen::Usage | Screen::Notices => self.view_home(s),
         };
+        let content: El<'_> = if self.is_demo() {
+            let banner = container(
+                column![
+                    label(s.demo_title, 13.0, SEMIBOLD, theme::WARNING.0),
+                    label(s.demo_hint, 12.0, REGULAR, theme::WARNING.0),
+                ]
+                .spacing(2),
+            )
+            .padding([10, 16])
+            .width(Length::Fill)
+            .style(theme::banner(theme::WARNING));
+            column![banner, content].height(Length::Fill).into()
+        } else {
+            content
+        };
         container(content)
             .width(Length::Fill)
             .height(Length::Fill)
@@ -112,11 +127,16 @@ impl App {
         let mut any = false;
         if self.connection == Connection::ServiceNotRunning {
             any = true;
+            let (title, hint) = if self.is_demo() {
+                (s.demo_service_stopped, s.demo_service_stopped_hint)
+            } else {
+                (s.service_not_running, s.service_not_running_hint)
+            };
             banners = banners.push(
                 container(
                     column![
-                        label(s.service_not_running, 13.0, SEMIBOLD, theme::WARNING.0),
-                        label(s.service_not_running_hint, 12.0, REGULAR, theme::WARNING.0),
+                        label(title, 13.0, SEMIBOLD, theme::WARNING.0),
+                        label(hint, 12.0, REGULAR, theme::WARNING.0),
                     ]
                     .spacing(2),
                 )
@@ -234,6 +254,7 @@ impl App {
             .spacing(14)
             .align_y(Alignment::Center)
             .into(),
+            None if self.is_demo() => space().into(),
             None => column![
                 label(s.not_logged_in, 17.0, BOLD, Color::WHITE),
                 label(s.login_prompt, 13.0, REGULAR, theme::ON_INK_MUTED),
@@ -282,11 +303,14 @@ impl App {
     fn view_status(&self, s: &'static Strings) -> El<'_> {
         let mut content = column![].spacing(12);
         let Some(status) = &self.status else {
+            if self.is_demo() && self.connection == Connection::ServiceNotRunning {
+                return self.view_settings(s);
+            }
             return content
                 .push(label(s.connecting, 13.0, REGULAR, theme::MUTED))
                 .into();
         };
-        if status.user.is_none() {
+        if status.user.is_none() && !self.is_demo() {
             content = content.push(
                 container(
                     column![

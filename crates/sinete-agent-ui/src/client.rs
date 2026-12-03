@@ -45,14 +45,30 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 #[derive(Debug, Clone)]
 pub(crate) struct SocketClient {
     path: Option<std::path::PathBuf>,
+    #[cfg(target_os = "macos")]
+    demo: bool,
 }
 
 impl SocketClient {
-    /// Client for the default socket path. If there is no per-user runtime
-    /// directory, every call fails with [`ClientError::Unreachable`].
-    pub(crate) fn from_env() -> Self {
+    /// Client for the selected socket. If its path is unavailable, every
+    /// call fails with [`ClientError::Unreachable`].
+    pub(crate) fn from_env(demo: bool) -> Self {
+        use sinete_agent::ipc::paths;
+
+        #[cfg(target_os = "macos")]
+        if demo {
+            return Self {
+                path: paths::macos_demo_socket_path().ok(),
+                demo,
+            };
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = demo;
+
         Self {
-            path: sinete_agent::ipc::paths::default_socket_path().ok(),
+            path: paths::default_socket_path().ok(),
+            #[cfg(target_os = "macos")]
+            demo,
         }
     }
 }
@@ -60,16 +76,47 @@ impl SocketClient {
 impl AgentClient for SocketClient {
     fn call(&self, request: Request) -> CallFuture {
         let path = self.path.clone();
+        #[cfg(target_os = "macos")]
+        let demo = self.demo;
         Box::pin(async move {
             let Some(path) = path else {
                 return Err(ClientError::Unreachable);
             };
-            match tokio::time::timeout(CALL_TIMEOUT, call_socket(path, request)).await {
+            let call = async move {
+                #[cfg(target_os = "macos")]
+                if demo {
+                    return call_demo_socket(&path, request).await;
+                }
+                call_socket(path, request).await
+            };
+            match tokio::time::timeout(CALL_TIMEOUT, call).await {
                 Ok(result) => result,
                 Err(_) => Err(ClientError::Unreachable),
             }
         })
     }
+}
+
+#[cfg(target_os = "macos")]
+async fn call_demo_socket(
+    path: &std::path::Path,
+    request: Request,
+) -> Result<Response, ClientError> {
+    use sinete_agent::ipc::{client::IpcClient, paths::validate_macos_demo_socket};
+    use tokio::net::UnixStream;
+
+    let expected_uid = validate_macos_demo_socket(path).map_err(|_| ClientError::Unreachable)?;
+    let stream = UnixStream::connect(path)
+        .await
+        .map_err(|_| ClientError::Unreachable)?;
+    let peer = stream.peer_cred().map_err(|_| ClientError::Unreachable)?;
+    if peer.uid() != expected_uid {
+        return Err(ClientError::Unreachable);
+    }
+    IpcClient::from_stream(stream)
+        .request(request)
+        .await
+        .map_err(|e| ClientError::Protocol(e.to_string()))
 }
 
 #[cfg(unix)]
@@ -263,10 +310,79 @@ mod tests {
     async fn socket_client_without_service_is_unreachable() {
         let client = SocketClient {
             path: Some(std::env::temp_dir().join("sinete-agent-ui-test-no-such.sock")),
+            #[cfg(target_os = "macos")]
+            demo: false,
         };
         assert_eq!(
             client.call(Request::Status).await,
             Err(ClientError::Unreachable)
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn demo_socket_accepts_the_demo_service_and_rejects_an_alias() {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+        use sinete_agent::ipc::paths::prepare_macos_demo_socket_dir;
+        use sinete_agent::ipc::peer::MacOsDemoPeerVerifier;
+        use sinete_agent::service::{Service, fake_handler};
+        use tokio::net::UnixListener;
+        use tokio::sync::oneshot;
+
+        struct Scratch(std::path::PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let base = std::env::temp_dir().join(format!("sn-ui-{}", std::process::id()));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&base)
+            .unwrap();
+        let scratch = Scratch(base);
+        let (dir, uid) = prepare_macos_demo_socket_dir(&scratch.0).unwrap();
+        let (handler, events) = fake_handler();
+        let service =
+            Service::bind(&dir, MacOsDemoPeerVerifier::new(uid), handler, events).unwrap();
+        let path = service.socket_path().to_path_buf();
+        let client = SocketClient {
+            path: Some(path.clone()),
+            demo: true,
+        };
+        let (stop, stopped) = oneshot::channel();
+        let serve = tokio::spawn(async move {
+            service
+                .serve(async {
+                    let _ = stopped.await;
+                })
+                .await
+        });
+        assert!(matches!(
+            client.call(Request::Status).await,
+            Ok(Response::Status(_))
+        ));
+        stop.send(()).unwrap();
+        serve.await.unwrap().unwrap();
+
+        let normal_dir = scratch.0.join("sinete");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&normal_dir)
+            .unwrap();
+        let normal_path = normal_dir.join("agent.sock");
+        let normal = UnixListener::bind(&normal_path).unwrap();
+        std::fs::set_permissions(&normal_path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        symlink(&normal_path, path).unwrap();
+        assert_eq!(
+            client.call(Request::Status).await,
+            Err(ClientError::Unreachable)
+        );
+        assert!(
+            tokio::time::timeout(Duration::from_millis(25), normal.accept())
+                .await
+                .is_err()
         );
     }
 }

@@ -75,7 +75,7 @@ webauthn-rs = "0.6.2"
 # verifies the WebAuthn subset it needs with aws-lc-rs, see
 # sinete-console/src/auth/webauthn.rs; webauthn-rs pulls in openssl).
 ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
-base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 
 # Database
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "macros", "migrate", "uuid", "time"] }

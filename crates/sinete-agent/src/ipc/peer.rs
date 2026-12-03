@@ -6,7 +6,8 @@
 //!
 //! - Linux: `SO_PEERCRED`, read through tokio's safe
 //!   [`UnixStream::peer_cred`](tokio::net::UnixStream::peer_cred).
-//! - macOS: stub, rejects every peer (see `MacOsPeerVerifier`).
+//! - macOS: the demo checks the UID; `MacOsPeerVerifier` rejects every peer
+//!   until production code-signature verification exists.
 //! - Windows: stub, rejects every peer (see `WindowsPeerVerifier`).
 
 use thiserror::Error;
@@ -88,6 +89,17 @@ impl SameUserPolicy {
             })
         }
     }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn verify_unix(self, stream: &tokio::net::UnixStream) -> Result<PeerCredentials, PeerError> {
+        let cred = stream.peer_cred().map_err(PeerError::Credentials)?;
+        let peer = PeerCredentials {
+            uid: cred.uid(),
+            pid: cred.pid(),
+        };
+        self.check(&peer)?;
+        Ok(peer)
+    }
 }
 
 /// Linux verifier: reads `SO_PEERCRED` and applies [`SameUserPolicy`].
@@ -111,13 +123,33 @@ impl LinuxPeerVerifier {
 #[cfg(target_os = "linux")]
 impl PeerVerifier<tokio::net::UnixStream> for LinuxPeerVerifier {
     fn verify(&self, stream: &tokio::net::UnixStream) -> Result<PeerCredentials, PeerError> {
-        let cred = stream.peer_cred().map_err(PeerError::Credentials)?;
-        let peer = PeerCredentials {
-            uid: cred.uid(),
-            pid: cred.pid(),
-        };
-        self.policy.check(&peer)?;
-        Ok(peer)
+        self.policy.verify_unix(stream)
+    }
+}
+
+/// UID verification for the macOS demo service, which serves fixed data only.
+/// This cannot authenticate the code signature of the peer.
+#[cfg(target_os = "macos")]
+#[derive(Debug, Clone, Copy)]
+pub struct MacOsDemoPeerVerifier {
+    policy: SameUserPolicy,
+}
+
+#[cfg(target_os = "macos")]
+impl MacOsDemoPeerVerifier {
+    /// Accepts only demo peers running as `session_uid`.
+    #[must_use]
+    pub fn new(session_uid: u32) -> Self {
+        Self {
+            policy: SameUserPolicy::new(session_uid),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl PeerVerifier<tokio::net::UnixStream> for MacOsDemoPeerVerifier {
+    fn verify(&self, stream: &tokio::net::UnixStream) -> Result<PeerCredentials, PeerError> {
+        self.policy.verify_unix(stream)
     }
 }
 
