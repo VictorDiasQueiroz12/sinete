@@ -2,7 +2,7 @@
 #
 # Pull requests: build and scan, nothing is pushed.
 # main and v* tags: build, scan, push to GHCR, then sign (cosign keyless),
-# attach the SBOM and the build provenance as attestations.
+# attach the SBOM and build provenance when GitHub attestations are available.
 name: image
 
 on:
@@ -142,6 +142,7 @@ jobs:
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
 
       - name: Build provenance attestation
+        if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true'
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ env.IMAGE }}
@@ -149,10 +150,12 @@ jobs:
           push-to-registry: true
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true'
         with:
           name: image-sbom
 
       - name: SBOM attestation
+        if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true'
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ env.IMAGE }}

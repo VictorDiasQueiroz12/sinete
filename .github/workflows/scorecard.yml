@@ -18,12 +18,17 @@ concurrency:
 
 jobs:
   analysis:
+    # Private repositories require GitHub Code Security for the Scorecard action and SARIF.
+    if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_CODE_SCANNING == 'true'
     name: scorecard
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
       actions: read # private repositories: read workflow runs
+      checks: read # private repositories: inspect check runs and configured analysis
+      issues: read
+      pull-requests: read
       security-events: write # upload SARIF
       # When the repository becomes public, set publish_results: true below
       # and add `id-token: write` here.
