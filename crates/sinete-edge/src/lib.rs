@@ -32,6 +32,8 @@ pub mod recorder;
 pub mod signer;
 
 use std::future::Future;
+use std::io;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -42,9 +44,11 @@ use tonic::client::GrpcService;
 use tonic::codegen::{Body, Bytes, StdError};
 
 pub use config::{Config, DEFAULT_PORT};
+pub use packs::ApplicationPack;
 
 use grpc::{GrpcRemoteSigner, PemDirectoryChains, VaultClientOptions};
 use ledger::PostgresRecorder;
+use packs::PackError;
 use proxy::{Proxy, ProxyDeps, ProxyError};
 
 /// HTTP routes of the process.
@@ -160,8 +164,8 @@ impl EdgeServer {
 ///
 /// # Errors
 ///
-/// Fails if the proxy is configured, the listen address cannot be bound, or
-/// the server stops with an I/O error.
+/// Fails if the proxy is configured, the application pack is invalid, the
+/// listen address cannot be bound, or the server stops with an I/O error.
 pub async fn run(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
@@ -171,6 +175,9 @@ pub async fn run(
             "[edge.proxy] is configured, but the vault signer and the ledger recorder \
              were not provided; use EdgeServer::serve",
         ));
+    }
+    if let Some(path) = &config.application_pack {
+        load_application_pack(path)?;
     }
     let listener = TcpListener::bind(config.listen).await?;
     tracing::info!(process = "edge", listen = %listener.local_addr()?, "listening");
@@ -186,12 +193,17 @@ pub async fn run(
 ///
 /// # Errors
 ///
-/// Fails if an address cannot be bound or a server stops with an I/O error.
+/// Fails if the application pack is invalid, an address cannot be bound,
+/// or a server stops with an I/O error.
 pub async fn run_with_proxy(
     config: Config,
     proxy: Proxy,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
+    let proxy = match &config.application_pack {
+        Some(path) => proxy.with_application_pack(load_application_pack(path)?),
+        None => proxy,
+    };
     let proxy_addr = config.proxy.as_ref().map_or_else(
         || std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, config::DEFAULT_PROXY_PORT)),
         |p| p.listen,
@@ -218,6 +230,22 @@ pub async fn run_with_proxy(
     a.and(b)
 }
 
+fn load_application_pack(path: &Path) -> io::Result<ApplicationPack> {
+    ApplicationPack::load(path).map_err(|error| match error {
+        PackError::Io { source, .. } => {
+            io::Error::new(source.kind(), "could not read the application allowlist")
+        }
+        PackError::TooLarge => io::Error::new(
+            io::ErrorKind::InvalidData,
+            "application allowlist is too large",
+        ),
+        _ => io::Error::new(
+            io::ErrorKind::InvalidData,
+            "application allowlist is invalid",
+        ),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +262,21 @@ mod tests {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::OK, "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn application_allowlist_is_validated_before_listening() {
+        let config = Config {
+            listen: "127.0.0.1:0".parse().unwrap(),
+            application_pack: Some(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
+            ..Config::default()
+        };
+        let error = run(config, async {}).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(
+            error.to_string(),
+            "could not read the application allowlist"
+        );
     }
 
     #[tokio::test]

@@ -51,7 +51,7 @@ enum Cmd {
         #[command(subcommand)]
         command: DatabaseCmd,
     },
-    /// Check the installation against the security checklist.
+    /// Check the configured database and primary ledger.
     Doctor,
     /// Ledger tools.
     Ledger {
@@ -68,7 +68,7 @@ enum DatabaseCmd {
 
 #[derive(Subcommand)]
 enum LedgerCmd {
-    /// Verify the hash chain, Merkle checkpoints and timestamps.
+    /// Verify the primary audit hash chain and its stored head.
     Verify(admin::DatabaseArgs),
 }
 

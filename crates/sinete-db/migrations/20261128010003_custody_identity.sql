@@ -18,9 +18,9 @@ ALTER TABLE public.console_sso_identities
 -- The label never participates in linking or in OIDC authentication.
 ALTER TABLE public.console_users
     ADD CONSTRAINT console_users_custody_label_check CHECK (
-        NOT ends_with(email, '@custody.invalid') OR (
+        email NOT LIKE '%@custody.invalid' OR (
             origin = 'sso'
-            AND id ~ '^user:[a-f0-9-]{36}$'
+            AND id ~ '^user:[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$'
             AND email = 'custody-' || substr(id, 6) || '@custody.invalid'
         )
     );
@@ -61,7 +61,7 @@ BEGIN
     FROM custody.console_users AS u
     JOIN custody.console_organizations AS o ON o.id = u.organization_id
     WHERE u.id = p_custody_id
-    FOR UPDATE OF o, u;
+    FOR NO KEY UPDATE OF o, u;
 
     SELECT m.primary_id INTO target_org
     FROM custody.primary_organizations AS m WHERE m.custody_id = browser_org;
@@ -97,7 +97,7 @@ BEGIN
         SELECT u.enabled INTO main_enabled
         FROM public.console_users AS u
         WHERE u.id = target_user AND u.org_id = target_org AND u.origin = 'sso'
-        FOR UPDATE;
+        FOR NO KEY UPDATE;
         IF NOT FOUND THEN
             RAISE check_violation USING MESSAGE = 'OIDC identity belongs to an unrelated primary account';
         END IF;

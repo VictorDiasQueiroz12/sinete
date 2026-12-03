@@ -27,7 +27,7 @@ const refreshConsoleSession = (() => {
     let canReauth = false;
     let mayElevate = false;
     let canReview = sessionRequired === "review" ||
-        document.querySelector('[data-session-needs="review"]') !== null;
+        Boolean(document.querySelector('[data-session-needs="review"]'));
     let clockOffset = 0;
     let requestActive = false;
     let refreshAgain = false;

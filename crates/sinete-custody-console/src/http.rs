@@ -382,6 +382,7 @@ mod protection_tests {
             (Method::POST, "/auth/enroll/start", StatusCode::NOT_FOUND),
             (Method::POST, oidc_routes::LINK_PATH, StatusCode::NOT_FOUND),
             (Method::GET, "/downloads", StatusCode::UNAUTHORIZED),
+            (Method::GET, review::PATH, StatusCode::UNAUTHORIZED),
             (
                 Method::GET,
                 "/downloads/macos-arm64/0123456789abcdef",
@@ -493,6 +494,166 @@ mod protection_tests {
                 assert!(!response.headers().contains_key(header::CONTENT_DISPOSITION));
             }
         }
+    }
+
+    async fn review_data(pool: &PgPool, origin: &Origin, client: &OidcClient) -> (Uuid, String) {
+        let org = Uuid::now_v7();
+        let user = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO custody.console_organizations (id, name, origin) VALUES ($1, 'Test', $2)",
+        )
+        .bind(org)
+        .bind(&origin.value)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
+             VALUES ($1, $2, 'reviewer', 'Reviewer', FALSE)",
+        )
+        .bind(user)
+        .bind(org)
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_oidc_links
+             (issuer, subject, user_id, last_oidc_issued_at, last_oidc_admin)
+             VALUES ($1, 'reviewer', $2, 1, TRUE)",
+        )
+        .bind(client.issuer())
+        .bind(user)
+        .execute(pool)
+        .await
+        .unwrap();
+        let proof = new_proof().unwrap();
+        let session = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO custody.console_sessions
+             (proof_hash, id, user_id, expires_at, oidc_registration, oidc_admin_issued_at, oidc_privileged_until)
+             VALUES ($1, $2, $3, clock_timestamp() + interval '6 minutes', $4, 1,
+                     clock_timestamp() + interval '5 minutes')",
+        )
+        .bind(proof_hash(proof.expose_secret()).unwrap())
+        .bind(session)
+        .bind(user)
+        .bind(client.registration())
+        .execute(pool)
+        .await
+        .unwrap();
+
+        let (primary, primary_org): (String, String) = sqlx::query_as(
+            "SELECT u.primary_id, o.primary_id
+             FROM custody.primary_users u, custody.primary_organizations o
+             WHERE u.custody_id = $1 AND o.custody_id = $2",
+        )
+        .bind(user)
+        .bind(org)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO public.console_groups (id, org_id, name, admin) VALUES ('reviewers', $1, 'Reviewers', TRUE)")
+            .bind(primary_org)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO public.console_organizations (id, name)
+             VALUES ('other-organization', 'Other organization');
+             INSERT INTO public.console_users (id, org_id, email, display_name, origin, webauthn_user_handle)
+             VALUES ('user:outside', 'other-organization', 'outside@example.test', 'Outside', 'sso', decode(repeat('11', 32), 'hex'));",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        for (owner, title) in [
+            (&*primary, "Proposal <inside>"),
+            ("user:outside", "Private foreign proposal"),
+        ] {
+            sqlx::query(
+                "INSERT INTO public.console_proposals
+                 (id, kind, applies_in, title, proposed_by, required, change_plain, change_sha256)
+                 VALUES ($1, 'rule-change', 'vault', $2, $3, 2, decode('00', 'hex'), decode(repeat('22', 32), 'hex'))",
+            )
+            .bind(Uuid::now_v7())
+            .bind(title)
+            .bind(owner)
+            .execute(pool)
+            .await
+            .unwrap();
+        }
+        (
+            session,
+            format!("__Host-sinete-session={}", proof.expose_secret()),
+        )
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn one_sso_session_can_review_only_its_primary_organizations_proposals(pool: PgPool) {
+        let origin = Origin::from_config(&Config {
+            origin: Some("https://console.example.test".to_owned()),
+            ..Config::default()
+        })
+        .unwrap();
+        let client = oidc::tests::sso_client(&origin);
+        let (session, cookie) = review_data(&pool, &origin, &client).await;
+        let app = build_router(pool.clone(), origin, true, Some(client), None, None).unwrap();
+        let get = |path| {
+            app.clone().oneshot(
+                Request::get(path)
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+        };
+        assert_eq!(
+            get(review::PATH).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        let home = to_bytes(get("/").await.unwrap().into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            !std::str::from_utf8(&home)
+                .unwrap()
+                .contains("href=\"/approvals\"")
+        );
+
+        sqlx::query(
+            "INSERT INTO public.console_group_members (group_id, user_id, source)
+             SELECT 'reviewers', u.primary_id, 'local' FROM custody.primary_users u
+             JOIN custody.console_sessions s ON s.user_id = u.custody_id WHERE s.id = $1",
+        )
+        .bind(session)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let page = get(review::PATH).await.unwrap();
+        assert_eq!(page.status(), StatusCode::OK);
+        let content = to_bytes(page.into_body(), 64 * 1024).await.unwrap();
+        let markup = std::str::from_utf8(&content).unwrap();
+        assert!(markup.contains("Proposal &lt;inside&gt;"));
+        assert!(!markup.contains("Private foreign proposal"));
+        assert!(!markup.contains("/approve"));
+        let home = to_bytes(get("/").await.unwrap().into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&home)
+                .unwrap()
+                .contains("href=\"/approvals\"")
+        );
+
+        sqlx::query("UPDATE custody.console_sessions SET oidc_privileged_until = clock_timestamp() WHERE id = $1")
+            .bind(session)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            get(review::PATH).await.unwrap().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(get("/downloads").await.unwrap().status(), StatusCode::OK);
     }
 
     #[tokio::test]
@@ -663,9 +824,8 @@ async fn home(State(state): ConsoleState, headers: HeaderMap) -> Result<Response
         None => false,
     };
     Ok(ui::home(
-        session.as_ref().map(|(session, local)| (session, *local)),
+        session.as_ref().map(|(session, _)| session),
         state.oidc.is_some(),
-        state.sso_only,
         can_review,
     )
     .into_response())
@@ -678,7 +838,7 @@ async fn reauth_page(
     let page = if read_session(&state, &headers).await?.is_some() {
         ui::reauth()
     } else {
-        ui::home(None, true, true, false)
+        ui::home(None, true, false)
     };
     Ok(page.into_response())
 }

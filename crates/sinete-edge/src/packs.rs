@@ -4,20 +4,25 @@
 //! A pack only *offers* applications. The edge serves an application from a
 //! pack only if `[[edge.proxy.packs]]` names it in `applications`, and
 //! entries marked `status = "draft"` (hosts not yet confirmed from public
-//! documentation) are refused unless `include_draft = true`.
+//! documentation) are refused unless `include_draft = true`. If
+//! `[edge].application_pack` is configured, an additional exact allowlist
+//! limits the proxy to listed active or confirmed entries.
 //!
 //! Validation is strict: unknown fields, malformed ids, invalid or duplicate
 //! hosts, a confirmed entry without a source, or an enabled id the pack does
 //! not have are all errors, so a typo never silently disables a portal or
 //! enables another.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::apps::{AppError, AppRegistry, normalize_host};
+use crate::apps::{AppError, AppRegistry, Application, normalize_host};
 use crate::config::{AppConfig, PackRef, ProxyConfig};
+
+const MAX_PACK_BYTES: usize = 1024 * 1024;
 
 /// Why a pack could not be loaded or applied.
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +35,9 @@ pub enum PackError {
         /// The I/O error.
         source: std::io::Error,
     },
+    /// The pack exceeds the maximum size.
+    #[error("pack exceeds the 1 MiB size limit")]
+    TooLarge,
     /// The pack is not valid TOML or has unknown fields.
     #[error("invalid pack: {0}")]
     Parse(#[from] toml::de::Error),
@@ -53,6 +61,8 @@ pub enum PackError {
 pub enum PackStatus {
     /// Hosts confirmed from public documentation (see `sources`).
     Confirmed,
+    /// Hosts explicitly marked active in an operator-provided pack.
+    Active,
     /// Hosts not yet confirmed; ignored unless explicitly included.
     Draft,
 }
@@ -113,6 +123,59 @@ pub struct Pack {
     pub applications: Vec<PackApplication>,
 }
 
+/// Exact application allowlist. A pack restricts the proxy's configured
+/// applications and does not enable any host by itself.
+#[derive(Clone, Debug)]
+pub struct ApplicationPack {
+    hosts: HashMap<String, (String, u16)>,
+}
+
+impl ApplicationPack {
+    /// Loads a file into an allowlist. Draft entries remain disabled.
+    ///
+    /// # Errors
+    /// Fails if the pack cannot be read, is invalid, or has no applications.
+    pub fn load(path: &Path) -> Result<Self, PackError> {
+        Self::from_pack(Pack::load(path)?)
+    }
+
+    /// Parses an application allowlist from TOML. Draft entries remain disabled.
+    ///
+    /// # Errors
+    /// Fails if the TOML is invalid or the pack has no applications.
+    pub fn from_toml(text: &str) -> Result<Self, PackError> {
+        Self::from_pack(Pack::parse(text)?)
+    }
+
+    fn from_pack(pack: Pack) -> Result<Self, PackError> {
+        if pack.applications.is_empty() {
+            return Err(pack.invalid("application allowlist has no applications"));
+        }
+        let mut hosts = HashMap::new();
+        for app in pack.applications {
+            if app.status == PackStatus::Draft {
+                continue;
+            }
+            for host in app.hosts {
+                let canonical = normalize_pack_host(&host).ok_or_else(|| PackError::Invalid {
+                    pack: pack.id.clone(),
+                    reason: "invalid application allowlist host".to_owned(),
+                })?;
+                hosts.insert(canonical, (app.id.clone(), app.port));
+            }
+        }
+        Ok(Self { hosts })
+    }
+
+    pub(crate) fn allows(&self, app: &Application) -> bool {
+        app.listed
+            && self
+                .hosts
+                .get(&app.host)
+                .is_some_and(|(id, port)| id == app.id.as_str() && *port == app.port)
+    }
+}
+
 fn default_port() -> u16 {
     443
 }
@@ -120,9 +183,32 @@ fn default_port() -> u16 {
 fn valid_id_part(part: &str) -> bool {
     !part.is_empty()
         && part.len() <= 64
+        && !part.starts_with('-')
+        && !part.ends_with('-')
         && part
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn valid_metadata(value: &str) -> bool {
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
+fn normalize_pack_host(host: &str) -> Option<String> {
+    let host = normalize_host(host)?;
+    let (_, last_label) = host.rsplit_once('.')?;
+    if host.len() > 253
+        || !host
+            .split('.')
+            .all(|label| label.len() <= 63 && valid_id_part(label))
+        || last_label.bytes().all(|byte| byte.is_ascii_digit())
+        || last_label
+            .strip_prefix("0x")
+            .is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return None;
+    }
+    Some(host)
 }
 
 impl Pack {
@@ -132,6 +218,9 @@ impl Pack {
     ///
     /// [`PackError::Parse`] or [`PackError::Invalid`].
     pub fn parse(text: &str) -> Result<Self, PackError> {
+        if text.len() > MAX_PACK_BYTES {
+            return Err(PackError::TooLarge);
+        }
         let pack: Self = toml::from_str(text)?;
         pack.validate()?;
         Ok(pack)
@@ -143,10 +232,22 @@ impl Pack {
     ///
     /// As [`Pack::parse`], or [`PackError::Io`].
     pub fn load(path: &Path) -> Result<Self, PackError> {
-        let text = std::fs::read_to_string(path).map_err(|source| PackError::Io {
+        let io_error = |source| PackError::Io {
             path: path.to_owned(),
             source,
-        })?;
+        };
+        if !std::fs::metadata(path).map_err(io_error)?.is_file() {
+            return Err(io_error(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "pack must be a regular file",
+            )));
+        }
+        let mut text = String::new();
+        std::fs::File::open(path)
+            .map_err(io_error)?
+            .take(MAX_PACK_BYTES as u64 + 1)
+            .read_to_string(&mut text)
+            .map_err(io_error)?;
         Self::parse(&text)
     }
 
@@ -161,6 +262,14 @@ impl Pack {
         if !valid_id_part(&self.id) {
             return Err(self.invalid("pack id must be lowercase letters, digits and '-'"));
         }
+        if !valid_metadata(&self.name)
+            || [&self.locale, &self.timezone]
+                .into_iter()
+                .flatten()
+                .any(|value| !valid_metadata(value))
+        {
+            return Err(self.invalid("invalid pack metadata"));
+        }
         let mut ids = HashSet::new();
         let mut hosts = HashSet::new();
         for app in &self.applications {
@@ -174,14 +283,17 @@ impl Pack {
             if !ids.insert(app.id.as_str()) {
                 return Err(self.invalid(format!("duplicate application id {:?}", app.id)));
             }
-            if app.name.trim().is_empty() {
-                return Err(self.invalid(format!("{}: empty name", app.id)));
+            if !valid_metadata(&app.name) {
+                return Err(self.invalid(format!("{}: invalid name", app.id)));
+            }
+            if app.port == 0 {
+                return Err(self.invalid(format!("{}: invalid port", app.id)));
             }
             if app.hosts.is_empty() {
                 return Err(self.invalid(format!("{}: no hosts", app.id)));
             }
             for host in &app.hosts {
-                let normalized = normalize_host(host)
+                let normalized = normalize_pack_host(host)
                     .ok_or_else(|| self.invalid(format!("{}: invalid host {host:?}", app.id)))?;
                 if !hosts.insert(normalized) {
                     return Err(self.invalid(format!("{}: duplicate host {host:?}", app.id)));
@@ -307,6 +419,74 @@ mod tests {
                 .as_str(),
             "br/ecac"
         );
+    }
+
+    #[test]
+    fn application_allowlist_matches_exact_application_and_port() {
+        let text = r#"
+            id = "xx"
+            name = "Test"
+            [[application]]
+            id = "xx/live"
+            name = "Active"
+            hosts = ["Exact.Example."]
+            status = "active"
+            port = 8443
+        "#;
+        let pack = ApplicationPack::from_toml(text).unwrap();
+        let mut app = Application {
+            id: crate::apps::AppId::new("xx/live"),
+            host: "exact.example".to_owned(),
+            port: 8443,
+            connect_to: None,
+            certificate: None,
+            legacy_tls: false,
+            observation: false,
+            listed: true,
+        };
+        assert!(pack.allows(&app));
+        app.port = 443;
+        assert!(!pack.allows(&app));
+        app.port = 8443;
+        app.id = crate::apps::AppId::new("xx/other");
+        assert!(!pack.allows(&app));
+
+        let no_apps = r#"id = "xx"
+                        name = "Test""#;
+        assert!(Pack::parse(no_apps).is_ok());
+        assert!(ApplicationPack::from_toml(no_apps).is_err());
+        assert!(matches!(
+            ApplicationPack::from_toml(&" ".repeat(MAX_PACK_BYTES + 1)),
+            Err(PackError::TooLarge)
+        ));
+    }
+
+    #[test]
+    fn application_allowlist_rejects_wildcards_and_address_spellings() {
+        for host in [
+            "*.example.com",
+            "https://example.com",
+            "example.com:443",
+            "not_a_dns_label.example",
+            "127.0.0.1",
+            "0177.0.0.01",
+            "0x7f.0.0.0x01",
+            "localhost",
+            "example.com..",
+        ] {
+            let text = format!(
+                r#"
+                id = "xx"
+                name = "Test"
+                [[application]]
+                id = "xx/app"
+                name = "A"
+                status = "active"
+                hosts = ["{host}"]
+                "#,
+            );
+            assert!(ApplicationPack::from_toml(&text).is_err(), "{host}");
+        }
     }
 
     #[test]

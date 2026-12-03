@@ -256,12 +256,8 @@ pub(crate) fn access_notice(status: StatusCode) -> Markup {
     )
 }
 
-pub(crate) fn home(
-    session: Option<(&Session, bool)>,
-    oidc_enabled: bool,
-    _sso_only: bool,
-) -> Markup {
-    let Some((session, _)) = session else {
+pub(crate) fn home(session: Option<&Session>, oidc_enabled: bool, can_review: bool) -> Markup {
+    let Some(session) = session else {
         return access_page(
             "Entrar no Sinete",
             "Acesse o console da sua organização.",
@@ -577,24 +573,14 @@ mod tests {
 
     #[test]
     fn login_offers_only_sso_when_configured() {
-        for sso_only in [false, true] {
-            for oidc_enabled in [false, true] {
-                let html = home(None, oidc_enabled, sso_only, false).into_string();
-                assert!(html.contains(">Entrar com SSO</button>"));
-                assert!(!html.contains("passkey"));
-                assert!(!html.contains("type=\"password\""));
-                assert!(!html.contains("Primeiro acesso?"));
-                assert!(!html.contains("Keycloak"));
-                assert_eq!(html.contains("action=\"/auth/oidc/login\""), oidc_enabled);
-                assert_eq!(
-                    html.contains("class=\"primary-action\" type=\"submit\">Entrar com SSO"),
-                    oidc_enabled
-                );
-                assert_eq!(
-                    html.contains("disabled>Entrar com SSO</button>"),
-                    !oidc_enabled
-                );
-            }
+        for oidc_enabled in [false, true] {
+            let html = home(None, oidc_enabled, false).into_string();
+            assert!(html.contains("Entrar com SSO"));
+            assert!(!html.contains("passkey"));
+            assert!(!html.contains("data-action=\"login\""));
+            assert!(!html.contains("href=\"/claim\""));
+            assert!(!html.contains("Aprovações"));
+            assert_eq!(html.contains("action=\"/auth/oidc/login\""), oidc_enabled);
         }
     }
 

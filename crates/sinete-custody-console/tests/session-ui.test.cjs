@@ -19,6 +19,7 @@ const session = {
     privileged_until: START + 300,
     can_reauth: true,
     may_elevate: true,
+    can_review_approvals: true,
 };
 
 function harness(required) {
@@ -171,4 +172,15 @@ test("absolute session expiry clears rendered account data and navigation", asyn
     assert.equal(ui.content.cleared, true);
     assert.equal(ui.commonNav.hidden, true);
     assert.equal(ui.notice.dataset.state, "blocked");
+});
+
+
+test("revoking the local administrator group hides the reviews even with an active SSO lease", async () => {
+    const ui = harness("review");
+    await settle();
+    assert.equal(ui.content.hidden, false);
+    ui.reply({ ...session, can_review_approvals: false });
+    await ui.refresh();
+    assert.equal(ui.content.hidden, true);
+    assert.equal(ui.commonNav.hidden, false);
 });

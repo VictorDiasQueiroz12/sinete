@@ -4,6 +4,8 @@
 //! ```toml
 //! [edge]
 //! listen = "127.0.0.1:7402"
+//! # Optional additional guard for every configured portal:
+//! # application_pack = "/usr/share/sinete/packs/br-icp/pack.toml"
 //!
 //! [edge.vault]
 //! certificate_chains = "/etc/sinete/chains"   # <certificate id>.pem
@@ -66,6 +68,9 @@ pub struct Config {
     /// Address of the health endpoints (`/livez`, `/readyz`). Loopback by
     /// default: exposing the process is an explicit decision.
     pub listen: SocketAddr,
+    /// Optional exact allowlist that restricts the proxy's configured portals.
+    /// Relative paths are resolved from the working directory.
+    pub application_pack: Option<PathBuf>,
     /// How the edge talks to the vault. The endpoint and its mTLS identity
     /// are not here: the caller hands [`crate::EdgeDeps`] a ready channel.
     pub vault: VaultConfig,
@@ -77,6 +82,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)),
+            application_pack: None,
             vault: VaultConfig::default(),
             proxy: None,
         }

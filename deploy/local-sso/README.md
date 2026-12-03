@@ -100,8 +100,14 @@ version and release status. Existing sessions keep their expiry times.
 
 With the new image and the original state directory selected, run
 `bash deploy/local-sso/lab.sh compose run --rm migrate` before restarting
-the services. Run `ledger verify` with the console database URL file to check
-the installed ledger. On failure, keep writers stopped until the original
+the services. Check the installed ledger with the runtime reader:
+
+```sh
+bash deploy/local-sso/lab.sh compose run --rm --no-deps console ledger verify \
+  --disable-tls-for-local-dev --database-url-file /run/secrets/console_db_url
+```
+
+On failure, keep writers stopped until the original
 schema is confirmed or the backup is restored. After a committed upgrade,
 running an old binary against the upgraded database is unsupported.
 
