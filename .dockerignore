@@ -8,10 +8,6 @@
 !assets/
 !assets/**
 !crates/
-!.sqlx/
-!.sqlx/**
-!assets/
-!assets/**
 !crates/**
 !proto/
 !proto/**

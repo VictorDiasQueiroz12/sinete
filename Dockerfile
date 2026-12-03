@@ -28,10 +28,12 @@ ARG CARGO_BUILD_JOBS
 ENV SQLX_OFFLINE=true
 WORKDIR /src
 COPY . .
+# A shared target directory can contain objects newer than source files from
+# another checkout. Keep the registry cache and let the COPY layer key the build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,target=/src/target \
     cargo auditable build --release --locked -p sinete \
- && cp target/release/sinete /sinete
+ && cp target/release/sinete /sinete \
+ && rm -rf target
 
 # Runtime: one image for both modes, `sinete all` (single container) or one
 # process per pod on Kubernetes.
