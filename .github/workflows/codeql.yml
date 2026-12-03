@@ -18,6 +18,8 @@ concurrency:
 
 jobs:
   analyze:
+    # Private repositories require GitHub Code Security to run CodeQL.
+    if: ${{ github.event.repository.visibility == 'public' }}
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-24.04
     timeout-minutes: 45
