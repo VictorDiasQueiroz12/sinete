@@ -49,8 +49,11 @@ pub trait SessionVerifier: Send + Sync + 'static {
 pub(crate) struct UnavailableSessions;
 
 impl SessionVerifier for UnavailableSessions {
-    async fn verify(&self, _token: &SecretString) -> Result<Session, SessionError> {
-        Err(SessionError::Unavailable)
+    fn verify(
+        &self,
+        _token: &SecretString,
+    ) -> impl Future<Output = Result<Session, SessionError>> + Send {
+        std::future::ready(Err(SessionError::Unavailable))
     }
 }
 

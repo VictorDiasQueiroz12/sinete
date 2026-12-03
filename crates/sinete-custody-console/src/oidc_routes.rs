@@ -561,7 +561,7 @@ async fn set_federated_session(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, sinete_db_tests))]
 mod tests {
     use sqlx::PgPool;
 
@@ -717,6 +717,10 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the scenario follows competing role observations on the same account"
+    )]
     async fn federated_bootstrap_and_same_second_demotion(pool: PgPool) {
         let origin = Origin::from_config(&Config {
             origin: Some("https://console.example.test".into()),

@@ -79,6 +79,7 @@ pub(crate) mod tests {
             fs::rename(staging, self.0.join("catalog.json")).unwrap();
         }
 
+        #[cfg(sinete_db_tests)]
         pub(crate) fn write_preview(&self, bytes: &[u8]) {
             let staging = self.0.join("asset.staging");
             fs::write(&staging, bytes).unwrap();

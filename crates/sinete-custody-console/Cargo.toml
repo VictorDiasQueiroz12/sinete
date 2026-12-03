@@ -8,6 +8,7 @@ rust-version.workspace = true
 repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
+build = "../db-tests-build.rs"
 
 [lints]
 workspace = true

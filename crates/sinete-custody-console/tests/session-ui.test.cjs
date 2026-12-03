@@ -24,13 +24,14 @@ const session = {
 
 function harness(required) {
     const timers = new Map();
+    const events = new Map();
     let timerId = 0;
     let seconds = START;
     let replies = [{ status: 200, body: session }];
     const notice = { dataset: {}, hidden: true };
     const renew = { hidden: true, addEventListener() {} };
     const adminLink = { dataset: { sessionNeeds: "admin" } };
-    const commonNav = { hidden: false };
+    const commonNav = { hidden: false, replaceChildren() {} };
     const roleLabel = {};
     const content = {
         hidden: false,
@@ -66,7 +67,7 @@ function harness(required) {
                 "[data-session-needs]": [adminLink],
             }[selector];
         },
-        addEventListener() {},
+        addEventListener(name, handler) { events.set(name, handler); },
     };
     const clock = class extends Date {
         static now() { return seconds * 1000; }
@@ -74,7 +75,12 @@ function harness(required) {
     const refresh = vm.runInNewContext(sessionScript + "\nrefreshConsoleSession", {
         Date: clock,
         document,
-        window: { addEventListener() {} },
+        window: {
+            addEventListener(name, handler) { events.set(name, handler); },
+        },
+        sessionEvents: {
+            addEventListener(name, handler) { events.set(name, handler); },
+        },
         location: { pathname: "/downloads" },
         setTimeout(fn, ms) {
             const id = ++timerId;
@@ -83,7 +89,7 @@ function harness(required) {
         },
         clearTimeout(id) { timers.delete(id); },
         async fetch() {
-            const { status, body } = replies.shift();
+            const { status, body } = await replies.shift();
             return {
                 status,
                 ok: status === 200,
@@ -95,6 +101,12 @@ function harness(required) {
         content, commonNav, notice, renew, adminLink, roleLabel,
         reply(body, status = 200) { replies.push({ status, body }); },
         at(timestamp) { seconds = timestamp; },
+        emit(name, event = {}) { events.get(name)(event); },
+        defer() {
+            let finish;
+            replies.push(new Promise(resolve => { finish = resolve; }));
+            return body => finish({ status: 200, body });
+        },
         refresh,
         confirmRotation() {
             const retry = [...timers.values()].find(timer => timer.ms === 250);
@@ -183,4 +195,38 @@ test("revoking the local administrator group hides the reviews even with an acti
     await ui.refresh();
     assert.equal(ui.content.hidden, true);
     assert.equal(ui.commonNav.hidden, false);
+});
+
+
+test("a restored browser page stays hidden while checking an account change", async () => {
+    const ui = harness("member");
+    await settle();
+    ui.emit("pagehide");
+    assert.equal(ui.content.hidden, true);
+    const finish = ui.defer();
+    ui.emit("pageshow", { persisted: true });
+    await settle();
+    assert.equal(ui.content.hidden, true);
+    finish({ ...session, context: "org:replacement" });
+    await settle();
+    assert.equal(ui.content.cleared, true);
+});
+
+test("a response started before a login change cannot display the previous account", async () => {
+    const ui = harness("admin");
+    await settle();
+    const stale = ui.defer();
+    const pending = ui.refresh();
+    await settle();
+    const current = ui.defer();
+    ui.emit("message", { data: "changed" });
+    assert.equal(ui.content.hidden, true);
+    stale(session);
+    await pending;
+    await settle();
+    assert.equal(ui.content.hidden, true);
+    assert.equal(ui.content.cleared, false);
+    current({ ...session, context: "org:other-user" });
+    await settle();
+    assert.equal(ui.content.cleared, true);
 });

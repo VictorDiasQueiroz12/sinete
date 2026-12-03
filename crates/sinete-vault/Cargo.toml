@@ -1,5 +1,6 @@
 [package]
 name = "sinete-vault"
+build = "../db-tests-build.rs"
 description = "Sinete vault process: keys, Cedar policies and signing"
 license = "AGPL-3.0-only"
 version.workspace = true

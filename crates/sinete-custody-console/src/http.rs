@@ -320,8 +320,9 @@ mod protection_tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::Config;
+    #[cfg(sinete_db_tests)]
     use crate::{
-        Config,
         auth::{new_proof, proof_hash},
         downloads::tests::{PREVIEW_SHA256, SAMPLE_ZIP_BYTES, SampleCache, preview_asset},
     };
@@ -405,6 +406,7 @@ mod protection_tests {
         }
     }
 
+    #[cfg(sinete_db_tests)]
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn sso_member_downloads_only_the_verified_current_github_asset(pool: PgPool) {
         let origin = Origin::from_config(&Config {
@@ -496,6 +498,7 @@ mod protection_tests {
         }
     }
 
+    #[cfg(sinete_db_tests)]
     async fn review_data(pool: &PgPool, origin: &Origin, client: &OidcClient) -> (Uuid, String) {
         let org = Uuid::now_v7();
         let user = Uuid::now_v7();
@@ -588,6 +591,7 @@ mod protection_tests {
         )
     }
 
+    #[cfg(sinete_db_tests)]
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn one_sso_session_can_review_only_its_primary_organizations_proposals(pool: PgPool) {
         let origin = Origin::from_config(&Config {

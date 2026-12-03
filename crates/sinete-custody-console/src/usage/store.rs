@@ -222,7 +222,7 @@ async fn record(
     .await
 }
 
-#[cfg(test)]
+#[cfg(all(test, sinete_db_tests))]
 mod tests {
     use sqlx::PgPool;
 
@@ -295,6 +295,10 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the scenario follows one version-scoped draft across tenants and revocations"
+    )]
     async fn drafts_are_scoped_and_bound_to_the_current_a1_version(pool: PgPool) {
         let mut tx = pool.begin().await.unwrap();
         let local = seed(&mut tx, "https://local.example.test").await;

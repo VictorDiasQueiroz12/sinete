@@ -211,7 +211,7 @@ fn fingerprint(certificate_der: &[u8]) -> String {
     encoded
 }
 
-#[cfg(test)]
+#[cfg(all(test, sinete_db_tests))]
 mod tests {
     use sinete_core::audit::decode;
     use sqlx::postgres::PgPoolOptions;

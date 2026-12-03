@@ -1282,6 +1282,10 @@ pub(crate) mod tests {
     }
 
     #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "invalid claims and role observations reuse one RSA fixture"
+    )]
     fn verifies_signed_id_token_and_rejects_invalid_claims_and_signatures() {
         let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
         let public = pair.public_key();

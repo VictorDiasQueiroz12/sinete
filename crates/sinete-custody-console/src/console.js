@@ -7,6 +7,14 @@ if (grant) {
     history.replaceState(null, "", "/claim");
 }
 
+const sessionEvents = typeof BroadcastChannel === "function"
+    ? new BroadcastChannel("sinete-console-session")
+    : null;
+function announceSessionChange() {
+    sessionEvents?.postMessage("changed");
+}
+if (document.querySelector("[data-session-changed]")) announceSessionChange();
+
 const refreshConsoleSession = (() => {
     const rail = document.querySelector("[data-session-context]");
     if (!rail) return () => {};
@@ -31,6 +39,7 @@ const refreshConsoleSession = (() => {
     let clockOffset = 0;
     let requestActive = false;
     let refreshAgain = false;
+    let sessionRevision = 0;
     let timer;
     let suspendedDialog;
     let blocked = false;
@@ -78,6 +87,7 @@ const refreshConsoleSession = (() => {
         setSessionHidden(true);
         suspendedDialog = null;
         content.replaceChildren();
+        for (const part of privateParts) part.replaceChildren();
         render("blocked", text, { leave: true });
         if (containedFocus) home.focus();
     }
@@ -150,8 +160,10 @@ const refreshConsoleSession = (() => {
             return;
         }
         requestActive = true;
+        const revision = sessionRevision;
         try {
             let response = await sessionStatus();
+            if (revision !== sessionRevision || document.hidden) return;
             if (response.status === 401 && now() < expires) {
                 // Complete the session-cookie rotation before deciding that the
                 // previous identity is gone. Keep session data hidden in the meantime.
@@ -159,14 +171,17 @@ const refreshConsoleSession = (() => {
                 setSessionHidden(true);
                 render("checking", "Verificando a sessão.");
                 await new Promise(resolve => setTimeout(resolve, 250));
+                if (revision !== sessionRevision || document.hidden) return;
                 response = await sessionStatus();
             }
+            if (revision !== sessionRevision || document.hidden) return;
             if (response.status === 401) {
                 endSession("A sessão foi encerrada. Abra o console para entrar novamente.");
                 return;
             }
             if (!response.ok || blocked) return;
             const status = await response.json();
+            if (revision !== sessionRevision || document.hidden) return;
             if (status.context !== sessionContext) {
                 endSession("A conta ativa mudou. Abra o console para continuar.");
                 return;
@@ -186,7 +201,7 @@ const refreshConsoleSession = (() => {
             if (refreshAgain) {
                 refreshAgain = false;
                 void refresh();
-            } else if (!blocked && notice.dataset.state === "checking") {
+            } else if (!blocked && !document.hidden && notice.dataset.state === "checking") {
                 if (now() >= expires) {
                     endSession("Sua sessão terminou. Abra o console para entrar novamente.");
                 } else {
@@ -203,16 +218,36 @@ const refreshConsoleSession = (() => {
         message.textContent = "Conclua ou feche o envio na janela do cofre antes de confirmar o acesso.";
         announcement.textContent = message.textContent;
     });
-    window.addEventListener("focus", () => void refresh());
+    // A hidden or restored page must not display the previous account's data
+    // while the browser checks which cookie is now active.
+    function invalidate(check) {
+        if (blocked) return;
+        sessionRevision += 1;
+        clearTimeout(timer);
+        setSessionHidden(true);
+        if (check && !document.hidden) {
+            render("checking", "Verificando a sessão.");
+            void refresh();
+        }
+    }
+
+    window.addEventListener("blur", () => invalidate(false));
+    window.addEventListener("focus", () => invalidate(true));
+    window.addEventListener("pagehide", () => invalidate(false));
     window.addEventListener("pageshow", (event) => {
-        if (event.persisted) void refresh();
+        if (event.persisted) invalidate(true);
     });
-    document.addEventListener("visibilitychange", () => {
-        if (!document.hidden) void refresh();
+    document.addEventListener("visibilitychange", () => invalidate(!document.hidden));
+    sessionEvents?.addEventListener("message", (event) => {
+        if (event.data === "changed") invalidate(true);
     });
     document.addEventListener("sinete-session-check", () => void refresh());
-    showDeadline();
-    void refresh();
+    if (document.hidden) {
+        invalidate(false);
+    } else {
+        showDeadline();
+        void refresh();
+    }
     return refresh;
 })();
 
@@ -332,6 +367,7 @@ document.addEventListener("click", (event) => {
     } else if (action === "logout") {
         void perform(button, async () => {
             await post("/auth/logout");
+            announceSessionChange();
             location.replace("/");
         });
     } else if (action === "disable") {

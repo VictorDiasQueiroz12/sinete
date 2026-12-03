@@ -221,7 +221,9 @@ pub(crate) fn reauth_success() -> Markup {
         "Volte à aba da operação para continuar. O Sinete vai verificar seu acesso antes de mostrar a edição.",
         &html! {
             div class="access-actions" {
-                a class="secondary-action" href="/" { "Abrir o console nesta aba" }
+                a class="secondary-action" href="/" data-session-changed="" {
+                    "Abrir o console nesta aba"
+                }
             }
         },
     )
@@ -402,7 +404,7 @@ pub(crate) fn oidc_success(linking: bool) -> Markup {
         "Abra o console para continuar.",
         &html! {
             div class="access-actions" {
-                a class="primary-action" href="/" { "Abrir console" }
+                a class="primary-action" href="/" data-session-changed[!linking] { "Abrir console" }
             }
         },
     )

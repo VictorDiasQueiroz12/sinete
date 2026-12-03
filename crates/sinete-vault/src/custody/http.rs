@@ -189,7 +189,7 @@ async fn mutate(
         .is_some_and(|value| value == "application/octet-stream");
     let grant = store::consume(&state.db, hash.as_ref())
         .await
-        .map_err(store_status)?;
+        .map_err(|error| store_status(&error))?;
     if !allows_operation(from_console, &grant.operation) {
         return Err(StatusCode::FORBIDDEN.into());
     }
@@ -235,7 +235,7 @@ async fn mutate(
 
     store::write(&state.db, &grant, certificate, staged)
         .await
-        .map_err(store_status)?;
+        .map_err(|error| store_status(&error))?;
     Ok(())
 }
 
@@ -291,7 +291,7 @@ fn import_body(raw: &[u8]) -> Result<(SecretString, Zeroizing<Vec<u8>>), StatusC
     ))
 }
 
-fn store_status(error: store::Error) -> StatusCode {
+fn store_status(error: &store::Error) -> StatusCode {
     match error {
         store::Error::Unauthorized => StatusCode::UNAUTHORIZED,
         store::Error::Conflict => StatusCode::CONFLICT,
