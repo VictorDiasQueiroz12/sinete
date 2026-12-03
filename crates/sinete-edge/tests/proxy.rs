@@ -49,6 +49,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tonic::metadata::MetadataValue;
 
+use sinete_edge::ApplicationPack;
 use sinete_edge::apps::AppRegistry;
 use sinete_edge::ca::{DevCa, LeafIssuer};
 use sinete_edge::config::AppConfig;
@@ -460,6 +461,7 @@ struct Opts {
     allowed: Vec<&'static str>,
     deny: Option<&'static str>,
     observation: bool,
+    application_pack: Option<&'static str>,
     max_recorded: Option<usize>,
     fail_ledger: bool,
     fail_requests: bool,
@@ -473,6 +475,7 @@ impl Default for Opts {
             allowed: vec!["cert-1"],
             deny: None,
             observation: false,
+            application_pack: None,
             max_recorded: None,
             fail_ledger: false,
             fail_requests: false,
@@ -624,7 +627,10 @@ async fn harness(opts: Opts) -> Harness {
     if let Some(max) = opts.max_recorded {
         builder = builder.max_recorded_response_body(max);
     }
-    let proxy = builder.build();
+    let mut proxy = builder.build();
+    if let Some(text) = opts.application_pack {
+        proxy = proxy.with_application_pack(ApplicationPack::from_toml(text).unwrap());
+    }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let proxy_addr = listener.local_addr().unwrap();
     tokio::spawn(proxy.serve(listener, std::future::pending()));
@@ -1068,6 +1074,53 @@ async fn refuses_unknown_hosts_with_the_block_page() {
     assert!(body.contains("Portal ainda não suportado"));
     assert!(h.vault.signs.lock().unwrap().is_empty());
     assert!(h.portal.lock().unwrap().client_certs.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn application_allowlist_blocks_drafts_and_observation_before_the_vault() {
+    let h = harness(Opts {
+        observation: true,
+        application_pack: Some(
+            r#"
+            id = "test"
+            name = "Test"
+            [[application]]
+            id = "br/test"
+            name = "Portal"
+            hosts = ["Portal.Test.", "static.portal.test"]
+            status = "active"
+            [[application]]
+            id = "br/legacy"
+            name = "Legacy"
+            hosts = ["legacy.test"]
+            status = "draft"
+            [[application]]
+            id = "br/unused"
+            name = "Not configured in the proxy"
+            hosts = ["unused.test"]
+            status = "active"
+            "#,
+        ),
+        ..Opts::default()
+    })
+    .await;
+
+    for target in [
+        "legacy.test:443",
+        "static.portal.test:443",
+        "unused.test:443",
+    ] {
+        let (code, head, body, _) = connect(&h, target, Some(TOKEN)).await;
+        assert_eq!(code, 403, "{target}");
+        assert_block_page(&head, &body);
+    }
+    assert_eq!(h.vault.lists.load(Ordering::SeqCst), 0);
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+    assert!(h.portal.lock().unwrap().client_certs.is_empty());
+
+    let mut browser = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(get(&mut browser, "/").await.status, StatusCode::OK);
+    assert_eq!(h.vault.signs.lock().unwrap().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

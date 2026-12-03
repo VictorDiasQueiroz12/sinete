@@ -1,16 +1,12 @@
 //! Illustrative data for the screens: the people, companies and numbers of
 //! the mockups in `docs/design/screens/`.
 //!
-//! Used by tests and by the demo (`cargo run -p sinete-console --example
-//! demo`). [`crate::run`] never uses it: production starts with empty
+//! Used by tests. [`crate::run`] starts with empty
 //! in-memory stores until `sinete-db` provides the real ones.
 //!
-//! The demo user signs in with [`EMAIL`], [`PASSWORD`] and the fixed
-//! second-factor code [`CODE`] ([`StaticCodes`], not TOTP).
 
 use std::sync::Arc;
 
-use secrecy::SecretString;
 use time::{Date, Duration, OffsetDateTime, Time, UtcOffset};
 
 use crate::Services;
@@ -19,7 +15,7 @@ use crate::approvals::{
 };
 use crate::auth::webauthn::SoftAuthenticator;
 use crate::auth::{
-    InMemoryPasskeys, InMemoryRateLimiter, InMemoryUserDirectory, PasswordHasher, StaticCodes,
+    InMemoryPasskeys, InMemoryRateLimiter, InMemoryUserDirectory, NoSecondFactor, PasswordHasher,
     StoredPasskey, UserId, UserRecord,
 };
 use crate::certificates::{Certificate, CertificateKind, InMemoryCertificates, Revocation};
@@ -39,10 +35,6 @@ use crate::vault::NoVault;
 
 /// E-mail of the demo user (Ana Lima, administrator).
 pub const EMAIL: &str = "ana.lima@silvacontabil.com.br";
-/// Password of the demo user.
-pub const PASSWORD: &str = "sinete-demo";
-/// Second-factor code of the demo user.
-pub const CODE: &str = "123456";
 /// Id of the demo user.
 pub const USER_ID: &str = "user:ana";
 /// Id of the recorded session in the demo.
@@ -68,29 +60,21 @@ const OFFSET: UtcOffset = match UtcOffset::from_hms(-3, 0, 0) {
     Err(_) => UtcOffset::UTC,
 };
 
-/// Demo backends: one user, the mockups' data. `hasher` is used for the
-/// demo password (tests pass cheap parameters).
+/// Demo backends for page rendering tests, with one user and sample data.
 ///
 /// # Errors
 ///
-/// Fails if hashing the password fails or a store lock is poisoned.
+/// Fails if fixture creation or a store operation fails.
 pub fn services(hasher: PasswordHasher) -> Result<Services, crate::Error> {
     let now = OffsetDateTime::now_utc().to_offset(OFFSET);
     let today = now.date();
     let users = InMemoryUserDirectory::new();
     let ana = UserId::new(USER_ID);
-    let mut record = UserRecord::local(
-        ana.clone(),
-        EMAIL,
-        ANA,
-        Some(hasher.hash(&SecretString::from(PASSWORD))?),
-    )?;
+    let mut record = UserRecord::local(ana.clone(), EMAIL, ANA, None)?;
     record.admin = true;
     record.groups = vec!["Administradores".to_owned()];
     let handle = record.webauthn_handle.clone();
     users.insert(record)?;
-    let codes = StaticCodes::new();
-    codes.set(ana.clone(), SecretString::from(CODE))?;
     // A software passkey so the approval screens look as designed. Its key
     // lives only in this process: browsers cannot use it.
     let passkeys = InMemoryPasskeys::new();
@@ -111,7 +95,7 @@ pub fn services(hasher: PasswordHasher) -> Result<Services, crate::Error> {
     Ok(Services {
         sessions: Arc::new(InMemorySessionStore::new()),
         users: Arc::new(users),
-        second_factor: Arc::new(codes),
+        second_factor: Arc::new(NoSecondFactor),
         passkeys: Arc::new(passkeys),
         vault: Arc::new(NoVault),
         oidc: None,

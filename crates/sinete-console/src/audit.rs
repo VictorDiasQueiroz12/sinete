@@ -35,13 +35,6 @@ pub(crate) fn login_success(user: &UserId, method: &str) -> AuditEvent {
         .with("method", method)
 }
 
-/// A first factor accepted, second factor pending.
-pub(crate) fn login_pending(user: &UserId, first: &str) -> AuditEvent {
-    AuditEvent::new(EventKind::ConsoleLogin, user.to_actor())
-        .with("outcome", "pending")
-        .with("method", first)
-}
-
 /// A failed sign-in. `email` is recorded only as a hash, and only when no
 /// user matched (so the ledger never stores a password typed in the e-mail
 /// field).

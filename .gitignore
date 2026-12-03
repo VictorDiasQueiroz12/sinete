@@ -7,3 +7,6 @@
 .env
 sinete.toml
 .claude/
+
+*.local.md
+__pycache__/

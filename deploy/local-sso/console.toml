@@ -1,0 +1,13 @@
+[console]
+listen = "0.0.0.0:7443"
+origin = "https://console.localhost:7443"
+sso_only = true
+vault_origin = "https://vault.localhost:7445"
+
+[console.tls]
+cert_path = "/etc/sinete/console.pem"
+key_path = "/etc/sinete/console.key"
+
+[database]
+disable_tls_for_local_dev = true
+console_url_file = "/run/secrets/console_db_url"

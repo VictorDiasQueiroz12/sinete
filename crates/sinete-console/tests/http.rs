@@ -7,29 +7,25 @@
     reason = "integration test helpers fail the test on any error"
 )]
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
-use secrecy::SecretString;
 use sinete_console::assets;
-use sinete_console::auth::{
-    InMemoryRateLimiter, InMemoryUserDirectory, PasswordHasher, PasswordParams, StaticCodes,
-    UserId, UserRecord,
-};
+use sinete_console::auth::{InMemoryUserDirectory, UserId, UserRecord};
 use sinete_console::history::{HistoryAction, HistoryEntry, InMemoryHistory, Outcome};
 use sinete_console::security::CONTENT_SECURITY_POLICY;
-use sinete_console::session::{InMemorySessionStore, SESSION_COOKIE};
+use sinete_console::session::{AuthState, FirstFactor, InMemorySessionStore, SESSION_COOKIE};
 use sinete_console::{AppState, Config, Services, router};
 use time::OffsetDateTime;
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://console.example";
 const EMAIL: &str = "maria@example.com";
-const PASSWORD: &str = "correct horse battery staple";
-const CODE: &str = "123456";
 const XSS: &str = "<script>alert(1)</script>";
 
 struct TestApp {
@@ -38,27 +34,11 @@ struct TestApp {
 }
 
 fn app() -> TestApp {
-    let hasher = PasswordHasher::with_params(PasswordParams {
-        m_cost: 64,
-        t_cost: 1,
-        p_cost: 1,
-    })
-    .unwrap();
     let users = InMemoryUserDirectory::new();
     let maria = UserId::new("user:maria");
     users
-        .insert(
-            UserRecord::local(
-                maria.clone(),
-                EMAIL,
-                format!("Maria {XSS}"),
-                Some(hasher.hash(&SecretString::from(PASSWORD)).unwrap()),
-            )
-            .unwrap(),
-        )
+        .insert(UserRecord::local(maria.clone(), EMAIL, format!("Maria {XSS}"), None).unwrap())
         .unwrap();
-    let codes = StaticCodes::new();
-    codes.set(maria, SecretString::from(CODE)).unwrap();
     let history = InMemoryHistory::new();
     for (i, (actor, cert, action)) in [
         ("maria", "ACME LTDA", HistoryAction::Sign),
@@ -84,10 +64,7 @@ fn app() -> TestApp {
     let services = Services {
         sessions: sessions.clone(),
         users: Arc::new(users),
-        second_factor: Arc::new(codes),
-        rate_limiter: Arc::new(InMemoryRateLimiter::default()),
         history: Arc::new(history),
-        password_hasher: hasher,
         ..Services::in_memory()
     };
     let config = Config {
@@ -127,68 +104,8 @@ fn post_form(path: &str, cookie: &str, form: &str) -> Request<Body> {
         .unwrap()
 }
 
-/// The session id set by a response, if any.
-fn session_cookie(res: &Response<Body>) -> Option<String> {
-    let v = res.headers().get(header::SET_COOKIE)?.to_str().ok()?;
-    let value = v.strip_prefix(&format!("{SESSION_COOKIE}="))?;
-    let value = value.split(';').next()?;
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-fn csrf_in(html: &str) -> String {
-    let marker = "name=\"_csrf\" value=\"";
-    let start = html.find(marker).expect("csrf field") + marker.len();
-    let len = html[start..].find('"').unwrap();
-    html[start..start + len].to_owned()
-}
-
-/// Anonymous session: (cookie, csrf).
-async fn anonymous(app: &TestApp) -> (String, String) {
-    let res = send(app, get("/login", None)).await;
-    let cookie = session_cookie(&res).expect("login sets a session cookie");
-    let csrf = csrf_in(&body(res).await);
-    (cookie, csrf)
-}
-
-/// Full login: (cookie, csrf) of the authenticated session.
 async fn signed_in(app: &TestApp) -> (String, String) {
-    let (cookie, csrf) = anonymous(app).await;
-    let res = send(
-        app,
-        post_form(
-            "/login",
-            &cookie,
-            &format!(
-                "_csrf={csrf}&email=maria%40example.com&password=correct+horse+battery+staple"
-            ),
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let pending = session_cookie(&res).expect("rotated");
-    assert_ne!(pending, cookie, "session id rotates after the password");
-
-    let res = send(app, get("/login/second-factor", Some(&pending))).await;
-    let csrf2 = csrf_in(&body(res).await);
-    assert_ne!(csrf2, csrf, "CSRF token rotates with the session");
-    let res = send(
-        app,
-        post_form(
-            "/login/second-factor",
-            &pending,
-            &format!("_csrf={csrf2}&code={CODE}"),
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(res.headers()[header::LOCATION], "/");
-    let full = session_cookie(&res).expect("rotated again");
-    assert_ne!(full, pending, "session id rotates after the second factor");
-
-    let res = send(app, get("/", Some(&full))).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let csrf3 = csrf_in(&body(res).await);
-    (full, csrf3)
+    common::signed_in(app.sessions.as_ref(), UserId::new("user:maria")).await
 }
 
 fn assert_security_headers(res: &Response<Body>, what: &str) {
@@ -205,7 +122,7 @@ fn assert_security_headers(res: &Response<Body>, what: &str) {
         "{what}"
     );
     assert_eq!(h["x-content-type-options"], "nosniff", "{what}");
-    assert_eq!(h["referrer-policy"], "no-referrer", "{what}");
+    assert_eq!(h["referrer-policy"], "same-origin", "{what}");
     assert!(h.contains_key("permissions-policy"), "{what}");
     assert_eq!(h["cross-origin-opener-policy"], "same-origin", "{what}");
     assert!(h.contains_key(header::CACHE_CONTROL), "{what}");
@@ -295,10 +212,10 @@ async fn post_without_csrf_token_is_rejected() {
 #[tokio::test]
 async fn post_without_session_is_rejected() {
     let app = app();
-    let req = Request::post("/login")
+    let req = Request::post("/logout")
         .header(header::ORIGIN, ORIGIN)
         .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-        .body(Body::from("email=a%40b.c&password=x"))
+        .body(Body::from("_csrf=unbound"))
         .unwrap();
     assert_eq!(send(&app, req).await.status(), StatusCode::FORBIDDEN);
 }
@@ -324,29 +241,6 @@ async fn cross_origin_post_is_rejected_even_with_token() {
     req.headers_mut().remove(header::ORIGIN);
     req.headers_mut().remove("sec-fetch-site");
     assert_eq!(send(&app, req).await.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn session_cookie_attributes() {
-    let app = app();
-    let res = send(&app, get("/login", None)).await;
-    let set = res.headers()[header::SET_COOKIE]
-        .to_str()
-        .unwrap()
-        .to_owned();
-    assert!(set.starts_with("__Host-sinete_session="), "{set}");
-    let attrs: Vec<&str> = set.split(';').skip(1).map(str::trim).collect();
-    for a in ["Secure", "HttpOnly", "SameSite=Strict", "Path=/"] {
-        assert!(attrs.contains(&a), "missing {a} in {set}");
-    }
-    assert!(
-        !attrs
-            .iter()
-            .any(|a| a.to_ascii_lowercase().starts_with("domain")),
-        "{set}"
-    );
-    let id = session_cookie(&res).unwrap();
-    assert_eq!(id.len(), 64, "256-bit random id");
 }
 
 #[tokio::test]
@@ -417,125 +311,52 @@ async fn unknown_session_redirects_to_login() {
 }
 
 #[tokio::test]
-async fn password_alone_does_not_grant_access() {
+async fn local_login_routes_are_closed() {
     let app = app();
-    let (cookie, csrf) = anonymous(&app).await;
-    let res = send(
-        &app,
-        post_form(
-            "/login",
-            &cookie,
-            &format!(
-                "_csrf={csrf}&email=maria%40example.com&password=correct+horse+battery+staple"
-            ),
-        ),
-    )
-    .await;
-    let pending = session_cookie(&res).unwrap();
-    for path in ["/", "/history"] {
-        let res = send(&app, get(path, Some(&pending))).await;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
-        assert_eq!(res.headers()[header::LOCATION], "/login/second-factor");
+    let (cookie, csrf) = signed_in(&app).await;
+    for (path, expected) in [
+        ("/login", StatusCode::METHOD_NOT_ALLOWED),
+        ("/login/passkey", StatusCode::NOT_FOUND),
+        ("/login/second-factor", StatusCode::NOT_FOUND),
+        ("/login/second-factor/passkey", StatusCode::NOT_FOUND),
+        ("/account/totp", StatusCode::NOT_FOUND),
+        ("/account/totp/confirm", StatusCode::NOT_FOUND),
+    ] {
+        let res = send(&app, post_form(path, &cookie, &format!("_csrf={csrf}"))).await;
+        assert_eq!(res.status(), expected, "{path}");
     }
-    // The pre-login session is gone.
-    let res = send(&app, get("/login/second-factor", Some(&cookie))).await;
-    assert_eq!(res.headers()[header::LOCATION], "/login");
 }
 
 #[tokio::test]
-async fn login_errors_are_generic() {
+async fn local_and_pending_sessions_are_cleared() {
     let app = app();
-    let (cookie, csrf) = anonymous(&app).await;
-    let wrong_password = send(
-        &app,
-        post_form(
-            "/login",
-            &cookie,
-            &format!("_csrf={csrf}&email=maria%40example.com&password=nope"),
-        ),
-    )
-    .await;
-    assert_eq!(wrong_password.status(), StatusCode::UNAUTHORIZED);
-    let a = body(wrong_password).await;
-
-    let unknown_user = send(
-        &app,
-        post_form(
-            "/login",
-            &cookie,
-            &format!("_csrf={csrf}&email=nobody%40example.com&password=nope"),
-        ),
-    )
-    .await;
-    assert_eq!(unknown_user.status(), StatusCode::UNAUTHORIZED);
-    let b = body(unknown_user).await;
-    assert!(a.contains(sinete_console::LOGIN_FAILED));
-    assert!(b.contains(sinete_console::LOGIN_FAILED));
-}
-
-#[tokio::test]
-async fn login_is_rate_limited() {
-    let app = app();
-    let (cookie, csrf) = anonymous(&app).await;
-    let form = format!("_csrf={csrf}&email=maria%40example.com&password=nope");
-    for _ in 0..5 {
-        let res = send(&app, post_form("/login", &cookie, &form)).await;
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    }
-    // Even the right password is refused while limited.
-    let form =
-        format!("_csrf={csrf}&email=maria%40example.com&password=correct+horse+battery+staple");
-    let res = send(&app, post_form("/login", &cookie, &form)).await;
-    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS);
-}
-
-#[tokio::test]
-async fn wrong_second_factor_codes_end_the_pending_session() {
-    let app = app();
-    let (cookie, csrf) = anonymous(&app).await;
-    let res = send(
-        &app,
-        post_form(
-            "/login",
-            &cookie,
-            &format!(
-                "_csrf={csrf}&email=maria%40example.com&password=correct+horse+battery+staple"
-            ),
-        ),
-    )
-    .await;
-    let pending = session_cookie(&res).unwrap();
-    let csrf = csrf_in(&body(send(&app, get("/login/second-factor", Some(&pending))).await).await);
-    for _ in 0..4 {
-        let res = send(
-            &app,
-            post_form(
-                "/login/second-factor",
-                &pending,
-                &format!("_csrf={csrf}&code=000000"),
-            ),
-        )
-        .await;
-        assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    let user = UserId::new("user:maria");
+    for state in [
+        AuthState::Authenticated {
+            user: user.clone(),
+            method: "password+totp".to_owned(),
+        },
+        AuthState::Authenticated {
+            user: user.clone(),
+            method: "passkey".to_owned(),
+        },
+        AuthState::PendingSecondFactor {
+            user,
+            first_factor: FirstFactor::Sso,
+            started_at: std::time::SystemTime::now(),
+            failed_attempts: 0,
+        },
+    ] {
+        let (cookie, _) = common::session(app.sessions.as_ref(), state).await;
+        let response = send(&app, get("/downloads", Some(&cookie))).await;
+        assert_eq!(response.headers()[header::LOCATION], "/login");
         assert!(
-            body(res)
-                .await
-                .contains(sinete_console::SECOND_FACTOR_FAILED)
+            response.headers()[header::SET_COOKIE]
+                .to_str()
+                .unwrap()
+                .contains("Max-Age=0")
         );
     }
-    let res = send(
-        &app,
-        post_form(
-            "/login/second-factor",
-            &pending,
-            &format!("_csrf={csrf}&code=000000"),
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(res.headers()[header::LOCATION], "/login");
-    let res = send(&app, get("/login/second-factor", Some(&pending))).await;
-    assert_eq!(res.headers()[header::LOCATION], "/login");
 }
 
 #[tokio::test]
@@ -557,7 +378,7 @@ async fn logout_destroys_the_session() {
 #[tokio::test]
 async fn user_controlled_strings_are_escaped() {
     let app = app();
-    let (cookie, csrf) = signed_in(&app).await;
+    let (cookie, _) = signed_in(&app).await;
 
     // Stored data: history rows and the user's display name.
     let html = body(send(&app, get("/history", Some(&cookie))).await).await;
@@ -566,7 +387,7 @@ async fn user_controlled_strings_are_escaped() {
     assert!(!html.contains("\"><img src=x>"));
     assert!(html.contains("&quot;&gt;&lt;img src=x&gt;"));
 
-    // Reflected data: the search box and the e-mail on a failed login.
+    // Reflected data: the search box.
     let html = body(
         send(
             &app,
@@ -580,22 +401,6 @@ async fn user_controlled_strings_are_escaped() {
     .await;
     assert!(!html.contains("\"><script>"), "{html}");
     assert!(html.contains("value=\"&quot;&gt;&lt;script&gt;"));
-
-    let _ = csrf;
-    let (anon, anon_csrf) = anonymous(&app).await;
-    let html = body(
-        send(
-            &app,
-            post_form(
-                "/login",
-                &anon,
-                &format!("_csrf={anon_csrf}&email=%22%3E%3Cscript%3Ex%3C%2Fscript%3E&password=x"),
-            ),
-        )
-        .await,
-    )
-    .await;
-    assert!(!html.contains("<script>x"), "{html}");
 }
 
 /// No inline scripts, styles or event handlers: the CSP would block them.
@@ -653,16 +458,19 @@ async fn pages_have_no_inline_code_and_configure_htmx() {
         );
         assert!(html.contains(assets::htmx().path()), "{what}");
     }
+    assert!(
+        pages[1]
+            .1
+            .contains("name=\"referrer\" content=\"same-origin\"")
+    );
     // The CSRF token reaches htmx through hx-headers on <body>.
     assert!(pages[1].1.contains(&format!(
         "<body hx-headers=\"{{&quot;X-CSRF-Token&quot;:&quot;{csrf}&quot;}}\""
     )));
-    // Login page: e-mail/password form and the passkey form, whose script
-    // is self-hosted.
-    assert!(pages[0].1.contains("name=\"email\""));
-    assert!(pages[0].1.contains("type=\"password\""));
-    assert!(pages[0].1.contains("data-passkey=\"get\""));
-    assert!(pages[0].1.contains(assets::passkey_script().path()));
+    // The sign-in page has no local form or sign-in session token.
+    assert!(!pages[0].1.contains("type=\"password\""));
+    assert!(!pages[0].1.contains("data-passkey=\"get\""));
+    assert!(!pages[0].1.contains("hx-headers"));
 }
 
 #[tokio::test]

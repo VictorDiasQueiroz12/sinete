@@ -178,20 +178,6 @@ pub(crate) fn company(size: u16) -> Markup {
     )
 }
 
-pub(crate) fn fingerprint(size: u16) -> Markup {
-    icon(
-        size,
-        &html! {
-            path d="M12 11v3" {}
-            path d="M8.5 8.5a5 5 0 0 1 8.5 3.5c0 2.5-.5 4.5-1.5 6.5" {}
-            path d="M5.5 10.5c.3-1.4 1-2.7 2-3.7" {}
-            path d="M9 21c.8-1.8 1.2-4 1.2-7a1.8 1.8 0 0 1 3.6 0c0 1.4-.1 2.7-.3 3.9" {}
-            path d="M5 14.5c.2 1.6.1 3-.4 4.5" {}
-            path d="M19.6 8.7A8.4 8.4 0 0 0 7 4.2" {}
-        },
-    )
-}
-
 pub(crate) fn lock(size: u16) -> Markup {
     icon(
         size,

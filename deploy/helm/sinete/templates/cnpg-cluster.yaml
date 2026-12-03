@@ -38,6 +38,16 @@ spec:
       dataChecksums: true
   managed:
     roles:
+      {{- range list "sinete_vault" "sinete_edge" "sinete_console" }}
+      - name: {{ . }}
+        ensure: present
+        login: false
+        superuser: false
+        createdb: false
+        createrole: false
+        replication: false
+        bypassrls: false
+      {{- end }}
       {{- range $c.roles }}
       - name: {{ .name }}
         ensure: present

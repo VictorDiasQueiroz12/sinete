@@ -1,6 +1,5 @@
-//! Real second factors and approvals over HTTP: TOTP codes, passkeys from a
-//! software ES256 authenticator, the quorum flow with a fake vault, access
-//! to recorded content, and failing closed when the ledger write fails.
+//! Approvals over HTTP with a software ES256 authenticator, quorum with
+//! a fake vault, and access to recorded content.
 
 #![allow(
     clippy::unwrap_used,
@@ -9,45 +8,37 @@
     reason = "integration test helpers fail the test on any error"
 )]
 
+mod common;
+
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
-use secrecy::SecretString;
 use sinete_console::approvals::{ApprovalQueue, InMemoryApprovals, ProposalStatus};
-use sinete_console::auth::second_factor::current_step;
-use sinete_console::auth::totp::{self, Algorithm};
 use sinete_console::auth::webauthn::{Assertion, SoftAuthenticator, b64};
 use sinete_console::auth::{
-    InMemoryPasskeys, InMemoryTotp, InMemoryUserDirectory, PasswordHasher, PasswordParams,
-    StoredPasskey, UserId, UserRecord,
+    InMemoryPasskeys, InMemoryUserDirectory, PasswordHasher, PasswordParams, StoredPasskey, UserId,
+    UserRecord,
 };
 use sinete_console::changes;
 use sinete_console::history::{
     ChainProof, EventDetail, HistoryAction, HistoryEntry, InMemoryHistory, Outcome, RecordedFile,
 };
-use sinete_console::session::{
-    InMemorySessionStore, OidcPending, SESSION_COOKIE, Session, SessionKey, SessionStore,
-};
-use sinete_console::store::{BoxFuture, StoreError};
+use sinete_console::session::{InMemorySessionStore, SESSION_COOKIE};
 use sinete_console::vault::{Applied, RecordingVault, VaultError};
 use sinete_console::{AppState, Config, Services, router};
-use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::audit::EventKind;
 use time::OffsetDateTime;
 use tower::ServiceExt;
 
 const ORIGIN: &str = "https://console.example";
 const RP_ID: &str = "console.example";
-const PASSWORD: &str = "correct horse battery staple";
 const CEDAR: &str = "@id(\"r\")\npermit (principal, action == Action::\"tls_client_auth\", resource)\nwhen { context.auth.mfa };";
 
 struct Person {
-    #[allow(dead_code, reason = "kept for readable test failures")]
     id: UserId,
-    email: String,
-    secret: Vec<u8>,
     key: SoftAuthenticator,
 }
 
@@ -56,7 +47,6 @@ struct World {
     sessions: Arc<InMemorySessionStore>,
     approvals: Arc<InMemoryApprovals>,
     passkeys: Arc<InMemoryPasskeys>,
-    totp: Arc<InMemoryTotp>,
     history: Arc<InMemoryHistory>,
     vault: Arc<RecordingVault>,
     people: Vec<Person>,
@@ -71,26 +61,17 @@ fn hasher() -> PasswordHasher {
     .unwrap()
 }
 
-fn world_with(
-    vault: Result<Applied, VaultError>,
-    sessions: Option<Arc<dyn SessionStore>>,
-) -> World {
+fn world_with(vault: Result<Applied, VaultError>) -> World {
     let hasher = hasher();
     let users = InMemoryUserDirectory::new();
-    let totp = Arc::new(InMemoryTotp::new());
     let passkeys = Arc::new(InMemoryPasskeys::new());
     let approvals = Arc::new(InMemoryApprovals::default());
     let mut people = Vec::new();
     for (i, name) in ["ana", "bia", "caio", "davi"].iter().enumerate() {
         let id = UserId::new(format!("user:{name}"));
         let email = format!("{name}@example.com");
-        let mut record = UserRecord::local(
-            id.clone(),
-            email.clone(),
-            (*name).to_owned(),
-            Some(hasher.hash(&SecretString::from(PASSWORD)).unwrap()),
-        )
-        .unwrap();
+        let mut record =
+            UserRecord::local(id.clone(), email.clone(), (*name).to_owned(), None).unwrap();
         // davi is not an administrator.
         record.admin = i < 3;
         let key = SoftAuthenticator::new(&record.webauthn_handle).unwrap();
@@ -108,15 +89,8 @@ fn world_with(
             })
             .unwrap();
         users.insert(record).unwrap();
-        let secret = format!("secret-{name}-0123456789").into_bytes();
-        totp.set(id.clone(), &secret).unwrap();
         approvals.set_name(id.clone(), *name).unwrap();
-        people.push(Person {
-            id,
-            email,
-            secret,
-            key,
-        });
+        people.push(Person { id, key });
     }
     let history = Arc::new(InMemoryHistory::new());
     history
@@ -151,9 +125,8 @@ fn world_with(
     let memory_sessions = Arc::new(InMemorySessionStore::new());
     let vault = Arc::new(RecordingVault::new(vault));
     let services = Services {
-        sessions: sessions.unwrap_or_else(|| memory_sessions.clone()),
+        sessions: memory_sessions.clone(),
         users: Arc::new(users),
-        second_factor: totp.clone(),
         passkeys: passkeys.clone(),
         approvals: approvals.clone(),
         history: history.clone(),
@@ -170,7 +143,6 @@ fn world_with(
         sessions: memory_sessions,
         approvals,
         passkeys,
-        totp,
         history,
         vault,
         people,
@@ -178,13 +150,10 @@ fn world_with(
 }
 
 fn world() -> World {
-    world_with(
-        Ok(Applied {
-            policy_version: 7,
-            ledger_seq: 42,
-        }),
-        None,
-    )
+    world_with(Ok(Applied {
+        policy_version: 7,
+        ledger_seq: 42,
+    }))
 }
 
 async fn send(w: &World, req: Request<Body>) -> Response<Body> {
@@ -213,21 +182,6 @@ fn post(path: &str, cookie: &str, form: &str) -> Request<Body> {
         .unwrap()
 }
 
-fn session_cookie(res: &Response<Body>) -> Option<String> {
-    res.headers()
-        .get_all(header::SET_COOKIE)
-        .iter()
-        .find_map(|v| {
-            let v = v.to_str().ok()?;
-            let value = v
-                .strip_prefix(&format!("{SESSION_COOKIE}="))?
-                .split(';')
-                .next()?;
-            (!value.is_empty()).then(|| value.to_owned())
-        })
-}
-
-/// The value of `attr` in the first tag after `marker`.
 fn attr(html: &str, marker: &str, attr: &str) -> String {
     let start = html
         .find(marker)
@@ -259,189 +213,13 @@ fn assertion_form(csrf: &str, a: &Assertion) -> String {
 
 /// Password, then the TOTP code: (cookie, csrf).
 async fn sign_in(w: &World, who: usize) -> (String, String) {
-    let res = send(w, get("/login", None)).await;
-    let cookie = session_cookie(&res).unwrap();
-    let token = csrf(&body(res).await);
-    let p = &w.people[who];
-    let form = format!(
-        "_csrf={token}&email={}&password={}",
-        enc(&p.email),
-        enc(PASSWORD)
-    );
-    let res = send(w, post("/login", &cookie, &form)).await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let pending = session_cookie(&res).unwrap();
-    let html = body(send(w, get("/login/second-factor", Some(&pending))).await).await;
-    // Codes for the next step: the current one may already be used.
-    let code = totp::code_at(&p.secret, current_step() + 1, 6, Algorithm::Sha1);
-    let res = send(
-        w,
-        post(
-            "/login/second-factor",
-            &pending,
-            &format!("_csrf={}&code={}", csrf(&html), *code),
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER, "TOTP accepted");
-    let cookie = session_cookie(&res).unwrap();
-    let html = body(send(w, get("/", Some(&cookie))).await).await;
-    (cookie, csrf(&html))
+    common::signed_in(w.sessions.as_ref(), w.people[who].id.clone()).await
 }
 
 #[tokio::test]
-async fn totp_codes_work_once() {
+async fn passkey_registration_is_available_to_an_sso_user() {
     let w = world();
-    sign_in(&w, 0).await;
-    // The same code again, in a new login: refused (replay).
-    let res = send(&w, get("/login", None)).await;
-    let cookie = session_cookie(&res).unwrap();
-    let token = csrf(&body(res).await);
-    let form = format!(
-        "_csrf={token}&email=ana%40example.com&password={}",
-        enc(PASSWORD)
-    );
-    let pending = session_cookie(&send(&w, post("/login", &cookie, &form)).await).unwrap();
-    let html = body(send(&w, get("/login/second-factor", Some(&pending))).await).await;
-    let code = totp::code_at(&w.people[0].secret, current_step() + 1, 6, Algorithm::Sha1);
-    let res = send(
-        &w,
-        post(
-            "/login/second-factor",
-            &pending,
-            &format!("_csrf={}&code={}", csrf(&html), *code),
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED, "replayed code");
-    let kinds = w.sessions.recorded().unwrap();
-    assert!(
-        kinds
-            .iter()
-            .filter(|k| **k == EventKind::ConsoleLogin)
-            .count()
-            >= 3,
-        "pending + success + pending"
-    );
-    let _ = &w.totp;
-}
-
-#[tokio::test]
-async fn passkey_sign_in_with_a_software_authenticator() {
-    let mut w = world();
-    let res = send(&w, get("/login", None)).await;
-    let cookie = session_cookie(&res).unwrap();
-    let html = body(res).await;
-    let challenge = attr(&html, "action=\"/login/passkey\"", "data-challenge");
-    assert_eq!(
-        attr(&html, "action=\"/login/passkey\"", "data-rp-id"),
-        RP_ID
-    );
-    let a = w.people[1].key.assert(RP_ID, ORIGIN, &challenge).unwrap();
-    let form = assertion_form(&csrf(&html), &a);
-    let res = send(&w, post("/login/passkey", &cookie, &form)).await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(res.headers()[header::LOCATION], "/");
-    let signed = session_cookie(&res).unwrap();
-    assert_ne!(signed, cookie, "session rotates");
-    assert_eq!(
-        send(&w, get("/", Some(&signed))).await.status(),
-        StatusCode::OK
-    );
-    assert!(
-        w.sessions
-            .recorded()
-            .unwrap()
-            .contains(&EventKind::ConsoleLogin)
-    );
-
-    // Replaying the assertion on a new login page fails: other challenge.
-    let res = send(&w, get("/login", None)).await;
-    let cookie = session_cookie(&res).unwrap();
-    let html = body(res).await;
-    let res = send(
-        &w,
-        post("/login/passkey", &cookie, &assertion_form(&csrf(&html), &a)),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(res.headers()[header::LOCATION], "/login?passkey=failed");
-
-    // An assertion for another origin fails too.
-    let challenge = attr(&html, "action=\"/login/passkey\"", "data-challenge");
-    let res = send(&w, get("/login", None)).await;
-    let cookie2 = session_cookie(&res).unwrap();
-    let html2 = body(res).await;
-    let challenge2 = attr(&html2, "action=\"/login/passkey\"", "data-challenge");
-    assert_ne!(challenge, challenge2);
-    let a = w.people[1]
-        .key
-        .assert(RP_ID, "https://evil.example", &challenge2)
-        .unwrap();
-    let res = send(
-        &w,
-        post(
-            "/login/passkey",
-            &cookie2,
-            &assertion_form(&csrf(&html2), &a),
-        ),
-    )
-    .await;
-    assert_eq!(res.headers()[header::LOCATION], "/login?passkey=failed");
-
-    // Without the CSRF token the post is refused before anything.
-    let res = send(&w, post("/login/passkey", &cookie2, "credential_id=x")).await;
-    assert_eq!(res.status(), StatusCode::FORBIDDEN);
-}
-
-#[tokio::test]
-async fn passkey_as_second_factor_and_registration() {
-    let mut w = world();
-    // Password, then a passkey instead of the code.
-    let res = send(&w, get("/login", None)).await;
-    let cookie = session_cookie(&res).unwrap();
-    let token = csrf(&body(res).await);
-    let form = format!(
-        "_csrf={token}&email=caio%40example.com&password={}",
-        enc(PASSWORD)
-    );
-    let pending = session_cookie(&send(&w, post("/login", &cookie, &form)).await).unwrap();
-    let html = body(send(&w, get("/login/second-factor", Some(&pending))).await).await;
-    let marker = "action=\"/login/second-factor/passkey\"";
-    let allow = attr(&html, marker, "data-allow");
-    assert_eq!(
-        allow,
-        b64(&w.people[2].key.credential_id),
-        "only the user's passkeys"
-    );
-    let challenge = attr(&html, marker, "data-challenge");
-    // Someone else's passkey is refused.
-    let a = w.people[0].key.assert(RP_ID, ORIGIN, &challenge).unwrap();
-    let res = send(
-        &w,
-        post(
-            "/login/second-factor/passkey",
-            &pending,
-            &assertion_form(&csrf(&html), &a),
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
-    let html = body(res).await;
-    let challenge = attr(&html, marker, "data-challenge");
-    let a = w.people[2].key.assert(RP_ID, ORIGIN, &challenge).unwrap();
-    let res = send(
-        &w,
-        post(
-            "/login/second-factor/passkey",
-            &pending,
-            &assertion_form(&csrf(&html), &a),
-        ),
-    )
-    .await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let cookie = session_cookie(&res).unwrap();
-
+    let (cookie, _) = sign_in(&w, 2).await;
     // Register a second passkey on /account.
     let html = body(send(&w, get("/account", Some(&cookie))).await).await;
     let marker = "action=\"/account/passkeys\"";
@@ -575,7 +353,7 @@ async fn quorum_of_passkeys_applies_the_change_in_the_vault() {
 
 #[tokio::test]
 async fn vault_refusal_keeps_the_proposal_waiting() {
-    let mut w = world_with(Err(VaultError::Unavailable("down".to_owned())), None);
+    let mut w = world_with(Err(VaultError::Unavailable("down".to_owned())));
     let (ana, ana_csrf) = sign_in(&w, 0).await;
     let form = format!("_csrf={ana_csrf}&rule_id=fiscal-y&cedar={}", enc(CEDAR));
     send(&w, post("/rules/new", &ana, &form)).await;
@@ -658,67 +436,4 @@ async fn content_needs_a_second_person_and_opening_is_recorded() {
             .contains(&EventKind::ContentRead)
     );
     let _ = &w.history;
-}
-
-/// A session store whose atomic rotation (with its ledger record) fails.
-struct BrokenLedger(InMemorySessionStore);
-
-impl SessionStore for BrokenLedger {
-    fn insert(&self, s: Session) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.0.insert(s)
-    }
-    fn get(&self, k: SessionKey) -> BoxFuture<'_, Result<Option<Session>, StoreError>> {
-        self.0.get(k)
-    }
-    fn update(&self, s: Session) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.0.update(s)
-    }
-    fn remove(&self, k: SessionKey) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.0.remove(k)
-    }
-    fn rotate(
-        &self,
-        _: Option<SessionKey>,
-        _: Session,
-        _: Option<AuditEvent>,
-    ) -> BoxFuture<'_, Result<(), StoreError>> {
-        Box::pin(async { Err(StoreError::new("ledger unavailable")) })
-    }
-    fn remove_for_user<'a>(&'a self, u: &'a UserId) -> BoxFuture<'a, Result<u64, StoreError>> {
-        self.0.remove_for_user(u)
-    }
-    fn put_preauth(&self, k: [u8; 32], p: OidcPending) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.0.put_preauth(k, p)
-    }
-    fn take_preauth(
-        &self,
-        k: [u8; 32],
-        a: std::time::Duration,
-    ) -> BoxFuture<'_, Result<Option<OidcPending>, StoreError>> {
-        self.0.take_preauth(k, a)
-    }
-}
-
-#[tokio::test]
-async fn login_fails_closed_when_the_ledger_write_fails() {
-    let w = world_with(
-        Ok(Applied {
-            policy_version: 1,
-            ledger_seq: 1,
-        }),
-        Some(Arc::new(BrokenLedger(InMemorySessionStore::new()))),
-    );
-    let res = send(&w, get("/login", None)).await;
-    let cookie = session_cookie(&res).unwrap();
-    let token = csrf(&body(res).await);
-    let form = format!(
-        "_csrf={token}&email=ana%40example.com&password={}",
-        enc(PASSWORD)
-    );
-    let res = send(&w, post("/login", &cookie, &form)).await;
-    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(
-        session_cookie(&res).is_none(),
-        "no session without its record"
-    );
 }

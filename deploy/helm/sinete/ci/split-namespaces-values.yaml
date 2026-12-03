@@ -13,7 +13,6 @@ networkPolicy:
     namespace: sinete-ops
     podSelector:
       app.kubernetes.io/name: sinete-operator
-  edgeProxyFrom: ["203.0.113.0/24"]
   consoleEgress:
     - name: s3
       cidrs: ["198.51.100.10/32"]
@@ -21,19 +20,29 @@ networkPolicy:
     - name: tsa
       cidrs: ["192.0.2.20/32"]
       ports: [80, 443]
+    - name: oidc
+      cidrs: ["203.0.113.15/32"]
+      ports: [443]
   consoleEgressPods:
     - namespace: observability
       podSelector:
         app.kubernetes.io/name: opentelemetry-collector
       ports: [4318]
 console:
+  oidc:
+    issuer: https://sso.example.test/realms/sinete
+    clientId: sinete
+    jitProvisioning: true
+    organization: sample
+    mfaAcr: ["urn:sinete:example:mfa"]
+    groupMap:
+      sample-reviewers: reviewers
   ingress:
     enabled: true
   existingSecrets:
     oidcClientSecret:
       name: sinete-console-oidc
+    oidcCa:
+      name: test-sso-ca
 edge:
-  certificateChains: sinete-chains
   packsConfigMap: sinete-packs
-  service:
-    loadBalancerSourceRanges: ["203.0.113.0/24"]

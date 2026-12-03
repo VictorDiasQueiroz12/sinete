@@ -1,17 +1,13 @@
 {{- $ctx := dict "root" $ "component" "edge" "values" .Values.edge -}}
 {{- $ns := include "sinete.dataPlaneNamespace" . -}}
 {{- $name := printf "%s-edge" (include "sinete.fullname" .) -}}
-{{- $s := .Values.edge.existingSecrets -}}
-{{- $ports := printf "- {name: health, containerPort: %d, protocol: TCP}\n- {name: proxy, containerPort: %d, protocol: TCP}" (int .Values.edge.ports.health) (int .Values.edge.ports.proxy) -}}
+{{- $config := tpl .Values.edge.config . -}}
+{{- if or .Values.edge.proxyEnabled (regexMatch `(?m)^\s*\[+\s*edge\s*\.\s*proxy\b` $config) -}}
+{{- fail "the current edge command supports health only; a proxy needs the production vault signer and recorder" -}}
+{{- end -}}
+{{- $ports := printf "- {name: health, containerPort: %d, protocol: TCP}" (int .Values.edge.ports.health) -}}
 {{- $volumes := list -}}
-{{- $volumes = append $volumes (include "sinete.secretVolume" (dict "root" $ "name" "proxy-tls" "secret" (required "edge.existingSecrets.proxyServerTls is required" $s.proxyServerTls) "items" (list (list "tls.crt" "tls.crt") (list "tls.key" "tls.key")))) -}}
-{{- $volumes = append $volumes (include "sinete.secretVolume" (dict "root" $ "name" "device-ca" "secret" (required "edge.existingSecrets.deviceCa is required" $s.deviceCa))) -}}
-{{- $volumes = append $volumes (include "sinete.secretVolume" (dict "root" $ "name" "company-ca" "secret" (required "edge.existingSecrets.companyCa is required" $s.companyCa) "items" (list (list "tls.crt" "tls.crt") (list "tls.key" "tls.key")))) -}}
-{{- $mounts := list "- {name: proxy-tls, mountPath: /run/secrets/sinete/proxy-tls, readOnly: true}" "- {name: device-ca, mountPath: /run/secrets/sinete/device-ca, readOnly: true}" "- {name: company-ca, mountPath: /run/secrets/sinete/company-ca, readOnly: true}" -}}
-{{- if $s.certificateChains }}
-{{- $volumes = append $volumes (include "sinete.secretVolume" (dict "root" $ "name" "chains" "secret" $s.certificateChains)) -}}
-{{- $mounts = append $mounts "- {name: chains, mountPath: /etc/sinete/chains, readOnly: true}" -}}
-{{- end }}
+{{- $mounts := list -}}
 {{- if .Values.edge.packsConfigMap }}
 {{- $volumes = append $volumes (printf "- name: packs\n  configMap:\n    name: %s" .Values.edge.packsConfigMap) -}}
 {{- $mounts = append $mounts "- {name: packs, mountPath: /usr/share/sinete/packs, readOnly: true}" -}}
@@ -38,36 +34,3 @@ spec:
       {{- include "sinete.selectorLabels" $ctx | nindent 6 }}
   template:
     {{- include "sinete.podTemplate" (merge (dict "ports" $ports "volumes" (join "\n" $volumes) "mounts" (join "\n" $mounts)) $ctx) | nindent 4 }}
----
-# L4 only: the TCP stream goes untouched to an edge pod, which terminates
-# the agents' mTLS itself.
-apiVersion: v1
-kind: Service
-metadata:
-  name: {{ $name }}-proxy
-  namespace: {{ $ns }}
-  labels:
-    {{- include "sinete.componentLabels" $ctx | nindent 4 }}
-  {{- with .Values.edge.service.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-spec:
-  type: {{ .Values.edge.service.type }}
-  {{- if eq .Values.edge.service.type "LoadBalancer" }}
-  externalTrafficPolicy: {{ .Values.edge.service.externalTrafficPolicy }}
-  {{- with .Values.edge.service.loadBalancerClass }}
-  loadBalancerClass: {{ . }}
-  {{- end }}
-  {{- with .Values.edge.service.loadBalancerSourceRanges }}
-  loadBalancerSourceRanges:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  {{- end }}
-  selector:
-    {{- include "sinete.selectorLabels" $ctx | nindent 4 }}
-  ports:
-    - name: proxy
-      port: {{ .Values.edge.ports.proxy }}
-      targetPort: proxy
-      protocol: TCP

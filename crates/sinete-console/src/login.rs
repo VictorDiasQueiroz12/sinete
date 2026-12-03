@@ -1,12 +1,10 @@
-//! Passkey sign-in, the passkey second factor, and OIDC SSO
-//! ([`crate::auth::oidc`] explains the OIDC flow and its checks).
+//! OIDC sign-in and passkey verification for signed approvals.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Form};
 use serde::Deserialize;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::id::ActorId;
@@ -15,12 +13,9 @@ use crate::app::{AppError, AppState};
 use crate::auth::oidc::{IdClaims, OidcClient};
 use crate::auth::webauthn::{self, Assertion, Challenge, WebauthnError, unb64};
 use crate::auth::{SsoProfile, StoredPasskey, UserId, UserRecord};
-use crate::routes::{
-    CurrentSession, complete_login, method, redirect, second_factor_failed, take_challenge,
-    with_cookie,
-};
+use crate::routes::with_cookie;
 use crate::session::{
-    AuthState, ChallengePurpose, FirstFactor, OidcPending, PREAUTH_TTL, clear_preauth_cookie,
+    AuthState, OidcPending, PREAUTH_TTL, SSO_SESSION_METHOD, clear_preauth_cookie,
     new_preauth_cookie, preauth_key,
 };
 use crate::store::constant_time_eq;
@@ -121,75 +116,6 @@ pub(crate) async fn verify_passkey(
     Ok(Some((passkey, owner)))
 }
 
-/// `POST /login/passkey`: sign-in with a discoverable passkey (user
-/// verification required, so it is two factors on its own).
-pub(crate) async fn passkey_login(
-    State(app): State<AppState>,
-    session: CurrentSession,
-    headers: HeaderMap,
-    Form(form): Form<AssertionForm>,
-) -> Result<Response, AppError> {
-    let Some(Extension(mut session)) = session else {
-        return Ok(redirect(&headers, "/login"));
-    };
-    if !matches!(session.state, AuthState::Anonymous) {
-        return Ok(redirect(&headers, "/login"));
-    }
-    let challenge = take_challenge(&app, &mut session, ChallengePurpose::Login).await?;
-    let verified = match (challenge, form.decode()) {
-        (Some(challenge), Ok(assertion)) => {
-            verify_passkey(&app, &challenge, &assertion, None).await?
-        }
-        _ => None,
-    };
-    if let Some((_, user)) = verified {
-        return complete_login(&app, &session, &headers, user.id, "passkey".to_owned()).await;
-    }
-    let event = audit::login_failure(None, "passkey", "passkey-refused", None);
-    app.services()
-        .rate_limiter
-        .record_failure("passkey", event)
-        .await?;
-    Ok(redirect(&headers, "/login?passkey=failed"))
-}
-
-/// `POST /login/second-factor/passkey`: completes a pending login with one
-/// of the user's passkeys.
-pub(crate) async fn second_factor_passkey(
-    State(app): State<AppState>,
-    session: CurrentSession,
-    headers: HeaderMap,
-    Form(form): Form<AssertionForm>,
-) -> Result<Response, AppError> {
-    let Some(Extension(mut session)) = session else {
-        return Ok(redirect(&headers, "/login"));
-    };
-    let AuthState::PendingSecondFactor {
-        user, first_factor, ..
-    } = session.state.clone()
-    else {
-        return Ok(redirect(&headers, "/login"));
-    };
-    let challenge = take_challenge(&app, &mut session, ChallengePurpose::SecondFactor).await?;
-    let verified = match (challenge, form.decode()) {
-        (Some(challenge), Ok(assertion)) => {
-            verify_passkey(&app, &challenge, &assertion, Some(&user)).await?
-        }
-        _ => None,
-    };
-    if verified.is_some() {
-        return complete_login(
-            &app,
-            &session,
-            &headers,
-            user,
-            method(first_factor, "passkey"),
-        )
-        .await;
-    }
-    second_factor_failed(&app, session, &headers, "passkey-refused").await
-}
-
 fn sso_error(status: StatusCode) -> Response {
     with_cookie(
         clear_preauth_cookie(),
@@ -271,7 +197,7 @@ async fn provision(
         .email
         .clone()
         .filter(|e| e.contains('@') && e.len() <= 254);
-    let verified = claims.email_verified != Some(false);
+    let verified = claims.email_verified == Some(true);
     let (true, Some(email), true) = (oidc.config().jit_provisioning, email, verified) else {
         return Ok(Err("unknown-account"));
     };
@@ -343,6 +269,10 @@ pub(crate) async fn oidc_callback(
         }
     };
 
+    if !claims.mfa {
+        return sso_failure(&app, None, "provider-mfa-required").await;
+    }
+
     let found = services
         .users
         .find_by_sso(&claims.issuer, &claims.subject)
@@ -363,32 +293,15 @@ pub(crate) async fn oidc_callback(
         .sync_sso_groups(&user.id, &claims.groups)
         .await?;
 
-    let (state, event, next) = if claims.mfa {
-        let method = "sso+mfa".to_owned();
-        (
-            AuthState::Authenticated {
-                user: user.id.clone(),
-                method: method.clone(),
-            },
-            audit::login_success(&user.id, &method),
-            "/",
-        )
-    } else {
-        (
-            AuthState::PendingSecondFactor {
-                user: user.id.clone(),
-                first_factor: FirstFactor::Sso,
-                started_at: SystemTime::now(),
-                failed_attempts: 0,
-            },
-            audit::login_pending(&user.id, FirstFactor::Sso.as_str()),
-            "/login/second-factor",
-        )
+    let event = audit::login_success(&user.id, SSO_SESSION_METHOD);
+    let state = AuthState::Authenticated {
+        user: user.id,
+        method: SSO_SESSION_METHOD.to_owned(),
     };
     let (id, _) = app.rotate_session(None, state, Some(event)).await?;
     // A page, not a redirect: the next request then starts on our own
     // origin, so the browser sends the new SameSite=Strict session cookie.
-    let mut res = html::continue_to(next).into_response();
+    let mut res = html::continue_to("/").into_response();
     res.headers_mut()
         .append(header::SET_COOKIE, id.set_cookie());
     res.headers_mut()

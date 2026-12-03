@@ -129,6 +129,9 @@ fn entry_hash(seq: u64, prev: &Hash, payload: &[u8]) -> Hash {
 /// Why a chain failed verification.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum VerifyError {
+    /// No sequence number can follow the previous entry.
+    #[error("the ledger sequence cannot advance")]
+    SequenceExhausted,
     /// An entry's sequence number is not the previous one plus one.
     #[error("entry {found} found where {expected} was expected")]
     Gap {
@@ -140,6 +143,12 @@ pub enum VerifyError {
     /// An entry does not point at the previous entry's hash.
     #[error("entry {seq} does not link to the previous entry")]
     BrokenLink {
+        /// Sequence number of the offending entry.
+        seq: u64,
+    },
+    /// The event id is invalid or does not match the id in the payload.
+    #[error("entry {seq} has an invalid event id")]
+    InvalidEventId {
         /// Sequence number of the offending entry.
         seq: u64,
     },
@@ -156,28 +165,56 @@ pub enum VerifyError {
 ///
 /// # Errors
 ///
-/// Returns the first gap, broken link or modified entry found.
+/// Returns the first entry that fails verification.
 pub fn verify<'a>(
     from: Head,
     entries: impl IntoIterator<Item = &'a Entry>,
 ) -> Result<Head, VerifyError> {
     let mut head = from;
     for e in entries {
-        if e.seq != head.seq + 1 {
-            return Err(VerifyError::Gap {
-                expected: head.seq + 1,
-                found: e.seq,
-            });
-        }
-        if e.prev != head.hash {
-            return Err(VerifyError::BrokenLink { seq: e.seq });
-        }
-        if entry_hash(e.seq, &e.prev, &e.payload) != e.hash {
-            return Err(VerifyError::Tampered { seq: e.seq });
-        }
-        head = e.head();
+        head = verify_entry(head, e.head(), e.prev, e.id.as_bytes(), e.payload())?;
     }
     Ok(head)
+}
+
+/// Verifies one stored entry from its metadata and canonical payload.
+///
+/// # Errors
+///
+/// Returns an error if the sequence, previous hash, event id or hash is invalid.
+pub fn verify_entry(
+    from: Head,
+    stored: Head,
+    prev: Hash,
+    event_id: &[u8; 16],
+    payload: &[u8],
+) -> Result<Head, VerifyError> {
+    let seq = stored.seq;
+    let expected = from
+        .seq
+        .checked_add(1)
+        .ok_or(VerifyError::SequenceExhausted)?;
+    if seq != expected {
+        return Err(VerifyError::Gap {
+            expected,
+            found: seq,
+        });
+    }
+    if prev != from.hash {
+        return Err(VerifyError::BrokenLink { seq });
+    }
+    if entry_hash(seq, &prev, payload) != stored.hash {
+        return Err(VerifyError::Tampered { seq });
+    }
+    // The id, two length prefixes and attribute count occupy 40 bytes.
+    if payload.len() < 40
+        || !payload.starts_with(event_id)
+        || event_id[6] >> 4 != 7
+        || event_id[8] >> 6 != 2
+    {
+        return Err(VerifyError::InvalidEventId { seq });
+    }
+    Ok(stored)
 }
 
 #[cfg(test)]
@@ -197,6 +234,16 @@ mod tests {
                 entry
             })
             .collect()
+    }
+
+    #[test]
+    fn changed_event_id_is_detected() {
+        let mut entries = chain(1);
+        entries[0].id = EventId::new();
+        assert_eq!(
+            verify(Head::EMPTY, &entries),
+            Err(VerifyError::InvalidEventId { seq: 1 })
+        );
     }
 
     #[test]

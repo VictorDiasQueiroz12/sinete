@@ -1,0 +1,70 @@
+{
+  "realm": "sinete-local",
+  "displayName": "Sinete Local",
+  "enabled": true,
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "resetPasswordAllowed": false,
+  "loginWithEmailAllowed": false,
+  "defaultSignatureAlgorithm": "RS256",
+  "roles": {
+    "client": {
+      "sinete": [{ "name": "sinete-admin" }, { "name": "sinete-auditor" }]
+    }
+  },
+  "clients": [
+    {
+      "clientId": "sinete",
+      "name": "Sinete Console",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "publicClient": true,
+      "fullScopeAllowed": false,
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "redirectUris": ["https://console.localhost:7443/auth/oidc/callback"],
+      "defaultClientScopes": ["acr", "basic", "profile"],
+      "optionalClientScopes": [],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "exclude.issuer.from.auth.response": "false"
+      },
+      "protocolMappers": [
+        {
+          "name": "Sinete client roles",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-client-role-mapper",
+          "config": {
+            "usermodel.clientRoleMapping.clientId": "sinete",
+            "claim.name": "sinete_roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "introspection.token.claim": "false",
+            "userinfo.token.claim": "false"
+          }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "sinete-admin",
+      "firstName": "Sinete",
+      "lastName": "Admin",
+      "email": "admin@sinete.example",
+      "enabled": true,
+      "clientRoles": { "sinete": ["sinete-admin"] }
+    },
+    {
+      "username": "sinete-viewer",
+      "firstName": "Sinete",
+      "lastName": "Viewer",
+      "email": "viewer@sinete.example",
+      "enabled": true
+    }
+  ]
+}

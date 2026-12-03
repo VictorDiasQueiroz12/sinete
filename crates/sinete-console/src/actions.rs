@@ -72,7 +72,7 @@ fn forbidden(ctx: &Ctx, nav: Nav, back: &str) -> Response {
 
 // ----- account ---------------------------------------------------------------
 
-/// `GET /account`: passkeys and TOTP of the signed-in user.
+/// `GET /account`: passkeys used to sign approvals.
 pub(crate) async fn account(
     State(app): State<AppState>,
     session: CurrentSession,
@@ -81,7 +81,6 @@ pub(crate) async fn account(
     let mut ctx = ctx!(app, session, headers);
     let services = app.services();
     let passkeys = fetch!(services.passkeys.for_user(&ctx.user.id));
-    let totp = fetch!(services.second_factor.totp_status(&ctx.user.id));
     let challenge = fetch!(issue_challenge(
         &app,
         &mut ctx.session,
@@ -91,7 +90,6 @@ pub(crate) async fn account(
     let form = passkey_form(&app, &challenge, exclude);
     let view = html::account::AccountView {
         passkeys: &passkeys,
-        totp,
         register: &form,
         user_handle: b64(&ctx.user.webauthn_handle),
         rp_name: &app.rp().name,
@@ -194,79 +192,6 @@ pub(crate) async fn register_passkey(
     };
     fetch!(app.services().passkeys.register(passkey, event));
     redirect(&headers, "/account")
-}
-
-/// `POST /account/totp`: issues a TOTP secret and shows it once.
-pub(crate) async fn start_totp(
-    State(app): State<AppState>,
-    session: CurrentSession,
-    headers: HeaderMap,
-) -> Response {
-    let ctx = ctx!(app, session, headers);
-    if !fresh(&ctx) {
-        return notice(
-            &ctx,
-            StatusCode::FORBIDDEN,
-            Nav::Account,
-            text::STALE_TITLE,
-            text::STALE_TEXT,
-            "/account",
-        );
-    }
-    let Some(secret) = fetch!(app.services().second_factor.start_totp(&ctx.user.id)) else {
-        return notice(
-            &ctx,
-            StatusCode::CONFLICT,
-            Nav::Account,
-            text::TOTP_EXISTS_TITLE,
-            text::TOTP_EXISTS_TEXT,
-            "/account",
-        );
-    };
-    let b32 = secret.to_base32();
-    let uri = secret.otpauth_uri(&app.rp().name, &ctx.user.email);
-    html::account::totp_enroll(
-        &ctx.chrome(),
-        b32.expose_secret(),
-        uri.expose_secret(),
-        None,
-    )
-    .into_response()
-}
-
-/// Body of `POST /account/totp/confirm`.
-#[derive(Deserialize)]
-pub(crate) struct CodeForm {
-    code: SecretString,
-}
-
-/// `POST /account/totp/confirm`: activates the pending secret.
-pub(crate) async fn confirm_totp(
-    State(app): State<AppState>,
-    session: CurrentSession,
-    headers: HeaderMap,
-    Form(form): Form<CodeForm>,
-) -> Response {
-    let ctx = ctx!(app, session, headers);
-    let event = audit::change(&ctx.user.id, "totp-enrolled");
-    let ok = form.code.expose_secret().len() <= 16
-        && fetch!(
-            app.services()
-                .second_factor
-                .confirm_totp(&ctx.user.id, &form.code, event)
-        );
-    if ok {
-        redirect(&headers, "/account")
-    } else {
-        notice(
-            &ctx,
-            StatusCode::BAD_REQUEST,
-            Nav::Account,
-            text::TOTP_FAILED_TITLE,
-            text::TOTP_FAILED_TEXT,
-            "/account",
-        )
-    }
 }
 
 /// `POST /account/sessions/revoke`: signs the user out everywhere.

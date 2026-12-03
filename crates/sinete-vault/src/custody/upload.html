@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="sinete-console-origin" content="__SINETE_CONSOLE_ORIGIN__">
+    <title>Enviar certificado A1 | Sinete</title>
+    <link rel="stylesheet" href="/a1/upload.css">
+    <script src="/a1/upload.js" defer></script>
+</head>
+<body>
+    <main class="upload-card" aria-labelledby="title">
+        <header class="card-header">
+            <span class="brand"><span class="brand-mark" aria-hidden="true">S</span> Sinete</span>
+            <h1 id="title">Enviar certificado A1</h1>
+            <p>O arquivo e a senha vão direto ao cofre. O certificado ficará pendente de liberação.</p>
+        </header>
+        <div class="card-content">
+            <noscript>
+                <p>Ative o JavaScript para enviar o certificado pela tela de certificados do Sinete.</p>
+                <a class="action secondary" href="__SINETE_CONSOLE_ORIGIN__">Abrir console</a>
+            </noscript>
+            <form id="upload-form" novalidate hidden>
+                <div class="field">
+                    <label for="bundle">Arquivo do certificado</label>
+                    <input id="bundle" type="file" accept=".pfx,.p12"
+                        aria-describedby="bundle-hint" aria-errormessage="status" required>
+                    <p id="bundle-hint" class="hint">Arquivo .pfx ou .p12 de até 1 MiB.</p>
+                </div>
+                <div class="field">
+                    <label for="password">Senha do arquivo</label>
+                    <input id="password" type="password" autocomplete="off" spellcheck="false"
+                        aria-errormessage="status" required>
+                </div>
+                <div class="actions">
+                    <button id="submit" class="action primary" type="submit" disabled>Enviar ao cofre</button>
+                    <button id="cancel" class="action secondary" type="button">Cancelar</button>
+                </div>
+            </form>
+            <p id="status" class="notice" role="status" aria-atomic="true" tabindex="-1"></p>
+            <div id="return-actions" class="actions" hidden>
+                <a class="action primary" href="__SINETE_CONSOLE_ORIGIN__">Abrir console</a>
+                <button id="close" class="action secondary" type="button" hidden>Fechar janela</button>
+            </div>
+        </div>
+    </main>
+</body>
+</html>

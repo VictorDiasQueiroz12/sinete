@@ -9,9 +9,13 @@ Sinete starts with ICP-Brasil A1 certificates on e-CAC, gov.br, SEFAZ and
 eSocial. The core knows nothing about any country: each country is a data
 pack in `packs/`.
 
-> **Status: phase 0.** The workspace, the process skeletons, the audit event
-> type and the ledger hash chain exist. Nothing here is usable in production
-> yet.
+**Try the local lab.** The Docker Compose lab includes Keycloak SSO, a
+certificate inventory with direct A1 upload to the vault, scoped history
+and a client download page. See the [local setup](deploy/local-sso/README.md).
+The desktop release pipeline packages previews for macOS Apple Silicon and
+Windows x64. The previews use simulated data. Access to a government portal
+with a real device and certificate still needs end-to-end validation.
+See [binary releases](docs/releases.md).
 
 ## How it works
 
@@ -60,7 +64,9 @@ crates/
   sinete-proto     internal gRPC contracts                    AGPL-3.0-only
   sinete-vault     vault process                              AGPL-3.0-only
   sinete-edge      edge process                               AGPL-3.0-only
-  sinete-console   console process                            AGPL-3.0-only
+  sinete-console   console process and shared downloads       AGPL-3.0-only
+  sinete-custody-console  SSO custody console for the lab     AGPL-3.0-only
+  sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
   sinete-agent     agent service on the PC (phase 4)          Apache-2.0
   sinete-agent-ui  agent app, iced (phase 4)                  Apache-2.0

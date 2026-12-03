@@ -5,7 +5,7 @@ description: >-
   (mode 2): vault, edge and console as separate Deployments from one image.
 type: application
 # Chart version; bumped on every chart change.
-version: 0.1.0
+version: 0.2.0
 # Image version the chart defaults to (the workspace `version` in Cargo.toml).
 appVersion: "0.0.0"
 kubeVersion: ">=1.29.0-0"

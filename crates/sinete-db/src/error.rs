@@ -10,6 +10,9 @@ pub enum Error {
     /// Running the migrations failed.
     #[error("migration failed")]
     Migrate(#[from] sqlx::migrate::MigrateError),
+    /// The legacy migration journal does not match version 8 of browser custody.
+    #[error("legacy browser custody schema is incompatible; upgrade it to version 8 first")]
+    UnknownCustodySchema,
     /// The configured chain has no head row.
     #[error("ledger chain {0} does not exist")]
     UnknownChain(String),

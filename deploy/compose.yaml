@@ -38,7 +38,7 @@ services:
 
 secrets:
   pg_password:
-    file: ./pg_password.dev.txt
+    file: ${SINETE_DEV_POSTGRES_PASSWORD_FILE:?Set SINETE_DEV_POSTGRES_PASSWORD_FILE to a local secret file}
 
 volumes:
   pgdata:

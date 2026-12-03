@@ -5,6 +5,8 @@
 extend-exclude = [
     "Cargo.lock",
     "LICENSES/",
+    # The original custody SQL is checksum-verified on upgrade.
+    "crates/sinete-db/upgrade/v8/",
     # Country packs carry portal names and texts in the country's language.
     "packs/",
     # sqlx offline query data (generated).
@@ -38,6 +40,23 @@ fo = "fo"
 fale = "fale"
 # Windows path in Portuguese ("Arquivos de Programas").
 programas = "programas"
+
+# Portuguese text in the authenticated custody console and its documentation.
+ative = "ative"
+confirme = "confirme"
+exporte = "exporte"
+informe = "informe"
+termine = "termine"
+administrativo = "administrativo"
+atual = "atual"
+cliente = "cliente"
+conter = "conter"
+excede = "excede"
+limite = "limite"
+registre = "registre"
+vai = "vai"
+# EDE is the Triple DES encrypt-decrypt-encrypt construction.
+EDE = "EDE"
 
 [default.extend-identifiers]
 # Plural of PNG ("PNGs"), which the checker splits as "PN" + "Gs".

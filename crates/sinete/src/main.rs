@@ -4,6 +4,8 @@
 //! all` runs the three of them as separate child processes for the
 //! single-container mode.
 
+mod admin;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -38,9 +40,18 @@ enum Cmd {
     Edge,
     /// Run the console process (admin API and UI, tasks, exporter).
     Console,
-    /// Create the first organization, internal CA, sealed KEK and first admin.
-    Init,
-    /// Check the installation against the security checklist.
+    /// Compatibility with the former local enrollment command.
+    #[command(hide = true)]
+    Init {
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+        arguments: Vec<std::ffi::OsString>,
+    },
+    /// Install or upgrade the unified database schema.
+    Database {
+        #[command(subcommand)]
+        command: DatabaseCmd,
+    },
+    /// Check the configured database and primary ledger.
     Doctor,
     /// Ledger tools.
     Ledger {
@@ -50,9 +61,15 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
+enum DatabaseCmd {
+    /// Upgrade from the native SSO schema or apply pending main migrations.
+    Migrate(admin::DatabaseArgs),
+}
+
+#[derive(Subcommand)]
 enum LedgerCmd {
-    /// Verify the hash chain, Merkle checkpoints and timestamps.
-    Verify,
+    /// Verify the primary audit hash chain and its stored head.
+    Verify(admin::DatabaseArgs),
 }
 
 /// Contents of `sinete.toml`.
@@ -61,7 +78,9 @@ enum LedgerCmd {
 struct Config {
     vault: sinete_vault::Config,
     edge: sinete_edge::Config,
-    console: sinete_console::Config,
+    console: admin::ConsoleConfig,
+    database: admin::DatabaseConfig,
+    console_services: Option<admin::ConsoleServices>,
 }
 
 impl Config {
@@ -86,14 +105,19 @@ async fn main() -> Result<()> {
         Cmd::All => run_all(&cli.config).await,
         Cmd::Vault => Ok(sinete_vault::run(config.vault, shutdown_signal()).await?),
         Cmd::Edge => Ok(sinete_edge::run(config.edge, shutdown_signal()).await?),
-        Cmd::Console => Ok(sinete_console::run(config.console, shutdown_signal()).await?),
-        Cmd::Init => bail!("`sinete init` is not implemented yet (phase 0)"),
-        Cmd::Doctor => bail!("`sinete doctor` is not implemented yet (phase 0)"),
-        Cmd::Ledger {
-            command: LedgerCmd::Verify,
-        } => {
-            bail!("`sinete ledger verify` is not implemented yet (phase 1)")
+        Cmd::Console => {
+            admin::console(config.console, &config.database, config.console_services).await
         }
+        Cmd::Init { .. } => bail!(
+            "local administrator enrollment is disabled; configure OIDC and sign in through SSO"
+        ),
+        Cmd::Doctor => admin::doctor(&config.console, &config.database).await,
+        Cmd::Database {
+            command: DatabaseCmd::Migrate(args),
+        } => admin::migrate(&args).await,
+        Cmd::Ledger {
+            command: LedgerCmd::Verify(args),
+        } => admin::verify(&args).await,
     }
 }
 

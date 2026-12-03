@@ -27,9 +27,8 @@
 //!    Sinete groups through `group_map` (unmapped values are ignored); they
 //!    never grant the administrator role, which only a local membership
 //!    does.
-//! 4. If `amr`/`acr` prove multi-factor authentication the session is
-//!    authenticated; otherwise the person must also present a Sinete passkey
-//!    or TOTP code, as after a password.
+//! 4. The provider must attest multi-factor authentication through
+//!    `amr` or `acr`. Without that proof no session is issued.
 //!
 //! Discovery and the JWKS are cached for an hour; an unknown `kid` refreshes
 //! the JWKS at most once a minute (key rotation without a restart, without

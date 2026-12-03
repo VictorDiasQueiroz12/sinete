@@ -78,7 +78,7 @@ use crate::identity::{
     ClientAuth, ClientAuthError, DeviceIdentity, SessionError, SessionQuery, SessionVerifier,
     bearer_token, device_from_certificate,
 };
-use crate::packs::{PackError, registry_from_config};
+use crate::packs::{ApplicationPack, PackError, registry_from_config};
 use crate::recorder::{
     RequestRecord, RequestRecorder, ResponseRecord, SessionId, SessionInfo, SessionRecorder,
     SessionSummary, record_headers, sha256_hex,
@@ -264,6 +264,7 @@ impl ProxyBuilder {
                 sign_timeout: self.sign_timeout,
                 connect_overrides: self.connect_overrides,
             }),
+            application_pack: None,
         }
     }
 }
@@ -315,6 +316,7 @@ struct State {
 #[derive(Clone)]
 pub struct Proxy {
     state: Arc<State>,
+    application_pack: Option<Arc<ApplicationPack>>,
 }
 
 impl fmt::Debug for Proxy {
@@ -326,6 +328,26 @@ impl fmt::Debug for Proxy {
 }
 
 impl Proxy {
+    /// Restricts configured portals to the pack's exact active or confirmed
+    /// application, host and port. Unlisted observation routes are excluded.
+    #[must_use]
+    pub fn with_application_pack(mut self, pack: ApplicationPack) -> Self {
+        self.application_pack = Some(Arc::new(pack));
+        self
+    }
+
+    fn route(&self, host: &str, port: u16) -> Result<Arc<Application>, AppError> {
+        let app = self.state.apps.route(host, port)?;
+        if self
+            .application_pack
+            .as_ref()
+            .is_some_and(|pack| !pack.allows(&app))
+        {
+            return Err(AppError::UnknownHost);
+        }
+        Ok(app)
+    }
+
     /// Starts building a proxy from its parts.
     #[must_use]
     pub fn builder(
@@ -410,8 +432,7 @@ impl Proxy {
                 () = &mut shutdown => return Ok(()),
                 accepted = listener.accept() => match accepted {
                     Ok((tcp, peer)) => {
-                        let state = Arc::clone(&self.state);
-                        tokio::spawn(accept_client(state, tcp, peer));
+                        tokio::spawn(accept_client(self.clone(), tcp, peer));
                     }
                     Err(e) => {
                         tracing::warn!(error = %e, "proxy accept failed");
@@ -430,14 +451,14 @@ struct Client {
     peer: SocketAddr,
 }
 
-async fn accept_client(state: Arc<State>, tcp: TcpStream, peer: SocketAddr) {
-    match &state.client_auth {
+async fn accept_client(proxy: Proxy, tcp: TcpStream, peer: SocketAddr) {
+    match &proxy.state.client_auth {
         ClientAuth::InsecureDev { device } => {
             let client = Client {
                 device: Some(device.clone()),
                 peer,
             };
-            serve_client(Arc::clone(&state), tcp, client).await;
+            serve_client(proxy, tcp, client).await;
         }
         ClientAuth::Mtls {
             config,
@@ -467,22 +488,22 @@ async fn accept_client(state: Arc<State>, tcp: TcpStream, peer: SocketAddr) {
                 }
                 None => None,
             };
-            serve_client(Arc::clone(&state), tls, Client { device, peer }).await;
+            serve_client(proxy, tls, Client { device, peer }).await;
         }
     }
 }
 
 /// Serves the HTTP/1.1 connection from the agent, which may only carry
 /// `CONNECT`.
-async fn serve_client<I>(state: Arc<State>, io: I, client: Client)
+async fn serve_client<I>(proxy: Proxy, io: I, client: Client)
 where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let client = Arc::new(client);
     let service = service_fn(move |req| {
-        let state = Arc::clone(&state);
+        let proxy = proxy.clone();
         let client = Arc::clone(&client);
-        async move { Ok::<_, Infallible>(handle_connect(state, client, req).await) }
+        async move { Ok::<_, Infallible>(handle_connect(proxy, client, req).await) }
     });
     let mut builder = hyper::server::conn::http1::Builder::new();
     builder
@@ -523,7 +544,7 @@ fn refuse(reason: BlockReason, site: String, code: StatusCode) -> Response<Proxy
 
 #[allow(clippy::too_many_lines)]
 async fn handle_connect(
-    state: Arc<State>,
+    proxy: Proxy,
     client: Arc<Client>,
     req: Request<Incoming>,
 ) -> Response<ProxyBody> {
@@ -552,7 +573,7 @@ async fn handle_connect(
         );
         return res;
     };
-    let app = match state.apps.route(authority.host(), port) {
+    let app = match proxy.route(authority.host(), port) {
         Ok(app) => app,
         Err(e) => {
             let reason = if matches!(e, AppError::PortNotAllowed) {
@@ -563,6 +584,7 @@ async fn handle_connect(
             return refuse(reason, site, StatusCode::FORBIDDEN);
         }
     };
+    let state = proxy.state;
     if app.legacy_tls && state.legacy.is_none() {
         tracing::warn!(app = %app.id, "CONNECT refused: legacy TLS connector not installed");
         return refuse(

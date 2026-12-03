@@ -1,5 +1,6 @@
 [package]
 name = "sinete-vault"
+build = "../db-tests-build.rs"
 description = "Sinete vault process: keys, Cedar policies and signing"
 license = "AGPL-3.0-only"
 version.workspace = true
@@ -16,14 +17,22 @@ workspace = true
 sinete-core.workspace = true
 sinete-proto.workspace = true
 sinete-db.workspace = true
-aws-lc-rs.workspace = true
+sinete-rc2-ffi.workspace = true
+aws-lc-rs = { workspace = true, features = ["legacy-des"] }
 axum = { workspace = true, features = ["http1", "tokio"] }
+axum-server = { workspace = true, features = ["tls-rustls"] }
+der.workspace = true
+http-body-util.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["http2", "server", "client"] }
 hyper-util = { workspace = true, features = ["tokio", "server", "http2", "server-graceful"] }
+ribergshamra-core.workspace = true
+ribergshamra-pkcs12 = { workspace = true, features = ["aws-lc"] }
+riptering = { workspace = true, features = ["aws-lc"] }
 rustls.workspace = true
 rustls-pki-types = { workspace = true, features = ["std"] }
 serde.workspace = true
+sqlx.workspace = true
 tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "sync", "time"] }
 tokio-rustls.workspace = true
 thiserror.workspace = true
@@ -32,10 +41,13 @@ tonic = { workspace = true, features = ["codegen"] }
 tower = { workspace = true, features = ["util"] }
 secrecy.workspace = true
 tracing.workspace = true
+url.workspace = true
 uuid.workspace = true
+x509-cert.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-http-body-util.workspace = true
+p12-keystore.workspace = true
+rcgen.workspace = true
 tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "sync", "time", "io-util"] }
 toml.workspace = true

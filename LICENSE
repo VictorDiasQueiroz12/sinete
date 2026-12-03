@@ -3,7 +3,8 @@ Cargo.toml.
 
 AGPL-3.0-only (LICENSES/AGPL-3.0-only.txt)
   The server: crates/sinete, crates/sinete-vault, crates/sinete-edge,
-  crates/sinete-console, crates/sinete-db, crates/sinete-proto.
+  crates/sinete-console, crates/sinete-custody-console, crates/sinete-db,
+  crates/sinete-rc2-ffi, crates/sinete-tasks, crates/sinete-proto.
 
 Apache-2.0 (LICENSES/Apache-2.0.txt)
   Shared and PC-side code: crates/sinete-core, crates/sinete-agent,

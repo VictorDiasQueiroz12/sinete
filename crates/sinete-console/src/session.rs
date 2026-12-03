@@ -25,6 +25,9 @@ use crate::store::{
     BoxFuture, RandomError, StoreError, constant_time_eq, fill_random, hex, sha256,
 };
 
+/// Method recorded for an OIDC sign-in with provider MFA.
+pub(crate) const SSO_SESSION_METHOD: &str = "sso+mfa";
+
 /// Name of the session cookie. The `__Host-` prefix makes browsers refuse it
 /// unless it is `Secure`, has `Path=/` and no `Domain`, so a sibling
 /// subdomain cannot plant or overwrite it.

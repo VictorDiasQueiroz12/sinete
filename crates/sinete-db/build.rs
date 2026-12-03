@@ -8,6 +8,7 @@ fn main() {
     println!("cargo::rustc-check-cfg=cfg(sinete_db_tests)");
     println!("cargo::rerun-if-env-changed=DATABASE_URL");
     println!("cargo::rerun-if-changed=migrations");
+    println!("cargo::rerun-if-changed=upgrade");
     if std::env::var_os("DATABASE_URL").is_some_and(|v| !v.is_empty()) {
         println!("cargo::rustc-cfg=sinete_db_tests");
     }

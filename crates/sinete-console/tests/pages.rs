@@ -8,18 +8,22 @@
     reason = "integration test helpers fail the test on any error"
 )]
 
+mod common;
+
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, Response, StatusCode, header};
 use http_body_util::BodyExt;
+use serde_json::{Value, json};
 use sinete_console::approvals::{
     Approval, ApprovalQueue, DiffKind, DiffLine, InMemoryApprovals, Proposal, ProposalKind,
     ProposalStatus,
 };
 use sinete_console::assets;
-use sinete_console::auth::{PasswordHasher, PasswordParams, UserId};
+use sinete_console::auth::{InMemoryUserDirectory, PasswordHasher, PasswordParams, UserId};
 use sinete_console::certificates::{Certificate, CertificateKind, InMemoryCertificates};
 use sinete_console::history::{
     ChainProof, EventDetail, HistoryAction, HistoryEntry, InMemoryHistory, Outcome,
@@ -30,7 +34,7 @@ use sinete_console::replay::{
 };
 use sinete_console::rules::{Effect, InMemoryRules, Rule, Schedule};
 use sinete_console::security::CONTENT_SECURITY_POLICY;
-use sinete_console::session::SESSION_COOKIE;
+use sinete_console::session::{AuthState, SESSION_COOKIE, SessionStore};
 use sinete_console::{AppState, Config, Services, demo, router};
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
@@ -41,7 +45,7 @@ const XSS_ESCAPED: &str = "&lt;script&gt;alert(1)&lt;/script&gt;";
 const NOT_IMPLEMENTED: &str = "Ainda não implementado";
 
 /// Every page behind sign-in, with the navigation item it highlights.
-const PAGES: [(&str, &str); 11] = [
+const PAGES: [(&str, &str); 12] = [
     ("/", "/"),
     ("/history", "/history"),
     ("/history/ev-184102", "/history"),
@@ -53,6 +57,7 @@ const PAGES: [(&str, &str); 11] = [
     ("/rules", "/rules"),
     ("/rules/fiscal-carteira-a", "/rules"),
     ("/approvals", "/approvals"),
+    ("/downloads", "/downloads"),
 ];
 
 /// Forms whose action does not exist yet: they answer 501.
@@ -63,7 +68,7 @@ const STUBS: [&str; 3] = [
 ];
 
 /// Forms that change state, with the status a bare CSRF-only post gets.
-const ACTIONS: [(&str, StatusCode); 8] = [
+const ACTIONS: [(&str, StatusCode); 7] = [
     // Opens the editor / upload form first.
     ("/rules/new", StatusCode::OK),
     ("/rules/fiscal-carteira-a/proposals", StatusCode::OK),
@@ -73,7 +78,6 @@ const ACTIONS: [(&str, StatusCode); 8] = [
     // A request for content becomes a proposal.
     ("/history/ev-184102/content", StatusCode::ACCEPTED),
     ("/sessions/s_8c1e/requests/r5/access", StatusCode::ACCEPTED),
-    ("/account/totp", StatusCode::CONFLICT),
     ("/approvals/p-0042/refuse", StatusCode::SEE_OTHER),
 ];
 
@@ -86,20 +90,34 @@ fn hasher() -> PasswordHasher {
     .unwrap()
 }
 
-fn build(services: Services) -> Router {
-    let config = Config {
-        public_origin: ORIGIN.to_owned(),
-        ..Config::default()
-    };
-    router(AppState::new(&config, services).unwrap())
+struct TestApp {
+    router: Router,
+    sessions: Arc<dyn SessionStore>,
 }
 
-fn demo_app() -> Router {
+fn build(services: Services) -> TestApp {
+    build_with_cache(services, None)
+}
+
+fn build_with_cache(services: Services, cache: Option<&Path>) -> TestApp {
+    let config = Config {
+        public_origin: ORIGIN.to_owned(),
+        release_cache_dir: cache.map(Path::to_path_buf),
+        ..Config::default()
+    };
+    let sessions = services.sessions.clone();
+    TestApp {
+        router: router(AppState::new(&config, services).unwrap()),
+        sessions,
+    }
+}
+
+fn demo_app() -> TestApp {
     build(demo::services(hasher()).unwrap())
 }
 
-async fn send(app: &Router, req: Request<Body>) -> Response<Body> {
-    app.clone().oneshot(req).await.unwrap()
+async fn send(app: &TestApp, req: Request<Body>) -> Response<Body> {
+    app.router.clone().oneshot(req).await.unwrap()
 }
 
 async fn body(res: Response<Body>) -> String {
@@ -132,54 +150,8 @@ fn post_form(path: &str, cookie: &str, form: &str) -> Request<Body> {
         .unwrap()
 }
 
-fn session_cookie(res: &Response<Body>) -> Option<String> {
-    let v = res.headers().get(header::SET_COOKIE)?.to_str().ok()?;
-    let value = v.strip_prefix(&format!("{SESSION_COOKIE}="))?;
-    let value = value.split(';').next()?;
-    (!value.is_empty()).then(|| value.to_owned())
-}
-
-fn csrf_in(html: &str) -> String {
-    let marker = "name=\"_csrf\" value=\"";
-    let start = html.find(marker).expect("csrf field") + marker.len();
-    let len = html[start..].find('"').unwrap();
-    html[start..start + len].to_owned()
-}
-
-/// Anonymous session: (cookie, csrf).
-async fn anonymous(app: &Router) -> (String, String) {
-    let res = send(app, get("/login", None)).await;
-    let cookie = session_cookie(&res).unwrap();
-    (cookie, csrf_in(&body(res).await))
-}
-
-/// Password accepted, second factor pending: (cookie, csrf).
-async fn pending(app: &Router) -> (String, String) {
-    let (cookie, csrf) = anonymous(app).await;
-    let form = format!(
-        "_csrf={csrf}&email=ana.lima%40silvacontabil.com.br&password={}",
-        demo::PASSWORD
-    );
-    let res = send(app, post_form("/login", &cookie, &form)).await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let cookie = session_cookie(&res).unwrap();
-    let res = send(app, get("/login/second-factor", Some(&cookie))).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let csrf = csrf_in(&body(res).await);
-    (cookie, csrf)
-}
-
-/// Signed in as the demo user: (cookie, csrf).
-async fn signed_in(app: &Router) -> (String, String) {
-    let (cookie, csrf) = pending(app).await;
-    let form = format!("_csrf={csrf}&code={}", demo::CODE);
-    let res = send(app, post_form("/login/second-factor", &cookie, &form)).await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    let cookie = session_cookie(&res).unwrap();
-    let res = send(app, get("/", Some(&cookie))).await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let csrf = csrf_in(&body(res).await);
-    (cookie, csrf)
+async fn signed_in(app: &TestApp) -> (String, String) {
+    common::signed_in(app.sessions.as_ref(), UserId::new(demo::USER_ID)).await
 }
 
 /// No inline scripts, styles or event handlers: the CSP would block them.
@@ -254,19 +226,140 @@ async fn every_page_renders_when_signed_in_and_marks_its_nav_item() {
 #[tokio::test]
 async fn every_page_redirects_to_login_without_a_full_session() {
     let app = demo_app();
-    let (pending_cookie, _) = pending(&app).await;
+    let (legacy_cookie, _) = common::session(
+        app.sessions.as_ref(),
+        AuthState::Authenticated {
+            user: UserId::new(demo::USER_ID),
+            method: "passkey".to_owned(),
+        },
+    )
+    .await;
     for (path, _) in PAGES {
         let res = send(&app, get(path, None)).await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
         assert_eq!(res.headers()[header::LOCATION], "/login", "{path}");
 
-        let res = send(&app, get(path, Some(&pending_cookie))).await;
+        let res = send(&app, get(path, Some(&legacy_cookie))).await;
         assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
-        assert_eq!(res.headers()[header::LOCATION], "/login/second-factor");
+        assert_eq!(res.headers()[header::LOCATION], "/login");
 
         let res = send(&app, htmx_get(path, &"b".repeat(64))).await;
         assert_eq!(res.headers()["hx-redirect"], "/login", "{path}");
     }
+}
+
+const RELEASE_BYTES: &[u8] = b"PK\x03\x04fixture";
+const RELEASE_DIGEST: &str = "102855d599837ca8258d565736139b711e301989df39f506468076decfea1dac";
+
+struct ReleaseCache(PathBuf);
+
+impl ReleaseCache {
+    fn create() -> Self {
+        let path =
+            std::env::temp_dir().join(format!("sinete-console-releases-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn publish(&self, assets: &[Value]) {
+        let catalog = json!({"schema": 1, "repository": "ryro-hq/sinete", "assets": assets});
+        std::fs::write(self.0.join("catalog.json"), catalog.to_string()).unwrap();
+    }
+
+    fn write_asset(&self, data: &[u8]) {
+        std::fs::write(self.0.join(format!("{RELEASE_DIGEST}.asset")), data).unwrap();
+    }
+}
+
+impl Drop for ReleaseCache {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn member_downloads_only_the_current_verified_github_release_asset() {
+    let mut services = demo::services(hasher()).unwrap();
+    let mut member = services
+        .users
+        .find_by_id(&UserId::new(demo::USER_ID))
+        .await
+        .unwrap()
+        .unwrap();
+    member.admin = false;
+    let users = InMemoryUserDirectory::new();
+    users.insert(member).unwrap();
+    services.users = Arc::new(users);
+
+    let cache = ReleaseCache::create();
+    let app = build_with_cache(services, Some(&cache.0));
+    let (cookie, _) = signed_in(&app).await;
+    let path = format!("/downloads/windows-x86_64/{RELEASE_DIGEST}");
+
+    let anonymous = send(&app, get(&path, None)).await;
+    assert_eq!(anonymous.status(), StatusCode::SEE_OTHER);
+    assert_eq!(anonymous.headers()[header::LOCATION], "/login");
+
+    let unavailable = body(send(&app, get("/downloads", Some(&cookie))).await).await;
+    assert!(unavailable.contains("Catálogo de releases indisponível"));
+    assert!(!unavailable.contains(&path));
+
+    cache.publish(&[]);
+    let empty = body(send(&app, get("/downloads", Some(&cookie))).await).await;
+    assert!(empty.contains("Nenhum cliente publicado nas Releases do GitHub"));
+    assert!(empty.contains("https://github.com/ryro-hq/sinete/releases"));
+    assert!(!empty.contains(&path));
+
+    let mut release = json!({
+        "platform": "windows-x86_64",
+        "tag": "v0.1.0-beta.1",
+        "name": "sinete-windows-x86_64-preview.zip",
+        "sha256": RELEASE_DIGEST,
+        "size": RELEASE_BYTES.len(),
+        "prerelease": true
+    });
+    cache.publish(&[release.clone()]);
+    cache.write_asset(RELEASE_BYTES);
+    let page = body(send(&app, get("/downloads", Some(&cookie))).await).await;
+    assert!(page.contains("https://github.com/ryro-hq/sinete/releases/tag/v0.1.0-beta.1"));
+    assert!(page.contains("Prévia com dados simulados"));
+    assert!(page.contains(&path));
+
+    let asset = send(&app, get(&path, Some(&cookie))).await;
+    assert_eq!(asset.status(), StatusCode::OK);
+    assert_eq!(asset.headers()[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        asset.headers()[header::CONTENT_TYPE],
+        "application/octet-stream"
+    );
+    assert_eq!(
+        asset.headers()[header::CONTENT_DISPOSITION],
+        "attachment; filename=\"sinete-windows-x86_64-preview.zip\""
+    );
+    assert_eq!(
+        asset
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .as_ref(),
+        RELEASE_BYTES
+    );
+
+    cache.write_asset(b"PK\x03\x04tamper!");
+    assert_eq!(
+        send(&app, get(&path, Some(&cookie))).await.status(),
+        StatusCode::NOT_FOUND
+    );
+
+    cache.write_asset(RELEASE_BYTES);
+    release["sha256"] = json!("a".repeat(64));
+    cache.publish(&[release]);
+    assert_eq!(
+        send(&app, get(&path, Some(&cookie))).await.status(),
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -285,27 +378,16 @@ async fn unknown_ids_are_not_found() {
 }
 
 #[tokio::test]
-async fn sign_in_pages_follow_the_design_without_inline_code() {
+async fn sign_in_page_without_a_provider_has_no_local_login() {
     let app = demo_app();
     let res = send(&app, get("/login", None)).await;
     let html = body(res).await;
     assert_no_inline_code(&html, "login");
-    assert!(html.contains("Entrar"));
     assert!(html.contains("Silva Contabilidade"), "organization shown");
-    assert!(html.contains("data-passkey=\"get\""), "passkey sign-in");
-    assert!(html.contains("autocomplete=\"current-password\""));
+    assert!(html.contains("O SSO está indisponível"));
+    assert!(!html.contains("data-passkey=\"get\""));
+    assert!(!html.contains("type=\"password\""));
     assert!(current_nav(&html).is_none());
-
-    let (cookie, _) = pending(&app).await;
-    let html = body(send(&app, get("/login/second-factor", Some(&cookie))).await).await;
-    assert_no_inline_code(&html, "second factor");
-    assert!(html.contains("Confirme que é você"));
-    assert!(html.contains(demo::EMAIL), "names the account");
-    assert!(html.contains("autocomplete=\"one-time-code\""));
-    assert!(
-        html.contains("<label for=\"code\">"),
-        "the code input is labelled"
-    );
 }
 
 #[tokio::test]
@@ -406,12 +488,10 @@ async fn actions_need_csrf_and_sign_in() {
             assert_no_inline_code(&body(res).await, path);
         }
     }
-    // Anonymous sessions pass CSRF but not sign-in.
-    let (anon, anon_csrf) = anonymous(&app).await;
+    let (anon, anon_csrf) = common::session(app.sessions.as_ref(), AuthState::Anonymous).await;
     for (path, _) in ACTIONS {
         let res = send(&app, post_form(path, &anon, &format!("_csrf={anon_csrf}"))).await;
-        assert_eq!(res.status(), StatusCode::SEE_OTHER, "{path}");
-        assert_eq!(res.headers()[header::LOCATION], "/login");
+        assert_eq!(res.status(), StatusCode::FORBIDDEN, "{path}");
     }
 }
 

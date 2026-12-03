@@ -50,7 +50,8 @@ try {
         throw 'The packaged executable differs from the build.'
     }
     [System.IO.File]::Move($stagedArchive, $archive)
-    Get-FileHash -LiteralPath $archive
+    $digest = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
+    Write-Output "$digest  $archiveName"
 }
 finally {
     Remove-Item -LiteralPath $stage.FullName -Recurse -Force
