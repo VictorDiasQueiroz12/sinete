@@ -57,6 +57,27 @@ impl ConsoleServer {
         config: &Config,
         deps: ConsoleDeps,
     ) -> Result<(Services, Arc<PgConsole>), Error> {
+        let oidc_config = config
+            .oidc
+            .as_ref()
+            .ok_or(Error::Config("OIDC is required"))?;
+        let sso_org = oidc_config.organization.clone();
+        if oidc_config.jit_provisioning && sso_org.is_none() {
+            return Err(Error::Config(
+                "oidc.jit_provisioning needs oidc.organization",
+            ));
+        }
+        let secret = match &oidc_config.client_secret_file {
+            Some(path) => Some(read_secret(path).await?),
+            None => None,
+        };
+        let http = Arc::new(RustlsHttp::new(oidc_config.ca_file.as_deref())?);
+        let oidc = Arc::new(OidcClient::new(
+            oidc_config.clone(),
+            &config.public_origin,
+            secret,
+            http,
+        )?);
         let path = config
             .database_url_file
             .as_deref()
@@ -74,12 +95,6 @@ impl ConsoleServer {
             .with_max_connections(config.database_max_connections);
         let db = Db::connect(&db_config).await?;
 
-        let sso_org = config.oidc.as_ref().and_then(|o| o.organization.clone());
-        if config.oidc.as_ref().is_some_and(|o| o.jit_provisioning) && sso_org.is_none() {
-            return Err(Error::Config(
-                "oidc.jit_provisioning needs oidc.organization",
-            ));
-        }
         let pg = Arc::new(PgConsole::new(
             ConsoleStore::new(db),
             deps.kek,
@@ -88,23 +103,6 @@ impl ConsoleServer {
             Duration::from_secs(config.login_window_secs),
             sso_org,
         ));
-
-        let oidc = match &config.oidc {
-            None => None,
-            Some(o) => {
-                let secret = match &o.client_secret_file {
-                    Some(p) => Some(read_secret(p).await?),
-                    None => None,
-                };
-                let http = Arc::new(RustlsHttp::new(o.ca_file.as_deref())?);
-                Some(Arc::new(OidcClient::new(
-                    o.clone(),
-                    &config.public_origin,
-                    secret,
-                    http,
-                )?))
-            }
-        };
 
         let services = Services {
             sessions: pg.clone(),
@@ -116,7 +114,7 @@ impl ConsoleServer {
             overview: pg.clone(),
             approvals: pg.clone(),
             vault: deps.vault,
-            oidc,
+            oidc: Some(oidc),
             password_hasher: PasswordHasher::recommended(),
             ..Services::in_memory()
         };

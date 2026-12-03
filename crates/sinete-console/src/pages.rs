@@ -13,7 +13,6 @@ use serde::Deserialize;
 use time::OffsetDateTime;
 
 use crate::app::{AppError, AppState};
-use crate::audit;
 use crate::auth::{UserId, UserRecord};
 use crate::history::{HistoryFilter, HistoryQuery};
 use crate::html::certificates::CertFilter;
@@ -21,6 +20,7 @@ use crate::html::{self, Chrome, Nav};
 use crate::overview::Shell;
 use crate::routes::{CurrentSession, require_user, wants_fragment};
 use crate::session::Session;
+use crate::{audit, downloads as release_catalog};
 
 /// Entries shown in "Agora há pouco" on the overview.
 const RECENT_ITEMS: usize = 4;
@@ -153,6 +153,42 @@ pub(crate) async fn overview(
     recent.truncate(RECENT_ITEMS);
     recent.reverse();
     html::overview::page(&ctx.chrome(), &overview, &recent).into_response()
+}
+
+/// `GET /downloads`: desktop client installer availability.
+pub(crate) async fn downloads(
+    State(app): State<AppState>,
+    session: CurrentSession,
+    headers: HeaderMap,
+) -> Response {
+    let ctx = ctx!(app, session, headers);
+    let catalog = release_catalog::read_catalog(app.release_cache()).await;
+    html::downloads::page(&ctx.chrome(), catalog.as_ref()).into_response()
+}
+
+/// Delivers the currently listed asset after authenticating the session and
+/// verifying the cached file against the release digest and size.
+pub(crate) async fn download_asset(
+    State(app): State<AppState>,
+    session: CurrentSession,
+    headers: HeaderMap,
+    Path((platform, sha256)): Path<(String, String)>,
+) -> Response {
+    if let Err(response) = require_user(&app, session, &headers).await {
+        return *response;
+    }
+    release_catalog::open_asset(app.release_cache(), &platform, sha256)
+        .await
+        .unwrap_or_else(|| {
+            (
+                StatusCode::NOT_FOUND,
+                html::error(
+                    crate::text::NOT_FOUND_TITLE,
+                    crate::text::DOWNLOADS_ASSET_MISSING,
+                ),
+            )
+                .into_response()
+        })
 }
 
 async fn history_view(

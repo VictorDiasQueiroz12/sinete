@@ -14,14 +14,16 @@
 //!   the Postgres implementations over `sinete-db`.
 //! - [`server`] runs everything: gRPC over mTLS ([`server::VaultServer`])
 //!   plus `/livez` and `/readyz`. [`client`] connects to it.
-//! - [`run`] serves only the health endpoints (kept for the binary until it
-//!   switches to [`server::VaultServer::serve`]).
+//! - [`a1`] and the optional custody HTTPS listener isolate local PKCS#12
+//!   intake and store encrypted credentials pending release.
 
+pub mod a1;
 pub mod admin;
 pub mod audit;
 pub mod changes;
 pub mod client;
 mod config;
+mod custody;
 pub mod kek;
 pub mod pg;
 pub mod policy;
@@ -30,41 +32,104 @@ pub mod service;
 pub mod session;
 pub mod store;
 
-use std::future::Future;
+use std::{future::Future, io, net::SocketAddr};
 
 use axum::{Router, http::StatusCode, routing::get};
 pub use config::{
     ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig, KekConfig, TlsConfig,
 };
-use tokio::net::TcpListener;
+pub use custody::CustodyConfig;
+use tokio::{net::TcpListener, sync::watch};
 
 /// Default port of the `vault` process (health endpoints).
 pub const DEFAULT_PORT: u16 = 7401;
 
-/// HTTP routes of the health-only process ([`run`]). The full server uses
-/// [`server::health_router`], whose `/readyz` reflects the seal state.
+/// HTTP routes for the process with no custody or gRPC configured.
+/// The full server uses [`server::health_router`], whose `/readyz` reflects
+/// the seal state.
 pub fn router() -> Router {
     Router::new()
         .route("/livez", get(|| async { StatusCode::OK }))
         .route("/readyz", get(|| async { StatusCode::OK }))
 }
 
-/// Serves only the health endpoints until `shutdown` resolves. The real
-/// process is [`server::VaultServer::serve`].
+/// Runs the configured vault servers until `shutdown` resolves.
+///
+/// Enabling gRPC requires the production database, mTLS and sealed KEK
+/// settings. The isolated custody listener may run by itself or alongside
+/// gRPC, using distinct listener addresses. An unconfigured process exposes
+/// just its HTTP health endpoints.
 ///
 /// # Errors
-///
-/// Fails if the listen address cannot be bound or the server stops with an
-/// I/O error.
+/// Fails on invalid settings, unavailable services and listener I/O errors.
 pub async fn run(
+    mut config: Config,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    config.validate().map_err(io::Error::other)?;
+    let grpc_is_configured = config.grpc_is_configured();
+    let custody = config.custody.take();
+    match (grpc_is_configured, custody) {
+        (true, Some(custody)) => {
+            let address = custody.listen.unwrap_or(config.listen);
+            run_combined(config, address, custody, shutdown).await
+        }
+        (true, None) => run_grpc(config, shutdown).await,
+        (false, Some(custody)) => {
+            let address = custody.listen.unwrap_or(config.listen);
+            custody::serve(address, custody, shutdown).await
+        }
+        (false, None) => {
+            let listener = TcpListener::bind(config.listen).await?;
+            tracing::info!(process = "vault", listen = %listener.local_addr()?, "listening");
+            axum::serve(listener, router())
+                .with_graceful_shutdown(shutdown)
+                .await
+        }
+    }
+}
+
+async fn run_grpc(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()> {
-    let listener = TcpListener::bind(config.listen).await?;
-    tracing::info!(process = "vault", listen = %listener.local_addr()?, "listening");
-    axum::serve(listener, router())
-        .with_graceful_shutdown(shutdown)
+) -> io::Result<()> {
+    let deps = server::ProductionDeps::production(&config, session::UnavailableSessions)
         .await
+        .map_err(io::Error::other)?;
+    server::VaultServer::serve(config, deps, shutdown)
+        .await
+        .map_err(io::Error::other)
+}
+
+async fn run_combined(
+    config: Config,
+    address: SocketAddr,
+    custody: CustodyConfig,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    let (stop, stopping) = watch::channel(false);
+    let grpc = run_grpc(config, wait_for_stop(stopping.clone()));
+    let intake = custody::serve(address, custody, wait_for_stop(stopping));
+    tokio::pin!(grpc, intake);
+    tokio::select! {
+        result = &mut grpc => {
+            stop.send_replace(true);
+            result.and(intake.await)
+        }
+        result = &mut intake => {
+            stop.send_replace(true);
+            result.and(grpc.await)
+        }
+        () = shutdown => {
+            stop.send_replace(true);
+            let (grpc, intake) = tokio::join!(grpc, intake);
+            grpc.and(intake)
+        }
+    }
+}
+
+async fn wait_for_stop(mut stopping: watch::Receiver<bool>) {
+    let _ = stopping.wait_for(|stop| *stop).await;
 }
 
 #[cfg(test)]

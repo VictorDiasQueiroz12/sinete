@@ -6,7 +6,7 @@ use secrecy::{ExposeSecret, SecretString};
 use sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use sqlx::{Postgres, Transaction};
 
-use crate::{Error, MIGRATOR};
+use crate::{Error, migrate_with_custody};
 
 /// Which Sinete process is connecting. Sets the `application_name`, so
 /// `pg_stat_activity` and the server logs show who holds a lock.
@@ -218,8 +218,7 @@ impl Db {
     ///
     /// Returns an error if a migration fails or was changed after it ran.
     pub async fn migrate(&self) -> Result<(), Error> {
-        MIGRATOR.run(&self.pool).await?;
-        Ok(())
+        migrate_with_custody(&self.pool).await
     }
 }
 

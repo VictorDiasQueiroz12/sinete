@@ -34,8 +34,9 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 time = { workspace = true, features = ["formatting", "macros"] }
-tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "time", "fs", "sync"] }
+tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "time", "fs", "sync", "io-util"] }
 tokio-rustls.workspace = true
+tokio-util = { workspace = true, features = ["io"] }
 tonic = { workspace = true, features = ["codegen"] }
 tracing.workspace = true
 uuid.workspace = true

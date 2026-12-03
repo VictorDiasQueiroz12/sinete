@@ -29,15 +29,19 @@ pub mod changes;
 pub mod checkpoint;
 pub mod console_store;
 pub mod content;
+pub mod custody_ledger;
 mod db;
 mod error;
 pub mod export;
+pub mod history;
 pub mod ledger;
 pub mod lock;
 pub mod policies;
+mod upgrade;
 
 pub use db::{Db, DbConfig, Process, Tls};
 pub use error::Error;
+pub use upgrade::migrate_with_custody;
 
 /// The migrations in `crates/sinete-db/migrations`, embedded at build time.
 ///

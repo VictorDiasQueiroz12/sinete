@@ -26,6 +26,7 @@ pub(crate) const NAV_SESSIONS: &str = "Sessões";
 pub(crate) const NAV_CERTIFICATES: &str = "Certificados";
 pub(crate) const NAV_RULES: &str = "Regras";
 pub(crate) const NAV_APPROVALS: &str = "Aprovações";
+pub(crate) const NAV_DOWNLOADS: &str = "Baixar cliente";
 pub(crate) const NAV_PEOPLE: &str = "Pessoas";
 pub(crate) const NAV_SETTINGS: &str = "Configurações";
 pub(crate) const NAV_SOON: &str = "em breve";
@@ -33,6 +34,27 @@ pub(crate) const ORGANIZATION: &str = "Organização";
 pub(crate) const SIGN_OUT: &str = "Sair";
 pub(crate) const LEDGER_INTACT: &str = "Histórico íntegro";
 pub(crate) const LEDGER_BROKEN: &str = "Histórico com falha";
+
+// Client downloads.
+pub(crate) const DOWNLOADS_RELEASES: &str = "GitHub Releases";
+pub(crate) const DOWNLOADS_RELEASES_LINK: &str = "Ver releases do Sinete";
+pub(crate) const DOWNLOADS_RELEASE_LINK: &str = "Ver esta versão no GitHub";
+pub(crate) const DOWNLOADS_EMPTY: &str = "Nenhum cliente publicado nas Releases do GitHub.";
+pub(crate) const DOWNLOADS_UNAVAILABLE: &str = "Catálogo de releases indisponível.";
+pub(crate) const DOWNLOADS_PLATFORM_MISSING: &str =
+    "Nenhum cliente publicado para esta plataforma.";
+pub(crate) const DOWNLOADS_ASSET_MISSING: &str =
+    "Arquivo de release indisponível. Atualize a página de downloads.";
+pub(crate) const DOWNLOADS_MACOS_ARM64: &str = "macOS · Apple Silicon";
+pub(crate) const DOWNLOADS_MACOS_X86_64: &str = "macOS · Intel";
+pub(crate) const DOWNLOADS_WINDOWS_X86_64: &str = "Windows · x64";
+pub(crate) const DOWNLOADS_WINDOWS_ARM64: &str = "Windows · ARM64";
+pub(crate) const DOWNLOADS_STABLE: &str = "Estável";
+pub(crate) const DOWNLOADS_PRERELEASE: &str = "Pré-lançamento";
+pub(crate) const DOWNLOADS_PREVIEW: &str =
+    "Prévia com dados simulados. O acesso ao gov.br está em desenvolvimento.";
+pub(crate) const DOWNLOADS_ACTION: &str = "Baixar";
+pub(crate) const DOWNLOADS_VERIFY: &str = "Verificar arquivo";
 
 /// "seq 184.223 · carimbo 09:20".
 pub(crate) fn ledger_line(seq: u64, checkpoint: &str) -> String {
@@ -53,43 +75,11 @@ pub(crate) const LOGIN_POINTS: [(&str, &str); 3] = [
     ("Regra por site", "Pessoa, certificado e horário."),
     ("Histórico completo", "Encadeado e verificável."),
 ];
-pub(crate) const LOGIN_LEAD: &str = "Use a passkey deste computador ou a conta da empresa.";
-pub(crate) const LOGIN_PASSKEY: &str = "Entrar com passkey";
-pub(crate) const LOGIN_SSO: &str = "Entrar com a conta da empresa";
-pub(crate) const LOGIN_OR_PASSWORD: &str = "ou com e-mail e senha";
-pub(crate) const EMAIL: &str = "E-mail";
-pub(crate) const PASSWORD: &str = "Senha";
+pub(crate) const LOGIN_LEAD: &str = "Acesse com a conta da sua organização.";
+pub(crate) const LOGIN_SSO: &str = "Entrar com SSO";
+pub(crate) const LOGIN_SSO_UNAVAILABLE: &str =
+    "O SSO está indisponível. Entre em contato com o administrador.";
 pub(crate) const CONTINUE: &str = "Continuar";
-pub(crate) const LOGIN_NEXT_STEP: &str =
-    "Com senha, você confirma com um segundo fator no próximo passo.";
-pub(crate) const LOGIN_SECURE: &str =
-    "Conexão protegida. Todo acesso fica registrado no histórico.";
-
-/// Shown for every failed sign-in, whatever the cause.
-pub const LOGIN_FAILED: &str =
-    "Não foi possível entrar. Confira o e-mail e a senha e tente de novo.";
-/// Shown for every failed second factor.
-pub const SECOND_FACTOR_FAILED: &str = "O código não foi aceito. Tente de novo.";
-/// Shown when the rate limiter refuses an attempt.
-pub const TOO_MANY_ATTEMPTS: &str = "Muitas tentativas. Espere alguns minutos e tente de novo.";
-
-// Second factor.
-pub(crate) const MFA_TITLE: &str = "Confirme que é você";
-pub(crate) const MFA_LEAD_BEFORE: &str = "A senha de ";
-pub(crate) const MFA_LEAD_AFTER: &str = " está certa. Falta o segundo fator para liberar o acesso.";
-pub(crate) const MFA_PASSKEY: &str = "Usar passkey";
-pub(crate) const MFA_OR_CODE: &str = "ou código do app autenticador";
-pub(crate) const MFA_CODE: &str = "Código de 6 dígitos";
-pub(crate) const MFA_VERIFY: &str = "Confirmar";
-pub(crate) const MFA_EXPIRES: &str = "Este passo expira em ";
-pub(crate) const MFA_BACK: &str = "Voltar e trocar de conta";
-
-/// Warning under the second-factor card.
-pub(crate) fn mfa_attempts(max: u32) -> String {
-    format!(
-        "Depois de {max} códigos errados esta tentativa é encerrada, e o administrador recebe um alerta."
-    )
-}
 
 // Errors and stubs.
 pub(crate) const NOT_FOUND_TITLE: &str = "Página não encontrada";
@@ -653,37 +643,23 @@ pub(crate) fn time_span(start: OffsetDateTime, end: Option<OffsetDateTime>) -> S
 // ----- passkeys, SSO and the account -------------------------------------------
 
 pub(crate) const PASSKEY_UNAVAILABLE: &str =
-    "Não foi possível usar a passkey neste navegador. Tente de novo ou use outro método.";
-pub(crate) const MFA_NONE: &str =
-    "Você ainda não tem passkey nem código no Sinete. Peça a um administrador para cadastrar um.";
+    "Não foi possível usar a passkey neste navegador. Tente novamente.";
 pub(crate) const SSO_FAILED_TITLE: &str = "Não foi possível entrar com a conta da empresa";
 pub(crate) const SSO_FAILED_TEXT: &str = "O login pela conta da empresa não foi aceito. Tente de novo; se continuar, fale com um administrador.";
 pub(crate) const SSO_CONTINUE_TITLE: &str = "Entrando no Sinete";
 pub(crate) const NAV_ACCOUNT: &str = "Minha conta";
-pub(crate) const ACCOUNT_LEAD: &str = "Passkeys, código de verificação e sessões abertas.";
+pub(crate) const ACCOUNT_LEAD: &str = "Passkeys para aprovar mudanças e sessões abertas.";
 pub(crate) const ACCOUNT_PASSKEYS: &str = "Passkeys";
 pub(crate) const ACCOUNT_NO_PASSKEYS: &str =
     "Nenhuma passkey ainda. Administradores precisam de uma para aprovar mudanças.";
 pub(crate) const ACCOUNT_ADD_PASSKEY: &str = "Cadastrar passkey";
 pub(crate) const PASSKEY_LABEL: &str = "Nome da passkey";
 pub(crate) const PASSKEY_DEFAULT_LABEL: &str = "Passkey";
-pub(crate) const ACCOUNT_TOTP: &str = "Código de verificação (TOTP)";
-pub(crate) const TOTP_ACTIVE: &str = "Ativo";
-pub(crate) const TOTP_NONE: &str = "Use um aplicativo autenticador como segundo fator.";
-pub(crate) const TOTP_START: &str = "Configurar aplicativo";
-pub(crate) const TOTP_ENROLL_LEAD: &str = "Adicione esta chave ao aplicativo autenticador e digite o código que ele mostrar. Ela não será mostrada de novo.";
-pub(crate) const TOTP_SECRET: &str = "Chave";
-pub(crate) const TOTP_URI: &str = "Endereço otpauth";
-pub(crate) const TOTP_EXISTS_TITLE: &str = "Código já configurado";
-pub(crate) const TOTP_EXISTS_TEXT: &str = "Este usuário já tem um código de verificação ativo.";
-pub(crate) const TOTP_FAILED_TITLE: &str = "Código não aceito";
-pub(crate) const TOTP_FAILED_TEXT: &str = "O código não confere. Configure o aplicativo de novo.";
 pub(crate) const ACCOUNT_SESSIONS: &str = "Sessões";
 pub(crate) const ACCOUNT_SESSIONS_LEAD: &str = "Encerra todas as suas sessões, inclusive esta.";
 pub(crate) const ACCOUNT_REVOKE: &str = "Sair de todos os lugares";
 pub(crate) const STALE_TITLE: &str = "Entre de novo";
-pub(crate) const STALE_TEXT: &str =
-    "Para mudar passkeys ou códigos, entre de novo: só sessões abertas há pouco podem fazer isso.";
+pub(crate) const STALE_TEXT: &str = "Entre de novo para cadastrar uma passkey de aprovação.";
 pub(crate) const PASSKEY_FAILED_TITLE: &str = "Passkey não aceita";
 pub(crate) const PASSKEY_FAILED_TEXT: &str = "A passkey não foi aceita. Nada foi alterado.";
 pub(crate) const ADMIN_ONLY_TITLE: &str = "Só administradores";

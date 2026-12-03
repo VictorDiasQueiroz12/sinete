@@ -45,6 +45,15 @@ pub trait SessionVerifier: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Session, SessionError>> + Send;
 }
 
+/// CLI guard until the edge issues user sessions verifiable by the vault.
+pub(crate) struct UnavailableSessions;
+
+impl SessionVerifier for UnavailableSessions {
+    async fn verify(&self, _token: &SecretString) -> Result<Session, SessionError> {
+        Err(SessionError::Unavailable)
+    }
+}
+
 /// **Tests and development only.** Sessions in process memory, by token.
 #[derive(Default)]
 pub struct InMemorySessions {

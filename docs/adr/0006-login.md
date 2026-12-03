@@ -1,20 +1,15 @@
-# 6. Own login, SSO, or both
+# 6. Single sign-on for console access
 
 Status: accepted
 
 ## Decision
 
-Each organization chooses own login, OIDC SSO, or both.
-
-- Own login: passkey, or password (Argon2id) plus a second factor. Never a
-  password alone.
-- SSO: OIDC with PKCE. If `amr`/`acr` do not prove a second factor, Sinete
-  asks for its own passkey. SAML is out of scope for launch.
-- Administrators always register a Sinete passkey, even with SSO. Only that
-  passkey can sign changes that the vault accepts.
-- A break-glass local account requires two people and raises an alert.
+Users enter the console through their organization's OpenID Connect provider.
+Sinete uses Authorization Code with PKCE and verifies the identity token and
+its MFA evidence. Administrators register a Sinete passkey after sign-in to
+approve sensitive changes. Recovery of access belongs to the identity provider.
 
 ## Consequences
 
-A compromised identity provider grants console access but cannot change
-rules or release certificates.
+The identity provider controls console authentication. The vault verifies
+the administrator's signed approval before applying a sensitive change.

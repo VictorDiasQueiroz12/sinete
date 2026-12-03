@@ -9,9 +9,7 @@
 //!   absolute timeouts and id rotation on every privilege change;
 //! - a synchronizer CSRF token per session plus `Origin`/`Sec-Fetch-Site`
 //!   checks on every state-changing request;
-//! - login with a passkey, or a password (Argon2id) that always requires a
-//!   second factor (TOTP or passkey), or OIDC SSO with step-up to a Sinete
-//!   factor when the identity provider does not prove MFA ([`auth`]);
+//! - OIDC single sign-on with MFA attested by the identity provider ([`auth`]);
 //! - every sign-in, failed sign-in, history search, content read, proposal
 //!   and approval is linked into the ledger in the same transaction as the
 //!   action (fail closed);
@@ -32,8 +30,6 @@
 //! (`assets/brand/README.md`), with Geist and Geist Mono self-hosted. All UI
 //! copy (Portuguese) lives in one module, ready for translation.
 //!
-//! To look at the screens with the demo data, run
-//! `cargo run -p sinete-console --example demo` (see `examples/demo.rs`).
 
 mod actions;
 mod app;
@@ -44,6 +40,7 @@ pub mod auth;
 pub mod certificates;
 pub mod changes;
 pub mod demo;
+pub mod downloads;
 pub mod history;
 mod html;
 pub mod http_client;
@@ -71,7 +68,6 @@ use tokio::net::TcpListener;
 
 pub use app::{AppState, Services, router};
 pub use html::{CSRF_FIELD, HTMX_CONFIG};
-pub use routes::{LOGIN_FAILED, SECOND_FACTOR_FAILED, TOO_MANY_ATTEMPTS};
 pub use server::{ConsoleDeps, ConsoleServer};
 
 use crate::auth::oidc::OidcConfig;
@@ -116,8 +112,11 @@ pub struct Config {
     pub rp_id: Option<String>,
     /// Name authenticators show for the relying party.
     pub rp_name: String,
-    /// OIDC single sign-on; off when absent.
+    /// OIDC single sign-on, required by the production console.
     pub oidc: Option<OidcConfig>,
+    /// Absolute path to the read-only GitHub Releases cache. By default its
+    /// location comes from the `SINETE_RELEASE_CACHE_DIR` environment variable.
+    pub release_cache_dir: Option<PathBuf>,
     /// The vault's gRPC endpoint. The binary builds the mTLS channel to it
     /// and passes it in [`ConsoleDeps`].
     pub vault_endpoint: String,
@@ -150,6 +149,7 @@ impl Default for Config {
             rp_id: None,
             rp_name: "Sinete".to_owned(),
             oidc: None,
+            release_cache_dir: None,
             vault_endpoint: DEFAULT_VAULT_ENDPOINT.to_owned(),
             approval_quorum: 2,
             content_access_quorum: 1,

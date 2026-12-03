@@ -104,14 +104,13 @@ company CA and asks the vault to sign each TLS client handshake.
 ### Console: login, OIDC, passkeys and quorum (`sinete_console`)
 
 Server-side sessions (`__Host-` cookie, CSRF synchronizer token, strict CSP),
-own login (passkey, or Argon2id password plus TOTP or passkey), OIDC with
-PKCE and step-up, shared rate limiting recorded in the ledger. Sensitive
+OIDC with PKCE and MFA verified from the signed identity token. Sensitive
 changes need a quorum of administrators' passkey assertions over the
 canonical change bytes; the vault verifies them again (`ApplySignedChange`).
 
 | | Threat | Mitigation | Residual |
 |---|---|---|---|
-| S | Phished password; rogue IdP | Never a password alone; IdP groups never grant admin; passkeys bound to the origin | — |
+| S | Phished password; rogue IdP | Require MFA from the configured issuer. Bind approval passkeys to the console origin | — |
 | T | A change altered between approval and application | Approvals sign SHA-256 of the canonical bytes; the vault re-verifies the quorum and the base version | — |
 | R | An admin denies approving | Each approval is a WebAuthn signature stored and recorded | — |
 | I | Session theft, XSS | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script | — |

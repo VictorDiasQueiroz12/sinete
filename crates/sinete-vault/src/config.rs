@@ -36,7 +36,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::DEFAULT_PORT;
+use crate::{DEFAULT_PORT, custody::CustodyConfig};
 
 /// Default port of the vault's gRPC (mTLS) listener.
 pub const DEFAULT_GRPC_PORT: u16 = 7411;
@@ -63,6 +63,8 @@ pub struct Config {
     pub kek: KekConfig,
     /// Change approvals.
     pub approvals: ApprovalsConfig,
+    /// Isolated HTTPS listener for staging local A1 credentials.
+    pub custody: Option<CustodyConfig>,
 }
 
 impl Default for Config {
@@ -76,6 +78,7 @@ impl Default for Config {
             tls: TlsConfig::default(),
             kek: KekConfig::default(),
             approvals: ApprovalsConfig::default(),
+            custody: None,
         }
     }
 }
@@ -210,7 +213,23 @@ impl Config {
         if !(-720..=840).contains(&self.utc_offset_minutes) {
             return Err(ConfigError::Invalid("utc_offset_minutes"));
         }
+        if let Some(custody) = self.custody.as_ref().filter(|_| self.grpc_is_configured()) {
+            let listen = custody
+                .listen
+                .ok_or(ConfigError::Missing("custody.listen"))?;
+            if listen.port() != 0 && (listen == self.listen || listen == self.grpc_listen) {
+                return Err(ConfigError::Invalid("custody.listen"));
+            }
+        }
         Ok(())
+    }
+
+    pub(crate) fn grpc_is_configured(&self) -> bool {
+        self.database.url_file.is_some()
+            || self.tls.ca_cert.is_some()
+            || self.tls.cert.is_some()
+            || self.tls.key.is_some()
+            || self.kek.sealed_file.is_some()
     }
 
     /// The database URL, read from `database.url_file` (trimmed).
@@ -260,6 +279,39 @@ mod tests {
         let c: Config =
             toml::from_str("organization = \"acme\"\n[approvals]\nrequired = 3").unwrap();
         assert_eq!(c.approvals.required, 3);
+    }
+
+    #[test]
+    fn custody_requires_its_own_address_when_grpc_is_configured() {
+        let mut config: Config = toml::from_str(
+            r#"
+            [custody]
+            database_url_file = "/test/database-url"
+            kek_path = "/test/wrapping-key"
+            kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
+            cert_path = "/test/custody.pem"
+            key_path = "/test/custody.key"
+            console_origin = "https://console.example.test"
+            public_origin = "https://vault.example.test"
+            "#,
+        )
+        .unwrap();
+
+        assert!(!config.grpc_is_configured());
+        assert!(config.validate().is_ok());
+
+        config.database.url_file = Some("/test/grpc-database-url".into());
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::Missing("custody.listen"))
+        ));
+        config.custody.as_mut().unwrap().listen = Some(config.grpc_listen);
+        assert!(matches!(
+            config.validate(),
+            Err(ConfigError::Invalid("custody.listen"))
+        ));
+        config.custody.as_mut().unwrap().listen = Some("127.0.0.1:7445".parse().unwrap());
+        assert!(config.validate().is_ok());
     }
 
     #[test]

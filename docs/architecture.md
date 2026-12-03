@@ -24,7 +24,7 @@ the edge and the console, over mTLS.
 |---|---|---|
 | `sinete vault` | Holds keys (envelope encryption, KEK in HSM/KMS), evaluates Cedar policies, signs hashes, verifies WebAuthn quorum on changes | Talk to PCs or portals |
 | `sinete edge` | TLS proxy to portals, token relay, REST signing API and document assembly (PAdES, XAdES, NF-e) | Hold keys |
-| `sinete console` | Admin API and UI (Maud, axum, sqlx, HTMX), own login and OIDC SSO, background tasks, OTLP exporter, TSA checkpoints | Hold keys or change policy without an admin's passkey signature |
+| `sinete console` | Admin API and UI (Maud, axum, sqlx, HTMX), OIDC SSO, background tasks, OTLP exporter, TSA checkpoints | Hold keys or change policy without an admin's passkey signature |
 
 ## State
 

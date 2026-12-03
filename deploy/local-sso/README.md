@@ -1,0 +1,138 @@
+# Local Keycloak SSO lab
+
+From the repository root, with Docker Compose, Bash, Python 3.9+ and OpenSSL:
+
+```sh
+bash deploy/local-sso/lab.sh prepare
+docker build --target runtime -t sinete:local-sso .
+bash deploy/local-sso/lab.sh compose up -d
+```
+
+`prepare` asks you to choose the three passwords. Use `prepare --generate-passwords`
+to generate disposable lab passwords instead. A second invocation keeps the
+existing state. `SINETE_LOCAL_SSO_STATE` can select a different absolute state
+directory outside the repository. `SINETE_LOCAL_SSO_IMAGE` can select an existing
+Sinete image. Keep the state directory with the Compose volumes between runs.
+
+Open [the local login](http://127.0.0.1:7453/login) or go directly to the
+[HTTPS login](https://console.localhost:7443/login). The HTTP entry redirects
+to the registered console origin, where the user chooses **Entrar com SSO**.
+The authenticated console also has a **Baixar cliente** page.
+
+The lab pulls desktop packages from published GitHub Releases in
+`ryro-hq/sinete` when you run `lab.sh compose up`. The host needs the GitHub
+CLI with read access to the repository. Sinete users download the packages
+after SSO. To pick up a new release while the lab is running, run:
+
+```sh
+bash deploy/local-sso/lab.sh sync-releases
+```
+
+On macOS, `bash deploy/local-sso/lab.sh schedule-releases` installs the
+per-user launch agent `com.ryro.sinete.release-sync`. It syncs at login and
+every 15 minutes while the user is logged in. Errors go to `release-sync.log`
+in the lab state directory. Remove the schedule with `lab.sh unschedule-releases`.
+
+The console reads the updated catalog on each page visit. The host verifies
+the SHA-256 and size reported by GitHub before exposing an asset. A failed sync
+preserves the last completed catalog. When no client has been released for a
+platform, the page displays its availability.
+
+Name client assets `sinete-agent-<platform>.<extension>`. The supported
+platforms are `macos-arm64`, `macos-x86_64`, `windows-x86_64` and
+`windows-arm64`. macOS accepts PKG, DMG and ZIP. Windows accepts MSI, EXE
+and ZIP. Each platform uses the most recent stable release that ships its
+client, falling back to a published prerelease. The demonstration archives `sinete-macos-arm64-preview.zip` and
+`sinete-windows-x86_64-preview.zip` are recognized only on a prerelease.
+
+The local endpoints are [Sinete](https://console.localhost:7443), the
+[Keycloak admin console](https://localhost:7444/admin/) and the vault intake
+origin at `https://vault.localhost:7445`. On macOS with Chrome,
+open the dedicated browser profile with:
+
+```sh
+bash deploy/local-sso/lab.sh browser
+```
+
+The command pins the lab certificates' public keys in the dedicated profile.
+For another browser, trust `ca.pem` and `vault/ca.pem` from the lab state
+directory in a dedicated browser profile.
+`lab.sh path` shows the state directory. These addresses are bound to IPv4
+loopback on the Docker host.
+
+1. Select **Entrar com SSO** in Sinete. Sign in to Keycloak as `sinete-admin`
+   first. This account has the `sinete-admin` client role and can initialize the
+   organization and administer its console.
+2. In a separate browser session, sign in as `sinete-viewer`. This account
+   receives console access after the organization is initialized.
+3. Use `keycloak-admin` in the Keycloak admin console to change the account's
+   client role in the `sinete-local` realm. Select **Confirmar acesso** in the
+   Sinete workspace to observe the updated role after fresh authentication.
+
+The `sinete-auditor` client role grants history access. For an existing realm,
+create this role on the `sinete` client before assigning it. Keycloak keeps the
+existing realm when the lab starts with a persisted volume.
+
+The Sinete session has an eight-hour absolute lifetime. SSO administrator
+and auditor privileges need fresh authentication and last up to five minutes.
+Confirming access rotates the session and invalidates grants for the previous
+session. Complete or close an A1 upload before confirming. Sign-out ends the
+Sinete session on that browser. The provider controls its own SSO session.
+
+When upgrading from a build with a single session deadline, stop all previous
+console instances before running the migration and starting the updated
+console. Sign in again after the upgrade. The new session registration differs
+from the previous build, so an older console rejects sessions with separate
+privilege deadlines.
+
+## Upgrade a v8 custody installation
+
+Use PostgreSQL 18. Stop console and vault writers and finish open uploads.
+Keep a protected database backup and the existing vault wrapping key and
+TLS identity. A restore needs those original materials. Restore the database
+backup into an isolated instance and run the new image's migration there first.
+
+The migration runs as the installation owner. It checks the eight legacy
+migration checksums, moves custody records in place, verifies the old audit
+chain and continues it in the primary ledger. A conflicting identity or a
+damaged chain fails the transaction. An imported A1 keeps its envelope,
+version and release status. Existing sessions keep their expiry times.
+
+With the new image and the original state directory selected, run
+`bash deploy/local-sso/lab.sh compose run --rm migrate` before restarting
+the services. Run `ledger verify` with the console database URL file to check
+the installed ledger. On failure, keep writers stopped until the original
+schema is confirmed or the backup is restored. After a committed upgrade,
+running an old binary against the upgraded database is unsupported.
+
+## Certificates and history
+
+Run `lab.sh prepare` again when upgrading the lab to create the vault's local
+identity and wrapping key. Open the browser with `lab.sh browser` to load the
+vault's certificate pin. Keep the generated vault state with the database
+volume. The encrypted A1 material requires the original wrapping key.
+
+The admin console opens the vault's dedicated upload page. Enter the synthetic
+`.pfx` or `.p12` and its password there. The page obtains a one-time grant
+from the console and sends the upload directly to the vault. Imported and
+replaced A1 entries are pending release. The console can also register a
+public reference to an A3 token, card or provider. History shows scoped ledger
+entries for administrators and auditors.
+
+For generated passwords, each account's password file has its username as the
+basename. Copy the value directly from the local file with your password manager
+or, on macOS, with `tr -d '\n' < "$(bash deploy/local-sso/lab.sh path)/sinete-admin.password" | pbcopy`.
+
+```sh
+lab_state=$(bash deploy/local-sso/lab.sh path)
+curl --noproxy '*' --fail --silent --show-error --cacert "$lab_state/ca.pem" \
+  --resolve console.localhost:7443:127.0.0.1 https://console.localhost:7443/readyz
+curl --noproxy '*' --fail --silent --show-error --cacert "$lab_state/ca.pem" \
+  https://localhost:7444/realms/sinete-local/.well-known/openid-configuration
+bash deploy/local-sso/lab.sh compose down
+```
+
+The lab uses Keycloak's development database and single-factor password
+authentication so the SSO flow can be exercised locally. Sinete runs schema
+migrations once with the installation database account before the console starts
+with distinct runtime accounts for console and vault.

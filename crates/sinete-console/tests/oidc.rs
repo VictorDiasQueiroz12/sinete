@@ -28,9 +28,13 @@ use serde_json::{Value, json};
 use sinete_console::auth::oidc::{OidcClient, OidcConfig, OidcError};
 use sinete_console::auth::{InMemoryUserDirectory, UserId, UserRecord};
 use sinete_console::http_client::{HttpClient, HttpError, HttpResponse};
-use sinete_console::session::{InMemorySessionStore, PREAUTH_COOKIE, SESSION_COOKIE};
-use sinete_console::store::BoxFuture;
+use sinete_console::session::{
+    InMemorySessionStore, OidcPending, PREAUTH_COOKIE, SESSION_COOKIE, Session, SessionKey,
+    SessionStore,
+};
+use sinete_console::store::{BoxFuture, StoreError};
 use sinete_console::{AppState, Config, Services, router};
+use sinete_core::audit::AuditEvent;
 use tower::ServiceExt;
 
 const ISSUER: &str = "https://idp.example";
@@ -342,10 +346,14 @@ struct Flow {
 }
 
 fn flow(jit: bool) -> Flow {
+    flow_with(jit, Arc::new(InMemorySessionStore::new()))
+}
+
+fn flow_with(jit: bool, sessions: Arc<dyn SessionStore>) -> Flow {
     let provider = Provider::new();
     let users = Arc::new(InMemoryUserDirectory::new());
     let services = Services {
-        sessions: Arc::new(InMemorySessionStore::new()),
+        sessions,
         users: users.clone(),
         oidc: Some(Arc::new(client(&provider, jit))),
         ..Services::in_memory()
@@ -433,6 +441,30 @@ async fn sso_with_mfa_signs_in_and_provisions_just_in_time() {
     let res = sso(&f, Provider::good_claims).await;
     assert_eq!(res.status(), StatusCode::OK);
     let session = cookie_value(&res, SESSION_COOKIE).expect("session");
+    assert_eq!(session.len(), 64, "256-bit random id");
+    let session_cookie = res
+        .headers()
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .find_map(|value| {
+            value
+                .to_str()
+                .ok()
+                .filter(|cookie| cookie.starts_with(SESSION_COOKIE))
+        })
+        .unwrap();
+    let attrs: Vec<_> = session_cookie.split(';').skip(1).map(str::trim).collect();
+    for required in ["Path=/", "Secure", "HttpOnly", "SameSite=Strict"] {
+        assert!(
+            attrs.contains(&required),
+            "missing cookie attribute {required}"
+        );
+    }
+    assert!(
+        !attrs
+            .iter()
+            .any(|a| a.to_ascii_lowercase().starts_with("domain"))
+    );
     let html =
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(html.contains("http-equiv=\"refresh\" content=\"0;url=/\""));
@@ -453,7 +485,7 @@ async fn sso_with_mfa_signs_in_and_provisions_just_in_time() {
 }
 
 #[tokio::test]
-async fn sso_without_mfa_requires_the_sinete_second_factor() {
+async fn sso_without_provider_mfa_is_refused() {
     let f = flow(true);
     let res = sso(&f, |nonce| {
         let mut c = Provider::good_claims(nonce);
@@ -461,11 +493,8 @@ async fn sso_without_mfa_requires_the_sinete_second_factor() {
         c
     })
     .await;
-    assert_eq!(res.status(), StatusCode::OK);
-    let session = cookie_value(&res, SESSION_COOKIE).unwrap();
-    let res = get(&f, "/", &session).await;
-    assert_eq!(res.status(), StatusCode::SEE_OTHER);
-    assert_eq!(res.headers()[header::LOCATION], "/login/second-factor");
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(cookie_value(&res, SESSION_COOKIE).is_none());
 }
 
 #[tokio::test]
@@ -567,4 +596,82 @@ fn futures_block<T>(f: BoxFuture<'_, T>) -> T {
         std::task::Poll::Ready(v) => v,
         std::task::Poll::Pending => panic!("in-memory future pending"),
     }
+}
+
+/// A session store whose atomic rotation (with its ledger record) fails.
+struct BrokenLedger(InMemorySessionStore);
+
+impl SessionStore for BrokenLedger {
+    fn insert(&self, s: Session) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.0.insert(s)
+    }
+    fn get(&self, k: SessionKey) -> BoxFuture<'_, Result<Option<Session>, StoreError>> {
+        self.0.get(k)
+    }
+    fn update(&self, s: Session) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.0.update(s)
+    }
+    fn remove(&self, k: SessionKey) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.0.remove(k)
+    }
+    fn rotate(
+        &self,
+        _: Option<SessionKey>,
+        _: Session,
+        _: Option<AuditEvent>,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async { Err(StoreError::new("ledger unavailable")) })
+    }
+    fn remove_for_user<'a>(&'a self, u: &'a UserId) -> BoxFuture<'a, Result<u64, StoreError>> {
+        self.0.remove_for_user(u)
+    }
+    fn put_preauth(&self, k: [u8; 32], p: OidcPending) -> BoxFuture<'_, Result<(), StoreError>> {
+        self.0.put_preauth(k, p)
+    }
+    fn take_preauth(
+        &self,
+        k: [u8; 32],
+        a: std::time::Duration,
+    ) -> BoxFuture<'_, Result<Option<OidcPending>, StoreError>> {
+        self.0.take_preauth(k, a)
+    }
+}
+
+#[tokio::test]
+async fn sso_login_fails_closed_when_the_ledger_write_fails() {
+    let f = flow_with(true, Arc::new(BrokenLedger(InMemorySessionStore::new())));
+    let res = sso(&f, Provider::good_claims).await;
+    assert_eq!(res.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(cookie_value(&res, SESSION_COOKIE).is_none());
+}
+
+#[tokio::test]
+async fn sso_login_screen_offers_only_sso() {
+    let f = flow(true);
+    let res = f
+        .router
+        .oneshot(Request::get("/login").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let html =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(html.contains("href=\"/login/oidc\""));
+    assert!(html.contains("Entrar com SSO"));
+    assert!(html.contains("name=\"referrer\" content=\"no-referrer\""));
+    assert!(!html.contains("type=\"password\""));
+    assert!(!html.contains("data-passkey="));
+}
+
+#[tokio::test]
+async fn sso_jit_requires_a_verified_email() {
+    let f = flow(true);
+    let res = sso(&f, |nonce| {
+        let mut claims = Provider::good_claims(nonce);
+        claims.as_object_mut().unwrap().remove("email_verified");
+        claims
+    })
+    .await;
+    assert_eq!(res.status(), StatusCode::UNAUTHORIZED);
+    assert!(cookie_value(&res, SESSION_COOKIE).is_none());
 }

@@ -97,6 +97,10 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.151
+      - name: Console session and release catalog tests
+        run: |
+          node --test crates/sinete-custody-console/tests/session-ui.test.cjs
+          python3 -m unittest discover -s deploy/local-sso -p 'test_*.py'
       - name: Tests (nextest)
         run: cargo nextest run --locked --no-fail-fast --no-tests=warn
       - name: Doctests

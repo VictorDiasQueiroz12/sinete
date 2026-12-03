@@ -13,6 +13,7 @@ pub(crate) mod actions;
 pub(crate) mod approvals;
 pub(crate) mod auth;
 pub(crate) mod certificates;
+pub(crate) mod downloads;
 pub(crate) mod history;
 pub(crate) mod icons;
 pub(crate) mod overview;
@@ -28,7 +29,7 @@ use crate::overview::Shell;
 use crate::session::CsrfToken;
 use crate::text;
 
-pub(crate) use auth::{login, second_factor};
+pub(crate) use auth::login;
 
 /// htmx configuration, read from `<meta name="htmx-config">`.
 ///
@@ -54,6 +55,7 @@ pub(crate) enum Nav {
     Certificates,
     Rules,
     Approvals,
+    Downloads,
     Account,
 }
 
@@ -70,13 +72,13 @@ pub(crate) fn csrf_input(csrf: &CsrfToken) -> Markup {
     html! { input type="hidden" name=(CSRF_FIELD) value=(csrf.expose()); }
 }
 
-fn head(title: &str) -> Markup {
+fn head(title: &str, referrer: &str) -> Markup {
     html! {
         head {
             meta charset="utf-8";
             meta name="viewport" content="width=device-width, initial-scale=1";
             meta name="color-scheme" content="light";
-            meta name="referrer" content="no-referrer";
+            meta name="referrer" content=(referrer);
             meta name="htmx-config" content=(HTMX_CONFIG);
             title { (title) (text::TITLE_SUFFIX) }
             link rel="icon" type="image/svg+xml" href=(assets::favicon().path());
@@ -92,18 +94,14 @@ fn hx_headers(csrf: Option<&CsrfToken>) -> Option<String> {
     csrf.map(|t| serde_json::json!({ "X-CSRF-Token": t.expose() }).to_string())
 }
 
-/// Pages without the sidebar: sign-in, second factor and errors.
-pub(crate) fn bare(
-    title: &str,
-    csrf: Option<&CsrfToken>,
-    body_class: &str,
-    content: &Markup,
-) -> Markup {
+/// Sign-in and error pages contain only navigation, including OIDC errors
+/// that may have a callback query in the browser's address bar.
+pub(crate) fn bare(title: &str, content: &Markup) -> Markup {
     html! {
         (trusted::DOCTYPE)
         html lang=(text::LANG) {
-            (head(title))
-            body hx-headers=[hx_headers(csrf)] class=(body_class) {
+            (head(title, "no-referrer"))
+            body.auth {
                 a.skip href="#main" { (text::SKIP_TO_CONTENT) }
                 main #main { (content) }
             }
@@ -121,7 +119,7 @@ pub(crate) fn console(
     html! {
         (trusted::DOCTYPE)
         html lang=(text::LANG) {
-            (head(title))
+            (head(title, "same-origin"))
             body hx-headers=[hx_headers(Some(chrome.csrf))] class="app" {
                 a.skip href="#main" { (text::SKIP_TO_CONTENT) }
                 div.shell {
@@ -183,6 +181,7 @@ fn sidebar(chrome: &Chrome<'_>, nav: Option<Nav>) -> Markup {
                     (link(Nav::Certificates, "/certificates", text::NAV_CERTIFICATES, icons::certificates(18), 0))
                     (link(Nav::Rules, "/rules", text::NAV_RULES, icons::rules(18), 0))
                     (link(Nav::Approvals, "/approvals", text::NAV_APPROVALS, icons::approvals(18), chrome.pending_approvals))
+                    (link(Nav::Downloads, "/downloads", text::NAV_DOWNLOADS, icons::download(18), 0))
                     (soon(text::NAV_PEOPLE, icons::people(18)))
                     (soon(text::NAV_SETTINGS, icons::settings(18)))
                 }
@@ -329,7 +328,7 @@ pub(crate) fn error(title: &str, message: &str) -> Markup {
             }
         }
     };
-    bare(title, None, "auth", &content)
+    bare(title, &content)
 }
 
 /// A page that moves the browser on to `next` (one of our own paths) with a

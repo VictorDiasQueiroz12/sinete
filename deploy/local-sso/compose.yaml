@@ -1,0 +1,188 @@
+name: sinete-local-sso
+
+services:
+  entry:
+    image: node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c
+    command: ["node", "/app/entry.mjs"]
+    user: "1000:1000"
+    ports:
+      - "127.0.0.1:7453:7453"
+    volumes:
+      - ./entry.mjs:/app/entry.mjs:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 64m
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_DB: sinete
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_password
+    secrets:
+      - postgres_password
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/postgres-init.sql:/docker-entrypoint-initdb.d/10-sinete.sql:ro
+    healthcheck:
+      test: [CMD, pg_isready, -q, -h, 127.0.0.1, -U, postgres, -d, sinete]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2
+    entrypoint:
+      - /bin/bash
+      - -euc
+      - |
+        IFS= read -r KC_BOOTSTRAP_ADMIN_PASSWORD < /run/secrets/keycloak_password
+        export KC_BOOTSTRAP_ADMIN_PASSWORD
+        exec /opt/keycloak/bin/kc.sh start-dev --import-realm
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: keycloak-admin
+      KC_HOSTNAME: https://localhost:7444
+      KC_HTTP_ENABLED: "false"
+      KC_HTTPS_PORT: "7444"
+      KC_HTTPS_CERTIFICATE_FILE: /etc/sinete/keycloak.pem
+      KC_HTTPS_CERTIFICATE_KEY_FILE: /etc/sinete/keycloak.key
+      KC_HEALTH_ENABLED: "true"
+      KC_HTTP_MANAGEMENT_SCHEME: http
+      KC_HTTP_MANAGEMENT_HOST: 127.0.0.1
+      JAVA_OPTS_KC_HEAP: -Xms128m -Xmx512m
+    mem_limit: 1g
+    ports:
+      - "127.0.0.1:7443:7443"
+      - "127.0.0.1:7444:7444"
+    secrets:
+      - keycloak_password
+    volumes:
+      - keycloakdata:/opt/keycloak/data
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/sinete-local-realm.json:/opt/keycloak/data/import/sinete-local-realm.json:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/keycloak.pem:/etc/sinete/keycloak.pem:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/keycloak.key:/etc/sinete/keycloak.key:ro
+    healthcheck:
+      test:
+        - CMD
+        - /bin/bash
+        - -ec
+        - |
+          exec 3<>/dev/tcp/127.0.0.1/9000
+          printf 'GET /health/ready HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+          IFS= read -r status <&3
+          [[ $$status == 'HTTP/1.1 200 '* ]]
+      interval: 3s
+      timeout: 3s
+      retries: 40
+      start_period: 20s
+
+  migrate:
+    image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
+    command: [database, migrate, --disable-tls-for-local-dev, --database-url-file, /run/secrets/migration_db_url]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    secrets:
+      - migration_db_url
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  vault-db:
+    image: postgres:18-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint:
+      - /bin/sh
+      - -ec
+      - |
+        export PGPASSWORD="$$(cat /run/secrets/postgres_password)"
+        if ! psql -X -h postgres -U postgres -d sinete -v ON_ERROR_STOP=1 \
+          -f /run/secrets/vault_db_setup >/dev/null 2>&1; then
+          printf 'Could not provision the local vault database role.\n' >&2
+          exit 1
+        fi
+    secrets:
+      - postgres_password
+      - vault_db_setup
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  vault:
+    image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
+    command: [--config, /etc/sinete/vault.toml, vault]
+    environment:
+      SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV: "true"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      vault-db:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:7445:7445"
+    secrets:
+      - vault_db_url
+      - vault_wrapping_key
+    volumes:
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/config.toml:/etc/sinete/vault.toml:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/vault.pem:/etc/sinete/vault.pem:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/vault.key:/etc/sinete/vault.key:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  console:
+    image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
+    command: [--config, /etc/sinete/console.toml, console]
+    # Keycloak's issuer uses localhost in the browser and in the console.
+    # Docker publishes both HTTPS ports from this shared network namespace.
+    network_mode: service:keycloak
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      SINETE_CONSOLE_OIDC_CONFIG: /etc/sinete/oidc.toml
+      SINETE_CONSOLE_OIDC_CA_FILE: /etc/sinete/ca.pem
+      SINETE_RELEASE_CACHE_DIR: /var/lib/sinete/releases
+    secrets:
+      - console_db_url
+    volumes:
+      - ./console.toml:/etc/sinete/console.toml:ro
+      - ./oidc.toml:/etc/sinete/oidc.toml:ro
+      - type: bind
+        source: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/releases
+        target: /var/lib/sinete/releases
+        read_only: true
+        bind:
+          create_host_path: false
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/ca.pem:/etc/sinete/ca.pem:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/console.pem:/etc/sinete/console.pem:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/console.key:/etc/sinete/console.key:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+secrets:
+  postgres_password:
+    file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/postgres.password
+  keycloak_password:
+    file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/keycloak-admin.password
+  migration_db_url:
+    file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/migration-db-url
+  console_db_url:
+    file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/console-db-url
+  vault_db_setup:
+    file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/setup.sql
+  vault_db_url:
+    file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/db-url
+  vault_wrapping_key:
+    file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/wrapping.key
+
+volumes:
+  pgdata:
+  keycloakdata:

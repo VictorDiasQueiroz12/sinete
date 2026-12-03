@@ -443,6 +443,7 @@ a.nav-link:hover { background: var(--ink-hover); color: var(--on-ink); }
 .card-title-sm { font-size: 16px; }
 .card-title-lg { font-size: 20px; }
 .card-title-xl { font-size: 22px; }
+.download-checksum { overflow-wrap: anywhere; }
 
 .notice {
   padding: 14px 16px;

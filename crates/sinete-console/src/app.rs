@@ -1,5 +1,6 @@
 //! Application state, router and the session middleware.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -9,14 +10,13 @@ use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use secrecy::SecretString;
 
 use crate::approvals::{ApprovalQueue, InMemoryApprovals};
 use crate::auth::oidc::OidcClient;
 use crate::auth::webauthn::RelyingParty;
 use crate::auth::{
     InMemoryPasskeys, InMemoryRateLimiter, InMemoryUserDirectory, LoginRateLimiter, NoSecondFactor,
-    PasskeyStore, PasswordHash, PasswordHasher, SecondFactor, UserDirectory,
+    PasskeyStore, PasswordHasher, SecondFactor, UserDirectory,
 };
 use crate::certificates::{CertificateCatalog, InMemoryCertificates};
 use crate::history::{HistoryLog, InMemoryHistory};
@@ -24,11 +24,14 @@ use crate::overview::{InMemoryOverview, OverviewStats};
 use crate::replay::{InMemoryArchive, SessionArchive};
 use crate::rules::{InMemoryRules, RuleBook};
 use crate::session::{
-    InMemorySessionStore, Session, SessionId, SessionPolicy, SessionStore, clear_cookie,
+    AuthState, InMemorySessionStore, SSO_SESSION_METHOD, Session, SessionId, SessionPolicy,
+    SessionStore, clear_cookie,
 };
-use crate::store::{RandomError, StoreError, fill_random, hex};
+use crate::store::{RandomError, StoreError};
 use crate::vault::{NoVault, VaultClient};
-use crate::{Config, Error, actions, assets, html, login, pages, routes, security, text};
+use crate::{
+    Config, Error, actions, assets, downloads, html, login, pages, routes, security, text,
+};
 
 /// The backends the console depends on. [`crate::postgres`] provides the
 /// production implementations; [`Services::in_memory`] wires in-memory
@@ -104,8 +107,7 @@ pub(crate) struct Inner {
     pub(crate) public_origin: String,
     pub(crate) rp: RelyingParty,
     pub(crate) limits: Limits,
-    /// Hash verified when the e-mail is unknown, so both paths cost the same.
-    pub(crate) dummy_hash: PasswordHash,
+    release_cache: Option<PathBuf>,
 }
 
 /// Shared state of the console's HTTP handlers.
@@ -118,8 +120,7 @@ impl AppState {
     /// # Errors
     ///
     /// Fails if `public_origin` is not a bare `https://host[:port]` origin,
-    /// the RP ID does not fit it, a quorum is zero, or the dummy password
-    /// hash cannot be computed.
+    /// the RP ID does not fit it, or a quorum is zero.
     pub fn new(config: &Config, services: Services) -> Result<Self, Error> {
         let public_origin = validate_origin(&config.public_origin)?;
         let rp = relying_party(config, &public_origin)?;
@@ -129,13 +130,9 @@ impl AppState {
         if config.content_access_quorum == 0 || config.content_access_quorum > 10 {
             return Err(Error::Config("content_access_quorum must be 1 to 10"));
         }
-        let mut random = [0u8; 32];
-        fill_random(&mut random)?;
-        let dummy_hash = services
-            .password_hasher
-            .hash(&SecretString::from(hex(&random)))?;
         Ok(Self(Arc::new(Inner {
             services,
+            release_cache: downloads::configured_cache(config.release_cache_dir.as_deref()),
             policy: config.session_policy(),
             public_origin,
             rp,
@@ -145,7 +142,6 @@ impl AppState {
                 content_access_secs: config.content_access_secs,
                 max_pfx_bytes: config.max_pfx_bytes,
             },
-            dummy_hash,
         })))
     }
 
@@ -161,22 +157,16 @@ impl AppState {
         &self.0.policy
     }
 
+    pub(crate) fn release_cache(&self) -> Option<PathBuf> {
+        self.0.release_cache.clone()
+    }
+
     pub(crate) fn rp(&self) -> &RelyingParty {
         &self.0.rp
     }
 
     pub(crate) fn limits(&self) -> Limits {
         self.0.limits
-    }
-
-    /// Creates and stores a new session, returning the id for the cookie.
-    pub(crate) async fn start_session(
-        &self,
-        state: crate::session::AuthState,
-    ) -> Result<(SessionId, Session), AppError> {
-        let (id, session) = Session::create(state, SystemTime::now())?;
-        self.services().sessions.insert(session.clone()).await?;
-        Ok((id, session))
     }
 
     /// Replaces `old` by a new session in `state` and records `event` with
@@ -244,18 +234,12 @@ pub fn router(state: AppState) -> Router {
     let upload_limit = state.limits().max_pfx_bytes.saturating_add(16 * 1024);
     let pages = Router::new()
         .route("/", get(pages::overview))
-        .route("/login", get(routes::login_form).post(routes::login))
-        .route("/login/passkey", post(login::passkey_login))
-        .route(
-            "/login/second-factor",
-            get(routes::second_factor_form).post(routes::second_factor),
-        )
-        .route("/login/second-factor/passkey", post(login::second_factor_passkey))
+        .route("/login", get(routes::login_form))
         .route("/logout", post(routes::logout))
+        .route("/downloads", get(pages::downloads))
+        .route(downloads::ASSET_ROUTE, get(pages::download_asset))
         .route("/account", get(actions::account))
         .route("/account/passkeys", post(actions::register_passkey))
-        .route("/account/totp", post(actions::start_totp))
-        .route("/account/totp/confirm", post(actions::confirm_totp))
         .route("/account/sessions/revoke", post(actions::revoke_sessions))
         .route("/history", get(pages::history))
         .route("/history/{event}", get(pages::history_event))
@@ -333,7 +317,8 @@ async fn find_session(app: &AppState, id: &SessionId) -> Result<Option<Session>,
         return Ok(None);
     };
     let now = SystemTime::now();
-    if app.policy().is_expired(&session, now) {
+    let sso = matches!(&session.state, AuthState::Authenticated { method, .. } if method == SSO_SESSION_METHOD);
+    if !sso || app.policy().is_expired(&session, now) {
         store.remove(session.key).await?;
         return Ok(None);
     }
@@ -350,8 +335,6 @@ pub(crate) enum AppError {
     Store(#[from] StoreError),
     #[error(transparent)]
     Random(#[from] RandomError),
-    #[error("blocking task failed")]
-    Join(#[from] tokio::task::JoinError),
 }
 
 impl IntoResponse for AppError {

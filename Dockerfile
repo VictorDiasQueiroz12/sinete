@@ -24,6 +24,7 @@ FROM base AS build
 RUN cargo install --locked cargo-auditable@0.7.7 \
  && rm -rf /usr/local/cargo/registry
 # The build never talks to a database: sqlx uses the committed `.sqlx/` data.
+ARG CARGO_BUILD_JOBS
 ENV SQLX_OFFLINE=true
 WORKDIR /src
 COPY . .
@@ -36,6 +37,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
 # process per pod on Kubernetes.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime
 COPY --from=build /sinete /usr/local/bin/sinete
+COPY LICENSES/ /usr/share/licenses/sinete/
 ENV SINETE_LOG_FORMAT=json
 USER 65532:65532
 ENTRYPOINT ["/usr/local/bin/sinete"]
