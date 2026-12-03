@@ -1,7 +1,8 @@
 # Sinete, mode 2 (high availability). See README.md next to this file.
 #
 # The chart creates no Secret. Every secret (database URLs, mTLS keys, the
-# sealed KEK, OIDC client secret) is an existing Secret you name here, and is
+# separate Vault and console KEKs, OIDC client secret) is an existing Secret
+# you name here, and is
 # mounted as files: nothing secret goes through environment variables or the
 # ConfigMap.
 
@@ -115,10 +116,8 @@ cnpg:
   # Owner of the schema: runs the migrations, never used by a process.
   owner: sinete_owner
   database: sinete
-  # Login roles, members of the per-process roles the migrations create
-  # (crates/sinete-db/migrations/20261127000001_roles.sql). Each password is
-  # an existing `kubernetes.io/basic-auth` Secret. CNPG retries until the
-  # migrations have created the group roles.
+  # Login roles that inherit the chart's NOLOGIN process roles. Each
+  # password comes from a kubernetes.io/basic-auth Secret.
   roles:
     - name: sinete_vault_login
       inRoles: [sinete_vault]
@@ -149,20 +148,12 @@ networkPolicy:
     podSelector:
       k8s-app: kube-dns
     port: 53
-  # Where operators run `VaultAdmin` (unseal, import, rotate) from: pods with
+  # Where operators run VaultAdmin (unseal and import) from: pods with
   # these labels in this namespace may reach the vault gRPC port. Empty
   # means only `kubectl port-forward` (which NetworkPolicies do not see).
   operator:
     namespace: ""
     podSelector: {}
-  # Sources allowed to reach the edge proxy (PCs, through the LoadBalancer).
-  # Empty: anywhere. Narrow to the offices' egress ranges when possible.
-  edgeProxyFrom: []
-  # Portals the edge connects to (government sites: public internet).
-  edgePortalEgress:
-    cidrs: ["0.0.0.0/0"]
-    except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
-    ports: [443]
   # Who may reach the console HTTP port: the ingress controller.
   consoleFrom:
     namespaceSelector:
@@ -192,10 +183,9 @@ networkPolicy:
   #   ports: [4318]
 
 # Internal mTLS (docs: crates/sinete-core/src/pki.rs). Leaves are short-lived
-# (24 h) and re-read from disk (vault.tls.reload_interval_seconds), so a
-# rotated Secret is picked up without a restart. Each Secret holds the
-# internal CA certificate and the process leaf: keys `ca.crt`, `tls.crt`,
-# `tls.key` (PKCS#8).
+# (24 h). The vault reloads its leaf from disk using
+# vault.tls.reload_interval_seconds. Restart the console after replacing its
+# identity Secret. Each Secret holds the CA and the process leaf and key.
 pkiMountPath: /etc/sinete/pki
 
 vault:
@@ -208,9 +198,8 @@ vault:
     databaseUrl:
       name: sinete-vault-db
       key: url
-    # The sealed KEK file (sinete_core::sealed_kek). Mounted read-only:
-    # `kek rotate` writes a new sealed file, which must be put back into this
-    # Secret by the operator (see README, "KEK rotation").
+    # The Vault's sealed KEK file. Kubernetes projects it read-only.
+    # See the README for the operator's rotation procedure.
     kek:
       name: sinete-kek-sealed
       key: kek.sealed
@@ -263,47 +252,14 @@ edge:
   replicas: 2
   ports:
     health: 7402
-    proxy: 7404
-  # L4 LoadBalancer for the proxy port: TLS (device mTLS) terminates in the
-  # edge pods, never in a load balancer.
-  service:
-    type: LoadBalancer
-    # Keeps the PC's source IP (recorded as `source_ip`) and avoids a second
-    # hop between nodes.
-    externalTrafficPolicy: Local
-    loadBalancerClass: ""
-    loadBalancerSourceRanges: []
-    annotations: {}
-  existingSecrets:
-    tls: sinete-edge-tls
-    databaseUrl:
-      name: sinete-edge-db
-      key: url
-    # Listener certificate the agents verify: `tls.crt`, `tls.key`.
-    proxyServerTls: sinete-edge-proxy-tls
-    # Device CA (`ca.crt`) and, optionally, its CRL (`crl.pem`).
-    deviceCa: sinete-device-ca
-    # Company CA that mints the portal leaves: `tls.crt`, `tls.key`.
-    # Development only per crates/sinete-edge/src/ca.rs: in production the
-    # key belongs in the vault or an HSM.
-    companyCa: sinete-company-ca
-    # Public chains of vault certificates, `<certificate id>.pem` (optional).
-    certificateChains: ""
-  # Country packs: the image does not ship packs/ yet, so mount them from a
-  # ConfigMap with one key per pack, e.g.
-  #   kubectl create configmap sinete-packs --from-file=br-icp.toml=packs/br-icp/pack.toml
-  # and reference /usr/share/sinete/packs/br-icp.toml in `[[edge.proxy.packs]]`.
+  # The binary's edge command currently serves health only. Enabling the
+  # proxy requires composing its authenticated vault signer and recorder.
+  proxyEnabled: false
+  # Optional pack files used by [edge].application_pack.
   packsConfigMap: ""
-  # `[edge]` table of sinete.toml (crates/sinete-edge/src/config.rs).
   config: |
     [edge]
     listen = "0.0.0.0:{{ .Values.edge.ports.health }}"
-
-    [edge.proxy]
-    listen = "0.0.0.0:{{ .Values.edge.ports.proxy }}"
-    ca = { cert = "/run/secrets/sinete/company-ca/tls.crt", key = "/run/secrets/sinete/company-ca/tls.key" }
-    upstream_roots = { kind = "webpki" }
-    client_auth = { kind = "mtls", device_ca = "/run/secrets/sinete/device-ca/ca.crt", server_cert = "/run/secrets/sinete/proxy-tls/tls.crt", server_key = "/run/secrets/sinete/proxy-tls/tls.key" }
   resources:
     requests: {cpu: 200m, memory: 128Mi}
     limits: {memory: 1Gi}
@@ -342,11 +298,27 @@ console:
     databaseUrl:
       name: sinete-console-db
       key: url
-    # OIDC client secret (`client_secret`), optional.
+    # 32 raw bytes used by the console to protect its own data.
+    dataKek:
+      name: sinete-console-data-kek
+      key: kek
+    # Credential for an OIDC confidential client.
     oidcClientSecret:
       name: ""
       key: client_secret
-  # `[console]` table of sinete.toml (crates/sinete-console/src/lib.rs).
+    # Optional private CA for the OIDC provider's HTTPS endpoint.
+    oidcCa:
+      name: ""
+      key: ca.crt
+  oidc:
+    issuer: ""
+    clientId: ""
+    jitProvisioning: false
+    organization: ""
+    groupsClaim: groups
+    groupMap: {}
+    mfaAcr: []
+  # Workspace console config, including its internal mTLS client.
   config: |
     [console]
     listen = "0.0.0.0:{{ .Values.console.ports.http }}"
@@ -357,6 +329,39 @@ console:
     {{- end }}
     vault_endpoint = "https://{{ include "sinete.fullname" . }}-vault.{{ include "sinete.dataPlaneNamespace" . }}.svc:{{ .Values.vault.ports.grpc }}"
     approval_quorum = 2
+
+    [console_services]
+    kek_file = "/run/secrets/sinete/console-data/kek"
+    ca_file = {{ printf "%s/ca.crt" .Values.pkiMountPath | toJson }}
+    certificate_file = {{ printf "%s/tls.crt" .Values.pkiMountPath | toJson }}
+    private_key_file = {{ printf "%s/tls.key" .Values.pkiMountPath | toJson }}
+
+    {{- $oidc := .Values.console.oidc }}
+    {{- $issuer := required "console.oidc.issuer is required" $oidc.issuer }}
+    {{- if not (regexMatch "^https://[^@/?#[:space:]]+(/[^?#[:space:]]*)?$" $issuer) }}
+    {{- fail "console.oidc.issuer must be an HTTPS issuer URL without credentials, query or fragment" }}
+    {{- end }}
+    [console.oidc]
+    issuer = {{ $issuer | toJson }}
+    client_id = {{ required "console.oidc.clientId is required" $oidc.clientId | toJson }}
+    jit_provisioning = {{ $oidc.jitProvisioning }}
+    {{- if $oidc.jitProvisioning }}
+    organization = {{ required "console.oidc.organization is required with jitProvisioning" $oidc.organization | toJson }}
+    {{- end }}
+    groups_claim = {{ $oidc.groupsClaim | toJson }}
+    mfa_acr = {{ $oidc.mfaAcr | toJson }}
+    {{- if .Values.console.existingSecrets.oidcClientSecret.name }}
+    client_secret_file = "/run/secrets/sinete/oidc/client_secret"
+    {{- end }}
+    {{- if .Values.console.existingSecrets.oidcCa.name }}
+    ca_file = "/run/secrets/sinete/oidc-ca/ca.crt"
+    {{- end }}
+    {{- with $oidc.groupMap }}
+    [console.oidc.group_map]
+    {{- range $from, $to := . }}
+    {{ $from | toJson }} = {{ $to | toJson }}
+    {{- end }}
+    {{- end }}
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {memory: 1Gi}

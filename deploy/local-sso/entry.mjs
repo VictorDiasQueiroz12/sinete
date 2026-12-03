@@ -7,6 +7,7 @@ const destinations = new Map([
   ['/login', '/'],
   ['/downloads', '/downloads'],
   ['/history', '/history'],
+  ['/approvals', '/approvals'],
   ['/certificates', '/certificates'],
   ['/admin/users', '/admin/users'],
 ]);

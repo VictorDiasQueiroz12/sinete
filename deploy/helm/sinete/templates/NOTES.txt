@@ -1,7 +1,7 @@
 Sinete {{ .Chart.AppVersion }} (mode 2) installed as "{{ .Release.Name }}".
 
   vault   {{ .Values.vault.replicas }} replicas in {{ include "sinete.dataPlaneNamespace" . }}
-  edge    in {{ include "sinete.dataPlaneNamespace" . }}, proxy on Service {{ include "sinete.fullname" . }}-edge-proxy:{{ .Values.edge.ports.proxy }} ({{ .Values.edge.service.type }})
+  edge    in {{ include "sinete.dataPlaneNamespace" . }}, health endpoints only
   console in {{ include "sinete.controlPlaneNamespace" . }}{{ if .Values.console.ingress.enabled }}, https://{{ .Values.console.ingress.host }}{{ end }}
 
 Every vault pod starts SEALED: /readyz answers 503 and the pod receives no

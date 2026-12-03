@@ -103,6 +103,7 @@ app.kubernetes.io/component: {{ .component }}
 - name: config
   configMap:
     name: {{ include "sinete.fullname" .root }}-{{ .component }}-config
+{{- if ne .component "edge" }}
 - name: pki
   secret:
     secretName: {{ required (printf "%s.existingSecrets.tls is required" .component) .values.existingSecrets.tls }}
@@ -127,6 +128,7 @@ app.kubernetes.io/component: {{ .component }}
       - key: {{ $.root.Values.postgres.caSecret.key }}
         path: ca.crt
 {{- end }}
+{{- end }}
 - name: tmp
   emptyDir:
     medium: Memory
@@ -143,6 +145,7 @@ app.kubernetes.io/component: {{ .component }}
 - name: config
   mountPath: {{ dir .root.Values.configPath }}
   readOnly: true
+{{- if ne .component "edge" }}
 - name: pki
   mountPath: {{ .root.Values.pkiMountPath }}
   readOnly: true
@@ -153,6 +156,7 @@ app.kubernetes.io/component: {{ .component }}
 - name: postgres-ca
   mountPath: /etc/sinete/postgres
   readOnly: true
+{{- end }}
 {{- end }}
 - name: tmp
   mountPath: /tmp

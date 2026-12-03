@@ -84,7 +84,7 @@ spec:
   policyTypes: [Ingress, Egress]
 ---
 {{- end }}
-# 2. Vault: gRPC from the edge, the console and (optionally) operators;
+# 2. Vault: gRPC from the console and (optionally) operators;
 #    out only to Postgres and DNS. No internet.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -100,7 +100,6 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        {{- include "sinete.np.peer" (dict "ns" $dataNs "ctx" $edge) | nindent 8 }}
         {{- include "sinete.np.peer" (dict "ns" $ctrlNs "ctx" $console) | nindent 8 }}
         {{- with $np.operator }}
         {{- if .namespace }}
@@ -118,8 +117,7 @@ spec:
     {{- include "sinete.np.postgres" . | nindent 4 }}
     {{- include "sinete.np.dns" $np | nindent 4 }}
 ---
-# 3. Edge: the proxy port from the PCs (through the LoadBalancer); out to
-#    the vault, Postgres, DNS and the portals.
+# 3. The edge only serves health probes.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -132,26 +130,6 @@ spec:
     matchLabels:
       {{- include "sinete.selectorLabels" $edge | nindent 6 }}
   policyTypes: [Ingress, Egress]
-  ingress:
-    - ports:
-        - {protocol: TCP, port: {{ .Values.edge.ports.proxy }}}
-      {{- with $np.edgeProxyFrom }}
-      from:
-        {{- range . }}
-        - ipBlock: {cidr: {{ . }}}
-        {{- end }}
-      {{- end }}
-  egress:
-    - to:
-        {{- include "sinete.np.peer" (dict "ns" $dataNs "ctx" $vault) | nindent 8 }}
-      ports:
-        - {protocol: TCP, port: {{ .Values.vault.ports.grpc }}}
-    {{- include "sinete.np.postgres" . | nindent 4 }}
-    {{- include "sinete.np.dns" $np | nindent 4 }}
-    - to:
-        {{- include "sinete.np.ipBlocks" $np.edgePortalEgress | nindent 8 }}
-      ports:
-        {{- include "sinete.np.ports" $np.edgePortalEgress.ports | nindent 8 }}
 ---
 # 4. Console: HTTP from the ingress controller only; out to the vault,
 #    Postgres, DNS and the listed external services (S3, TSA, OTLP, OIDC).

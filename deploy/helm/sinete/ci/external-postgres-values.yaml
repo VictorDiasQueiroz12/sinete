@@ -8,5 +8,8 @@ edge:
     enabled: false
   replicas: 3
 console:
+  oidc:
+    issuer: https://sso.example.test/realms/sinete
+    clientId: sinete
   hpa:
     enabled: false
