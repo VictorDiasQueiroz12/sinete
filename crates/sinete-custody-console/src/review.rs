@@ -10,8 +10,8 @@ use sinete_core::audit::EventKind;
 use sqlx::{PgExecutor, Postgres, Transaction};
 
 use crate::{
-    auth::AuthError,
-    http::{Console, ConsoleState, require_admin},
+    auth::{AuthError, CookieKind},
+    http::{Console, ConsoleState, require_admin, required_cookie},
     store::{Session, audit, user_event},
     ui::{WorkspacePage, workspace},
 };
@@ -49,6 +49,8 @@ pub(crate) async fn index(
     State(state): ConsoleState,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
+    // Reject anonymous requests without acquiring a database connection.
+    let _ = required_cookie(&state.origin, &headers, CookieKind::Session)?;
     let mut tx = state.pool.begin().await?;
     let session = require_admin(&state, &headers, &mut tx).await?;
     let organization = primary_org(&state, &session, &mut *tx)
