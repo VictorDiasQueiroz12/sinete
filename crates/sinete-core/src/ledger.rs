@@ -203,6 +203,9 @@ pub fn verify_entry(
     if prev != from.hash {
         return Err(VerifyError::BrokenLink { seq });
     }
+    if entry_hash(seq, &prev, payload) != stored.hash {
+        return Err(VerifyError::Tampered { seq });
+    }
     // The id, two length prefixes and attribute count occupy 40 bytes.
     if payload.len() < 40
         || !payload.starts_with(event_id)
@@ -210,9 +213,6 @@ pub fn verify_entry(
         || event_id[8] >> 6 != 2
     {
         return Err(VerifyError::InvalidEventId { seq });
-    }
-    if entry_hash(seq, &prev, payload) != stored.hash {
-        return Err(VerifyError::Tampered { seq });
     }
     Ok(stored)
 }
