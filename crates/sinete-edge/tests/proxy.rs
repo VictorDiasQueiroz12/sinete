@@ -787,6 +787,8 @@ async fn send(
     for (k, v) in extra {
         req = req.header(*k, *v);
     }
+    // Collecting the previous body can finish before the dispatcher is ready again.
+    sender.ready().await.unwrap();
     let res = sender
         .send_request(req.body(Full::new(Bytes::from_static(body))).unwrap())
         .await
