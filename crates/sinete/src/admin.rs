@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
 use rustls_pki_types::{CertificateDer, pem::PemObject};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sinete_core::crypto::LocalKekProvider;
 use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
@@ -38,6 +38,10 @@ pub(super) struct DatabaseConfig {
 /// Material for the console's private data and its authenticated internal channel.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "The configuration keys explicitly request file paths"
+)]
 pub(super) struct ConsoleServices {
     kek_file: PathBuf,
     ca_file: PathBuf,
@@ -72,7 +76,6 @@ async fn open_db(path: &Path, process: Process, tls: Tls) -> Result<Db> {
             .await
             .context("cannot read database URL file")?,
     );
-    use secrecy::ExposeSecret;
     let options = DbConfig::new(uri.expose_secret().trim().into(), process).with_tls(tls);
     let options = if process == Process::Migrate {
         options
@@ -190,7 +193,7 @@ pub(super) async fn console(
             sinete_console::ConsoleServer::serve(*config, deps, super::shutdown_signal()).await?;
         }
         ConsoleConfig::Workspace(config) => {
-            sinete_console::run(*config, super::shutdown_signal()).await?
+            sinete_console::run(*config, super::shutdown_signal()).await?;
         }
     }
     Ok(())
