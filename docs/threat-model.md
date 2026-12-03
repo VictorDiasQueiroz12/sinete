@@ -1,6 +1,8 @@
 # Threat model
 
-Working draft, reviewed on every significant change (STRIDE).
+Working draft, reviewed on every significant change (STRIDE). Last review:
+phase 0 integration (internal PKI, sealed KEK, edge device mTLS, console
+login and quorum, checkpoints, OTLP export, Kubernetes chart).
 
 ## Assets
 
@@ -8,21 +10,185 @@ Working draft, reviewed on every significant change (STRIDE).
 2. The audit history and the recorded session content.
 3. Policies and grants.
 4. Users' sessions on government portals.
+5. The keys that protect the above: the KEK keyring and its Shamir shares,
+   the internal CA, the device CA, the company CA, the checkpoint signing
+   key, administrators' passkeys.
+
+## Trust boundaries
+
+```text
+ PCs (agent, browser) ──device mTLS + session token──▶ edge ──mTLS──▶ vault
+                                                        │               │
+ admins (browser) ──HTTPS (ingress)──▶ console ──mTLS───┼───────────────┘
+                                         │              │
+                                         ▼              ▼
+              S3 (Object Lock), TSA, OTLP, OIDC    Postgres (per-process roles)
+```
+
+- **PC ↔ edge**: untrusted network, untrusted PC.
+- **edge, console ↔ vault**: internal network; every call is mTLS with a
+  per-process identity, and each RPC is allowed only for some identities.
+- **processes ↔ Postgres**: verified TLS, one role per process, ledger and
+  evidence tables insert-only.
+- **console ↔ outside services**: S3, the TSA, OTLP collectors and the OIDC
+  provider are third parties; nothing they return is trusted without
+  verification (TSA tokens, ID tokens) or they only receive data (S3,
+  OTLP).
 
 ## Compromise scenarios
 
 | Compromised | Attacker can | What limits the damage |
 |---|---|---|
-| User's PC | Use that user's sessions, within that user's rules and hours | The key is never on the PC. Periodic reauthentication, device revocation, full history |
-| Edge | Request signatures for users with active sessions, within what rules allow | The vault verifies every user token itself. The edge holds no keys and is rate limited |
-| Console | See configuration, metadata, and history the compromised role allows | No keys; the vault applies changes only with an admin's passkey signature |
-| SSO provider | Log in to the console as an employee | The Sinete passkey is still required to administer, and policies can require it for use |
-| Database or bucket copy | Nothing usable | Everything encrypted; KEKs live outside the database |
-| Malicious admin | Propose a rule for themselves | Quorum approval, immediate alert, ledger record |
+| User's PC | Use that user's sessions, within that user's rules and hours | The key is never on the PC. Device certificate plus session token, both revocable; periodic reauthentication; full history |
+| Edge | Request signatures for users with active sessions, within what rules allow; read and alter proxied traffic in clear | The vault verifies every user token itself. The edge holds no certificate keys; its role cannot read keys or policies |
+| Console | See configuration, metadata and history the console role allows; register a passkey for an administrator (see residual risks) | No keys; the vault applies changes only with a quorum of admin passkey signatures it verifies itself |
+| SSO provider | Log in to the console as an employee | The Sinete passkey is still required to administer; group claims never grant the admin role |
+| Database or bucket copy | Nothing usable | Keys and content encrypted; KEKs live outside the database |
+| Malicious admin | Propose a rule for themselves | Quorum approval, immediate alert (`SineteRuleChanged`), ledger record |
 | Curious auditor | Read other people's sessions | Second-person approval to open content; every read is recorded |
-| Database superuser | Edit or delete history | The chain breaks and TSA-stamped checkpoints expose the divergence |
+| Database superuser | Edit or delete history | The chain breaks, and TSA-stamped checkpoints in S3 Object Lock expose the divergence |
+| One Shamir custodian | Nothing alone | Threshold m-of-n; a wrong share resets the unseal attempt and is logged |
+| Kubernetes namespace admin | Read the Secrets (sealed KEK file, mTLS keys, DB URLs), exec into pods | The sealed file is useless without the shares; a running vault's KEK is only in its memory (see residual risks) |
+
+## Components built so far, by STRIDE
+
+### Internal mTLS PKI (`sinete_core::pki`)
+
+ECDSA P-256 internal CA (path length 0) issues 24 h leaves with one SPIFFE-
+style identity URI (`spiffe://sinete/vault|edge|console|operator`); TLS 1.3
+only; peers are accepted only with an expected identity; leaves are re-read
+from disk on rotation.
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| S | A pod or host on the network poses as the edge or the console | Client certificate from the internal CA with exactly one Sinete identity; per-RPC allow list in the vault (`sinete_vault::server::authorize`) | Whoever holds the internal CA key can mint any identity, including `operator` |
+| T | Traffic altered between processes | TLS 1.3, both sides authenticated | — |
+| R | A process denies a call | Calls that matter are ledger events | — |
+| I | Eavesdropping inside the cluster | TLS 1.3 | Console HTTP behind the ingress is plain on the pod network (chart README) |
+| D | Expired leaf stops the system | 24 h leaves, rotation without restart | Rotation tooling (`sinete init`, renewal job) is not built yet; a missed renewal stops traffic within a day |
+| E | The edge calls `VaultAdmin` | `VaultAdmin` paths allowed only for `operator` | An `operator` leaf is as powerful as the CA key that issued it; its lifetime and storage are operational controls |
+
+### Sealed KEK with Shamir (`sinete_core::sealed_kek`, `shamir`, `sinete_vault::kek`)
+
+The KEK keyring is one AES-256-GCM ciphertext in a file whose key derives
+from a 32-byte secret split m-of-n; the vault starts sealed (`/readyz` 503)
+until custodians submit shares through `VaultAdmin.Unseal`; the unseal is a
+ledger event, and an unseal that cannot be recorded seals again.
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| S | Someone submits shares as a custodian | `VaultAdmin` only over mTLS with the operator identity | The vault does not know *which* custodian sent a share; that is in the operator's process, not in the ledger |
+| T | Header or keyring altered, version removed | Header bound as AAD; tampering fails to open | Replacing the file with an *older* sealed file of the same split is not detected by the file (documented); the database records which KEK version each envelope needs |
+| R | An unseal nobody admits to | `ProcessStarted phase=unsealed` in the ledger, fail closed | — |
+| I | Shares or secret leak through logs or memory | Redacted `Debug`, zeroized buffers; secret exists only between the last share and the opening | While unsealed the KEK is in vault memory: a root compromise of a vault node reads it (out of scope for 1.0) |
+| D | Wrong shares lock the vault | A wrong share resets the attempt; the vault stays sealed but serves health | Each vault replica must be unsealed separately, after every restart: availability depends on custodians being reachable |
+| E | — | — | — |
+
+### Edge: device mTLS and session token (`sinete_edge::identity`, `signer`)
+
+The agent connects with a client certificate from the organization's device
+CA (`urn:sinete:device:<id>`, optional TPM-attested policy OID, CRLs) and
+sends the Sinete session token in `Proxy-Authorization`; the vault verifies
+the token again on every `Sign`. The edge mints portal leaves with the
+company CA and asks the vault to sign each TLS client handshake.
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| S | Another PC poses as a device; a stolen token is replayed | Two independent proofs (device certificate and token); the vault verifies the token itself | A token stolen together with the device key works until revoked or expired. Device revocation relies on the CRL files configured in the edge (`device_crls`) |
+| T | Requests altered after the policy decision | Each forwarded request is recorded (ledger, encrypted body) before it is forwarded; fail closed | The edge sees and could alter traffic in clear: a compromised edge can change what is sent within a session it legitimately opened |
+| R | A user denies a request | Metadata in the ledger, bodies encrypted in S3, credentials hashed | — |
+| I | Recorded bodies contain credentials and personal data | Per-session DEK, AES-256-GCM, object key and header as AAD; cookies and authorization headers stored as SHA-256 | The company CA key is a file in the edge (development only, `ca.rs`); with it an attacker can impersonate portals to PCs that trust the CA |
+| D | Floods of tunnels or large bodies | Body limits (413), vault timeouts, `Sign` never retried; HPA | No per-user rate limit on the edge yet |
+| E | A PC reaches portals outside the policy | Only listed hosts are tunneled with a certificate; observation mode records unlisted hosts without one | Observation mode tunnels unlisted hosts of the observed domains (no certificate) |
+
+### Console: login, OIDC, passkeys and quorum (`sinete_console`)
+
+Server-side sessions (`__Host-` cookie, CSRF synchronizer token, strict CSP),
+own login (passkey, or Argon2id password plus TOTP or passkey), OIDC with
+PKCE and step-up, shared rate limiting recorded in the ledger. Sensitive
+changes need a quorum of administrators' passkey assertions over the
+canonical change bytes; the vault verifies them again (`ApplySignedChange`).
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| S | Phished password; rogue IdP | Never a password alone; IdP groups never grant admin; passkeys bound to the origin | — |
+| T | A change altered between approval and application | Approvals sign SHA-256 of the canonical bytes; the vault re-verifies the quorum and the base version | — |
+| R | An admin denies approving | Each approval is a WebAuthn signature stored and recorded | — |
+| I | Session theft, XSS | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script | — |
+| D | Login brute force locks users out | Per-account window shared by replicas | An attacker can keep a known account rate-limited |
+| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the passkeys and manages local admin groups that the vault reads** (`20261128000030_vault_reads_console_admins.sql`). A console compromise with its database role can add a passkey to an admin account or add an account to an admin group, and so manufacture approvals. The ledger records registrations and grants, but nothing requires a quorum for them yet |
+
+### Ledger checkpoints with TSA and S3 Object Lock (`sinete_tasks::checkpoint`, `verify`)
+
+Every few minutes the console verifies the new entries as a chain, builds an
+RFC 6962 Merkle tree, signs the statement (ECDSA P-256), stamps it with an
+RFC 3161 TSA (token verified), stores it and uploads it to S3 with Object
+Lock in compliance mode. `verify` re-checks chain, checkpoints and tokens
+from the database or an exported bundle.
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| S | Forged checkpoints | Signature by the checkpoint key and TSA token | **The checkpoint key is held in console memory** (`LocalP256Signer`); a console compromise can sign checkpoints over a rewritten chain. The TSA time and the S3 copies of earlier checkpoints still bound the rewrite to entries after the last uploaded checkpoint |
+| T | Database superuser rewrites history | Chain hashes, contiguous checkpoints, S3 Object Lock (compliance) | Entries after the last checkpoint (minutes) are only protected by the chain itself |
+| R | — | Timestamps from an independent TSA | TSA certificate revocation is not checked |
+| I | — | Checkpoints hold hashes only | — |
+| D | TSA or S3 down | Retries; uploads recorded when done | While down, the unanchored window grows (alerts `SineteCheckpointStale`) |
+| E | — | — | — |
+
+### OTLP export (`sinete_tasks::export`, `mask`)
+
+One OTLP log record per ledger entry, at least once, cursor per destination,
+masking per destination (CPF, CNPJ, user names in paths); `sinete.ledger.*`
+never masked.
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| S | A fake collector receives the export | HTTPS with configured roots; optional client identity (mTLS) | — |
+| T | Records altered in the SIEM | Records carry chain, sequence and hash, verifiable against the ledger | Masked records cannot be re-hashed; they are matched by sequence and hash only |
+| R | — | — | — |
+| I | Personal data reaches a third-party SOC | Masking profiles (`standard` by default, `strict` available) | Pattern-based masking: names and e-mails in free-text attributes are not detected |
+| D | Collector down | Cursor waits; outbox pruned only when all destinations acknowledged | The outbox grows in Postgres while a destination is down |
+| E | — | — | — |
+
+### Kubernetes deployment (`deploy/helm/sinete`)
+
+Pod Security `restricted`, no service account tokens, default-deny
+NetworkPolicies with explicit flows, secrets as files from existing
+Secrets, digest-pinned images, synchronous Postgres standby.
+
+Residual: a namespace administrator can read every mounted Secret and exec
+into pods; node-level compromise of a vault node reads the unsealed KEK;
+kubelet probes and `kubectl port-forward` bypass NetworkPolicies; the
+migration owner role must be kept out of every running pod (no migration Job
+yet).
+
+## Residual risks to resolve before 1.0
+
+1. **Console-managed admin identities.** Passkey registration and admin
+   group membership need the same quorum as rule changes, or a vault-side
+   registry of admin keys, so a console compromise cannot manufacture
+   approvals.
+2. **Checkpoint key in console memory.** Move the signer to the vault or an
+   HSM/KMS (`CheckpointSigner` is already a trait).
+3. **Company CA key in the edge.** Move leaf issuance to the vault or an HSM
+   (`LeafIssuer` is already a trait).
+4. **Internal CA key custody and `operator` leaves.** Define where the CA key
+   lives after `sinete init`, how short `operator` leaves are, and record who
+   requested each.
+5. **Session token backend.** The production `SessionVerifier` (shared with
+   the console's sessions) is not wired yet; until it is, the token proof is
+   only as strong as its implementation.
+6. **Unsealing at scale.** Every vault replica and restart needs the
+   custodians; consider auto-unseal through a KMS as an opt-in.
+7. **Console TLS inside the cluster.** Serve TLS in the console, or require
+   encrypted pod networking.
+8. **Metrics.** No `/metrics`: certificate expiry, export lag and checkpoint
+   age are inferred by the collector or from logs.
 
 ## Out of scope for 1.0
 
 - A3 certificates on tokens or smart cards (the key cannot leave the hardware).
 - A compromised vault host with root access; mitigated later by enclaves.
+- Portals that authenticate certificates in the web page instead of TLS
+  client authentication (for example the Mexican SAT e.firma), see
+  `docs/packs.md`.

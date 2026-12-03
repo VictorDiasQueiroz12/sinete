@@ -1,0 +1,67 @@
+# Country pack: Portugal, Autoridade Tributária (Portal das Finanças) and
+# Autenticação.gov.
+# Data only, read by `sinete_edge::packs`. Nothing here is enabled by
+# itself: `[[edge.proxy.packs]]` must name each application id.
+# See docs/packs.md.
+id = "pt"
+name = "Portugal · AT / Autenticação.gov"
+locale = "pt-PT"
+timezone = "Europe/Lisbon"
+
+# How these portals authenticate matters for Sinete.
+#
+# Sinete's proxy signs a *TLS client certificate* handshake in the vault
+# (ADR 0001). The Portal das Finanças signs in with a NIF and password, or
+# through Autenticação.gov with the Cartão de Cidadão (card reader plus the
+# Autenticação.gov plugin) or the Chave Móvel Digital (PIN plus phone).
+# Neither of those is a TLS client certificate held by the organization, so
+# Sinete cannot use a vault certificate for them today. Every entry below is
+# therefore `draft`, kept so that a full login can be recorded in
+# observation mode and the pack revisited.
+# Sources (AT, official):
+#   https://info.portaldasfinancas.gov.pt/pt/apoio_contribuinte/questoes_frequentes/pages/faqs-00244.aspx
+#   https://info.portaldasfinancas.gov.pt/pt/apoio_contribuinte/Manuais/Documents/Guia_servicos_AT_Autenticacao_Contribuintes.pdf
+#
+# AT web services for software producers (invoice communication, VAT
+# returns) do use TLS client authentication, but with an SSL certificate
+# that AT itself signs for the software producer, not the taxpayer's
+# qualified certificate. That is the API path (phase 5), not this pack.
+#   https://info.portaldasfinancas.gov.pt/pt/apoio_ao_contribuinte/Outras_entidades/Suporte_tecnologico/Certificados_de_seguranca/Paginas/default.aspx
+#
+# Certificate profile: Portuguese qualified certificates follow the eIDAS
+# profile in packs/eu-eidas (subject serialNumber semantics "PNOPT-..." for
+# a natural person, organizationIdentifier "VATPT-..." for a legal person).
+# Not checked against a Portuguese CA's policy: draft.
+
+[[application]]
+id = "pt/portal-financas"
+name = "Portal das Finanças (AT)"
+hosts = ["www.portaldasfinancas.gov.pt"]
+status = "draft"
+sources = [
+  "https://info.portaldasfinancas.gov.pt/en/tax-information/getting-started-in-portugal/personal-tax-account-pf/create-an-account-or-sign-in-to-portal-das-financas",
+]
+observe_domains = ["portaldasfinancas.gov.pt"]
+
+# The AT login page. Linked from an AT leaflet ("senhas.pdf"), not described
+# as the login host in an official page.
+[[application]]
+id = "pt/at-acesso"
+name = "AT, autenticação (acesso.gov.pt)"
+hosts = ["www.acesso.gov.pt"]
+status = "draft"
+sources = [
+  "https://info.portaldasfinancas.gov.pt/pt/apoio_contribuinte/Folhetos_informativos/Documents/senhas.pdf",
+]
+observe_domains = ["acesso.gov.pt"]
+
+# Autenticação.gov (Cartão de Cidadão, Chave Móvel Digital).
+[[application]]
+id = "pt/autenticacao-gov"
+name = "Autenticação.gov"
+hosts = ["autenticacao.gov.pt"]
+status = "draft"
+sources = [
+  "https://info.portaldasfinancas.gov.pt/pt/apoio_contribuinte/questoes_frequentes/pages/faqs-00244.aspx",
+]
+observe_domains = ["autenticacao.gov.pt"]

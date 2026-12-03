@@ -12,4 +12,25 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["tray"]
+# System tray icon (menu: open, pause/resume, quit).
+tray = ["dep:tray-icon"]
+
 [dependencies]
+sinete-agent.workspace = true
+iced = { workspace = true, features = ["tiny-skia", "canvas", "x11", "wayland", "linux-theme-detection", "tokio", "crisp"] }
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync"] }
+png.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tray-icon = { workspace = true, optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+# On Linux the tray uses the KSNI backend (StatusNotifierItem over D-Bus),
+# which needs neither GTK nor libappindicator.
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { workspace = true, optional = true, features = ["ksni"] }

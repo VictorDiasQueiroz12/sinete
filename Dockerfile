@@ -12,16 +12,24 @@ RUN rustup component add rustfmt clippy
 
 # Dev toolbox: the source is mounted at /src by compose.yaml.
 FROM base AS dev
-RUN cargo install --locked just@1.59.0 cargo-deny@0.22.1 \
+# Same tool versions as CI (.github/workflows/ci.yml), so `just ci` matches.
+RUN cargo install --locked just@1.59.0 cargo-deny@0.22.1 cargo-nextest@0.9.151 \
+    typos-cli@1.52.2 \
  && rm -rf /usr/local/cargo/registry
 WORKDIR /src
 
 FROM base AS build
+# cargo-auditable embeds the dependency list in the binary, so Trivy and Syft
+# can scan the Rust crates inside the runtime image.
+RUN cargo install --locked cargo-auditable@0.7.7 \
+ && rm -rf /usr/local/cargo/registry
+# The build never talks to a database: sqlx uses the committed `.sqlx/` data.
+ENV SQLX_OFFLINE=true
 WORKDIR /src
 COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
-    cargo build --release --locked -p sinete \
+    cargo auditable build --release --locked -p sinete \
  && cp target/release/sinete /sinete
 
 # Runtime: one image for both modes, `sinete all` (single container) or one

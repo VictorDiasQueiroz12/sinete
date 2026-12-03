@@ -6,3 +6,4 @@
 !tests/fixtures/**
 .env
 sinete.toml
+.claude/

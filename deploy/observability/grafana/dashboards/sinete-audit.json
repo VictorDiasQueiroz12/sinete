@@ -1,0 +1,485 @@
+{
+  "uid": "sinete-audit",
+  "title": "Sinete · Audit",
+  "tags": [
+    "sinete",
+    "audit"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "refresh": "1m",
+  "templating": {
+    "list": [
+      {
+        "name": "prometheus",
+        "label": "Metrics",
+        "type": "datasource",
+        "query": "prometheus"
+      },
+      {
+        "name": "loki",
+        "label": "Logs",
+        "type": "datasource",
+        "query": "loki"
+      },
+      {
+        "name": "postgres",
+        "label": "Sinete DB (read-only)",
+        "type": "datasource",
+        "query": "grafana-postgresql-datasource"
+      }
+    ]
+  },
+  "annotations": {
+    "list": [
+      {
+        "name": "Rule changes",
+        "datasource": {
+          "type": "loki",
+          "uid": "${loki}"
+        },
+        "enable": true,
+        "iconColor": "orange",
+        "expr": "{service_name=\"sinete\"} | event_name=\"sinete.rule.changed\"",
+        "titleFormat": "Rule changed",
+        "textFormat": "{{sinete_event_stage}} by {{sinete_actor}}"
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Certificate use",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 2,
+      "title": "Uses by result per hour",
+      "description": "Allowed signatures (sinete.certificate.used) and policy denials (sinete.policy.denied), per hour.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (event_name) (increase(sinete_audit_events_total{event_name=~\"sinete.certificate.used|sinete.policy.denied\"}[1h]))",
+          "legendFormat": "{{event_name}}",
+          "interval": "1h",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 3,
+      "title": "Uses by application",
+      "description": "Signatures per application (portal) per hour.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 1,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (sinete_event_app) (increase(sinete_audit_events_total{event_name=\"sinete.certificate.used\"}[1h]))",
+          "legendFormat": "{{sinete_event_app}}",
+          "interval": "1h",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "drawStyle": "bars",
+            "stacking": {
+              "mode": "normal"
+            }
+          },
+          "unit": "short"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 4,
+      "title": "Blocks by reason",
+      "description": "Policy denials in the selected range, by the vault's reason.",
+      "type": "barchart",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (sinete_event_reason) (increase(sinete_audit_events_total{event_name=\"sinete.policy.denied\"}[$__range]))",
+          "legendFormat": "{{sinete_event_reason}}",
+          "instant": true,
+          "format": "table",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "Top users",
+      "description": "Actors with the most certificate uses in the range. Values are masked as the destination's masking profile says.",
+      "type": "table",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "topk(10, sum by (sinete_actor) (count_over_time({service_name=\"sinete\"} | event_name=\"sinete.certificate.used\" [$__range])))",
+          "queryType": "instant",
+          "legendFormat": "{{sinete_actor}}",
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "Top blocked users",
+      "description": "",
+      "type": "table",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 9,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "topk(10, sum by (sinete_actor) (count_over_time({service_name=\"sinete\"} | event_name=\"sinete.policy.denied\" [$__range])))",
+          "queryType": "instant",
+          "legendFormat": "{{sinete_actor}}",
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "type": "row",
+      "title": "Certificates and sessions",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 8,
+      "title": "Expiring certificates (60 days)",
+      "description": "Read from Postgres with a read-only role limited to these columns (no holder document, no envelope). Sinete does not export certificate expiry as an event or metric yet.",
+      "type": "table",
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "${postgres}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "rawSql": "SELECT common_name, org, serial, not_after, (not_after::date - now()::date) AS days_left\nFROM certificates\nWHERE status = 'active' AND not_after < now() + interval '60 days'\nORDER BY not_after",
+          "format": "table",
+          "rawQuery": true,
+          "editorMode": "code",
+          "refId": "A",
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "${postgres}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "title": "Proxied sessions",
+      "description": "Sessions opened and closed through the edge proxy, per hour (phase opened/closed).",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 18,
+        "w": 12,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (sinete_event_phase) (increase(sinete_audit_events_total{event_name=\"sinete.session.opened\"}[1h]))",
+          "legendFormat": "{{sinete_event_phase}}",
+          "interval": "1h",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "type": "row",
+      "title": "Pipeline health",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 11,
+      "title": "Export lag",
+      "description": "Seconds between the ledger commit and the OTLP export (computed by the collector's transform processor).",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "max_over_time({service_name=\"sinete\"} | event_name=~\"sinete\\\\..+\" | unwrap sinete_export_lag_ms [5m]) / 1000",
+          "legendFormat": "max lag",
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 12,
+      "title": "Ledger checkpoints",
+      "description": "Checkpoints stored per hour (from the console's logs). A gap while events keep arriving means the checkpoint age is growing.",
+      "type": "timeseries",
+      "datasource": {
+        "type": "loki",
+        "uid": "${loki}"
+      },
+      "gridPos": {
+        "x": 8,
+        "y": 27,
+        "w": 8,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum(count_over_time({container=\"console\"} |= \"ledger checkpoint stored\" [1h]))",
+          "legendFormat": "checkpoints/h",
+          "refId": "A",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          }
+        },
+        {
+          "expr": "sum(count_over_time({container=\"console\"} |= \"ledger chain does not verify\" [1h]))",
+          "legendFormat": "verification failures/h",
+          "refId": "B",
+          "datasource": {
+            "type": "loki",
+            "uid": "${loki}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 13,
+      "title": "Vault replicas unsealed",
+      "description": "Ready vault pods (Ready means unsealed with policies loaded).",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 16,
+        "y": 27,
+        "w": 4,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum(kube_deployment_status_replicas_available{deployment=~\".*-vault\"})",
+          "instant": true,
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    },
+    {
+      "id": 14,
+      "title": "Console logins",
+      "description": "",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${prometheus}"
+      },
+      "gridPos": {
+        "x": 20,
+        "y": 27,
+        "w": 4,
+        "h": 8
+      },
+      "targets": [
+        {
+          "expr": "sum by (sinete_event_outcome) (increase(sinete_audit_events_total{event_name=\"sinete.console.login\"}[1h]))",
+          "legendFormat": "{{sinete_event_outcome}}",
+          "interval": "1h",
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${prometheus}"
+          }
+        }
+      ],
+      "options": {},
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      }
+    }
+  ]
+}

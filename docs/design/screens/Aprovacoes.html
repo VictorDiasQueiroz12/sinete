@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Aprovações</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;background:#F7F5F1}
+a{color:#B23A26}a:hover{color:#8F2E1E}
+.nav a{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 12px;border-radius:10px;color:#B9C3D6;text-decoration:none;font:500 14px Geist,sans-serif}
+.nav a:hover{background:#1C2B4D;color:#FFFFFF}
+.nav a.on{background:#26375E;color:#FFFFFF}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:0 18px;border-radius:10px;font:600 14px Geist,sans-serif;border:1px solid transparent;cursor:pointer;text-decoration:none;box-sizing:border-box;white-space:nowrap}
+.btn-primary{background:#14213D;color:#FFFFFF}
+.btn-ghost{background:#FFFFFF;color:#14213D;border-color:#D5D9E0}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font:600 12px Geist,sans-serif;white-space:nowrap}
+.ok{background:#E3F2E9;color:#16613B}.warn{background:#FBF0DC;color:#6E460C}.neutral{background:#EEF0F4;color:#3D4553}
+.card{background:#FFFFFF;border:1px solid #E1E4EA;border-radius:16px}
+.av{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:999px;font:600 12px Geist,sans-serif;flex:none}
+.diff{font:400 13px/1.7 'Geist Mono',monospace;border-radius:12px;overflow:hidden;border:1px solid #E1E4EA}
+.diff div{padding:2px 14px;white-space:pre-wrap}
+.add{background:#EAF6EF;color:#16613B}
+.del{background:#FCEEEC;color:#A3221B}
+.ctx{background:#FFFFFF;color:#3D4553}
+</style>
+</helmet>
+<div style="min-height: 1000px; display: flex; flex-wrap: wrap; font-family: Geist, system-ui, sans-serif; color: #14213D; background: #F7F5F1">
+
+  <aside style="flex: 1 1 248px; background: #14213D; padding: 24px 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 28px">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+      <svg width="28" height="28" viewBox="0 0 100 100" aria-hidden="true"><path d="M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36" fill="none" stroke="#FAF7F2" stroke-width="11" stroke-linecap="round"/><circle cx="68" cy="80" r="10" fill="#E25A43"/></svg>
+      <span style="font-size: 19px; font-weight: 700; letter-spacing: -0.02em; color: #FFFFFF">sinete</span>
+    </div>
+    <nav class="nav" aria-label="Principal" style="display: flex; flex-direction: column; gap: 4px">
+      <a href="Painel.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Visão geral</a>
+      <a href="Historico.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>Histórico</a>
+      <a href="Sessao.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M10 9l4 2-4 2z"/></svg>Sessões</a>
+      <a href="Certificados.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><circle cx="16" cy="17" r="3"/><path d="M7 9h7M7 12h4"/></svg>Certificados</a>
+      <a href="Regras.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12h6"/></svg>Regras</a>
+      <a class="on" href="Aprovacoes.dc.html" style="justify-content: space-between"><span style="display: flex; align-items: center; gap: 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>Aprovações</span><span style="min-width: 22px; height: 22px; border-radius: 999px; background: #C8402B; color: #FFFFFF; font: 700 12px Geist, sans-serif; display: flex; align-items: center; justify-content: center">2</span></a>
+    </nav>
+  </aside>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 32px 40px 48px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+    <header style="display: flex; flex-direction: column; gap: 6px">
+      <h1 style="margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.02em">Aprovações</h1>
+      <p style="margin: 0; font-size: 15px; color: #5B6474">Mudanças sensíveis só valem com a passkey de dois administradores. O cofre confere as assinaturas, não o console.</p>
+    </header>
+
+    <article class="card" style="padding: 28px; display: flex; flex-direction: column; gap: 22px">
+      <div style="display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: flex-start">
+        <div style="display: flex; flex-direction: column; gap: 8px">
+          <span class="pill warn" style="align-self: flex-start">Regra alterada</span>
+          <h2 style="margin: 0; font-size: 22px; font-weight: 600; letter-spacing: -0.01em">Fiscal também no login do gov.br</h2>
+          <span style="font-size: 14px; color: #5B6474">Proposta por Carlos Dias hoje às 08:52 · fiscal-carteira-a v6 → v7</span>
+        </div>
+        <div style="display: flex; flex-direction: column; gap: 10px; min-width: 240px">
+          <span style="font-size: 13px; color: #5B6474">Aprovações · 1 de 2</span>
+          <div style="display: flex; gap: 6px"><span style="flex: 1; height: 6px; border-radius: 999px; background: #1D7448"></span><span style="flex: 1; height: 6px; border-radius: 999px; background: #E1E4EA"></span></div>
+          <div style="display: flex; align-items: center; gap: 8px; font-size: 13px"><span class="av" style="width: 26px; height: 26px; font-size: 11px; background: #E7F0FB; color: #23498A">CD</span>Carlos Dias aprovou · 08:52</div>
+        </div>
+      </div>
+
+      <div class="diff" role="group" aria-label="Diferença da regra">
+        <div class="ctx">  context.app <span>in</span> [</div>
+        <div class="ctx">    App::"br/ecac",</div>
+        <div class="add">+   App::"br/gov-br-login",</div>
+        <div class="ctx">  ] &amp;&amp;</div>
+        <div class="del">-  context.local_time.hour &lt; 18 &amp;&amp;</div>
+        <div class="add">+  context.local_time.hour &lt; 19 &amp;&amp;</div>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px">
+        <div style="padding: 14px; border-radius: 12px; background: #F7F5F1; display: flex; flex-direction: column; gap: 4px"><span style="font-size: 12px; color: #5B6474">Quem ganha acesso</span><strong style="font-size: 14px">6 pessoas do Grupo Fiscal</strong></div>
+        <div style="padding: 14px; border-radius: 12px; background: #F7F5F1; display: flex; flex-direction: column; gap: 4px"><span style="font-size: 12px; color: #5B6474">Novo onde</span><strong style="font-size: 14px">login do gov.br</strong></div>
+        <div style="padding: 14px; border-radius: 12px; background: #F7F5F1; display: flex; flex-direction: column; gap: 4px"><span style="font-size: 12px; color: #5B6474">Novo quando</span><strong style="font-size: 14px">18h às 19h, seg–sex</strong></div>
+      </div>
+
+      <div style="display: flex; gap: 12px; flex-wrap: wrap; align-items: center">
+        <button class="btn btn-primary" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="9" r="4"/><path d="M2.5 20c.6-3.2 2.8-5 5.5-5 1.2 0 2.3.3 3.2 1"/><path d="M17 11.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z"/><path d="M17 16.5V21l1.5-1"/></svg>Aprovar com passkey</button>
+        <button class="btn btn-ghost" type="button">Recusar</button>
+        <span style="font-size: 13px; color: #5B6474">Sua aprovação completa o quórum e a regra entra em vigor na hora.</span>
+      </div>
+    </article>
+
+    <article class="card" style="padding: 24px 28px; display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; align-items: center">
+      <div style="display: flex; gap: 16px; align-items: center">
+        <span class="av" style="width: 44px; height: 44px; font-size: 14px; background: #F3E6F0; color: #7A2A63">JL</span>
+        <div style="display: flex; flex-direction: column; gap: 4px">
+          <strong style="font-size: 16px">Dar a João Lima acesso ao Grupo DP</strong>
+          <span style="font-size: 13px; color: #5B6474">Proposta por Ana Lima ontem · 0 de 2 aprovações · você não pode aprovar a própria proposta</span>
+        </div>
+      </div>
+      <span class="pill neutral">Esperando outro administrador</span>
+    </article>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1000}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

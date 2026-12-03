@@ -1,8 +1,22 @@
+# cargo-deny policy, enforced by CI (`just deny`, job "deny" in ci.yml).
+
 [graph]
 all-features = true
+# Only the platforms Sinete ships for; dependencies used solely on other
+# targets cannot reach a build and are not checked.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-pc-windows-msvc",
+]
 
 [advisories]
 yanked = "deny"
+# Every advisory (vulnerability, unmaintained, unsound) fails the check.
+# An exception goes here with the advisory ID and a reason.
+ignore = []
 
 [licenses]
 allow = [
@@ -13,9 +27,21 @@ allow = [
     "BSD-3-Clause",
     "ISC",
     "Unicode-3.0",
+    # foldhash (via hashbrown and serde_json, pulled in by cedar-policy).
+    "Zlib",
+    # webpki-roots (Mozilla's root store as data), used by the edge.
+    "CDLA-Permissive-2.0",
 ]
 confidence-threshold = 0.9
 private = { ignore = true }
+unused-allowed-license = "allow"
+# Permissive licenses accepted only for the crates that need them, all on the
+# PC side (agent app): the Windows clipboard used by iced, and the D-Bus tray.
+exceptions = [
+    { crate = "clipboard-win", allow = ["BSL-1.0"] },
+    { crate = "error-code", allow = ["BSL-1.0"] },
+    { crate = "ksni", allow = ["Unlicense"] },
+]
 
 [bans]
 multiple-versions = "warn"
@@ -24,8 +50,11 @@ wildcards = "deny"
 allow-wildcard-paths = true
 deny = [
     { crate = "openssl", reason = "use aws-lc-rs; BoringSSL only in the edge for legacy portals" },
+    { crate = "openssl-sys", reason = "use aws-lc-rs" },
+    { crate = "ring", reason = "crypto goes through aws-lc-rs (AGENTS.md)" },
 ]
 
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

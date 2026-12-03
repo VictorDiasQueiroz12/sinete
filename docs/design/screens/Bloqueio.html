@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Uso bloqueado</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;background:#F7F5F1}
+a{color:#B23A26}a:hover{color:#8F2E1E}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:48px;padding:0 20px;border-radius:12px;font:600 15px Geist,sans-serif;border:1px solid transparent;cursor:pointer;text-decoration:none;box-sizing:border-box}
+.btn-primary{background:#14213D;color:#FFFFFF}
+.btn-ghost{background:#FFFFFF;color:#14213D;border-color:#D5D9E0}
+.kv{display:grid;grid-template-columns:minmax(110px,160px) minmax(0,1fr);gap:16px;padding:12px 0;border-top:1px solid #EEF0F3;font-size:14px}
+.kv span:first-child{color:#5B6474}
+</style>
+</helmet>
+<div style="min-height: 800px; display: flex; flex-direction: column; font-family: Geist, system-ui, sans-serif; color: #14213D; background: #F7F5F1">
+  <header style="display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 20px 32px; flex-wrap: wrap">
+    <span style="display: flex; align-items: center; gap: 10px; font-size: 17px; font-weight: 700; letter-spacing: -0.02em">
+      <svg width="26" height="26" viewBox="0 0 100 100" aria-hidden="true"><path d="M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36" fill="none" stroke="#14213D" stroke-width="11" stroke-linecap="round"/><circle cx="68" cy="80" r="10" fill="#C8402B"/></svg>
+      sinete
+    </span>
+    <span style="font-size: 13px; color: #5B6474">Página mostrada pelo Sinete, não pelo portal</span>
+  </header>
+
+  <main style="flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px 20px 64px; box-sizing: border-box">
+    <div style="width: 100%; max-width: 640px; display: flex; flex-direction: column; gap: 28px">
+      <div style="display: flex; flex-direction: column; gap: 16px">
+        <span style="width: 56px; height: 56px; border-radius: 16px; background: #FBE5E2; display: flex; align-items: center; justify-content: center"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#A3221B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg></span>
+        <h1 style="margin: 0; font-size: 40px; line-height: 1.08; font-weight: 700; letter-spacing: -0.03em">Fora do horário liberado</h1>
+        <p style="margin: 0; font-size: 17px; line-height: 1.55; color: #3D4553">A regra do seu grupo permite usar este certificado no e-CAC de segunda a sexta, das 8h às 19h. Agora são 22:47.</p>
+      </div>
+
+      <section style="background: #FFFFFF; border: 1px solid #E1E4EA; border-radius: 16px; padding: 8px 24px">
+        <div class="kv" style="border-top: 0"><span>Certificado</span><span>Mercado Bom Preço ME · e-CNPJ</span></div>
+        <div class="kv"><span>Site</span><span style="font-family: 'Geist Mono', monospace; font-size: 13px">cav.receita.fazenda.gov.br</span></div>
+        <div class="kv"><span>Regra</span><span style="font-family: 'Geist Mono', monospace; font-size: 13px">fiscal-carteira-a</span></div>
+        <div class="kv"><span>Referência</span><span style="font-family: 'Geist Mono', monospace; font-size: 13px">evt 01JDQ9T2 · seq 184.488</span></div>
+      </section>
+
+      <div style="display: flex; gap: 12px; flex-wrap: wrap">
+        <button class="btn btn-primary" type="button">Pedir exceção ao administrador</button>
+        <a class="btn btn-ghost" href="#">Voltar</a>
+      </div>
+      <p style="margin: 0; font-size: 13px; line-height: 1.5; color: #5B6474">A tentativa foi registrada. Nenhuma assinatura foi feita e nada foi enviado ao portal.</p>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,55 @@
+# OpenSSF Scorecard: supply-chain health of this repository.
+# Results go to code scanning (SARIF) and stay as a workflow artifact.
+name: scorecard
+
+on:
+  branch_protection_rule:
+  schedule:
+    - cron: "29 6 * * 1"
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  analysis:
+    name: scorecard
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read # private repositories: read workflow runs
+      security-events: write # upload SARIF
+      # When the repository becomes public, set publish_results: true below
+      # and add `id-token: write` here.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.sarif
+          results_format: sarif
+          # Private repository: results cannot be published to scorecard.dev.
+          publish_results: false
+          # Branch-Protection needs a fine-grained read-only token with
+          # "Administration: read"; without the secret the default token is
+          # used and that check reports an error.
+          repo_token: ${{ secrets.SCORECARD_TOKEN || github.token }}
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: scorecard-sarif
+          path: scorecard.sarif
+          retention-days: 30
+
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: scorecard.sarif
+          category: scorecard

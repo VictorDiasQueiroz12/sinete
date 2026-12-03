@@ -60,10 +60,10 @@ Apache-2.0 crates must never depend on AGPL-3.0 crates.
 ## Before you finish
 
 ```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+just ci        # or: docker compose run --rm dev just ci
 ```
 
-or `docker compose run --rm dev just check`. Commits follow Conventional
+`just ci` mirrors the CI jobs: the server crates (default members) and the
+PC-side crates are checked separately, because the PC app needs desktop
+system libraries (see `crates/sinete-agent-ui/README.md`). Commits follow Conventional
 Commits (`feat(vault): ...`), one topic per commit.

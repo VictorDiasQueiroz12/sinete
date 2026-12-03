@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Agente Sinete · entrar</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#B23A26}a:hover{color:#8F2E1E}
+</style>
+</helmet>
+<div style="width: 420px; height: 700px; box-sizing: border-box; display: flex; flex-direction: column; font-family: Geist, system-ui, sans-serif; color: #FFFFFF; background: #14213D; border-radius: 16px; overflow: hidden; border: 1px solid #26375E">
+  <main style="flex: 1; padding: 40px 28px 24px; display: flex; flex-direction: column; gap: 28px">
+    <svg width="44" height="44" viewBox="0 0 100 100" aria-hidden="true"><path d="M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36" fill="none" stroke="#FAF7F2" stroke-width="11" stroke-linecap="round"/><circle cx="68" cy="80" r="10" fill="#E25A43"/></svg>
+    <div style="display: flex; flex-direction: column; gap: 10px">
+      <h1 style="margin: 0; font-size: 26px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15">Entre pelo navegador</h1>
+      <p style="margin: 0; font-size: 14px; line-height: 1.55; color: #A8B3C9">Abra a página e confirme este código. Lá você usa a passkey ou a conta da empresa; o app nunca pede senha.</p>
+    </div>
+
+    <div style="background: #1A2848; border: 1px solid #2B3C63; border-radius: 16px; padding: 24px; display: flex; flex-direction: column; align-items: center; gap: 12px">
+      <span style="font-size: 12px; color: #A8B3C9">Seu código</span>
+      <span style="font: 600 38px 'Geist Mono', monospace; letter-spacing: 0.12em; color: #FFFFFF">KQWD·RTXP</span>
+      <span style="font: 400 12px 'Geist Mono', monospace; color: #A8B3C9">sinete.silvacontabil.com.br/ativar</span>
+    </div>
+
+    <div style="display: flex; flex-direction: column; gap: 10px">
+      <button type="button" style="min-height: 48px; border-radius: 12px; border: 0; background: #C8402B; font: 600 15px Geist, sans-serif; color: #FFFFFF; cursor: pointer; display: flex; align-items: center; justify-content: center; gap: 8px">
+        Abrir navegador
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 17L17 7M9 7h8v8"/></svg>
+      </button>
+      <button type="button" style="min-height: 44px; border-radius: 12px; border: 1px solid #2B3C63; background: transparent; font: 600 14px Geist, sans-serif; color: #FFFFFF; cursor: pointer">Copiar código</button>
+    </div>
+  </main>
+
+  <footer style="padding: 16px 28px 22px; border-top: 1px solid #26375E; display: flex; align-items: center; gap: 10px; font-size: 13px; color: #A8B3C9">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#A8B3C9" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+    Esperando confirmação · expira em <span style="font-family: 'Geist Mono', monospace; color: #FFFFFF">09:41</span>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":420,"height":700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

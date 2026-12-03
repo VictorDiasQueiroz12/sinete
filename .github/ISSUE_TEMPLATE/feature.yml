@@ -1,0 +1,34 @@
+name: Feature request
+description: A new capability or a change in behavior.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Security vulnerabilities do not go here.** Report them privately through
+        Security → Report a vulnerability (see SECURITY.md).
+
+        Changes to the architecture need an ADR in `docs/adr/`.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and why it is hard today.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What you would like Sinete to do.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security impact
+      description: Does this touch keys, policies, the ledger, login or what leaves the vault? How should it fail?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

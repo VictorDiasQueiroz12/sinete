@@ -1,5 +1,6 @@
 # Country pack: Brazil, ICP-Brasil.
-# Data only. The core reads it; no code here.
+# Data only, read by `sinete_edge::packs`. Nothing here is enabled by
+# itself: `[[edge.proxy.packs]]` must name each application id.
 id = "br-icp"
 name = "Brasil · ICP-Brasil"
 locale = "pt-BR"
@@ -11,10 +12,80 @@ person_data_oid = "2.16.76.1.3.1"      # e-CPF: birth date and CPF
 company_cnpj_oid = "2.16.76.1.3.3"     # e-CNPJ: CNPJ
 company_responsible_oid = "2.16.76.1.3.4"
 
-# Applications are lists of hosts. The real lists come from recording a full
-# login through the edge in observation mode, and are tested in CI.
+# Applications are lists of exact hosts. Only hosts named in public
+# documentation are `status = "confirmed"`, each with its source. Anything
+# else is `status = "draft"` and refused unless `include_draft = true`. The
+# complete lists come from recording a full login through the edge in
+# observation mode (`observe_domains`), and are reviewed before they move
+# from draft to confirmed.
+
+# e-CAC, Receita Federal.
+# Source: Receita Federal, "Manual de uso do sistema Requerimentos Web",
+# which links the login at https://cav.receita.fazenda.gov.br/eCAC/publico/login.aspx
+# https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf
 [[application]]
 id = "br/ecac"
 name = "e-CAC (Receita Federal)"
 hosts = ["cav.receita.fazenda.gov.br"]
+status = "confirmed"
+sources = [
+  "https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf",
+]
+observe_domains = ["receita.fazenda.gov.br"]
+
+# gov.br login (Login Único). The "Entrar com gov.br" button leads to
+# https://sso.acesso.gov.br, where the user picks "Certificado digital".
+# Source: UFMG, "Orientações de acesso ao SCDP por meio do Login Único gov.br"
+# https://www.ufmg.br/proplan/wp-content/uploads/2022/07/Orientacoes-de-acesso-ao-SCDP-por-meio-do-Login-Unico-gov.br_.pdf
+# Also: Ministério da Defesa, SISCAPED login manual
+# https://www.gov.br/defesa/pt-br/assuntos/industria-de-defesa/comissao-mista-da-industria-de-defesa-cmid-1/sistema-de-cadastramento-de-produtos-e-empresas-de-defesa-siscaped/manual-login.pdf
+[[application]]
+id = "br/govbr"
+name = "gov.br (Login Único)"
+hosts = ["sso.acesso.gov.br"]
+status = "confirmed"
+sources = [
+  "https://www.ufmg.br/proplan/wp-content/uploads/2022/07/Orientacoes-de-acesso-ao-SCDP-por-meio-do-Login-Unico-gov.br_.pdf",
+  "https://www.gov.br/defesa/pt-br/assuntos/industria-de-defesa/comissao-mista-da-industria-de-defesa-cmid-1/sistema-de-cadastramento-de-produtos-e-empresas-de-defesa-siscaped/manual-login.pdf",
+]
+observe_domains = ["acesso.gov.br"]
+
+# gov.br certificate login host. Seen in browser traffic but not found in
+# any public document: unconfirmed.
+[[application]]
+id = "br/govbr-certificado"
+name = "gov.br (login com certificado)"
+hosts = ["certificado.sso.acesso.gov.br"]
 status = "draft"
+
+# eSocial web. Access page https://login.esocial.gov.br/ ("Entrar com
+# gov.br" redirects to the gov.br login).
+# Source: FIRJAN, "Informe GSS 002/2022 - login de acesso ao eSocial web"
+# https://www.firjan.com.br/data/files/A0/63/ED/FD/C1E938106C0D9638A8A809C2/INF%20GSS%20002-2022%20-%20login%20de%20acesso%20ao%20eSocial%20web.pdf
+[[application]]
+id = "br/esocial"
+name = "eSocial"
+hosts = ["login.esocial.gov.br"]
+status = "confirmed"
+sources = [
+  "https://www.firjan.com.br/data/files/A0/63/ED/FD/C1E938106C0D9638A8A809C2/INF%20GSS%20002-2022%20-%20login%20de%20acesso%20ao%20eSocial%20web.pdf",
+]
+observe_domains = ["esocial.gov.br"]
+
+# SEFAZ-SP NF-e web services (client certificate on every call), production
+# and homologation, e.g. https://nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx.
+# Source: SEFAZ-SP, "Endereços dos Web Services"
+# https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WebServices.aspx
+[[application]]
+id = "br/sefaz-sp-nfe"
+name = "SEFAZ-SP NF-e (web services)"
+hosts = ["nfe.fazenda.sp.gov.br"]
+status = "confirmed"
+sources = ["https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WebServices.aspx"]
+
+[[application]]
+id = "br/sefaz-sp-nfe-homologacao"
+name = "SEFAZ-SP NF-e (homologação)"
+hosts = ["homologacao.nfe.fazenda.sp.gov.br"]
+status = "confirmed"
+sources = ["https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WebServices.aspx"]

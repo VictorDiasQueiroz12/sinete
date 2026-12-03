@@ -14,6 +14,18 @@ impl EventId {
         Self(Uuid::now_v7())
     }
 
+    /// Wraps an id read back from storage.
+    #[must_use]
+    pub const fn from_uuid(id: Uuid) -> Self {
+        Self(id)
+    }
+
+    /// The id as a UUID, for storage.
+    #[must_use]
+    pub const fn as_uuid(&self) -> &Uuid {
+        &self.0
+    }
+
     /// The raw 16 bytes, used in the ledger's canonical encoding.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8; 16] {

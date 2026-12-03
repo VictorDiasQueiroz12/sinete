@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Agente Sinete · status</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0}
+a{color:#B23A26}a:hover{color:#8F2E1E}
+.tab{flex:1;min-height:44px;border:0;background:transparent;font:500 13px Geist,sans-serif;color:#5B6474;border-radius:10px;cursor:pointer}
+.tab.on{background:#FFFFFF;color:#14213D;box-shadow:0 1px 2px rgba(16,19,26,.08)}
+.row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid #EEF0F3;font-size:13px}
+</style>
+</helmet>
+<div style="width: 420px; height: 700px; box-sizing: border-box; display: flex; flex-direction: column; font-family: Geist, system-ui, sans-serif; color: #14213D; background: #F7F5F1; border-radius: 16px; overflow: hidden; border: 1px solid #DCE0E6">
+  <header style="background: #14213D; color: #FFFFFF; padding: 20px 20px 22px; display: flex; flex-direction: column; gap: 18px">
+    <div style="display: flex; justify-content: space-between; align-items: center">
+      <span style="display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; letter-spacing: -0.02em">
+        <svg width="22" height="22" viewBox="0 0 100 100" aria-hidden="true"><path d="M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36" fill="none" stroke="#FAF7F2" stroke-width="11" stroke-linecap="round"/><circle cx="68" cy="80" r="10" fill="#E25A43"/></svg>
+        sinete
+      </span>
+      <span style="display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; background: #18352A; color: #8FE0B5; font-size: 12px; font-weight: 600"><span style="width: 7px; height: 7px; border-radius: 999px; background: #4CC38A"></span>Conectado</span>
+    </div>
+    <div style="display: flex; align-items: center; gap: 14px">
+      <span style="width: 48px; height: 48px; border-radius: 999px; background: #FBE9E5; color: #B23A26; font: 700 16px Geist, sans-serif; display: flex; align-items: center; justify-content: center">AL</span>
+      <div style="display: flex; flex-direction: column; gap: 3px">
+        <strong style="font-size: 17px">Ana Lima</strong>
+        <span style="font-size: 13px; color: #A8B3C9">Silva Contabilidade · login há 1h</span>
+      </div>
+    </div>
+  </header>
+
+  <nav aria-label="Seções" style="display: flex; gap: 4px; padding: 6px; margin: 16px 16px 0; background: #E9ECF0; border-radius: 12px">
+    <button class="tab on" type="button">Status</button>
+    <button class="tab" type="button">Meu uso</button>
+    <button class="tab" type="button">Avisos</button>
+  </nav>
+
+  <main style="flex: 1; padding: 16px; display: flex; flex-direction: column; gap: 12px; overflow: hidden">
+    <section style="background: #FFFFFF; border: 1px solid #E1E4EA; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 4px">
+      <div class="row" style="border-top: 0; padding-top: 0">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16613B" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span style="flex: 1">Dispositivo atestado</span><span style="color: #5B6474">notebook-ana · TPM</span>
+      </div>
+      <div class="row">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16613B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r="1"/></svg>
+        <span style="flex: 1">Proxy dos portais</span><span style="color: #5B6474">e-CAC, gov.br, eSocial</span>
+      </div>
+      <div class="row">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16613B" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/></svg>
+        <span style="flex: 1">Token para programas</span><span style="color: #5B6474">PJe Office</span>
+      </div>
+    </section>
+
+    <section style="background: #FFFFFF; border: 1px solid #E1E4EA; border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 6px">
+      <h2 style="margin: 0 0 4px; font-size: 14px; font-weight: 600">Hoje</h2>
+      <div class="row" style="border-top: 0"><span style="font: 400 12px 'Geist Mono', monospace; color: #5B6474; width: 40px">09:33</span><span style="flex: 1">Assinou petição no PJe Office</span><span style="font-size: 12px; font-weight: 600; color: #16613B">ok</span></div>
+      <div class="row"><span style="font: 400 12px 'Geist Mono', monospace; color: #5B6474; width: 40px">08:41</span><span style="flex: 1">e-CAC · Padaria Pão Bom</span><span style="font-size: 12px; font-weight: 600; color: #16613B">ok</span></div>
+      <div class="row"><span style="font: 400 12px 'Geist Mono', monospace; color: #5B6474; width: 40px">08:15</span><span style="flex: 1">eSocial · Padaria Pão Bom</span><span style="font-size: 12px; font-weight: 600; color: #16613B">ok</span></div>
+    </section>
+  </main>
+
+  <footer style="padding: 14px 16px 18px; display: flex; gap: 10px; border-top: 1px solid #E1E4EA; background: #FFFFFF">
+    <button type="button" style="flex: 1; min-height: 44px; border-radius: 10px; border: 1px solid #D5D9E0; background: #FFFFFF; font: 600 14px Geist, sans-serif; color: #14213D; cursor: pointer">Pausar por 15 min</button>
+    <button type="button" style="flex: 1; min-height: 44px; border-radius: 10px; border: 0; background: #14213D; font: 600 14px Geist, sans-serif; color: #FFFFFF; cursor: pointer">Pedir acesso</button>
+  </footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":420,"height":700}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

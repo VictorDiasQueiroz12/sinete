@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Regras</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap">
+<style>
+body{margin:0;background:#F7F5F1}
+a{color:#B23A26}a:hover{color:#8F2E1E}
+.nav a{display:flex;align-items:center;gap:12px;min-height:40px;padding:0 12px;border-radius:10px;color:#B9C3D6;text-decoration:none;font:500 14px Geist,sans-serif}
+.nav a:hover{background:#1C2B4D;color:#FFFFFF}
+.nav a.on{background:#26375E;color:#FFFFFF}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px;border-radius:10px;font:600 14px Geist,sans-serif;border:1px solid transparent;cursor:pointer;text-decoration:none;box-sizing:border-box;white-space:nowrap}
+.btn-primary{background:#14213D;color:#FFFFFF}
+.btn-ghost{background:#FFFFFF;color:#14213D;border-color:#D5D9E0}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:999px;font:600 12px Geist,sans-serif;white-space:nowrap}
+.ok{background:#E3F2E9;color:#16613B}.bad{background:#FBE5E2;color:#A3221B}.warn{background:#FBF0DC;color:#6E460C}.neutral{background:#EEF0F4;color:#3D4553}
+.card{background:#FFFFFF;border:1px solid #E1E4EA;border-radius:16px}
+.tbl{width:100%;border-collapse:collapse;font-size:14px;min-width:700px}
+.tbl th{text-align:left;font:500 12px Geist,sans-serif;color:#5B6474;padding:12px 16px;border-bottom:1px solid #E1E4EA;white-space:nowrap;background:#FAFBFC}
+.tbl td{padding:14px 16px;border-bottom:1px solid #EEF0F3;vertical-align:top}
+.tbl tr.sel td{background:#FDF1EE}
+.tag{display:inline-flex;align-items:center;height:26px;padding:0 10px;border-radius:8px;background:#F1F3F6;font:500 13px Geist,sans-serif;color:#14213D;white-space:nowrap}
+.code{font:400 13px/1.65 'Geist Mono',monospace;color:#E6E8EC;background:#14213D;border-radius:12px;padding:16px 18px;margin:0;overflow-x:auto;white-space:pre}
+.k{color:#FF9A85}.s{color:#8FD3A9}.c{color:#8A93A3}
+.f label{display:block;font:500 12px Geist,sans-serif;color:#5B6474;margin-bottom:6px}
+</style>
+</helmet>
+<div style="min-height: 1150px; display: flex; flex-wrap: wrap; font-family: Geist, system-ui, sans-serif; color: #14213D; background: #F7F5F1">
+
+  <aside style="flex: 1 1 248px; background: #14213D; padding: 24px 16px; box-sizing: border-box; display: flex; flex-direction: column; gap: 28px">
+    <div style="display: flex; align-items: center; gap: 10px; padding: 0 8px">
+      <svg width="28" height="28" viewBox="0 0 100 100" aria-hidden="true"><path d="M59.96 28.64A13 13 0 1 0 50 50A13 13 0 1 1 40.04 71.36" fill="none" stroke="#FAF7F2" stroke-width="11" stroke-linecap="round"/><circle cx="68" cy="80" r="10" fill="#E25A43"/></svg>
+      <span style="font-size: 19px; font-weight: 700; letter-spacing: -0.02em; color: #FFFFFF">sinete</span>
+    </div>
+    <nav class="nav" aria-label="Principal" style="display: flex; flex-direction: column; gap: 4px">
+      <a href="Painel.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="2"/><rect x="14" y="3" width="7" height="5" rx="2"/><rect x="14" y="12" width="7" height="9" rx="2"/><rect x="3" y="16" width="7" height="5" rx="2"/></svg>Visão geral</a>
+      <a href="Historico.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>Histórico</a>
+      <a href="Sessao.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="14" rx="2"/><path d="M8 21h8"/><path d="M10 9l4 2-4 2z"/></svg>Sessões</a>
+      <a href="Certificados.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><circle cx="16" cy="17" r="3"/><path d="M7 9h7M7 12h4"/></svg>Certificados</a>
+      <a class="on" href="Regras.dc.html"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z"/><path d="M9 12h6"/></svg>Regras</a>
+      <a href="Aprovacoes.dc.html" style="justify-content: space-between"><span style="display: flex; align-items: center; gap: 12px"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h9"/></svg>Aprovações</span><span style="min-width: 22px; height: 22px; border-radius: 999px; background: #C8402B; color: #FFFFFF; font: 700 12px Geist, sans-serif; display: flex; align-items: center; justify-content: center">2</span></a>
+    </nav>
+  </aside>
+
+  <main style="flex: 999 1 560px; min-width: 0; padding: 32px 40px 48px; box-sizing: border-box; display: flex; flex-direction: column; gap: 24px">
+    <header style="display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px">
+      <div style="display: flex; flex-direction: column; gap: 6px">
+        <h1 style="margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -0.02em">Regras</h1>
+        <p style="margin: 0; font-size: 15px; color: #5B6474">Tudo é negado por padrão. Cada regra libera um uso específico e passa por aprovação.</p>
+      </div>
+      <button class="btn btn-primary" type="button"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>Nova regra</button>
+    </header>
+
+    <section class="card" style="overflow: hidden">
+      <div style="overflow-x: auto">
+        <table class="tbl">
+          <thead><tr><th scope="col">Quem</th><th scope="col">Certificados</th><th scope="col">Onde</th><th scope="col">Quando</th><th scope="col">Exige</th><th scope="col">Efeito</th></tr></thead>
+          <tbody>
+            <tr class="sel"><td><strong>Grupo Fiscal</strong></td><td>Carteira A · 5</td><td><span class="tag">e-CAC</span> <span class="tag">gov.br</span></td><td>seg–sex, 08–19h</td><td>segundo fator em 8h, dispositivo atestado</td><td><span class="pill ok">Permite</span></td></tr>
+            <tr><td><strong>Grupo DP</strong></td><td>Padaria Pão Bom</td><td><span class="tag">eSocial</span></td><td>seg–sex, 08–18h</td><td>rede do escritório</td><td><span class="pill ok">Permite</span></td></tr>
+            <tr><td><strong>Ana Lima</strong></td><td>e-CPF Ana</td><td><span class="tag">PJe Office</span></td><td>qualquer hora</td><td>notebook-ana, programa oficial</td><td><span class="pill ok">Permite</span></td></tr>
+            <tr><td><strong>ERP Fiscal</strong></td><td>Mercado Bom Preço</td><td><span class="tag">NF-e</span></td><td>sempre</td><td>token de serviço</td><td><span class="pill ok">Permite</span></td></tr>
+            <tr><td><strong>Todos</strong></td><td>Todos</td><td>qualquer</td><td>sempre</td><td>acesso de fora do Brasil</td><td><span class="pill bad">Bloqueia</span></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+      <section class="card" aria-label="Editar regra" style="flex: 1 1 420px; min-width: 0; padding: 24px; display: flex; flex-direction: column; gap: 18px">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
+          <h2 style="margin: 0; font-size: 18px; font-weight: 600">Fiscal no e-CAC</h2>
+          <span style="font: 400 12px 'Geist Mono', monospace; color: #5B6474">fiscal-carteira-a · v7</span>
+        </div>
+        <div class="f"><label>Quem</label><div style="display: flex; gap: 8px; flex-wrap: wrap"><span class="tag">Grupo Fiscal · 6 pessoas</span></div></div>
+        <div class="f"><label>Certificados</label><div style="display: flex; gap: 8px; flex-wrap: wrap"><span class="tag">Carteira A · 5 certificados</span></div></div>
+        <div class="f"><label>Onde</label><div style="display: flex; gap: 8px; flex-wrap: wrap"><span class="tag">e-CAC</span><span class="tag">gov.br login</span><span class="tag" style="background: #FFFFFF; border: 1px dashed #C9CED8; color: #5B6474">+ aplicação</span></div></div>
+        <div class="f"><label>Quando</label>
+          <div style="display: flex; gap: 6px; flex-wrap: wrap">
+            <span class="tag" style="background: #14213D; color: #FFFFFF">seg</span><span class="tag" style="background: #14213D; color: #FFFFFF">ter</span><span class="tag" style="background: #14213D; color: #FFFFFF">qua</span><span class="tag" style="background: #14213D; color: #FFFFFF">qui</span><span class="tag" style="background: #14213D; color: #FFFFFF">sex</span><span class="tag">sáb</span><span class="tag">dom</span>
+            <span class="tag" style="margin-left: 6px">08:00 às 19:00 · São Paulo</span>
+          </div>
+        </div>
+        <div class="f"><label>Exige</label><div style="display: flex; gap: 8px; flex-wrap: wrap"><span class="tag">segundo fator nas últimas 8h</span><span class="tag">dispositivo atestado</span></div></div>
+      </section>
+
+      <section class="card" aria-label="Cedar e verificação" style="flex: 1 1 420px; min-width: 0; padding: 24px; display: flex; flex-direction: column; gap: 16px">
+        <div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap">
+          <h2 style="margin: 0; font-size: 18px; font-weight: 600">Como o cofre lê</h2>
+          <span class="pill ok"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg>Válida no esquema</span>
+        </div>
+<pre class="code"><span class="k">permit</span> (
+  principal <span class="k">in</span> Group::<span class="s">"fiscal"</span>,
+  action <span class="k">==</span> Action::<span class="s">"tls_client_auth"</span>,
+  resource <span class="k">in</span> CertGroup::<span class="s">"carteira-a"</span>
+) <span class="k">when</span> {
+  context.app <span class="k">in</span> [App::<span class="s">"br/ecac"</span>, App::<span class="s">"br/gov-br-login"</span>] <span class="k">&amp;&amp;</span>
+  context.local_time.weekday <span class="k">in</span> [1, 2, 3, 4, 5] <span class="k">&amp;&amp;</span>
+  context.local_time.hour <span class="k">&gt;=</span> 8 <span class="k">&amp;&amp;</span> context.local_time.hour <span class="k">&lt;</span> 19 <span class="k">&amp;&amp;</span>
+  context.auth.mfa <span class="k">&amp;&amp;</span> context.auth.age_minutes <span class="k">&lt;=</span> 480 <span class="k">&amp;&amp;</span>
+  context.device.attested
+};</pre>
+        <div style="padding: 14px 16px; border-radius: 12px; background: #F7F5F1; display: flex; flex-direction: column; gap: 8px; font-size: 13px; line-height: 1.5">
+          <strong style="font-size: 13px">O que muda em relação à v6</strong>
+          <span style="color: #3D4553">Passa a liberar o login do gov.br. Ninguém fora do Grupo Fiscal ganha acesso novo, e nenhum certificado fora da Carteira A é afetado.</span>
+        </div>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center">
+          <button class="btn btn-primary" type="button">Propor mudança</button>
+          <span style="font-size: 13px; color: #5B6474">Precisa de 2 aprovações com passkey</span>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1150}}'>
+class Component extends DCLogic {
+  renderVals() {
+    return {};
+  }
+}
+</script>
+</body>
+</html>

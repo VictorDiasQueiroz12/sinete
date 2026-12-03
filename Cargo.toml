@@ -11,6 +11,7 @@ default-members = [
     "crates/sinete-vault",
     "crates/sinete-edge",
     "crates/sinete-console",
+    "crates/sinete-tasks",
 ]
 
 [workspace.package]
@@ -29,6 +30,8 @@ sinete-proto = { path = "crates/sinete-proto" }
 sinete-vault = { path = "crates/sinete-vault" }
 sinete-edge = { path = "crates/sinete-edge" }
 sinete-console = { path = "crates/sinete-console" }
+sinete-tasks = { path = "crates/sinete-tasks" }
+sinete-agent = { path = "crates/sinete-agent" }
 
 # Every third-party dependency is declared here once, with its version, and
 # used as `name.workspace = true`. Features are added per crate.
@@ -51,18 +54,28 @@ tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_
 rustls-pki-types = "1.16.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["aws_lc_rs", "pem"] }
 p12-keystore = "0.4.1"
+# Mozilla root store compiled in, for the edge's upstream TLS (CDLA-Permissive-2.0).
+webpki-roots = "1.0.10"
 x509-cert = "0.3.1"
 der = "0.8.3"
+spki = "0.8.1"
+# CMS SignedData parsing for RFC 3161 time-stamp tokens (already a p12-keystore dependency).
+cms = { version = "=0.3.0-rc.2", default-features = false }
 
 # Crypto and secrets
 aws-lc-rs = "1.19.0"
 zeroize = { version = "1.9.2", features = ["derive"] }
 secrecy = "0.10.3"
-argon2 = "0.6.0"
+argon2 = { version = "0.6.0", default-features = false }
 
 # Policy, auth
 cedar-policy = "4.15.0"
 webauthn-rs = "0.6.2"
+# Passkeys: CBOR of WebAuthn attestation objects and COSE keys (the console
+# verifies the WebAuthn subset it needs with aws-lc-rs, see
+# sinete-console/src/auth/webauthn.rs; webauthn-rs pulls in openssl).
+ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
+base64 = { version = "0.22.1", default-features = false, features = ["alloc"] }
 
 # Database
 sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "postgres", "macros", "migrate", "uuid", "time"] }
@@ -79,11 +92,14 @@ maud = { version = "0.27.0", features = ["axum"] }
 
 # Agent app
 iced = { version = "0.14.0", default-features = false }
-tray-icon = "0.27.0"
+tray-icon = { version = "0.27.0", default-features = false }
+# Decodes the pre-rendered brand icon PNGs (already a tray-icon dependency).
+png = "0.18.1"
 
 # Data, errors, observability, CLI
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# Ledger bundles and S3 checksum headers (already in the tree via other crates).
 toml = "1.2.3"
 time = "0.3.55"
 uuid = { version = "1.29.3", features = ["v7", "serde"] }

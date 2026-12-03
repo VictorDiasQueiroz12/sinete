@@ -1,0 +1,284 @@
+//! Postgres implementations of the vault's traits, over `sinete-db`.
+//!
+//! - [`PostgresCertificateStore`]: active certificates of the vault's
+//!   organization, with envelopes ([`crate::store::CertificateStore`]).
+//! - [`PostgresChangeStore`]: admin passkeys and transactional change
+//!   application ([`crate::changes::ChangeStore`]).
+//! - [`PostgresAdmin`]: PKCS#12 import, revocation and envelope rewrap for
+//!   the operator service ([`crate::admin::CertificateAdmin`]).
+//!
+//! All of them use the vault's database role.
+
+use std::sync::Arc;
+
+use secrecy::SecretString;
+use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::change::{ApprovedChange, ChangeKind};
+use sinete_core::crypto::KekRef;
+use sinete_core::id::ActorId;
+use sinete_core::webauthn::{AdminCredential, VerifiedApproval};
+use sinete_db::Db;
+use sinete_db::certificates::{
+    CertificateError, CertificateRecord, CertificateRepo, ImportRequest, REWRAP_BATCH,
+};
+use sinete_db::changes::{AdminStore, AppliedChange, ChangeApplyError, apply_change};
+use sinete_db::ledger::LedgerStore;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::admin::{AdminError, CertificateAdmin, Imported};
+use crate::changes::{ChangeStore, ChangeStoreError};
+use crate::kek::KekSlot;
+use crate::store::{CertificateStore, StoreError, StoredCertificate};
+
+/// Active certificates of one organization.
+#[derive(Clone, Debug)]
+pub struct PostgresCertificateStore {
+    db: Db,
+    org: String,
+    repo: CertificateRepo,
+}
+
+impl PostgresCertificateStore {
+    /// The store for `org`.
+    #[must_use]
+    pub fn new(db: Db, org: impl Into<String>) -> Self {
+        Self {
+            db,
+            org: org.into(),
+            repo: CertificateRepo::default(),
+        }
+    }
+}
+
+fn stored(record: CertificateRecord) -> StoredCertificate {
+    StoredCertificate {
+        id: record.id_string(),
+        holder_name: record.metadata.holder_name,
+        holder_document: record.metadata.holder_document,
+        serial: record.metadata.serial,
+        not_after_unix: record.metadata.not_after.unix_timestamp(),
+        groups: record.metadata.groups,
+        key_algorithm: record.metadata.key_algorithm,
+        public_key: record.public_key,
+        chain: record.chain,
+        sealed_key: record.envelope,
+    }
+}
+
+fn unavailable(e: &dyn std::fmt::Display) -> StoreError {
+    tracing::error!(error = %e, "certificate store failed");
+    StoreError
+}
+
+impl CertificateStore for PostgresCertificateStore {
+    async fn get(&self, id: &str) -> Result<Option<StoredCertificate>, StoreError> {
+        // A malformed id cannot exist; same answer as an unknown one.
+        let Ok(id) = Uuid::parse_str(id) else {
+            return Ok(None);
+        };
+        let mut conn = self
+            .db
+            .pool()
+            .acquire()
+            .await
+            .map_err(|e| unavailable(&e))?;
+        let record = self
+            .repo
+            .get_active(&mut conn, &self.org, id)
+            .await
+            .map_err(|e| unavailable(&e))?;
+        Ok(record.map(stored))
+    }
+
+    async fn list(&self) -> Result<Vec<StoredCertificate>, StoreError> {
+        let mut conn = self
+            .db
+            .pool()
+            .acquire()
+            .await
+            .map_err(|e| unavailable(&e))?;
+        let records = self
+            .repo
+            .list_active(&mut conn, &self.org)
+            .await
+            .map_err(|e| unavailable(&e))?;
+        Ok(records.into_iter().map(stored).collect())
+    }
+}
+
+/// Admin passkeys (the console's) and change application in Postgres.
+#[derive(Clone, Debug)]
+pub struct PostgresChangeStore {
+    db: Db,
+    org: String,
+    ledger: LedgerStore,
+}
+
+impl PostgresChangeStore {
+    /// Changes of `org`, with events in the main ledger chain.
+    #[must_use]
+    pub fn new(db: Db, org: impl Into<String>) -> Self {
+        Self {
+            db,
+            org: org.into(),
+            ledger: LedgerStore::main(),
+        }
+    }
+}
+
+impl ChangeStore for PostgresChangeStore {
+    async fn credentials(&self, org: &str) -> Result<Vec<AdminCredential>, ChangeStoreError> {
+        let mut conn = self.db.pool().acquire().await.map_err(|e| {
+            tracing::error!(error = %e, "change store unavailable");
+            ChangeStoreError::Unavailable
+        })?;
+        AdminStore.credentials(&mut conn, org).await.map_err(|e| {
+            tracing::error!(error = %e, "cannot read admin credentials");
+            ChangeStoreError::Unavailable
+        })
+    }
+
+    async fn apply(
+        &self,
+        kek: Arc<KekSlot>,
+        change: ApprovedChange,
+        hash: [u8; 32],
+        approvals: Vec<VerifiedApproval>,
+    ) -> Result<AppliedChange, ChangeStoreError> {
+        if kek.is_sealed() && matches!(change.kind, ChangeKind::CertificateImport { .. }) {
+            return Err(ChangeStoreError::Sealed);
+        }
+        apply_change(
+            &self.db,
+            &self.ledger,
+            kek.as_ref(),
+            &self.org,
+            &change,
+            &hash,
+            &approvals,
+        )
+        .await
+        .map_err(|e| match e {
+            ChangeApplyError::AlreadyApplied => ChangeStoreError::AlreadyApplied,
+            ChangeApplyError::StaleRule { .. } => ChangeStoreError::Rejected("stale rule version"),
+            ChangeApplyError::InvalidRule(_)
+            | ChangeApplyError::Policy(sinete_db::policies::PolicyStoreError::Invalid(_)) => {
+                ChangeStoreError::Rejected("invalid rule")
+            }
+            ChangeApplyError::Certificate(CertificateError::Pkcs12(_)) => {
+                ChangeStoreError::Rejected("invalid PKCS#12 file or password")
+            }
+            ChangeApplyError::Certificate(CertificateError::Duplicate) => {
+                ChangeStoreError::Rejected("certificate already imported")
+            }
+            ChangeApplyError::NotForVault => ChangeStoreError::Rejected("applied by the console"),
+            other => {
+                tracing::error!(error = %other, "cannot apply change");
+                ChangeStoreError::Unavailable
+            }
+        })
+    }
+}
+
+/// Import, revocation and rewrap for the operator service.
+#[derive(Clone, Debug)]
+pub struct PostgresAdmin {
+    db: Db,
+    org: String,
+    repo: CertificateRepo,
+    ledger: LedgerStore,
+}
+
+impl PostgresAdmin {
+    /// Operations on `org`'s certificates.
+    #[must_use]
+    pub fn new(db: Db, org: impl Into<String>) -> Self {
+        Self {
+            db,
+            org: org.into(),
+            repo: CertificateRepo::default(),
+            ledger: LedgerStore::main(),
+        }
+    }
+}
+
+fn admin_error(e: CertificateError) -> AdminError {
+    match e {
+        CertificateError::Pkcs12(p) => AdminError::Rejected(p.to_string()),
+        CertificateError::Duplicate => AdminError::Rejected("certificate already imported".into()),
+        CertificateError::NotFound => AdminError::NotFound,
+        other => {
+            tracing::error!(error = %other, "certificate operation failed");
+            AdminError::Unavailable
+        }
+    }
+}
+
+impl CertificateAdmin for PostgresAdmin {
+    async fn import(
+        &self,
+        kek: Arc<KekSlot>,
+        pfx: Zeroizing<Vec<u8>>,
+        password: SecretString,
+        groups: Vec<String>,
+        actor: ActorId,
+    ) -> Result<Imported, AdminError> {
+        let receipt = self
+            .repo
+            .import_pkcs12(
+                &self.db,
+                kek.as_ref(),
+                &ImportRequest {
+                    org: &self.org,
+                    groups: &groups,
+                    pfx: &pfx,
+                    password: &password,
+                    actor: &actor,
+                },
+            )
+            .await
+            .map_err(admin_error)?;
+        Ok(Imported {
+            certificate_id: receipt.id.to_string(),
+            ledger_seq: receipt.ledger_seq,
+        })
+    }
+
+    async fn revoke(
+        &self,
+        certificate_id: String,
+        reason: String,
+        actor: ActorId,
+    ) -> Result<u64, AdminError> {
+        let id = Uuid::parse_str(&certificate_id).map_err(|_| AdminError::NotFound)?;
+        self.repo
+            .revoke(&self.db, &self.org, id, &actor, &reason)
+            .await
+            .map_err(admin_error)
+    }
+
+    async fn record_rotation(&self, kek: KekRef, actor: ActorId) -> Result<u64, AdminError> {
+        let event = AuditEvent::new(EventKind::RuleChanged, actor)
+            .with("change", "kek.rotate")
+            .with("kek", kek.to_string());
+        let append = async {
+            let mut tx = self.db.begin().await?;
+            let receipt = self.ledger.append(&mut tx, &event).await?;
+            tx.commit().await?;
+            Ok::<u64, sinete_db::Error>(receipt.seq)
+        };
+        append.await.map_err(|e| {
+            tracing::error!(error = %e, "cannot record KEK rotation");
+            AdminError::Unavailable
+        })
+    }
+
+    async fn rewrap_all(&self, kek: Arc<KekSlot>, actor: ActorId) -> Result<u64, AdminError> {
+        self.repo
+            .rewrap_all(&self.db, kek.as_ref(), &actor, REWRAP_BATCH)
+            .await
+            .map(|r| r.rewrapped)
+            .map_err(admin_error)
+    }
+}
