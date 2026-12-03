@@ -32,6 +32,52 @@ cargo test  -p sinete-agent-ui
 
 Run the service in another terminal with `cargo run -p sinete-agent`.
 
+### macOS development preview
+
+Build both binaries and start the demo service and app under the same macOS
+user. Run the last command in a second terminal using the same per-user
+`TMPDIR`.
+
+```sh
+cargo build --locked -j 1 -p sinete-agent -p sinete-agent-ui --no-default-features
+target/debug/sinete-agent --demo
+target/debug/sinete-agent-ui --demo
+```
+
+The preview uses a private socket at `$TMPDIR/sinete-demo/agent.sock` and
+simulated agent state. It leaves login, portal access and the system proxy
+disabled. Stop the service with Ctrl-C.
+
+#### Apple Silicon app bundle
+
+Package the binaries from the build above on a Mac with Apple Silicon:
+
+```sh
+mkdir -p target/macos-preview
+deploy/macos-preview/package.sh target/debug target/macos-preview
+```
+
+The output is `sinete-macos-arm64-preview.zip`. Extract it and open
+**Sinete Preview.app** on the development Mac. The bundle starts the demo
+service in its own temporary directory and stops it when its window closes.
+It uses simulated data and is intended for testing the interface.
+It has no Developer ID signature or notarization.
+
+### Windows x64 development preview
+
+The release archive `sinete-windows-x86_64-preview.zip` includes a launcher
+that runs the app in demo mode. Extract the archive before running the
+launcher. To run the same preview from source:
+
+```powershell
+cargo build --locked -p sinete-agent-ui --no-default-features
+.\target\debug\sinete-agent-ui.exe --demo
+```
+
+The app uses an in-process demo agent with simulated usage, notices and
+certificate selection. It requires no Windows service and performs no
+sign-in, portal access, certificate signing or system proxy changes.
+
 ### Cargo features
 
 | Feature | Default | What it does |

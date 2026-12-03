@@ -1,5 +1,5 @@
 //! End-to-end tests of the service skeleton over a real Unix socket.
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 // Test helpers outside `#[test]` functions may unwrap too.
 #![allow(clippy::unwrap_used)]
 
@@ -11,8 +11,16 @@ use sinete_agent::ipc::IpcError;
 use sinete_agent::ipc::MAX_FRAME_LEN;
 use sinete_agent::ipc::client::IpcClient;
 use sinete_agent::ipc::codec::{decode_server, read_frame, write_frame};
+#[cfg(target_os = "linux")]
 use sinete_agent::ipc::paths::prepare_socket_dir;
-use sinete_agent::ipc::peer::LinuxPeerVerifier;
+#[cfg(target_os = "macos")]
+use sinete_agent::ipc::paths::{
+    prepare_macos_demo_socket_dir as prepare_socket_dir, validate_macos_demo_socket,
+};
+#[cfg(target_os = "linux")]
+use sinete_agent::ipc::peer::LinuxPeerVerifier as TestPeerVerifier;
+#[cfg(target_os = "macos")]
+use sinete_agent::ipc::peer::MacOsDemoPeerVerifier as TestPeerVerifier;
 use sinete_agent::ipc::protocol::{ErrorCode, Request, Response, ServerMessage};
 use sinete_agent::service::{Service, fake_handler};
 use tokio::io::AsyncWriteExt;
@@ -36,17 +44,131 @@ impl Running {
     }
 }
 
-/// Starts the service in a private scratch runtime directory. `uid_offset`
-/// shifts the uid the verifier expects, to simulate a peer of another user.
-fn start(name: &str, uid_offset: u32) -> Running {
-    let base = std::env::temp_dir().join(format!("sinete-agent-it-{name}-{}", std::process::id()));
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_requires_exact_demo_flag() {
+    for args in [&[][..], &["--unknown"][..], &["--demo", "--unknown"][..]] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinete-agent"))
+            .args(args)
+            .env_remove("TMPDIR")
+            .env("RUST_LOG", "error")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let message = "macOS currently requires exactly one argument: --demo";
+        assert!(stdout.contains(message) || stderr.contains(message));
+    }
+}
+
+fn scratch_dir(name: &str) -> PathBuf {
+    // Keep the address below the macOS Unix socket path limit.
+    let base = std::env::temp_dir().join(format!("sn-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir(&base).unwrap();
     std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o700)).unwrap();
+    base
+}
 
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_second_demo_cannot_replace_the_active_socket() {
+    struct DemoProcess(std::process::Child);
+    impl Drop for DemoProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let base = scratch_dir("lock");
+    let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_sinete-agent"));
+    command
+        .arg("--demo")
+        .env("TMPDIR", &base)
+        .env("RUST_LOG", "error");
+    let first = DemoProcess(command.spawn().unwrap());
+    let socket = base.join("sinete-demo/agent.sock");
+    let mut first_client = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if validate_macos_demo_socket(&socket).is_ok() {
+                break IpcClient::connect(&socket).await.unwrap();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        first_client
+            .request(Request::SetPaused { paused: true })
+            .await
+            .unwrap(),
+        Response::Ack
+    );
+    let inode = std::fs::symlink_metadata(&socket).unwrap().ino();
+
+    let mut second = DemoProcess(command.spawn().unwrap());
+    let status = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(status) = second.0.try_wait().unwrap() {
+                break status;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(status.code(), Some(1));
+    assert_eq!(std::fs::symlink_metadata(&socket).unwrap().ino(), inode);
+    let mut new_client = IpcClient::connect(&socket).await.unwrap();
+    let Response::Status(status) = new_client.request(Request::Status).await.unwrap() else {
+        panic!("expected a status reply from the first instance");
+    };
+    assert!(status.paused);
+    drop(first);
+    std::fs::remove_dir_all(&base).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_validates_socket_mode_and_rejects_symlinks() {
+    let running = start("val", 0);
+    let socket = &running.socket;
+    let dir = socket.parent().unwrap();
+    assert_eq!(
+        validate_macos_demo_socket(socket).unwrap(),
+        std::fs::metadata(dir).unwrap().uid()
+    );
+
+    for (path, invalid, valid) in [(dir, 0o755, 0o700), (socket.as_path(), 0o660, 0o600)] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(invalid)).unwrap();
+        assert!(matches!(
+            validate_macos_demo_socket(socket),
+            Err(IpcError::InsecureDirectory { .. })
+        ));
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(valid)).unwrap();
+        let moved = path.with_extension("original");
+        std::fs::rename(path, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, path).unwrap();
+        assert!(matches!(
+            validate_macos_demo_socket(socket),
+            Err(IpcError::InsecureDirectory { .. })
+        ));
+        std::fs::remove_file(path).unwrap();
+        std::fs::rename(moved, path).unwrap();
+    }
+    running.stop().await;
+}
+
+/// Starts the service in a private scratch runtime directory. `uid_offset`
+/// shifts the uid the verifier expects, to simulate a peer of another user.
+fn start(name: &str, uid_offset: u32) -> Running {
+    let base = scratch_dir(name);
     let (dir, uid) = prepare_socket_dir(&base).unwrap();
     let (handler, events) = fake_handler();
-    let verifier = LinuxPeerVerifier::new(uid.wrapping_add(uid_offset));
+    let verifier = TestPeerVerifier::new(uid.wrapping_add(uid_offset));
     let service = Service::bind(&dir, verifier, handler, events).unwrap();
     let socket = service.socket_path().to_path_buf();
     let (stop, stopped) = oneshot::channel::<()>();

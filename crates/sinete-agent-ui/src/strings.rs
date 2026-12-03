@@ -72,6 +72,10 @@ pub(crate) fn fill(template: &str, key: &str, value: &str) -> String {
 #[cfg_attr(not(feature = "tray"), allow(dead_code))]
 pub(crate) struct Strings {
     pub(crate) app_title: &'static str,
+    pub(crate) demo_title: &'static str,
+    pub(crate) demo_hint: &'static str,
+    pub(crate) demo_service_stopped: &'static str,
+    pub(crate) demo_service_stopped_hint: &'static str,
     pub(crate) tab_status: &'static str,
     pub(crate) tab_usage: &'static str,
     pub(crate) tab_notices: &'static str,
@@ -160,6 +164,10 @@ pub(crate) struct Strings {
 
 static PT_BR: Strings = Strings {
     app_title: "Sinete",
+    demo_title: "Demonstração",
+    demo_hint: "Dados fictícios para testar o aplicativo.",
+    demo_service_stopped: "Serviço de demonstração indisponível",
+    demo_service_stopped_hint: "Inicie o serviço com sinete-agent --demo.",
     tab_status: "Status",
     tab_usage: "Meu uso",
     tab_notices: "Avisos",
@@ -240,6 +248,10 @@ static PT_BR: Strings = Strings {
 
 static ES: Strings = Strings {
     app_title: "Sinete",
+    demo_title: "Demostración",
+    demo_hint: "Datos ficticios para probar la aplicación.",
+    demo_service_stopped: "Servicio de demostración no disponible",
+    demo_service_stopped_hint: "Inicia el servicio con sinete-agent --demo.",
     tab_status: "Estado",
     tab_usage: "Mi uso",
     tab_notices: "Avisos",
@@ -320,6 +332,10 @@ static ES: Strings = Strings {
 
 static EN: Strings = Strings {
     app_title: "Sinete",
+    demo_title: "Demo",
+    demo_hint: "Sample data for testing the app.",
+    demo_service_stopped: "Demo service unavailable",
+    demo_service_stopped_hint: "Start the service with sinete-agent --demo.",
     tab_status: "Status",
     tab_usage: "My usage",
     tab_notices: "Notices",

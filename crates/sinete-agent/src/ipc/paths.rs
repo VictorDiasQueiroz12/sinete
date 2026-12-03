@@ -7,8 +7,8 @@
 //! 0700 and checked on every start, so a directory planted by another user
 //! is refused instead of reused.
 //!
-//! macOS (`$TMPDIR`, per user) and Windows (named pipe
-//! `\\.\pipe\sinete-agent-<session id>`) are not implemented yet.
+//! macOS demo uses `$TMPDIR/sinete-demo/agent.sock`. Production macOS
+//! sockets and Windows named pipes are not implemented yet.
 
 #[cfg(unix)]
 use std::path::Path;
@@ -20,6 +20,9 @@ use super::IpcError;
 pub const DIR_NAME: &str = "sinete";
 /// File name of the socket.
 pub const SOCKET_NAME: &str = "agent.sock";
+
+#[cfg(target_os = "macos")]
+const MACOS_DEMO_DIR_NAME: &str = "sinete-demo";
 
 /// Per-user runtime directory (`$XDG_RUNTIME_DIR`).
 ///
@@ -44,6 +47,114 @@ pub fn default_socket_path() -> Result<PathBuf, IpcError> {
     Ok(runtime_dir()?.join(DIR_NAME).join(SOCKET_NAME))
 }
 
+/// Gets the macOS demo's per-user runtime directory from `$TMPDIR`.
+///
+/// # Errors
+///
+/// [`IpcError::Io`] if `TMPDIR` is unset or relative.
+#[cfg(target_os = "macos")]
+pub fn macos_demo_runtime_dir() -> Result<PathBuf, IpcError> {
+    let dir = std::env::var_os("TMPDIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "TMPDIR must be set to an absolute path for the macOS demo",
+            )
+        })?;
+    // Strip trailing separators so symlink_metadata checks the final component.
+    Ok(dir.components().collect())
+}
+
+/// Looks up the macOS demo socket under the private, absolute `$TMPDIR`.
+/// Does not create any files or fall back to a shared temporary directory.
+///
+/// # Errors
+///
+/// [`IpcError::InsecureDirectory`] if `TMPDIR` is not a private directory,
+/// or [`IpcError::Io`] if it is unset, relative, or its metadata cannot be read.
+#[cfg(target_os = "macos")]
+pub fn macos_demo_socket_path() -> Result<PathBuf, IpcError> {
+    let runtime_dir = macos_demo_runtime_dir()?;
+    private_runtime_uid(&runtime_dir)?;
+    Ok(runtime_dir.join(MACOS_DEMO_DIR_NAME).join(SOCKET_NAME))
+}
+
+/// Checks the macOS demo endpoint and returns the socket directory's UID.
+/// Call immediately before connecting, then verify the connected peer's UID
+/// against the returned UID.
+///
+/// # Errors
+///
+/// [`IpcError::InsecureDirectory`] for an unexpected path, file type,
+/// owner or mode. [`IpcError::Io`] if metadata cannot be read.
+#[cfg(target_os = "macos")]
+pub fn validate_macos_demo_socket(path: &Path) -> Result<u32, IpcError> {
+    use std::ffi::OsStr;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let Some(dir) = path.parent().filter(|dir| {
+        dir.is_absolute() && dir.file_name() == Some(OsStr::new(MACOS_DEMO_DIR_NAME))
+    }) else {
+        return Err(insecure(
+            path,
+            "expected the absolute macOS demo socket path",
+        ));
+    };
+    if path.file_name() != Some(OsStr::new(SOCKET_NAME)) {
+        return Err(insecure(path, "expected the macOS demo socket filename"));
+    }
+    let runtime_dir: PathBuf = dir
+        .parent()
+        .ok_or_else(|| insecure(dir, "expected a private runtime directory"))?
+        .components()
+        .collect();
+    let runtime_uid = private_runtime_uid(&runtime_dir)?;
+    let dir_meta = std::fs::symlink_metadata(dir)?;
+    if !dir_meta.is_dir() || dir_meta.mode() & 0o7777 != 0o700 || dir_meta.uid() != runtime_uid {
+        return Err(insecure(
+            dir,
+            "expected a private directory owned by the runtime user",
+        ));
+    }
+    let socket_meta = std::fs::symlink_metadata(path)?;
+    if !socket_meta.file_type().is_socket()
+        || socket_meta.mode() & 0o7777 != 0o600
+        || socket_meta.uid() != dir_meta.uid()
+    {
+        return Err(insecure(
+            path,
+            "expected a private Unix socket owned by the runtime user",
+        ));
+    }
+    Ok(dir_meta.uid())
+}
+
+/// Creates or checks the demo's mode-0700 directory under the given runtime
+/// directory. Call from a Tokio runtime.
+///
+/// # Errors
+///
+/// [`IpcError::InsecureDirectory`] if the runtime directory is relative,
+/// shared or owned by another user, or the socket directory has an
+/// unexpected owner or type. [`IpcError::Io`] if reading peer credentials
+/// or preparing the directory fails.
+#[cfg(target_os = "macos")]
+pub fn prepare_macos_demo_socket_dir(runtime_dir: &Path) -> Result<(PathBuf, u32), IpcError> {
+    if !runtime_dir.is_absolute() {
+        return Err(insecure(runtime_dir, "expected an absolute path"));
+    }
+    let runtime_dir: PathBuf = runtime_dir.components().collect();
+    let session_uid = private_runtime_uid(&runtime_dir)?;
+    // A connected pair gives us the OS-reported UID of this process.
+    let (local, _peer) = tokio::net::UnixStream::pair()?;
+    if session_uid != local.peer_cred()?.uid() {
+        return Err(insecure(&runtime_dir, "owned by another user"));
+    }
+    prepare_dir(&runtime_dir, MACOS_DEMO_DIR_NAME, session_uid)
+}
+
 /// Creates (or checks) `<runtime_dir>/sinete` with mode 0700 and returns
 /// the directory and the session uid (owner of `runtime_dir`).
 ///
@@ -54,7 +165,12 @@ pub fn default_socket_path() -> Result<PathBuf, IpcError> {
 /// someone else; [`IpcError::Io`] on I/O errors.
 #[cfg(unix)]
 pub fn prepare_socket_dir(runtime_dir: &Path) -> Result<(PathBuf, u32), IpcError> {
-    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    prepare_dir(runtime_dir, DIR_NAME, private_runtime_uid(runtime_dir)?)
+}
+
+#[cfg(unix)]
+fn private_runtime_uid(runtime_dir: &Path) -> Result<u32, IpcError> {
+    use std::os::unix::fs::MetadataExt;
 
     let base = std::fs::symlink_metadata(runtime_dir)?;
     if !base.is_dir() {
@@ -63,9 +179,18 @@ pub fn prepare_socket_dir(runtime_dir: &Path) -> Result<(PathBuf, u32), IpcError
     if base.mode() & 0o077 != 0 {
         return Err(insecure(runtime_dir, "accessible by group or others"));
     }
-    let session_uid = base.uid();
+    Ok(base.uid())
+}
 
-    let dir = runtime_dir.join(DIR_NAME);
+#[cfg(unix)]
+fn prepare_dir(
+    runtime_dir: &Path,
+    name: &str,
+    session_uid: u32,
+) -> Result<(PathBuf, u32), IpcError> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+
+    let dir = runtime_dir.join(name);
     match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}

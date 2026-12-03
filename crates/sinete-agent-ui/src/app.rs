@@ -52,7 +52,7 @@ pub(crate) enum Connection {
     Connecting,
     /// The real service answered.
     Connected,
-    /// The service is unreachable; the in-memory fake is in use.
+    /// The service is unreachable.
     ServiceNotRunning,
 }
 
@@ -148,11 +148,27 @@ pub(crate) enum Message {
     TrayPoll,
 }
 
+impl Message {
+    fn is_login_action(&self) -> bool {
+        matches!(
+            self,
+            Self::Navigate(Screen::Login) | Self::StartLogin | Self::OpenBrowser | Self::CopyCode
+        )
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum Mode {
+    Normal,
+    Demo,
+}
+
 /// Application state.
 pub(crate) struct App {
     real: Arc<dyn AgentClient>,
     fake: Arc<FakeAgent>,
     using_fake: bool,
+    mode: Mode,
     pub(crate) connection: Connection,
     pub(crate) screen: Screen,
     pub(crate) lang: Lang,
@@ -184,6 +200,7 @@ impl App {
             real,
             fake: FakeAgent::new(),
             using_fake: false,
+            mode: Mode::Normal,
             connection: Connection::Connecting,
             screen: Screen::Status,
             lang,
@@ -204,12 +221,25 @@ impl App {
         }
     }
 
-    /// iced boot function: real socket client, language from the locale.
-    pub(crate) fn boot() -> (Self, Task<Message>) {
-        let app = Self::new(Arc::new(SocketClient::from_env()), Lang::detect());
+    /// iced boot function with the transport for the current platform and mode.
+    pub(crate) fn boot(demo: bool) -> (Self, Task<Message>) {
+        let client: Arc<dyn AgentClient> = if cfg!(windows) && demo {
+            // Preview the desktop app without starting a Windows service.
+            FakeAgent::new()
+        } else {
+            Arc::new(SocketClient::from_env(demo))
+        };
+        let mut app = Self::new(client, Lang::detect());
+        if demo {
+            app.mode = Mode::Demo;
+        }
         let status = app.refresh();
         #[cfg(feature = "tray")]
-        let status = Task::batch([status, Task::done(Message::TrayInit)]);
+        let status = if demo {
+            status
+        } else {
+            Task::batch([status, Task::done(Message::TrayInit)])
+        };
         (app, status)
     }
 
@@ -263,6 +293,9 @@ impl App {
 
     /// Handles one message.
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
+        if self.is_demo() && message.is_login_action() {
+            return Task::none();
+        }
         match message {
             Message::Navigate(screen) => {
                 self.screen = screen;
@@ -360,6 +393,16 @@ impl App {
 
     fn on_reply(&mut self, call: Call, result: Result<Response, ClientError>) -> Task<Message> {
         match result {
+            Err(ClientError::Unreachable) if self.is_demo() => {
+                self.connection = Connection::ServiceNotRunning;
+                self.status = None;
+                self.usage = None;
+                self.notices.clear();
+                self.pause_until = None;
+                self.remembered = None;
+                self.clear_pick();
+                Task::none()
+            }
             Err(ClientError::Unreachable) => {
                 if self.using_fake {
                     Task::none()
@@ -502,6 +545,7 @@ impl App {
     fn apply_response(&mut self, call: Call, response: Response) -> Task<Message> {
         match (call, response) {
             (_, Response::Status(status)) => self.apply_status(status),
+            (_, Response::LoginStarted(_)) if self.is_demo() => Task::none(),
             (_, Response::LoginStarted(info)) => {
                 self.login_deadline =
                     Some(Instant::now() + Duration::from_secs(u64::from(info.expires_in_secs)));
@@ -594,9 +638,19 @@ impl App {
         }
     }
 
+    /// Whether the app explicitly started in demo mode.
+    pub(crate) fn is_demo(&self) -> bool {
+        self.mode == Mode::Demo
+    }
+
     /// Window title.
     pub(crate) fn title(&self) -> String {
-        self.strings().app_title.to_owned()
+        let s = self.strings();
+        if self.is_demo() {
+            format!("{} · {}", s.app_title, s.demo_title)
+        } else {
+            s.app_title.to_owned()
+        }
     }
 
     /// The "Tinta e lacre" theme. The screens are designed light (with ink
@@ -731,6 +785,80 @@ mod tests {
         ));
         assert_eq!(app.connection, Connection::ServiceNotRunning);
         assert!(app.status.is_some());
+    }
+
+    #[test]
+    fn demo_requires_its_service_and_recovers_when_it_replies() {
+        let mut app = app();
+        app.mode = Mode::Demo;
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, None, None)),
+        ));
+        assert_eq!(app.connection, Connection::Connected);
+
+        let _ = app.update(Message::Replied(
+            Call::Status,
+            Err(ClientError::Unreachable),
+        ));
+        assert_eq!(app.connection, Connection::ServiceNotRunning);
+        assert!(!app.using_fake());
+        assert!(app.status.is_none());
+
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, None, None)),
+        ));
+        assert_eq!(app.connection, Connection::Connected);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_demo_uses_simulated_agent_without_socket_and_disables_login() {
+        let (mut app, _) = App::boot(true);
+        assert!(app.is_demo());
+        assert!(!app.using_fake());
+
+        let reply = app.client().call(Request::Status).await.unwrap();
+        let Response::Status(status) = reply else {
+            panic!("expected status from the demo agent");
+        };
+        assert!(status.user.is_none());
+        assert!(!status.edge_connected);
+        assert!(!status.device_attested);
+        assert!(status.pending_pick.is_some());
+
+        let _ = app.update(Message::Replied(Call::Status, Ok(Response::Status(status))));
+        assert_eq!(app.connection, Connection::Connected);
+        assert_eq!(app.update(Message::StartLogin).units(), 0);
+        assert_eq!(app.update(Message::OpenBrowser).units(), 0);
+        assert_eq!(app.login, Login::Idle);
+    }
+
+    #[test]
+    fn demo_ignores_login_and_device_code_actions() {
+        let mut app = app();
+        app.mode = Mode::Demo;
+        let unsolicited = reply(
+            Call::Status,
+            Response::LoginStarted(DeviceFlowInfo {
+                verification_uri: "https://example.test/device".into(),
+                user_code: "ABCD-EFGH".into(),
+                expires_in_secs: 600,
+            }),
+        );
+        for message in [
+            unsolicited,
+            Message::Navigate(Screen::Login),
+            Message::StartLogin,
+            Message::OpenBrowser,
+            Message::CopyCode,
+        ] {
+            assert_eq!(app.update(message).units(), 0);
+        }
+        assert_eq!(app.login, Login::Idle);
+        assert_eq!(app.screen, Screen::Status);
+        assert!(!app.code_copied);
     }
 
     #[test]
