@@ -4994,7 +4994,7 @@ dependencies = [
  "argon2",
  "aws-lc-rs",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "ciborium",
  "http",
@@ -5120,7 +5120,7 @@ name = "sinete-tasks"
 version = "0.0.0"
 dependencies = [
  "aws-lc-rs",
- "base64 0.22.1",
+ "base64 0.23.1",
  "bytes",
  "cms",
  "der",
