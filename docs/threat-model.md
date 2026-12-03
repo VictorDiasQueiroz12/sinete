@@ -116,7 +116,7 @@ canonical change bytes; the vault verifies them again (`ApplySignedChange`).
 | R | An admin denies approving | Each approval is a WebAuthn signature stored and recorded | — |
 | I | Session theft, XSS | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script | — |
 | D | Login brute force locks users out | Per-account window shared by replicas | An attacker can keep a known account rate-limited |
-| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the passkeys and manages local admin groups that the vault reads** (`20261128030_vault_reads_console_admins.sql`). A console compromise with its database role can add a passkey to an admin account or add an account to an admin group, and so manufacture approvals. The ledger records registrations and grants, but nothing requires a quorum for them yet |
+| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the passkeys and manages local admin groups that the vault reads** (`20261128000030_vault_reads_console_admins.sql`). A console compromise with its database role can add a passkey to an admin account or add an account to an admin group, and so manufacture approvals. The ledger records registrations and grants, but nothing requires a quorum for them yet |
 
 ### Ledger checkpoints with TSA and S3 Object Lock (`sinete_tasks::checkpoint`, `verify`)
 
