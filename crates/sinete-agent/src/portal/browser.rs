@@ -292,16 +292,19 @@ mod tests {
 
     #[test]
     fn proxy_authentication_rejects_guesses_and_duplicate_credentials() {
-        let session = ProxyAuth::new("fixture").unwrap();
+        let proof = random_secret::<12>().unwrap();
+        let session = ProxyAuth::new(proof.expose_secret()).unwrap();
+        let encoded = STANDARD.encode(format!("{PROXY_USER}:{}", proof.expose_secret()));
+        let bearer = format!("Bearer {encoded}");
         let mut headers = http::HeaderMap::new();
         assert!(!session.permits(&headers));
-        for guess in ["Basic invalid", "Bearer c2luZXRlOmZpeHR1cmU="] {
+        for guess in ["Basic invalid", bearer.as_str()] {
             headers.insert(header::PROXY_AUTHORIZATION, guess.parse().unwrap());
             assert!(!session.permits(&headers));
         }
         headers.insert(
             header::PROXY_AUTHORIZATION,
-            http::HeaderValue::from_static("Basic c2luZXRlOmZpeHR1cmU="),
+            http::HeaderValue::from_str(&format!("Basic {encoded}")).unwrap(),
         );
         assert!(session.permits(&headers));
         headers.append(

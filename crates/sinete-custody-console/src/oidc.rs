@@ -1148,7 +1148,6 @@ pub(crate) mod tests {
     const ISSUER: &str = "https://idp.example.test";
     const REDIRECT: &str = "https://console.example.test/oidc/example";
     const CLIENT_ID: &str = "console";
-    const NONCE: &str = "test-nonce";
     const TRUSTED_ACR: &str = "urn:example:strong";
 
     fn config() -> ProviderConfig {
@@ -1511,6 +1510,7 @@ pub(crate) mod tests {
         reason = "admission and confirmation boundaries reuse a single RSA fixture"
     )]
     fn checks_versioned_admission_before_granting_any_role_or_session() {
+        let nonce = random_value().unwrap();
         let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
         let public = pair.public_key();
         let key = DecodingKey::from_rsa_components(
@@ -1522,14 +1522,14 @@ pub(crate) mod tests {
         let header = json!({"kid": "key-1", "alg": "RS256"});
         let mut claims = json!({
             "iss": ISSUER, "aud": CLIENT_ID, "sub": "CaseSensitive-1",
-            "iat": now, "exp": now + 300, "nonce": NONCE
+            "iat": now, "exp": now + 300, "nonce": nonce
         });
         let verify = |config: &ProviderConfig, claims: &Value, fresh: bool| {
             verify_id_token(
                 &sign(claims, &header, &pair),
                 &key,
                 config,
-                NONCE,
+                &nonce,
                 now,
                 now,
                 fresh,
@@ -1634,6 +1634,7 @@ pub(crate) mod tests {
         reason = "invalid claims and role observations reuse one RSA fixture"
     )]
     fn verifies_signed_id_token_and_rejects_invalid_claims_and_signatures() {
+        let nonce = random_value().unwrap();
         let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
         let public = pair.public_key();
         let jwk = json!({
@@ -1645,7 +1646,7 @@ pub(crate) mod tests {
         let now = unix_now().unwrap();
         let claims = json!({
             "iss": ISSUER, "aud": [CLIENT_ID], "sub": "CaseSensitive-1",
-            "iat": now, "exp": now + 300, "nonce": NONCE, "acr": TRUSTED_ACR,
+            "iat": now, "exp": now + 300, "nonce": nonce, "acr": TRUSTED_ACR,
             "email": "ignored@example.test", "amr": ["mfa"]
         });
         let header = json!({"kid": "key-1", "alg": "RS256"});
@@ -1653,7 +1654,7 @@ pub(crate) mod tests {
         let kid = signing_key_id(&token).unwrap();
         let key = verification_key(&keys, kid.as_deref()).unwrap();
         let config = config();
-        let identity = verify_id_token(&token, &key, &config, NONCE, now, now, false).unwrap();
+        let identity = verify_id_token(&token, &key, &config, &nonce, now, now, false).unwrap();
         assert_eq!(identity.issuer, ISSUER);
         assert_eq!(identity.subject, "CaseSensitive-1");
         assert!(matches!(identity.role, FederatedRole::Member));
@@ -1676,7 +1677,7 @@ pub(crate) mod tests {
             invalid[claim] = value;
             let token = sign(&invalid, &header, &pair);
             assert!(
-                verify_id_token(&token, &key, &config, NONCE, now, now, false).is_err(),
+                verify_id_token(&token, &key, &config, &nonce, now, now, false).is_err(),
                 "{claim}"
             );
         }
@@ -1685,14 +1686,14 @@ pub(crate) mod tests {
             missing_claim.as_object_mut().unwrap().remove(claim);
             let token = sign(&missing_claim, &header, &pair);
             assert!(
-                verify_id_token(&token, &key, &config, NONCE, now, now, false).is_err(),
+                verify_id_token(&token, &key, &config, &nonce, now, now, false).is_err(),
                 "{claim}"
             );
         }
 
         let bad_signer = KeyPair::generate(KeySize::Rsa2048).unwrap();
         let token = sign(&claims, &header, &bad_signer);
-        assert!(verify_id_token(&token, &key, &config, NONCE, now, now, false).is_err());
+        assert!(verify_id_token(&token, &key, &config, &nonce, now, now, false).is_err());
         for header in [
             json!({"alg":"HS256", "kid":"key-1"}),
             json!({"alg":"none"}),
@@ -1723,7 +1724,7 @@ pub(crate) mod tests {
                 &sign(claims, &header, &pair),
                 &key,
                 &config,
-                NONCE,
+                &nonce,
                 now,
                 now,
                 false,
@@ -1735,7 +1736,7 @@ pub(crate) mod tests {
                 &sign(claims, &header, &pair),
                 &key,
                 &config,
-                NONCE,
+                &nonce,
                 now,
                 now,
                 true,
