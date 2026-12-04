@@ -28,10 +28,12 @@ omitting `[vault.custody].listen` uses `[vault].listen` for HTTPS and its
 `/livez` and `/readyz` routes. Configuring the gRPC database, mTLS identity
 and sealed KEK starts the separate gRPC and health listeners. In that setup,
 set `[vault.custody].listen` to an address distinct from both listeners.
-The mTLS signing and certificate selection RPCs need a verifiable user
-session. The command currently rejects those RPCs until the edge session
-backend is connected. The staged A1 inventory is separate from the live gRPC
-certificate catalog.
+The combined profile verifies paired agent sessions, active usage grants
+and the selected portal before the custody signer can use an A1. The custody
+intake's readiness probe authenticates the installed KEK witness and checks
+the schema and ledger privileges. In the combined profile it also checks
+agent session and usage grant privileges and exercises their denial paths
+with synthetic inputs.
 
 The browser submits uploads directly to the vault. `POST /a1` consumes a
 short-lived, single-use grant issued by the console. Import and replacement
@@ -54,13 +56,23 @@ selector for operator-provisioned keys. The operator owns the mapping from IDs
 to mounts. Keep KEK bytes out of tables, application config, logs, backups of
 the database, and environment values.
 
+Before upgrading an existing installation to the KEK witness migration,
+stop every old custody Vault instance that can write to its inventory.
+Apply the migration and start the new Vault with the existing key file and
+UUID. On its first start the Vault authenticates every wrapped DEK using
+that KEK without opening any PKCS#8 private keys. It registers an
+AES-256-GCM-SIV witness and records the enrollment in the main ledger in
+the same transaction. Subsequent starts verify the witness. The Vault
+refuses to start with mismatched bytes or a different UUID, even when
+its inventory is empty. Preserve the witness with database backups and
+retain the matching KEK separately.
+
 Provisioning, custody and backup of the KEK are operator responsibilities.
 The local component holds one KEK at a time. Rotation and recovery require
 integration work. A new KEK needs a new UUID, access to both generations
 while old rows are rewrapped or reimported, and retirement of the old KEK
-only after all retained rows and backups can be recovered. Replacing the
-bytes behind an existing UUID makes its envelopes unreadable. Production
-custody should use the architecture's KMS or HSM boundary.
+only after all retained rows and backups can be recovered. Production custody
+should use the architecture's KMS or HSM boundary.
 
 ## Import and storage
 

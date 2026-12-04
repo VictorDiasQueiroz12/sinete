@@ -13,8 +13,8 @@ use sinete_db::history::{self, Action, Outcome, Page};
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthError,
-    http::{ConsoleState, read_session},
+    auth::{AuthError, CookieKind},
+    http::{ConsoleState, can_step_up, read_session_in_tx, required_cookie},
     store::{audit, user_event},
     ui::{WorkspacePage, workspace},
 };
@@ -24,15 +24,20 @@ pub(crate) async fn index(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Result<Response, AuthError> {
-    let (session, _) = read_session(&state, &headers)
+    let _ = required_cookie(&state.origin, &headers, CookieKind::Session)?;
+    let mut tx = state.pool.begin().await?;
+    let (session, _) = read_session_in_tx(&state, &headers, &mut tx)
         .await?
         .ok_or(AuthError::Unauthorized)?;
     if !session.can_read_history() {
+        tx.rollback().await?;
+        if can_step_up(&state, &session, false).await? {
+            return Err(AuthError::AssuranceRequired);
+        }
         return Err(AuthError::Forbidden);
     }
 
     let before = parse_before(query.as_deref())?;
-    let mut tx = state.pool.begin().await?;
     let page = history::load(&mut tx, session.organization_id, before).await?;
     let actor_ids: Vec<Uuid> = page.entries.iter().filter_map(|row| row.actor_id).collect();
     let actors: HashMap<Uuid, String> = if actor_ids.is_empty() {
@@ -102,7 +107,11 @@ fn history_panel(page: &Page, actors: &HashMap<Uuid, String>, older_page: bool) 
                                 strong class="history-event-title" { (action_label(entry.action)) }
                                 span class="history-event-actor" {
                                     @if let Some(name) = entry.actor_id.and_then(|id| actors.get(&id)) {
-                                        "Por " (name)
+                                        @if matches!(entry.action, Action::RoleReduced | Action::AdmissionRevoked) {
+                                            "Conta de " (name)
+                                        } @else { "Por " (name) }
+                                    } @else if matches!(entry.action, Action::SsoPolicyActivated | Action::CustodyQuorumGranted | Action::CustodyQuorumRevoked) {
+                                        "Operador da instalação"
                                     } @else {
                                         "Responsável indisponível"
                                     }
@@ -145,6 +154,9 @@ fn action_label(action: Action) -> &'static str {
         Action::UserJoined => "Conta cadastrada",
         Action::IdentityLinked => "Conta externa vinculada",
         Action::UserDisabled => "Conta desativada",
+        Action::AdmissionRevoked => "SSO retirou o acesso ao Sinete",
+        Action::RoleReduced => "SSO reduziu o papel da conta",
+        Action::SsoPolicyActivated => "Política de SSO ativada",
         Action::A1Imported => "Certificado A1 importado",
         Action::A1Updated => "Certificado A1 substituído",
         Action::A1Deleted => "Certificado A1 excluído",
@@ -152,7 +164,14 @@ fn action_label(action: Action) -> &'static str {
         Action::A3Updated => "Referência A3 atualizada",
         Action::A3Deleted => "Referência A3 excluída",
         Action::CertificateUsageProposed => "Proposta de regra de uso criada",
+        Action::CertificateUsageConfirmationChanged => "Confirmação da proposta de uso alterada",
         Action::CertificateUsageWithdrawn => "Proposta de regra de uso retirada",
+        Action::A1UsagePublicationRequested => "Publicação de regra de uso solicitada",
+        Action::A1UsageWithdrawalRequested => "Retirada de regra de uso solicitada",
+        Action::A1UsagePublished => "Regra de uso publicada pelo Vault",
+        Action::A1UsageWithdrawn => "Regra de uso retirada pelo Vault",
+        Action::CustodyQuorumGranted => "Membro incluído no quórum",
+        Action::CustodyQuorumRevoked => "Membro removido do quórum",
         Action::CertificateUsed => "Certificado utilizado",
         Action::PolicyDenied => "Solicitação de uso de certificado",
         Action::SessionOpened => "Sessão de portal aberta",

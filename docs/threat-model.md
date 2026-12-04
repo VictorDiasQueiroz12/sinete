@@ -1,8 +1,7 @@
 # Threat model
 
-Working draft, reviewed on every significant change (STRIDE). Last review:
-phase 0 integration (internal PKI, sealed KEK, edge device mTLS, console
-login and quorum, checkpoints, OTLP export, Kubernetes chart).
+Working draft, reviewed on significant changes using STRIDE. Covers phase 0
+integration and the Custody OIDC policy introduced in alpha.3.
 
 ## Assets
 
@@ -49,9 +48,9 @@ checks an exact Origin, authenticated service identity, one-use grant and
 current administrative privilege. The Console sends deletion grants directly
 over its own mTLS channel. Only the Vault receives the wrapping key. Keeping
 separate public origins remains an option when browser isolation and TLS
-termination at the Vault are required. The following table describes the
-workspace profile; the SSO Custody profile derives its short-lived admin
-privileges from the configured identity provider.
+termination at the Vault are required. Custody derives its short-lived
+inventory privileges from the configured identity provider. The Workspace
+compromise scenarios below use the Workspace passkey and quorum controls.
 
 ## Compromise scenarios
 
@@ -110,6 +109,18 @@ sends the Sinete session token in `Proxy-Authorization`; the vault verifies
 the token again on every `Sign`. The edge mints portal leaves with the
 company CA and asks the vault to sign each TLS client handshake.
 
+The optional Custody agent profile routes the exact device ALPN and public
+hostname through the gateway to Edge. Edge authenticates the outer TLS client.
+The CLI opens a browser pairing challenge and redeems it once using a private
+verifier. The Vault binds that credential to the exact device and live SSO
+session and checks the current user, application, host, certificate version
+and published grant for every TLS signature. The independent A1 wrapping
+key is mounted only in the Vault. A person with access to the Edge portal CA
+private key can impersonate sites to clients trusting that CA. Scope trust to
+the isolated browser or the managed clients used for this purpose. The profile
+protects subsequent uses after revocation. A portal can still accept a cookie
+from a session that it created before revocation.
+
 | | Threat | Mitigation | Residual |
 |---|---|---|---|
 | S | Another PC poses as a device; a stolen token is replayed | Two independent proofs (device certificate and token); the vault verifies the token itself | A token stolen together with the device key works until revoked or expired. Device revocation relies on the CRL files configured in the edge (`device_crls`) |
@@ -134,6 +145,22 @@ canonical change bytes; the vault verifies them again (`ApplySignedChange`).
 | I | Session theft, XSS | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script | — |
 | D | Login brute force locks users out | Per-account window shared by replicas | An attacker can keep a known account rate-limited |
 | E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the passkeys and manages local admin groups that the vault reads** (`20261128000030_vault_reads_console_admins.sql`). A console compromise with its database role can add a passkey to an admin account or add an account to an admin group, and so manufacture approvals. The ledger records registrations and grants, but nothing requires a quorum for them yet |
+
+### Custody Console: OIDC policy (`sinete_custody_console`)
+
+In alpha.3, a Custody installation can activate a v1 policy for one OIDC
+client. The IdP is inside the authorization trust boundary for user identity,
+admission, administrator and auditor role claims, and MFA evidence. The
+deployment operator and database schema owner are inside the policy
+activation boundary.
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| S | Rogue issuer, callback injection or account substitution | Verified HTTPS discovery with exact issuer and same-origin endpoints, Authorization Code with PKCE S256, browser-bound state, nonce and ID token verification. Reauthentication must return the signed-in issuer and subject | A compromised IdP can assert allowed claims and impersonate subjects |
+| T | File replacement, stale Console replica or policy rollback | Runtime binds to the active database registration. Activation advances the revision and revokes sessions, dependent grants and pending logins atomically. Vault checks the active registration when authorizing A1 mutations | An operator with schema-owner credentials can change policy or the database. Disaster recovery from an old backup also restores the older database state |
+| R | An operator denies changing the active policy | Activation and its ledger record commit together | Operator attribution comes from the operator identity supplied at activation and the controls on access to migration credentials |
+| D | Discovery failure, wrong organization name or invalid claim mapping blocks sign-in | Keep the exact stored organization name and a known-good policy. Activate recovered policy at a higher revision and recreate Console | New sign-ins and reauthentication depend on IdP availability and correct configuration |
+| E | A provider session or forged MFA class unlocks protected actions | Separate admission and role mappings. First administrator bootstrap and protected role use require a signed accepted `acr` and recent `auth_time`. Privilege expires and the Vault rechecks it for inventory writes | The IdP must reserve each accepted `acr` for real MFA. The alpha.2 static profile keeps its configured assurance behavior at revision zero |
 
 ### Ledger checkpoints with TSA and S3 Object Lock (`sinete_tasks::checkpoint`, `verify`)
 

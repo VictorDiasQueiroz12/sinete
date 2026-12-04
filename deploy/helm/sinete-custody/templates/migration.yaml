@@ -1,10 +1,13 @@
-{{- if eq .Values.stage "migration" }}
-{{- $ctx := dict "root" $ "component" "migration" }}
+{{- $stage := .Values.stage }}
+{{- $policy := eq $stage "policy" }}
+{{- if or $policy (eq $stage "migration") }}
+{{- $ctx := dict "root" $ "component" $stage }}
+{{- $name := include "sinete-custody.fullname" . }}
 apiVersion: batch/v1
 kind: Job
 metadata:
   namespace: {{ .Release.Namespace }}
-  name: {{ include "sinete-custody.fullname" . }}-migrate-{{ .Release.Revision }}
+  name: {{ $name }}-{{ ternary "policy" "migrate" $policy }}-{{ .Release.Revision }}
   labels:
     {{- include "sinete-custody.selector" $ctx | nindent 4 }}
 spec:
@@ -18,25 +21,62 @@ spec:
       {{- include "sinete-custody.podSecurity" . | nindent 6 }}
       restartPolicy: Never
       containers:
-        - name: migrate
+        - name: {{ ternary "activate-policy" "migrate" $policy }}
           image: {{ .Values.image.reference | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
+            {{- if $policy }}
+            - --config
+            - /etc/sinete/config/sinete.toml
+            - activate-policy
+            - --operator
+            - {{ required "policy.operator is required for activation" .Values.policy.operator | quote }}
+            - --expected-revision
+            - {{ required "policy.expectedRevision is required for activation" .Values.policy.expectedRevision | quote }}
+            {{- else }}
             - database
             - migrate
+            {{- end }}
             - --database-url-file
             - /run/secrets/sinete/db/url
             {{- if .Values.secrets.postgresCa }}
             - --database-ca-file
             - /run/secrets/sinete/db/ca.crt
             {{- end }}
+          {{- if $policy }}
+          env:
+            - {name: SINETE_CONSOLE_OIDC_CONFIG, value: /run/secrets/sinete/oidc/config.toml}
+            {{- if .Values.secrets.consoleOidcCa }}
+            - {name: SINETE_CONSOLE_OIDC_CA_FILE, value: /run/secrets/sinete/oidc/ca.crt}
+            {{- end }}
+          {{- end }}
           {{- include "sinete-custody.containerSecurity" . | nindent 10 }}
           resources:
             requests: {cpu: 50m, memory: 32Mi}
             limits: {memory: 256Mi}
           volumeMounts:
+            {{- if $policy }}
+            - {name: config, mountPath: /etc/sinete/config, readOnly: true}
+            - {name: oidc, mountPath: /run/secrets/sinete/oidc, readOnly: true}
+            {{- end }}
             - {name: database, mountPath: /run/secrets/sinete/db, readOnly: true}
       volumes:
+        {{- if $policy }}
+        - name: config
+          configMap:
+            name: {{ $name }}-policy
+        - name: oidc
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- include "sinete-custody.secretProjection" (dict "name" .Values.secrets.consoleOidc "items" (dict "oidc.toml" "config.toml")) | nindent 14 }}
+              {{- with .Values.secrets.consoleOidcClientSecret }}
+              {{- include "sinete-custody.secretProjection" (dict "name" . "items" (dict "client-secret" "client-secret")) | nindent 14 }}
+              {{- end }}
+              {{- with .Values.secrets.consoleOidcCa }}
+              {{- include "sinete-custody.secretProjection" (dict "name" . "items" (dict "ca.crt" "ca.crt")) | nindent 14 }}
+              {{- end }}
+        {{- end }}
         - name: database
           projected:
             defaultMode: 0440

@@ -164,12 +164,15 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install
 
-      - name: Test the Windows demo mode
-        run: cargo test --locked -p sinete-agent-ui --no-default-features windows_demo_uses_simulated_agent_without_socket_and_disables_login
+      - name: Test the Windows agent and demo
+        run: |
+          cargo test --locked -p sinete-agent --bin sinete-agent
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --locked -p sinete-agent-ui --no-default-features windows_demo_uses_simulated_agent_without_socket_and_disables_login
 
       - name: Build and package the demo
         run: |
-          cargo build --release --locked -p sinete-agent-ui --no-default-features
+          cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./deploy/windows-preview/package.ps1 -BinaryDirectory target/release -OutputDirectory dist
 

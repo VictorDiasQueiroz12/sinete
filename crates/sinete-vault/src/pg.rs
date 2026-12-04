@@ -162,6 +162,9 @@ impl ChangeStore for PostgresChangeStore {
         .map_err(|e| match e {
             ChangeApplyError::AlreadyApplied => ChangeStoreError::AlreadyApplied,
             ChangeApplyError::StaleRule { .. } => ChangeStoreError::Rejected("stale rule version"),
+            ChangeApplyError::StaleA1Usage => {
+                ChangeStoreError::Rejected("custody certificate usage scope or revision changed")
+            }
             ChangeApplyError::InvalidRule(_)
             | ChangeApplyError::Policy(sinete_db::policies::PolicyStoreError::Invalid(_)) => {
                 ChangeStoreError::Rejected("invalid rule")

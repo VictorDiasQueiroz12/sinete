@@ -1,0 +1,149 @@
+//! Applies a reviewed Custody proposal over the Console's private Vault channel.
+
+use sinete_console::{
+    approvals::SignedApproval,
+    auth::{UserId, webauthn::Assertion},
+    vault::Applied,
+};
+use sinete_core::{
+    audit::EventKind,
+    change::{ApprovedChange, CUSTODY_A1_USAGE_SET, ChangeKind, challenge_of},
+};
+use sinete_db::{Db, console_store::ConsoleStore};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+use crate::{
+    auth::AuthError,
+    http::Console,
+    store::{Session, user_event},
+};
+
+#[derive(sqlx::FromRow)]
+struct Queued {
+    change: Vec<u8>,
+    hash: Vec<u8>,
+    required: i16,
+    status: String,
+}
+
+pub(super) async fn ready_proposal(
+    state: &Console,
+    id: Uuid,
+    organization: &str,
+    actor: &Session,
+) -> Result<(), AuthError> {
+    let vault = state.approval_vault.as_ref().ok_or(AuthError::Forbidden)?;
+    let queued: Queued = sqlx::query_as(
+        "SELECT p.change_plain AS change, p.change_sha256 AS hash, p.required, p.status
+         FROM public.console_proposals AS p
+         JOIN custody.a1_usage_proposals AS bridge ON bridge.proposal_id = p.id
+         JOIN public.console_users AS proposer ON proposer.id = p.proposed_by
+         WHERE p.id = $1 AND proposer.org_id = $2 AND p.kind = 'rule-change'
+           AND p.applies_in = 'vault' AND p.change_plain IS NOT NULL",
+    )
+    .bind(id)
+    .bind(organization)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or(AuthError::Forbidden)?;
+    if queued.status == "applied" {
+        return Ok(());
+    }
+    let hash = challenge_of(&queued.change);
+    if queued.status != "quorum" || hash.as_slice() != queued.hash.as_slice() {
+        return Err(AuthError::Conflict);
+    }
+    let approved = ApprovedChange::parse(&queued.change).map_err(|_| AuthError::Data)?;
+    let ChangeKind::CustodyA1Usage(grant) = approved.kind else {
+        return Err(AuthError::Data);
+    };
+    if grant.organization_id != actor.organization_id || approved.proposal_id != id.to_string() {
+        return Err(AuthError::Forbidden);
+    }
+    let next_revision = grant.base_revision.checked_add(1).ok_or(AuthError::Data)?;
+    let store = ConsoleStore::new(Db::from_pool(state.pool.clone()));
+    let receipt = if let Some(receipt) =
+        applied(&state.pool, id, organization, &hash, next_revision).await?
+    {
+        receipt
+    } else {
+        let approvals = store
+            .approvals(&[id])
+            .await
+            .map_err(|_| AuthError::Storage)?;
+        if approvals.len() < usize::try_from(queued.required).map_err(|_| AuthError::Data)? {
+            return Err(AuthError::Conflict);
+        }
+        let signatures = approvals
+            .into_iter()
+            .map(|row| SignedApproval {
+                approver: UserId::new(row.approver),
+                assertion: Assertion {
+                    credential_id: row.credential_id,
+                    authenticator_data: row.authenticator_data,
+                    client_data_json: row.client_data_json,
+                    signature: row.signature,
+                    user_handle: None,
+                },
+            })
+            .collect();
+        if let Ok(receipt) = vault.apply_signed_change(queued.change, signatures).await {
+            receipt
+        } else {
+            // A timeout may follow a committed Vault application. Reconcile
+            // from its immutable receipt before reporting a failure.
+            let Some(receipt) =
+                applied(&state.pool, id, organization, &hash, next_revision).await?
+            else {
+                store
+                    .mark_apply_failed(id, "Vault has not recorded an applied grant")
+                    .await
+                    .map_err(|_| AuthError::Storage)?;
+                return Err(AuthError::Conflict);
+            };
+            receipt
+        }
+    };
+    if receipt.policy_version != next_revision || receipt.ledger_seq == 0 {
+        return Err(AuthError::Data);
+    }
+    let revision = i64::try_from(receipt.policy_version).map_err(|_| AuthError::Data)?;
+    let sequence = i64::try_from(receipt.ledger_seq).map_err(|_| AuthError::Data)?;
+    let event = user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
+        .with("action", "console.a1_usage.application_recorded")
+        .with("proposal_id", id.to_string())
+        .with("vault_seq", sequence.to_string());
+    store
+        .mark_applied(id, Some(revision), Some(sequence), None, Some(&event))
+        .await
+        .map_err(|_| AuthError::Storage)?;
+    Ok(())
+}
+
+async fn applied(
+    pool: &PgPool,
+    id: Uuid,
+    organization: &str,
+    hash: &[u8; 32],
+    revision: u64,
+) -> Result<Option<Applied>, AuthError> {
+    let sequence: Option<i64> = sqlx::query_scalar(
+        "SELECT ledger_seq FROM public.applied_changes
+         WHERE change_sha256 = $1 AND org = $2 AND proposal_id = $3 AND kind = $4",
+    )
+    .bind(hash.as_slice())
+    .bind(organization)
+    .bind(id.to_string())
+    .bind(CUSTODY_A1_USAGE_SET)
+    .fetch_optional(pool)
+    .await?;
+    sequence
+        .map(|sequence| {
+            Ok(Applied {
+                policy_version: revision,
+                ledger_seq: u64::try_from(sequence).map_err(|_| AuthError::Data)?,
+            })
+        })
+        .transpose()
+}

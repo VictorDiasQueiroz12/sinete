@@ -16,6 +16,9 @@ fn document(title: &str, content: &Markup, current: Option<WorkspacePage>) -> Ma
                 title { (title) " | Sinete" }
                 link rel="stylesheet" href="/assets/console.css";
                 script src="/assets/console.js" defer {}
+                @if matches!(current, Some(WorkspacePage::Account | WorkspacePage::Approvals)) {
+                    script src="/assets/custody-passkeys.js" defer {}
+                }
                 @if current == Some(WorkspacePage::Certificates) {
                     link rel="stylesheet" href="/assets/inventory.css";
                     script src="/assets/inventory.js" defer {}
@@ -45,7 +48,10 @@ pub(crate) enum WorkspacePage {
     Users,
     History,
     Approvals,
+    Account,
     Downloads,
+    Devices,
+    SsoPolicy,
     CertificateUsage,
     UserCertificateUsage,
 }
@@ -57,7 +63,10 @@ pub(crate) fn workspace(session: &Session, current: WorkspacePage, content: &Mar
         WorkspacePage::Users => "Usuários",
         WorkspacePage::History => "Histórico",
         WorkspacePage::Approvals => "Aprovações",
+        WorkspacePage::Account => "Chave de aprovação",
+        WorkspacePage::Devices => "Computadores",
         WorkspacePage::Downloads => "Baixar cliente",
+        WorkspacePage::SsoPolicy => "Política de SSO",
         WorkspacePage::CertificateUsage => "Regras de uso do A1",
         WorkspacePage::UserCertificateUsage => "Uso de certificados",
     };
@@ -103,6 +112,15 @@ pub(crate) fn workspace(session: &Session, current: WorkspacePage, content: &Mar
                             span class="nav-icon icon-history" aria-hidden="true" {}
                             "Histórico"
                         }
+                        a href="/admin/sso" data-session-needs="admin" hidden[!session.is_admin]
+                            aria-current=[(current == WorkspacePage::SsoPolicy).then_some("page")] {
+                            span class="nav-icon icon-session" aria-hidden="true" {}
+                            "Política de SSO"
+                        }
+                        a href="/devices" aria-current=[(current == WorkspacePage::Devices).then_some("page")] {
+                            span class="nav-icon icon-session" aria-hidden="true" {}
+                            "Computadores"
+                        }
                         a href="/downloads" aria-current=[(current == WorkspacePage::Downloads).then_some("page")] {
                             span class="nav-icon icon-download" aria-hidden="true" {}
                             "Baixar cliente"
@@ -142,11 +160,12 @@ pub(crate) fn workspace(session: &Session, current: WorkspacePage, content: &Mar
 
 fn session_notice(session: &Session, page: WorkspacePage) -> Markup {
     let required_role = match page {
-        WorkspacePage::Home | WorkspacePage::Downloads => "member",
+        WorkspacePage::Home | WorkspacePage::Downloads | WorkspacePage::Devices => "member",
         WorkspacePage::History => "audit",
-        WorkspacePage::Approvals => "review",
+        WorkspacePage::Approvals | WorkspacePage::Account => "review",
         WorkspacePage::Certificates
         | WorkspacePage::Users
+        | WorkspacePage::SsoPolicy
         | WorkspacePage::CertificateUsage
         | WorkspacePage::UserCertificateUsage => "admin",
     };
@@ -204,7 +223,7 @@ fn access_page(title: &str, description: &str, content: &Markup) -> Markup {
 pub(crate) fn reauth() -> Markup {
     access_page(
         "Confirmar acesso",
-        "Entre no provedor SSO com a mesma conta. Mantenha aberta a aba onde começou a operação.",
+        "Entre no provedor SSO com a mesma conta e confirme sua identidade. Mantenha aberta a aba onde começou a operação.",
         &html! {
             div class="access-actions" {
                 form method="post" action=(oidc_routes::REAUTH_PATH) {
@@ -215,18 +234,131 @@ pub(crate) fn reauth() -> Markup {
     )
 }
 
-pub(crate) fn reauth_success() -> Markup {
+#[derive(Clone, Copy)]
+pub(crate) enum ConfirmationOutcome {
+    Privileged,
+    Use,
+    UseAfterDemotion,
+    Session,
+    Demoted,
+    NeedsProof,
+}
+
+pub(crate) fn reauth_result(outcome: ConfirmationOutcome) -> Markup {
+    let (title, description) = match outcome {
+        ConfirmationOutcome::Privileged => (
+            "Identidade confirmada",
+            "Volte à aba da operação para continuar. O Sinete vai verificar seu acesso antes de mostrar a edição.",
+        ),
+        ConfirmationOutcome::Use => (
+            "Identidade confirmada",
+            "Volte à operação para usar o certificado autorizado.",
+        ),
+        ConfirmationOutcome::UseAfterDemotion => (
+            "Identidade confirmada",
+            "A confirmação vale para usos autorizados de certificados. Seu acesso às áreas protegidas pelo papel anterior foi encerrado.",
+        ),
+        ConfirmationOutcome::Session => (
+            "Sessão confirmada",
+            "Sua sessão continua disponível. O provedor não atribuiu um papel com permissão para a operação.",
+        ),
+        ConfirmationOutcome::Demoted => (
+            "Seu papel mudou",
+            "Sua sessão continua disponível. O provedor alterou seu papel. Volte ao console para ver as ações disponíveis.",
+        ),
+        ConfirmationOutcome::NeedsProof => (
+            "Confirmação adicional necessária",
+            "Sua sessão continua disponível. O provedor precisa comprovar o nível de autenticação configurado para esta operação.",
+        ),
+    };
     access_page(
-        "Identidade confirmada",
-        "Volte à aba da operação para continuar. O Sinete vai verificar seu acesso antes de mostrar a edição.",
+        title,
+        description,
         &html! {
             div class="access-actions" {
+                @if matches!(outcome, ConfirmationOutcome::NeedsProof) {
+                    a class="primary-action" href="/auth/reauth" { "Confirmar com SSO" }
+                }
                 a class="secondary-action" href="/" data-session-changed="" {
                     "Abrir o console nesta aba"
                 }
             }
         },
     )
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum AccessPage {
+    AdmissionDenied,
+    BootstrapRoleRequired,
+    LoginAssuranceRequired,
+    AssuranceRequired,
+    OidcAttemptExpired,
+    OidcFailed,
+    OidcAccountMismatch,
+    Confirmation(ConfirmationOutcome),
+}
+
+impl AccessPage {
+    pub(crate) fn render(self) -> Markup {
+        let (title, description, action, target) = match self {
+            Self::AdmissionDenied => (
+                "Acesso ao Sinete recusado",
+                "A conta corporativa precisa de permissão para entrar no Sinete. Solicite o acesso ao responsável da sua organização.",
+                "Voltar ao console",
+                "/",
+            ),
+            Self::BootstrapRoleRequired => (
+                "Administrador necessário",
+                "Um administrador autorizado pela organização precisa concluir a configuração inicial pelo SSO.",
+                "Voltar ao login",
+                "/",
+            ),
+            Self::LoginAssuranceRequired => (
+                "Confirmação exigida para entrar",
+                "A organização exige que seu provedor comprove o nível de autenticação configurado. Inicie uma nova tentativa pelo SSO.",
+                "Entrar novamente",
+                "/",
+            ),
+            Self::AssuranceRequired => (
+                "Confirme sua identidade",
+                "Esta operação exige uma confirmação recente pelo SSO. Continue com a mesma conta corporativa.",
+                "Confirmar com SSO",
+                "/auth/reauth",
+            ),
+            Self::OidcAttemptExpired => (
+                "Tentativa de login expirada",
+                "Abra o Console para iniciar uma nova tentativa de acesso pelo SSO.",
+                "Entrar novamente",
+                "/",
+            ),
+            Self::OidcFailed => (
+                "Falha na entrada pelo SSO",
+                "O Sinete não conseguiu validar a resposta do provedor. Tente novamente e procure o responsável da sua organização se o erro continuar.",
+                "Voltar ao console",
+                "/",
+            ),
+            Self::OidcAccountMismatch => (
+                "Confirme com a mesma conta",
+                "O provedor confirmou uma conta diferente da conta usada no Console. A sessão anterior continua disponível.",
+                "Confirmar com SSO",
+                "/auth/reauth",
+            ),
+            Self::Confirmation(outcome) => return reauth_result(outcome),
+        };
+        access_page(
+            title,
+            description,
+            &html! {
+                div class="access-actions" {
+                    a class="primary-action" href=(target) { (action) }
+                    @if target != "/" {
+                        a class="secondary-action" href="/" { "Voltar ao console" }
+                    }
+                }
+            },
+        )
+    }
 }
 
 pub(crate) fn access_notice(status: StatusCode) -> Markup {
@@ -310,14 +442,15 @@ pub(crate) fn home(session: Option<&Session>, oidc_enabled: bool, can_review: bo
                         span class="console-card-icon icon-history" aria-hidden="true" {}
                         h2 id="approvals-title" { "Aprovações" }
                         p { "Acompanhe o quórum das propostas pendentes." }
-                        a class="secondary-action console-card-action" href=(review::PATH) { "Consultar aprovações" }
+                        a class="secondary-action console-card-action" href=(review::PATH) { "Revisar propostas" }
+                        a href="/account" { "Gerenciar minha chave de aprovação" }
                     }
                 }
                 section class="console-card" aria-labelledby="session-title" {
                     span class="console-card-icon icon-session" aria-hidden="true" {}
                     h2 id="session-title" { "Sua sessão" }
                     dl class="console-facts" {
-                        div { dt { "Seu papel" } dd data-session-role-label="" { (role(session.is_admin, session.is_auditor)) } }
+                        div { dt { "Acesso ativo" } dd data-session-role-label="" { (role(session.is_admin, session.is_auditor)) } }
                         div {
                             dt { "Método de entrada" }
                             dd { span class="console-method" { "SSO" } }
@@ -354,7 +487,7 @@ pub(crate) fn downloads(session: &Session, catalog: Option<&Catalog>) -> Markup 
                                     @if asset.prerelease { "Pré-lançamento" } @else { "Release" }
                                 }
                                 @if asset.is_preview() {
-                                    p { "Prévia com dados simulados. O acesso ao gov.br ainda está em desenvolvimento." }
+                                    p { "A interface de prévia usa dados simulados. A partir da alpha.3, o comando portal conecta o computador aos portais configurados pela organização." }
                                 }
                                 a class="primary-action console-card-action" href=(asset.download_path()) {
                                     "Baixar " (asset.name)

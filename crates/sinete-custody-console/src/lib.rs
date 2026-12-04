@@ -2,14 +2,18 @@
 //!
 //! Console authentication uses OIDC single sign-on.
 
+mod approval_keys;
 mod auth;
 mod custody_gateway;
+mod device_pair;
 mod downloads;
 mod history;
 mod http;
 mod inventory;
 mod oidc;
 mod oidc_routes;
+mod policy_admin;
+mod policy_revision;
 mod review;
 mod store;
 mod tls;
@@ -23,6 +27,7 @@ pub use tls::TlsConfig;
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::{Router, http::StatusCode, routing::get};
@@ -56,6 +61,15 @@ pub struct Config {
     pub vault_origin: Option<String>,
     /// Enables a shared public origin and configures the private A1 deletion client.
     pub custody_gateway: Option<Box<CustodyGatewayConfig>>,
+    /// Required Workspace approvals when submitting an A1 usage proposal.
+    /// Set to the Vault's quorum to enable submission in Custody.
+    pub usage_approval_quorum: Option<u8>,
+    /// Private mTLS Vault origin for applying signed certificate-use proposals.
+    pub approval_vault_endpoint: Option<String>,
+    /// Country or operator-maintained catalog of applications shown in use rules.
+    pub application_pack: Option<std::path::PathBuf>,
+    /// Pack applications exposed by the Edge. Defaults to every confirmed or active application.
+    pub application_ids: Option<Vec<String>>,
 }
 
 impl Default for Config {
@@ -68,6 +82,10 @@ impl Default for Config {
             sso_only: true,
             vault_origin: None,
             custody_gateway: None,
+            usage_approval_quorum: None,
+            approval_vault_endpoint: None,
+            application_pack: None,
+            application_ids: None,
         }
     }
 }
@@ -85,11 +103,57 @@ pub fn router() -> Router {
 ///
 /// Returns an error if SSO is disabled or if the public origin or OIDC provider
 /// is missing or invalid, or the custody gateway configuration is invalid.
-pub fn authenticated_router(config: &Config, pool: PgPool) -> Result<Router, AuthError> {
+pub async fn authenticated_router(config: &Config, pool: PgPool) -> Result<Router, AuthError> {
     if !config.sso_only {
         return Err(AuthError::LocalAuthDisabled);
     }
-    http::router(pool, auth::Origin::from_config(config)?, config)
+    http::router(pool, auth::Origin::from_config(config)?, config, None).await
+}
+
+async fn configured_client(config: &Config) -> Result<oidc::OidcClient, AuthError> {
+    if !config.sso_only {
+        return Err(AuthError::LocalAuthDisabled);
+    }
+    oidc::configured(&auth::Origin::from_config(config)?, true)
+        .await
+        .map_err(|error| match error {
+            oidc::OidcError::Http
+            | oidc::OidcError::InvalidResponse
+            | oidc::OidcError::InvalidDiscovery => AuthError::SsoDiscovery,
+            _ => AuthError::RequiredSso,
+        })?
+        .ok_or(AuthError::RequiredSso)
+}
+
+/// Checks the mounted SSO configuration and provider metadata, without modifying the installation.
+///
+/// # Errors
+/// Returns an error for an invalid origin, provider or policy.
+pub async fn check_sso_policy(config: &Config) -> Result<(), AuthError> {
+    configured_client(config).await.map(|_| ())
+}
+
+/// Returns the active SSO revision. Zero identifies the original registration scheme.
+///
+/// # Errors
+/// Returns an error if the migrated installation cannot be read.
+pub async fn active_policy_revision(pool: &PgPool) -> Result<i64, AuthError> {
+    policy_revision::active_revision(pool).await
+}
+
+/// Activates the mounted policy under the schema owner's authority.
+///
+/// # Errors
+/// Returns an error if the policy is invalid, the revision changed or the audit fails.
+pub async fn activate_sso_policy(
+    config: &Config,
+    pool: &PgPool,
+    expected_revision: i64,
+    operator: &str,
+) -> Result<i64, AuthError> {
+    let client = configured_client(config).await?;
+    let origin = config.origin.as_deref().ok_or(AuthError::Origin)?;
+    policy_revision::activate(pool, &client, origin, expected_revision, operator).await
 }
 
 /// Runs the process with an existing pool for the migrated Postgres database.
@@ -102,7 +166,31 @@ pub async fn run_with_pool(
     pool: PgPool,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let app = authenticated_router(&config, pool.clone())
+    run_with_approvals(config, pool, None, shutdown).await
+}
+
+/// Serves Custody with an authenticated Vault client for rule publication.
+///
+/// # Errors
+///
+/// Fails when rule approval is partially configured, SSO is invalid or a listener fails.
+pub async fn run_with_approvals(
+    config: Config,
+    pool: PgPool,
+    vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    if config.usage_approval_quorum.is_some() != vault.is_some()
+        || config.approval_vault_endpoint.is_some() != vault.is_some()
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "configure the approval quorum and private Vault channel together",
+        ));
+    }
+    let origin = auth::Origin::from_config(&config).map_err(io::Error::other)?;
+    let app = http::router(pool.clone(), origin, &config, vault)
+        .await
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     validate_auth_transport(&config)?;
     let cleanup = async {

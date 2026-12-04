@@ -160,6 +160,9 @@ pub enum SignError {
     /// The vault did not accept the session token.
     #[error("session rejected by the vault")]
     SessionRejected,
+    /// The vault found an applicable certificate that needs fresh confirmation.
+    #[error("recent identity confirmation required")]
+    AssuranceRequired,
     /// The scheme is not supported for this key.
     #[error("unsupported signature scheme")]
     UnsupportedScheme,

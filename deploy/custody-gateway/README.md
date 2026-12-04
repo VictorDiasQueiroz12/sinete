@@ -30,6 +30,10 @@ Vault wrapping key. The base Compose migration runs before Console and Vault
 start. If upgrading a v8 installation, follow the existing backup and
 migration procedure first. [Local SSO lab and v8 upgrade](../local-sso/README.md#upgrade-a-v8-custody-installation)
 
+The lab keeps the alpha.2 OIDC file. Its Keycloak ACR `1` represents a
+password login and is suitable only for this legacy lab profile. Use an
+issuer with a verified MFA class to exercise the v1 privileged flow.
+
 In a lab browser, trust the public CA at
 `$SINETE_LOCAL_SSO_STATE/custody-gateway/public-ca.crt` and the Keycloak CA
 at `$SINETE_LOCAL_SSO_STATE/ca.pem`. Open [Sinete](https://console.localhost:7443/login)
@@ -49,11 +53,8 @@ bash deploy/custody-gateway/smoke.sh https://console.localhost:7443 \
 ## Compose on a VPS
 
 Use Docker Compose 2.24.4 or later. Provision PostgreSQL 18 with verified TLS
-and an OIDC provider reachable by the browser and Console. Register the exact callback
-`https://sinete.example.com/auth/oidc/callback`, PKCE S256, and the Console
-role claims. Use the existing lab provider file as a field reference and set
-the issuer, endpoints, client, role mapping and authentication for your IdP.
-[OIDC configuration example](../local-sso/oidc.toml)
+and one OIDC provider reachable by the browser and Console. Use the v1
+configuration instructions below for a new installation.
 
 Use an external directory with these files. Provide PEM certificate chains
 with the leaf first. Keep the gateway, Vault and Console private keys under
@@ -66,7 +67,7 @@ Sinete runtime image runs as UID 65532.
 | `gateway/` | `public.crt`, `public.key` for the public hostname, `console-ca.crt`, `vault-ca.crt`, `vault-client.crt`, `vault-client.key` |
 | `console/` | `oidc.toml`, `server.crt`, `server.key`, `vault-ca.crt`, `client.crt`, `client.key`, `postgres-ca.crt`, Console runtime `db-url` |
 | `vault/` | `server.crt`, `server.key`, `client-ca.crt`, `postgres-ca.crt`, Vault runtime `db-url`, protected 32-byte `wrapping.key` |
-| `migration/` | Schema owner `db-url` and `postgres-ca.crt`, mounted only by the one-off migration service |
+| `migration/` | Schema owner `db-url` and `postgres-ca.crt`, mounted for migration and manual policy activation |
 
 Console and Vault server certificates need `serverAuth` and SAN DNS
 `console` and `vault`, respectively. Match each CA file to the corresponding
@@ -81,7 +82,8 @@ the gateway and generates the Console and Vault TOML files with the same
 HTTPS origin. Set `SINETE_CUSTODY_KEK_ID` to the stable UUID of the Vault
 wrapping key and retain both across upgrades. Set `SINETE_CUSTODY_STATE`
 to the absolute provisioned directory and `SINETE_CUSTODY_IMAGE` to the
-pinned Sinete image. Set `SINETE_CUSTODY_BIND` to the selected host address
+pinned Sinete image. Use `0.1.0-alpha.3` for v1 OIDC and policy activation.
+Set `SINETE_CUSTODY_BIND` to the selected host address
 to allow clients in. Compose defaults to loopback. Set `SINETE_GATEWAY_CONFIG_DIR` to this
 directory's absolute path. Permit TCP 443 to the gateway and permit access
 from the host's Docker egress to the private PostgreSQL endpoint and the IdP.
@@ -89,16 +91,125 @@ The gateway only joins the ingress and internal custody networks. Console
 and Vault publish no host ports.
 
 Provision the PostgreSQL process roles and distinct runtime logins before
-using them. Run the migration with the same image as the services and a
-schema-owner login. For an upgrade, stop the old writers, finish in-flight
-uploads, and validate the migration on an isolated restore of a protected
-backup first. Keep the original wrapping key and ID. [PostgreSQL role setup](../helm/sinete/README.md#migration-and-vault-kek-rotation)
+using them. [PostgreSQL role setup](../helm/sinete/README.md#migration-and-vault-kek-rotation)
+
+## Configure OIDC
+
+Copy the [shared v1 TOML sample](oidc-v1.toml) to `console/oidc.toml` in
+the external state directory and replace all example values. Compose passes
+the file to Console through `SINETE_CONSOLE_OIDC_CONFIG`. Register one client
+for Authorization Code with PKCE S256 and the exact callback
+`https://sinete.example.com/auth/oidc/callback` (use your public origin).
+V1 defaults to a public client. For a confidential client, use
+`[oidc.authentication]` with `method = "client_secret_basic"` and point
+`client_secret_file` to a protected file under `/run/sinete/`. Console
+obtains the authorization, token and JWKS endpoints from
+`<issuer>/.well-known/openid-configuration`. Use the exact HTTPS issuer
+published by the provider. All three endpoints must share the issuer's
+origin, including its port. The issuer can use a different origin from
+the public Console. Configure the provider to sign ID tokens with RS256.
+
+- `[oidc]` sets `issuer`, `client_id` and `organization`. On upgrade,
+  `organization` must match the stored name exactly. Keep the public Console
+  origin, issuer and subject identifiers stable so existing accounts stay linked.
+- `[admission]` names a top-level ID token `claim` containing an array of
+  strings. At least one value must match `any_of` to enter the Console.
+- `[roles]` names a top-level ID token `claim` containing an array of
+  strings. Set `admin` and `auditor` to the arrays of accepted values for
+  each role. Omit `auditor` if you have no auditor mapping. Include
+  privileged users in the admission mapping as well. If you reuse one
+  claim for both mappings, use distinct admission and role values.
+- `[assurance]` accepts `login = "provider_session"` for ordinary access
+  based on the provider session or `login = "verified_mfa"` to require
+  accepted MFA evidence at sign-in. Set `privileged = "verified_mfa"`. List the exact
+  `accepted_acr` values that your provider issues only after verified MFA,
+  and set `max_age_seconds` to an integer from 1 through 300.
+
+On a fresh database the first administrator must pass admission, match the
+admin role and return a signed ID token with an accepted `acr` and recent
+`auth_time`. For protected actions, reauthentication must return the same
+subject as the signed-in session, with an accepted `acr` and recent
+`auth_time`. Use the Console's reauthentication action to obtain that
+privilege window after signing in. Test that the provider can return this
+evidence for the registered client.
+
+## Install or upgrade
+
+At the first Vault startup after migration 10011, all existing A1 envelopes
+are checked against the mounted wrapping key and its UUID. Stop every older
+Vault writer before this startup. The new Vault refuses a mismatched key.
+Keep the key backup together with the database recovery procedure.
+
+Run the schema migration with the same image as the services and a
+schema-owner login. For upgrades, take a protected database backup, retain
+the original wrapping key and UUID, and rehearse the migration on an
+isolated restore. Drain in-flight uploads and stop old writers before
+migration and v1 activation.
 
 ```sh
 docker compose -f deploy/custody-gateway/compose.yaml config --quiet
 docker compose -f deploy/custody-gateway/compose.yaml run --rm migrate
+```
+
+For a v1 file, explicitly activate the policy against the migrated database
+before starting Console and Vault. The one-off container uses the same
+public origin and OIDC settings as the runtime and mounts the migration
+credentials for the policy write. Supply your operator label for the
+ledger and the current database policy revision. The first activation
+expects revision `0`.
+
+```sh
+docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps console \
+  --config /etc/sinete/console.toml check-policy
+docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps console \
+  policy-status --database-url-file /run/sinete/db-url \
+  --database-ca-file /run/sinete/postgres-ca.crt
+
+# Replace 0 with the revision reported by policy-status on an existing policy.
+docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps \
+  --volume "$SINETE_CUSTODY_STATE/migration:/run/sinete-operator:ro" console \
+  --config /etc/sinete/console.toml activate-policy \
+  --database-url-file /run/sinete-operator/db-url \
+  --database-ca-file /run/sinete-operator/postgres-ca.crt \
+  --operator alice-ops --expected-revision 0
+```
+
+Verify the installation and start the runtime.
+
+```sh
+docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps console \
+  --config /etc/sinete/console.toml doctor
 docker compose -f deploy/custody-gateway/compose.yaml up -d
 ```
+
+`sinete --config … activate-policy` writes the active policy to Postgres.
+`check-policy` validates the candidate configuration and discovery.
+`policy-status` reads the active revision. `doctor` checks the mounted
+configuration against the active installation and verifies the ledger.
+These three checks are read-only. An administrator can also view the active
+revision and policy at `/admin/sso` after confirming their session.
+
+### Compatibility and rollback
+
+The schema migration starts policy tracking at revision zero. You can first
+upgrade the binary and schema with your existing alpha.2 `enabled` and
+`[provider]` TOML and skip activation. That file keeps its static endpoints,
+authentication method, role mapping and assurance behavior. Use the v1
+file and activate it explicitly when ready to cut over.
+
+Every activation advances the active revision and revokes Custody sessions,
+their dependent A1 grants and pending logins. The ledger records the change
+in the same transaction. To roll back an OIDC policy, restore a known-good
+file and repeat activation with the current revision from `policy-status`.
+Run `docker compose -f deploy/custody-gateway/compose.yaml up -d --force-recreate console`
+and sign in again. You can explicitly activate the
+previous static file with an alpha.3 image. Keep alpha.3 or later after
+the first activation. An ordinary deployment rollback leaves the schema
+and active database revision in place.
+
+If restoring a database snapshot, activate the intended policy at a fresh
+revision and restart the Console before reopening the gateway. This
+invalidates sessions and in-flight authorizations captured in the snapshot.
 
 When switching an existing installation to the gateway, keep the exact
 public Console origin and the current OIDC registration. Organization and
@@ -111,3 +222,56 @@ Kubernetes can use the same [NGINX template](default.conf.template).
 Render the template with the official image entrypoint and container DNS.
 Set `NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1` and preserve the configured
 `NGINX_ENVSUBST_FILTER` so only deployment variables are replaced.
+
+## Enable certificate use from the agent
+
+Start with `compose.yaml`, migrate the database, activate the v1 policy, and
+complete the first administrator login. Then add `agent.compose.yaml` to
+the same Compose project. The agent uses the existing public hostname
+and TCP 443 with TLS ALPN `sinete-edge/1`. NGINX forwards that connection
+to Edge for device mTLS. Port 7404 stays on the Compose network, and Vault
+gRPC stays private at `vault:7411`.
+
+Set `SINETE_CUSTODY_PRIMARY_ORG` to the primary ID for the initialized
+Custody organization. [Organization query](../helm/sinete-custody/README.md#enable-certificate-use-from-the-agent)
+
+Place the reviewed `applications.toml` at the root of `SINETE_CUSTODY_STATE`.
+Console, Edge and Vault use the same file and approved application IDs from
+`SINETE_CUSTODY_AGENT_APP_IDS`, a TOML array such as `["br/ecac"]`. The Vault's
+intake and gRPC pools use the existing `vault/db-url` and `vault/postgres-ca.crt`.
+Restrict the Edge container's outbound TCP
+access to the approved portal destinations, PostgreSQL and the internal
+Vault using the VPS network firewall. Keep the hostnames and addresses
+aligned with the reviewed pack. Draft applications stay disabled.
+
+Provision these files under the same state directory. Give the Edge
+database login only the `sinete_edge` role and database `CONNECT`.
+
+| Directory | Additional files |
+|---|---|
+| `edge/` | `postgres-ca.crt` and `db-url` for PostgreSQL, `audit.key` with 32 raw bytes for encrypted audit content. |
+| `edge/grpc/`, `console/grpc/`, `vault/grpc/` | Distinct `tls.crt` and `tls.key` for the Edge, Console and Vault identities, plus their internal `ca.crt`. Use the identities issued by Sinete's internal PKI. |
+| `edge/listener/` | `tls.crt` and `tls.key` for the public Edge DNS name with serverAuth EKU. |
+| `edge/devices/` | `ca.crt` for managed device certificates with clientAuth EKU and URI SAN `urn:sinete:device:<id>`. |
+| `edge/proxy/` | `ca.crt`, `ca.key` for a dedicated portal proxy CA trusted by the managed client browsers. |
+
+Set `SINETE_CUSTODY_APPROVAL_QUORUM` to the number of other administrators
+required for publication. It defaults to two. An operator enrolls eligible
+administrators through `sinete quorum-member` using their exact OIDC issuer
+and subject. They register approval passkeys at `/account` and review or
+apply signed proposals at `/approvals`. Users pair their device at
+`/devices` through the corporate login.
+
+```sh
+docker compose -f deploy/custody-gateway/compose.yaml \
+  -f deploy/custody-gateway/agent.compose.yaml config --quiet
+docker compose -f deploy/custody-gateway/compose.yaml \
+  -f deploy/custody-gateway/agent.compose.yaml up -d
+```
+
+Use an approved portal and a synthetic A1 for the first test. Verify pairing,
+an allowed TLS client-authentication operation, refusal after withdrawal, and
+a rule that requires fresh confirmation. Recreate the consuming containers
+after rotating certificates or updating the application pack, with trust
+updated at both ends. Keep the Vault wrapping key and Edge audit key stable
+when replacing containers.

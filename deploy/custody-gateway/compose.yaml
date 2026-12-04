@@ -13,6 +13,7 @@ services:
       CONSOLE_TLS_NAME: console
       VAULT_UPSTREAM: vault:7445
       VAULT_TLS_NAME: vault
+      EDGE_UPSTREAM: "127.0.0.1:1"
     networks: [ingress, custody]
     ports:
       - "${SINETE_CUSTODY_BIND:-127.0.0.1}:443:8443"

@@ -25,6 +25,16 @@ pub struct CertificateContext {
     pub certificate_id: Uuid,
 }
 
+impl CertificateContext {
+    /// Custody envelopes bind to the immutable version even when the inventory ID is reused.
+    pub(crate) fn for_version(organization_id: Uuid, version_id: Uuid) -> Self {
+        Self {
+            organization_id,
+            certificate_id: version_id,
+        }
+    }
+}
+
 /// The RSA signature schemes supported by local A1 credentials.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SignatureScheme {
@@ -45,10 +55,12 @@ pub struct SignRequest<'a> {
     pub digest: &'a [u8; 32],
 }
 
-/// The two byte strings to store together under the certificate context.
+/// The certificate material and encrypted key to store under a context.
 pub struct SealedA1 {
     /// The exact DER encoding of the matching leaf certificate.
     pub certificate_der: Vec<u8>,
+    /// DER intermediates carried by the bundle, ordered from the leaf issuer.
+    pub certificate_intermediates: Vec<Vec<u8>>,
     /// The versioned, authenticated encrypted private-key envelope.
     pub envelope: Vec<u8>,
 }
@@ -104,6 +116,11 @@ pub enum A1Error {
 }
 
 impl LocalA1Vault {
+    /// The operator-provisioned identity of the loaded wrapping key.
+    pub(crate) fn kek_id(&self) -> Uuid {
+        self.kek_id
+    }
+
     /// Load a raw 32-byte KEK from an operator-controlled secret mount.
     ///
     /// The path and key identifier must come from trusted process configuration.
@@ -145,7 +162,8 @@ impl LocalA1Vault {
     /// Import a password-protected A1 bundle and seal the matching RSA key.
     ///
     /// The trusted caller provides the assigned certificate context and keeps the
-    /// input bundle in a zeroizing buffer. Only the matching leaf is retained.
+    /// input bundle in a zeroizing buffer. Stores the matching leaf and any
+    /// linked intermediates supplied by the bundle.
     /// Issuer trust, revocation and ICP-Brasil eligibility are integration checks.
     ///
     /// # Errors
@@ -158,11 +176,12 @@ impl LocalA1Vault {
         bundle: &Zeroizing<Vec<u8>>,
         password: &SecretString,
     ) -> Result<SealedA1, A1Error> {
-        let (private_key, certificate_der) = pkcs12::validate(bundle, password)?;
-        let fingerprint = certificate_fingerprint(&certificate_der);
-        let envelope = self.seal(context, fingerprint, private_key.as_ref())?;
+        let validated = pkcs12::validate(bundle, password)?;
+        let fingerprint = certificate_fingerprint(&validated.leaf);
+        let envelope = self.seal(context, fingerprint, validated.private_key.as_ref())?;
         Ok(SealedA1 {
-            certificate_der,
+            certificate_der: validated.leaf,
+            certificate_intermediates: validated.intermediates,
             envelope,
         })
     }

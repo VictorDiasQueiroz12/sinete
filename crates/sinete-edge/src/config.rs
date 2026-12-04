@@ -101,8 +101,8 @@ pub struct VaultConfig {
     /// `Sign` is never retried: every attempt is a ledger event.
     pub attempts: u32,
     /// Directory with the public chain of each vault certificate, as
-    /// `<certificate id>.pem` (leaf first). The vault API does not return
-    /// chains yet; see [`crate::grpc::PemDirectoryChains`].
+    /// `<certificate id>.pem` (leaf first), for legacy certificates. Custody
+    /// returns its public chain over the authenticated Vault channel.
     pub certificate_chains: Option<PathBuf>,
 }
 

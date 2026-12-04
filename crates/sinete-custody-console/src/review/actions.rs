@@ -1,0 +1,292 @@
+//! Verify and store a Custody administrator's assertion over exact A1 usage
+//! bytes. The Vault independently verifies it again before applying.
+
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use axum::{
+    Json,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+};
+use serde::Deserialize;
+use sinete_console::auth::webauthn::{Assertion, Challenge, verify_assertion};
+use sinete_core::{
+    audit::EventKind,
+    change::{ApprovedChange, ChangeKind, challenge_of},
+};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+use crate::{
+    approval_keys::{Approver, decode_field, relying_party, scope},
+    auth::AuthError,
+    http::{Console, ConsoleState},
+    store::{Session, audit, user_event},
+};
+
+use super::apply;
+
+pub(super) const APPROVE: &str = "/approvals/{id}/approve";
+pub(super) const APPLY: &str = "/approvals/{id}/apply";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Response {
+    credential_id: String,
+    authenticator_data: String,
+    client_data_json: String,
+    signature: String,
+    user_handle: Option<String>,
+}
+
+impl Response {
+    fn decode(self) -> Result<Assertion, AuthError> {
+        Ok(Assertion {
+            credential_id: decode_field(&self.credential_id, 1023)?,
+            authenticator_data: decode_field(&self.authenticator_data, 4096)?,
+            client_data_json: decode_field(&self.client_data_json, 4096)?,
+            signature: decode_field(&self.signature, 512)?,
+            user_handle: self
+                .user_handle
+                .as_ref()
+                .map(|v| decode_field(v, 64))
+                .transpose()?,
+        })
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct Candidate {
+    proposed_by: String,
+    required: i16,
+    change_plain: Vec<u8>,
+    change_sha256: Vec<u8>,
+}
+
+async fn open_proposal(
+    tx: &mut Transaction<'_, Postgres>,
+    org: &str,
+    proposal: Uuid,
+) -> Result<Candidate, AuthError> {
+    sqlx::query_as(
+        "SELECT p.proposed_by, p.required, p.change_plain, p.change_sha256
+         FROM public.console_proposals AS p
+         JOIN custody.a1_usage_proposals AS mapped ON mapped.proposal_id = p.id
+         JOIN public.console_users AS proposer ON proposer.id = p.proposed_by
+         WHERE p.id = $1 AND proposer.org_id = $2 AND p.status = 'pending'
+           AND p.kind = 'rule-change' AND p.applies_in = 'vault' AND p.change_plain IS NOT NULL
+         FOR UPDATE OF p",
+    )
+    .bind(proposal)
+    .bind(org)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AuthError::Conflict)
+}
+
+pub(super) fn scope_matches(
+    canonical: &[u8],
+    digest: &[u8],
+    proposed_by: &str,
+    proposal: Uuid,
+    organization: Uuid,
+) -> Option<sinete_core::change::A1UsageChange> {
+    let approved = ApprovedChange::parse(canonical).ok()?;
+    let ChangeKind::CustodyA1Usage(usage) = approved.kind else {
+        return None;
+    };
+    (approved.proposal_id == proposal.to_string()
+        && approved.proposed_by == proposed_by
+        && usage.organization_id == organization
+        && challenge_of(canonical).as_slice() == digest)
+        .then_some(usage)
+}
+
+async fn advance_credential(
+    state: &Console,
+    tx: &mut Transaction<'_, Postgres>,
+    approver: &Approver,
+    challenge: &Challenge,
+    assertion: &Assertion,
+) -> Result<(), AuthError> {
+    if assertion
+        .user_handle
+        .as_ref()
+        .is_some_and(|handle| verify_slices_are_equal(handle, &approver.user_handle).is_err())
+    {
+        return Err(AuthError::Forbidden);
+    }
+    let (key, old_counter): (Vec<u8>, i64) = sqlx::query_as(
+        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
+         WHERE credential_id = $1 AND user_id = $2 FOR UPDATE",
+    )
+    .bind(&assertion.credential_id)
+    .bind(&approver.primary_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AuthError::Forbidden)?;
+    let counter = u32::try_from(old_counter).map_err(|_| AuthError::Data)?;
+    let verified = verify_assertion(&relying_party(state), challenge, assertion, &key, counter)
+        .map_err(|_| AuthError::Forbidden)?;
+    sqlx::query(
+        "UPDATE public.console_webauthn_credentials
+         SET sign_count = $3, last_used_at = clock_timestamp()
+         WHERE credential_id = $1 AND user_id = $2",
+    )
+    .bind(&assertion.credential_id)
+    .bind(&approver.primary_id)
+    .bind(i64::from(verified))
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
+async fn record(
+    tx: &mut Transaction<'_, Postgres>,
+    session: &Session,
+    approver: &Approver,
+    id: Uuid,
+    required: i16,
+    assertion: &Assertion,
+) -> Result<bool, AuthError> {
+    let accepted = sqlx::query(
+        "INSERT INTO public.console_proposal_approvals
+         (proposal_id, approver, credential_id, authenticator_data, client_data_json, signature)
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+    )
+    .bind(id)
+    .bind(&approver.primary_id)
+    .bind(&assertion.credential_id)
+    .bind(&assertion.authenticator_data)
+    .bind(&assertion.client_data_json)
+    .bind(&assertion.signature)
+    .execute(&mut **tx)
+    .await?;
+    if accepted.rows_affected() != 1 {
+        return Err(AuthError::Conflict);
+    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM public.console_proposal_approvals WHERE proposal_id = $1",
+    )
+    .bind(id)
+    .fetch_one(&mut **tx)
+    .await?;
+    let quorum = total >= i64::from(required);
+    if quorum {
+        sqlx::query("UPDATE public.console_proposals SET status = 'quorum' WHERE id = $1")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+    }
+    audit(
+        tx,
+        &user_event(
+            EventKind::RuleChanged,
+            session.user_id,
+            session.organization_id,
+        )
+        .with("action", "console.approval.signed")
+        .with("proposal_id", id.to_string()),
+    )
+    .await?;
+    Ok(quorum)
+}
+
+pub(super) async fn approve(
+    State(state): ConsoleState,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+    Json(form): Json<Response>,
+) -> Result<StatusCode, AuthError> {
+    let assertion = form.decode()?;
+    let mut tx = state.pool.begin().await?;
+    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    let candidate = open_proposal(&mut tx, &actor.org_id, id).await?;
+    if candidate.proposed_by == actor.primary_id {
+        return Err(AuthError::Forbidden);
+    }
+    if scope_matches(
+        &candidate.change_plain,
+        &candidate.change_sha256,
+        &candidate.proposed_by,
+        id,
+        session.organization_id,
+    )
+    .is_none()
+    {
+        return Err(AuthError::Data);
+    }
+    let challenge = Challenge::for_change(&candidate.change_plain);
+    advance_credential(&state, &mut tx, &actor, &challenge, &assertion).await?;
+    let quorum = record(
+        &mut tx,
+        &session,
+        &actor,
+        id,
+        candidate.required,
+        &assertion,
+    )
+    .await?;
+    tx.commit().await?;
+    if quorum {
+        apply::ready_proposal(&state, id, &actor.org_id, &session).await?;
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn retry(
+    State(state): ConsoleState,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, AuthError> {
+    let mut tx = state.pool.begin().await?;
+    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    tx.commit().await?;
+    apply::ready_proposal(&state, id, &actor.org_id, &session).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use sinete_core::change::{A1UsageChange, A1UsageConfirmation};
+
+    use super::*;
+
+    #[test]
+    fn signing_target_matches_the_exact_published_bytes_and_custody_organization() {
+        let grant = A1UsageChange {
+            organization_id: Uuid::now_v7(),
+            user_id: Uuid::now_v7(),
+            certificate_id: Uuid::now_v7(),
+            version_id: Uuid::now_v7(),
+            application_id: "br-icp/ecac".into(),
+            confirmation: A1UsageConfirmation::VerifiedMfa,
+            active: true,
+            base_revision: 1,
+        };
+        let proposal = Uuid::now_v7();
+        let proposer = "user:test-proposer";
+        let bytes = grant
+            .proposal(&proposal.to_string(), proposer)
+            .canonical_bytes();
+        let hash = challenge_of(&bytes);
+        assert_eq!(
+            scope_matches(&bytes, &hash, proposer, proposal, grant.organization_id),
+            Some(grant.clone())
+        );
+        assert!(scope_matches(&bytes, &hash, proposer, proposal, Uuid::now_v7()).is_none());
+        assert!(scope_matches(&bytes, &hash, "other", proposal, grant.organization_id).is_none());
+        assert!(
+            scope_matches(
+                &bytes,
+                &hash,
+                proposer,
+                Uuid::now_v7(),
+                grant.organization_id
+            )
+            .is_none()
+        );
+        assert!(
+            scope_matches(&bytes, &[0; 32], proposer, proposal, grant.organization_id).is_none()
+        );
+    }
+}

@@ -1,0 +1,130 @@
+# Apply after compose.yaml to add the optional agent path on public TCP/443.
+services:
+  gateway:
+    depends_on: [console, vault, edge]
+    environment:
+      EDGE_UPSTREAM: edge:7404
+
+  console:
+    configs:
+      - source: agent_console
+        target: /etc/sinete/console.toml
+    volumes:
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/applications.toml:/etc/sinete/packs/pack.toml:ro
+
+  vault:
+    configs:
+      - source: agent_vault
+        target: /etc/sinete/vault.toml
+    volumes:
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/applications.toml:/etc/sinete/packs/pack.toml:ro
+
+  edge:
+    image: ${SINETE_CUSTODY_IMAGE:?Set the Sinete release image}
+    command: [--config, /etc/sinete/edge.toml, edge]
+    configs:
+      - source: agent_edge
+        target: /etc/sinete/edge.toml
+    networks: [custody, egress]
+    volumes:
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/edge:/run/sinete:ro
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/applications.toml:/etc/sinete/packs/pack.toml:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+configs:
+  agent_console:
+    content: |
+      [console]
+      listen = "0.0.0.0:7443"
+      origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+      sso_only = true
+      approval_vault_endpoint = "https://vault:7411"
+      usage_approval_quorum = ${SINETE_CUSTODY_APPROVAL_QUORUM:-2}
+      application_pack = "/etc/sinete/packs/pack.toml"
+      application_ids = ${SINETE_CUSTODY_AGENT_APP_IDS:?Set a TOML array of exact application IDs}
+
+      [console.tls]
+      cert_path = "/run/sinete/server.crt"
+      key_path = "/run/sinete/server.key"
+
+      [console.custody_gateway]
+      delete_url = "https://vault:7445/a1/delete"
+      ca_path = "/run/sinete/vault-ca.crt"
+      cert_path = "/run/sinete/client.crt"
+      key_path = "/run/sinete/client.key"
+
+      [console_services]
+      ca_file = "/run/sinete/grpc/ca.crt"
+      certificate_file = "/run/sinete/grpc/tls.crt"
+      private_key_file = "/run/sinete/grpc/tls.key"
+
+      [database]
+      ca_file = "/run/sinete/postgres-ca.crt"
+      console_url_file = "/run/sinete/db-url"
+
+  agent_vault:
+    content: |
+      [vault]
+      listen = "127.0.0.1:7412"
+      grpc_listen = "0.0.0.0:7411"
+      custody_rpc_only = true
+      organization = "${SINETE_CUSTODY_PRIMARY_ORG:?Set the installed primary organization ID}"
+
+      [vault.tls]
+      ca_cert = "/run/sinete/grpc/ca.crt"
+      cert = "/run/sinete/grpc/tls.crt"
+      key = "/run/sinete/grpc/tls.key"
+
+      [vault.database]
+      url_file = "/run/sinete/db-url"
+      ca_cert = "/run/sinete/postgres-ca.crt"
+
+      [vault.approvals]
+      required = ${SINETE_CUSTODY_APPROVAL_QUORUM:-2}
+      rp_id = "${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+      origins = ["https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"]
+
+      [vault.custody]
+      listen = "0.0.0.0:7445"
+      database_url_file = "/run/sinete/db-url"
+      database_ca_cert = "/run/sinete/postgres-ca.crt"
+      kek_path = "/run/sinete/wrapping.key"
+      kek_id = "${SINETE_CUSTODY_KEK_ID:?Set the stable UUID of the Vault wrapping key}"
+      cert_path = "/run/sinete/server.crt"
+      key_path = "/run/sinete/server.key"
+      gateway_client_ca = "/run/sinete/client-ca.crt"
+      console_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+      public_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+      application_pack = "/etc/sinete/packs/pack.toml"
+      application_ids = ${SINETE_CUSTODY_AGENT_APP_IDS:?Set a TOML array of exact application IDs}
+
+  agent_edge:
+    content: |
+      [edge]
+      listen = "0.0.0.0:7402"
+      application_pack = "/etc/sinete/packs/pack.toml"
+
+      [edge.proxy]
+      listen = "0.0.0.0:7404"
+      ca = { cert = "/run/sinete/proxy/ca.crt", key = "/run/sinete/proxy/ca.key" }
+      client_auth = { kind = "mtls", device_ca = "/run/sinete/devices/ca.crt", server_cert = "/run/sinete/listener/tls.crt", server_key = "/run/sinete/listener/tls.key" }
+
+      [[edge.proxy.packs]]
+      path = "/etc/sinete/packs/pack.toml"
+      applications = ${SINETE_CUSTODY_AGENT_APP_IDS:?Set a TOML array of exact application IDs}
+
+      [edge_services]
+      vault_endpoint = "https://vault:7411"
+
+      [edge_services.identity]
+      kek_file = "/run/sinete/audit.key"
+      ca_file = "/run/sinete/grpc/ca.crt"
+      certificate_file = "/run/sinete/grpc/tls.crt"
+      private_key_file = "/run/sinete/grpc/tls.key"
+
+      [database]
+      edge_url_file = "/run/sinete/db-url"
+      ca_file = "/run/sinete/postgres-ca.crt"

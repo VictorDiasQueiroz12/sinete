@@ -46,6 +46,7 @@ use crate::admin::{AdminService, CertificateAdmin};
 use crate::audit::{AuditSink, PostgresAuditSink};
 use crate::changes::{ApprovalSettings, ChangeStore};
 use crate::config::{Config, ConfigError};
+use crate::custody::agent::CustodySigner;
 use crate::kek::{KekError, KekSlot};
 use crate::pg::{PostgresAdmin, PostgresCertificateStore, PostgresChangeStore};
 use crate::policy::{PolicyHandle, run_reloader};
@@ -195,12 +196,16 @@ impl<V: SessionVerifier> ProductionDeps<V> {
                 .with_max_connections(config.database.max_connections),
         )
         .await?;
-        let kek_path = config
-            .kek
-            .sealed_file
-            .as_ref()
-            .ok_or(ConfigError::Missing("kek.sealed_file"))?;
-        let kek = Arc::new(KekSlot::from_file(kek_path)?);
+        let kek = Arc::new(if config.custody_rpc_only {
+            KekSlot::unconfigured()
+        } else {
+            let path = config
+                .kek
+                .sealed_file
+                .as_ref()
+                .ok_or(ConfigError::Missing("kek.sealed_file"))?;
+            KekSlot::from_file(path)?
+        });
         let tls = TlsMaterial::from_files(
             config
                 .tls
@@ -357,10 +362,26 @@ impl VaultServer {
     /// # Errors
     ///
     /// The TLS configuration is invalid or a listener fails.
-    #[allow(clippy::too_many_lines)]
     pub async fn run<S, A, V, C, B>(
         self,
         deps: VaultDeps<S, A, V, C, B>,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), ServeError>
+    where
+        S: CertificateStore,
+        A: AuditSink,
+        V: SessionVerifier,
+        C: ChangeStore,
+        B: CertificateAdmin,
+    {
+        self.run_with_custody(deps, None, shutdown).await
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) async fn run_with_custody<S, A, V, C, B>(
+        self,
+        deps: VaultDeps<S, A, V, C, B>,
+        custody_signer: Option<CustodySigner>,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), ServeError>
     where
@@ -394,7 +415,9 @@ impl VaultServer {
             required: config.approvals.required,
         };
 
-        if let Some(db) = deps.policy_source.clone() {
+        if !config.custody_rpc_only
+            && let Some(db) = deps.policy_source.clone()
+        {
             tokio::spawn(run_reloader(
                 db,
                 config.organization.clone(),
@@ -412,17 +435,25 @@ impl VaultServer {
             ));
         }
 
-        let health = axum::serve(
-            self.health,
-            health_router(Arc::clone(&deps.kek), Arc::clone(&deps.policy)),
-        )
-        .with_graceful_shutdown(stopped());
+        let routes = if config.custody_rpc_only {
+            if custody_signer.is_none() {
+                return Err(ConfigError::Missing("custody").into());
+            }
+            crate::router()
+        } else {
+            health_router(Arc::clone(&deps.kek), Arc::clone(&deps.policy))
+        };
+        let health = axum::serve(self.health, routes).with_graceful_shutdown(stopped());
         let health = tokio::spawn(async move { health.await });
 
         let tls = pki::server_config(
             &deps.tls.ca,
             Arc::clone(&deps.tls.cert),
-            &[Identity::Edge, Identity::Console, Identity::Operator],
+            if config.custody_rpc_only {
+                &[Identity::Edge, Identity::Console]
+            } else {
+                &[Identity::Edge, Identity::Console, Identity::Operator]
+            },
         )?;
         let acceptor = TlsAcceptor::from(Arc::new(tls));
         let admin = AdminService::new(deps.admin, Arc::clone(&deps.audit), Arc::clone(&deps.kek))
@@ -439,6 +470,7 @@ impl VaultServer {
             geoip: deps.geoip,
             utc_offset,
         })
+        .with_custody(custody_signer, config.custody_rpc_only)
         .into_server();
 
         tracing::info!(
@@ -525,12 +557,15 @@ async fn handle_connection<V, A>(
     let Some(peer) = pki::peer_identity(tls.get_ref().1.peer_certificates()) else {
         return;
     };
-    let service = hyper::service::service_fn(move |req: http::Request<Incoming>| {
+    let service = hyper::service::service_fn(move |mut req: http::Request<Incoming>| {
         let vault = vault.clone();
         let admin = admin.clone();
         async move {
             let response = match authorize(req.uri().path(), peer) {
-                Ok(Target::Vault) => vault.oneshot(req).await,
+                Ok(Target::Vault) => {
+                    req.extensions_mut().insert(peer);
+                    vault.oneshot(req).await
+                }
                 Ok(Target::Admin) => admin.oneshot(req).await,
                 Err(status) => {
                     tracing::warn!(%peer, path = req.uri().path(), "RPC refused");

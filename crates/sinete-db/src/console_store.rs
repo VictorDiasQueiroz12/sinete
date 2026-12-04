@@ -1239,6 +1239,21 @@ impl ConsoleStore {
         event: &AuditEvent,
     ) -> Result<(), Error> {
         let mut tx = self.db.begin().await?;
+        Self::insert_proposal_in(&mut tx, p).await?;
+        self.record(tx, event).await?;
+        Ok(())
+    }
+
+    /// Inserts immutable canonical bytes into an existing proposal transaction.
+    /// The caller must record the audit event before committing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the proposal violates a constraint or storage fails.
+    pub async fn insert_proposal_in(
+        tx: &mut Transaction<'_, Postgres>,
+        p: &NewProposal<'_>,
+    ) -> Result<(), Error> {
         sqlx::query(
             "INSERT INTO console_proposals \
              (id, kind, applies_in, title, target, subject, diff, impact, proposed_by, required, \
@@ -1260,9 +1275,8 @@ impl ConsoleStore {
         .bind(&p.change_sha256[..])
         .bind(p.grant_user)
         .bind(p.grant_target)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
-        self.record(tx, event).await?;
         Ok(())
     }
 

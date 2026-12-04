@@ -18,6 +18,14 @@ const WRAPPED_DEK_LEN: usize = NONCE_LEN + KEY_LEN + TAG_LEN;
 const OVERHEAD: usize = HEADER_LEN + WRAPPED_DEK_LEN + NONCE_LEN + TAG_LEN;
 const WRAP_LABEL: u8 = 1;
 const KEY_LABEL: u8 = 2;
+const WITNESS_DOMAIN: &[u8] = b"sinete.custody.kek-witness.v1";
+const WITNESS_LEN: usize = NONCE_LEN + TAG_LEN;
+
+struct EnvelopeParts<'a> {
+    header: &'a [u8; HEADER_LEN],
+    wrapped_dek: &'a [u8],
+    encrypted_key: &'a [u8],
+}
 
 impl LocalA1Vault {
     pub(super) fn seal(
@@ -51,6 +59,48 @@ impl LocalA1Vault {
         fingerprint: digest::Digest,
         envelope: &[u8],
     ) -> Result<KeyPair, A1Error> {
+        let parts = self.parts(envelope)?;
+        let dek = self.unwrap_dek(context, fingerprint, &parts)?;
+        let dek_key = aead_key(&dek[..KEY_LEN]).map_err(|_| A1Error::InvalidEnvelope)?;
+        let aad = associated_data(KEY_LABEL, parts.header, context, fingerprint);
+        let mut pkcs8 = Zeroizing::new(vec![0; parts.encrypted_key.len() - NONCE_LEN]);
+        let pkcs8 = open_part(&dek_key, parts.encrypted_key, &aad, pkcs8.as_mut_slice())?;
+        KeyPair::from_pkcs8(pkcs8).map_err(|_| A1Error::InvalidEnvelope)
+    }
+
+    /// Authenticates an existing envelope's wrapped DEK without decrypting its private key.
+    pub(crate) fn authenticate_envelope(
+        &self,
+        context: CertificateContext,
+        certificate_der: &[u8],
+        envelope: &[u8],
+    ) -> Result<(), A1Error> {
+        let parts = self.parts(envelope)?;
+        let fingerprint = digest::digest(&digest::SHA256, certificate_der);
+        self.unwrap_dek(context, fingerprint, &parts).map(drop)
+    }
+
+    /// Creates an authenticated empty payload for this mounted KEK and ID.
+    pub(crate) fn create_witness(&self) -> Result<Vec<u8>, A1Error> {
+        let mut witness = Vec::with_capacity(WITNESS_LEN);
+        seal_part(&self.kek, &[], &self.witness_aad(), &mut witness)?;
+        Ok(witness)
+    }
+
+    /// Checks possession of the enrolled KEK without retaining its raw bytes.
+    pub(crate) fn verify_witness(&self, witness: &[u8]) -> Result<(), A1Error> {
+        let mut tag = [0; TAG_LEN];
+        open_part(&self.kek, witness, &self.witness_aad(), &mut tag).map(|_| ())
+    }
+
+    fn witness_aad(&self) -> Vec<u8> {
+        let mut aad = Vec::with_capacity(WITNESS_DOMAIN.len() + UUID_LEN);
+        aad.extend_from_slice(WITNESS_DOMAIN);
+        aad.extend_from_slice(self.kek_id.as_bytes());
+        aad
+    }
+
+    fn parts<'a>(&self, envelope: &'a [u8]) -> Result<EnvelopeParts<'a>, A1Error> {
         if !(OVERHEAD + 1..=OVERHEAD + MAX_PKCS8_LEN).contains(&envelope.len()) {
             return Err(A1Error::InvalidEnvelope);
         }
@@ -61,14 +111,23 @@ impl LocalA1Vault {
             return Err(A1Error::InvalidEnvelope);
         }
         let (wrapped_dek, encrypted_key) = rest.split_at(WRAPPED_DEK_LEN);
-        let mut aad = associated_data(WRAP_LABEL, header, context, fingerprint);
+        Ok(EnvelopeParts {
+            header,
+            wrapped_dek,
+            encrypted_key,
+        })
+    }
+
+    fn unwrap_dek(
+        &self,
+        context: CertificateContext,
+        fingerprint: digest::Digest,
+        parts: &EnvelopeParts<'_>,
+    ) -> Result<Zeroizing<[u8; KEY_LEN + TAG_LEN]>, A1Error> {
+        let aad = associated_data(WRAP_LABEL, parts.header, context, fingerprint);
         let mut dek = Zeroizing::new([0; KEY_LEN + TAG_LEN]);
-        let dek = open_part(&self.kek, wrapped_dek, &aad, dek.as_mut())?;
-        let dek_key = aead_key(dek).map_err(|_| A1Error::InvalidEnvelope)?;
-        aad[0] = KEY_LABEL;
-        let mut pkcs8 = Zeroizing::new(vec![0; encrypted_key.len() - NONCE_LEN]);
-        let pkcs8 = open_part(&dek_key, encrypted_key, &aad, pkcs8.as_mut_slice())?;
-        KeyPair::from_pkcs8(pkcs8).map_err(|_| A1Error::InvalidEnvelope)
+        open_part(&self.kek, parts.wrapped_dek, &aad, dek.as_mut())?;
+        Ok(dek)
     }
 }
 

@@ -69,12 +69,18 @@ pub async fn run(
     config.validate().map_err(io::Error::other)?;
     let grpc_is_configured = config.grpc_is_configured();
     let custody = config.custody.take();
+    if config.custody_rpc_only && custody.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "custody_rpc_only requires vault.custody",
+        ));
+    }
     match (grpc_is_configured, custody) {
         (true, Some(custody)) => {
             let address = custody.listen.unwrap_or(config.listen);
             run_combined(config, address, custody, shutdown).await
         }
-        (true, None) => run_grpc(config, shutdown).await,
+        (true, None) => run_grpc(config, None, shutdown).await,
         (false, Some(custody)) => {
             let address = custody.listen.unwrap_or(config.listen);
             custody::serve(address, custody, shutdown).await
@@ -91,12 +97,16 @@ pub async fn run(
 
 async fn run_grpc(
     config: Config,
+    custody_signer: Option<custody::agent::CustodySigner>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     let deps = server::ProductionDeps::production(&config, session::UnavailableSessions)
         .await
         .map_err(io::Error::other)?;
-    server::VaultServer::serve(config, deps, shutdown)
+    server::VaultServer::bind(config)
+        .await
+        .map_err(io::Error::other)?
+        .run_with_custody(deps, custody_signer, shutdown)
         .await
         .map_err(io::Error::other)
 }
@@ -107,10 +117,20 @@ async fn run_combined(
     custody: CustodyConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
+    let storage = custody::Storage::open(&custody).await?;
+    let signer = custody::agent::CustodySigner::new(&storage, &custody)?;
     let (stop, stopping) = watch::channel(false);
-    let grpc = run_grpc(config, wait_for_stop(stopping.clone()));
-    let intake = custody::serve(address, custody, wait_for_stop(stopping));
-    tokio::pin!(grpc, intake);
+    let mut grpc = Box::pin(run_grpc(
+        config,
+        Some(signer),
+        wait_for_stop(stopping.clone()),
+    ));
+    let mut intake = Box::pin(custody::serve_with_storage(
+        address,
+        custody,
+        storage,
+        wait_for_stop(stopping),
+    ));
     tokio::select! {
         result = &mut grpc => {
             stop.send_replace(true);

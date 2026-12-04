@@ -36,6 +36,7 @@ bundle="$stage/Sinete Preview.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Licenses"
 /usr/bin/install -m 0755 "$script_dir/launch.sh" "$bundle/Contents/MacOS/SinetePreview"
 /usr/bin/install -m 0755 "$bin_dir/sinete-agent" "$bin_dir/sinete-agent-ui" "$bundle/Contents/MacOS/"
+/usr/bin/install -m 0644 "$repo_dir/crates/sinete-agent/README.md" "$bundle/Contents/Resources/"
 /usr/bin/install -m 0644 "$repo_dir/LICENSES/Apache-2.0.txt" "$bundle/Contents/Resources/Licenses/"
 /usr/bin/install -m 0644 "$repo_dir/crates/sinete-agent-ui/fonts/OFL.txt" "$bundle/Contents/Resources/Licenses/Geist-OFL.txt"
 cat > "$bundle/Contents/Info.plist" <<'PLIST'

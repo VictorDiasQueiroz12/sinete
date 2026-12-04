@@ -38,6 +38,7 @@ tokio-rustls.workspace = true
 thiserror.workspace = true
 time.workspace = true
 tonic = { workspace = true, features = ["codegen"] }
+toml.workspace = true
 tower = { workspace = true, features = ["util"] }
 secrecy.workspace = true
 tracing.workspace = true
@@ -50,4 +51,3 @@ zeroize.workspace = true
 p12-keystore.workspace = true
 rcgen.workspace = true
 tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "sync", "time", "io-util"] }
-toml.workspace = true

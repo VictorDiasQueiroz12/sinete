@@ -41,6 +41,7 @@ struct A1Record {
     label: String,
     version_id: Uuid,
     fingerprint: String,
+    has_published_rule: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -55,8 +56,12 @@ async fn index(State(state): ConsoleState, headers: HeaderMap) -> Result<Respons
     let mut tx = state.pool.begin().await?;
     let session = require_admin(&state, &headers, &mut tx).await?;
     let a1 = sqlx::query_as::<_, A1Record>(
-        "SELECT id, label, version_id, fingerprint FROM custody.vault_a1_inventory
-         WHERE organization_id = $1 ORDER BY updated_at DESC, id",
+        "SELECT i.id, i.label, i.version_id, i.fingerprint, EXISTS (
+             SELECT 1 FROM custody.a1_usage_grants g
+             WHERE g.organization_id = i.organization_id AND g.certificate_id = i.id
+               AND g.version_id = i.version_id AND g.active
+         ) AS has_published_rule FROM custody.vault_a1_inventory i
+         WHERE i.organization_id = $1 ORDER BY i.updated_at DESC, i.id",
     )
     .bind(session.organization_id)
     .fetch_all(&mut *tx)
@@ -413,13 +418,18 @@ fn a3_fields(label: &str, reference: &str, autofocus: bool) -> Markup {
 
 #[derive(Clone, Copy)]
 enum CertificateKind {
-    A1,
+    A1 { has_published_rule: bool },
     A3,
 }
 
 fn record_summary(kind: CertificateKind, label: &str, subtitle: &str) -> Markup {
     let (kind, state, state_class) = match kind {
-        CertificateKind::A1 => (
+        CertificateKind::A1 {
+            has_published_rule: true,
+        } => ("A1", "Com regra publicada", "inventory-state"),
+        CertificateKind::A1 {
+            has_published_rule: false,
+        } => (
             "A1",
             "Pendente de liberação",
             "inventory-state inventory-state--staged",
@@ -448,7 +458,7 @@ fn a1_record(record: &A1Record, editable: bool) -> Markup {
     html! {
         li class="inventory-record" {
             details class="inventory-entry" {
-                (record_summary(CertificateKind::A1, &record.label, &short))
+                (record_summary(CertificateKind::A1 { has_published_rule: record.has_published_rule }, &record.label, &short))
                 div class="inventory-record-body" {
                     div class="inventory-metadata" {
                         h3 { "Impressão digital SHA-256" }
@@ -457,7 +467,7 @@ fn a1_record(record: &A1Record, editable: bool) -> Markup {
                             button type="button" class="inventory-copy" data-copy-fingerprint="" { "Copiar" }
                         }
                         (form_feedback())
-                        p { "O uso deste certificado depende de aprovação e de uma política de uso." }
+                        p { "Cada regra define quem pode usar esta versão, em qual portal e se precisa confirmar a identidade." }
                         a class="secondary-action console-card-action"
                             href=(format!("/certificates/{}/usage", record.id)) { "Regras de uso" }
                     }

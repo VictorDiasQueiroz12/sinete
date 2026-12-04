@@ -53,6 +53,37 @@ enum Cmd {
     },
     /// Check the configured database and primary ledger.
     Doctor,
+    /// Validate the mounted Custody SSO policy and provider discovery.
+    CheckPolicy,
+    /// Print the current Custody SSO revision.
+    PolicyStatus(admin::DatabaseArgs),
+    /// Activate the mounted policy and revoke previous Custody sessions atomically.
+    ActivatePolicy {
+        #[command(flatten)]
+        database: admin::DatabaseArgs,
+        /// Revision observed with policy-status.
+        #[arg(long)]
+        expected_revision: i64,
+        /// Operator identifier recorded in the audit ledger.
+        #[arg(long)]
+        operator: String,
+    },
+    /// Enroll or revoke an admitted SSO administrator as a local rule approver.
+    QuorumMember {
+        #[command(flatten)]
+        database: admin::DatabaseArgs,
+        /// Exact OIDC issuer and stable subject of the administrator.
+        #[arg(long)]
+        issuer: String,
+        #[arg(long)]
+        subject: String,
+        /// Remove the existing membership.
+        #[arg(long)]
+        revoke: bool,
+        /// Operator identifier recorded in the audit ledger.
+        #[arg(long)]
+        operator: String,
+    },
     /// Ledger tools.
     Ledger {
         #[command(subcommand)]
@@ -80,7 +111,8 @@ struct Config {
     edge: sinete_edge::Config,
     console: admin::ConsoleConfig,
     database: admin::DatabaseConfig,
-    console_services: Option<admin::ConsoleServices>,
+    console_services: Option<admin::ProcessServices>,
+    edge_services: Option<admin::EdgeServices>,
 }
 
 impl Config {
@@ -104,13 +136,29 @@ async fn main() -> Result<()> {
     match cli.command {
         Cmd::All => run_all(&cli.config).await,
         Cmd::Vault => Ok(sinete_vault::run(config.vault, shutdown_signal()).await?),
-        Cmd::Edge => Ok(sinete_edge::run(config.edge, shutdown_signal()).await?),
+        Cmd::Edge => admin::edge(config.edge, &config.database, config.edge_services).await,
         Cmd::Console => {
             admin::console(config.console, &config.database, config.console_services).await
         }
         Cmd::Init { .. } => bail!(
             "local administrator enrollment is disabled; configure OIDC and sign in through SSO"
         ),
+        Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
+        Cmd::CheckPolicy => {
+            Ok(sinete_custody_console::check_sso_policy(admin::custody(&config.console)?).await?)
+        }
+        Cmd::ActivatePolicy {
+            database,
+            expected_revision,
+            operator,
+        } => admin::activate_policy(&config.console, &database, expected_revision, &operator).await,
+        Cmd::QuorumMember {
+            database,
+            issuer,
+            subject,
+            revoke,
+            operator,
+        } => admin::quorum_member(&database, &issuer, &subject, !revoke, &operator).await,
         Cmd::Doctor => admin::doctor(&config.console, &config.database).await,
         Cmd::Database {
             command: DatabaseCmd::Migrate(args),

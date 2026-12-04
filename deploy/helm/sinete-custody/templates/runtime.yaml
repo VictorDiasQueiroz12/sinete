@@ -11,6 +11,9 @@
   (dict "name" $s.consoleDatabase "items" (dict "url" "db/url"))
   (dict "name" $s.consoleOidc "items" (dict "oidc.toml" "oidc/config.toml"))
 }}
+{{- with $s.consoleOidcClientSecret }}
+{{- $consoleSecrets = append $consoleSecrets (dict "name" . "items" (dict "client-secret" "oidc/client-secret")) }}
+{{- end }}
 {{- with $s.consoleOidcCa }}
 {{- $consoleSecrets = append $consoleSecrets (dict "name" . "items" (dict "ca.crt" "oidc/ca.crt")) }}
 {{- end }}
@@ -20,17 +23,40 @@
   (dict "name" $s.vaultDatabase "items" (dict "url" "db/url"))
   (dict "name" $s.vaultKek "items" (dict "key" "kek/key"))
 }}
+{{- $edgeSecrets := list }}
+{{- if .Values.agent.enabled }}
+{{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultGrpcTls "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key")) }}
+{{- $consoleSecrets = append $consoleSecrets (dict "name" $s.consoleGrpcIdentity "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key")) }}
+{{- $edgeSecrets = list
+    (dict "name" $s.edgeDatabase "items" (dict "url" "db/url"))
+    (dict "name" $s.edgeGrpcIdentity "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key"))
+    (dict "name" $s.edgeAuditKey "items" (dict "key" "audit/key"))
+    (dict "name" $s.edgeListenerTls "items" (dict "tls.crt" "listener/tls.crt" "tls.key" "listener/tls.key"))
+    (dict "name" $s.edgeDeviceCa "items" (dict "ca.crt" "devices/ca.crt"))
+    (dict "name" $s.edgeProxyCa "items" (dict "ca.crt" "proxy/ca.crt" "ca.key" "proxy/ca.key"))
+}}
+{{- end }}
 {{- with $s.postgresCa }}
 {{- $ca := dict "name" . "items" (dict "ca.crt" "db/ca.crt") }}
 {{- $consoleSecrets = append $consoleSecrets $ca }}
 {{- $vaultSecrets = append $vaultSecrets $ca }}
+{{- if $.Values.agent.enabled }}
+{{- $edgeSecrets = append $edgeSecrets $ca }}
 {{- end }}
-{{- $secretSources := dict "gateway" $gatewaySecrets "console" $consoleSecrets "vault" $vaultSecrets }}
-{{- $ports := dict "gateway" 8443 "console" 7403 "vault" 7445 }}
-{{- range $component := list "gateway" "console" "vault" }}
+{{- end }}
+{{- $secretSources := dict "gateway" $gatewaySecrets "console" $consoleSecrets "vault" $vaultSecrets "edge" $edgeSecrets }}
+{{- $ports := dict "gateway" 8443 "console" 7403 "vault" 7445 "edge" 7404 }}
+{{- $components := list "gateway" "console" "vault" }}
+{{- if .Values.agent.enabled }}
+{{- $components = append $components "edge" }}
+{{- end }}
+{{- range $component := $components }}
 {{- $ctx := dict "root" $ "component" $component }}
 {{- $name := printf "%s-%s" (include "sinete-custody.fullname" $) $component }}
 {{- $values := index $.Values $component }}
+{{- if eq $component "edge" }}
+{{- $values = $.Values.agent }}
+{{- end }}
 {{- $gateway := eq $component "gateway" }}
 ---
 apiVersion: apps/v1
@@ -64,6 +90,9 @@ spec:
         checksum/config: {{ include (printf "sinete-custody.%sConfig" $component) $ | sha256sum }}
         {{- end }}
         sinete.io/secret-revision: {{ $values.secretRevision | quote }}
+        {{- if and $.Values.agent.enabled (not $gateway) }}
+        sinete.io/pack-revision: {{ $.Values.agent.packRevision | quote }}
+        {{- end }}
     spec:
       {{- include "sinete-custody.podSecurity" $ | nindent 6 }}
       containers:
@@ -75,7 +104,7 @@ spec:
             - {name: NGINX_ENVSUBST_TEMPLATE_DIR, value: /etc/sinete/config}
             - {name: NGINX_ENTRYPOINT_LOCAL_RESOLVERS, value: "1"}
             - name: NGINX_ENVSUBST_FILTER
-              value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|NGINX_LOCAL_RESOLVERS)$"
+              value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|NGINX_LOCAL_RESOLVERS)$"
             {{- $console := include "sinete-custody.serviceHost" (dict "root" $ "component" "console") }}
             {{- $vault := include "sinete-custody.serviceHost" (dict "root" $ "component" "vault") }}
             - {name: PUBLIC_HOST, value: {{ $.Values.publicHost | quote }}}
@@ -84,6 +113,11 @@ spec:
             - {name: CONSOLE_TLS_NAME, value: {{ $console | quote }}}
             - {name: VAULT_UPSTREAM, value: {{ printf "%s:7445" $vault | quote }}}
             - {name: VAULT_TLS_NAME, value: {{ $vault | quote }}}
+            {{- if $.Values.agent.enabled }}
+            - {name: EDGE_UPSTREAM, value: {{ printf "%s:7404" (include "sinete-custody.serviceHost" (dict "root" $ "component" "edge")) | quote }}}
+            {{- else }}
+            - {name: EDGE_UPSTREAM, value: "127.0.0.1:1"}
+            {{- end }}
           {{- else }}
           image: {{ $.Values.image.reference | quote }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
@@ -104,11 +138,18 @@ spec:
             - {name: https, containerPort: {{ index $ports $component }}, protocol: TCP}
             {{- if eq $component "vault" }}
             - {name: health, containerPort: 7401, protocol: TCP}
+            {{- if $.Values.agent.enabled }}
+            - {name: grpc, containerPort: 7411, protocol: TCP}
+            {{- end }}
+            {{- else if eq $component "edge" }}
+            - {name: health, containerPort: 7402, protocol: TCP}
             {{- end }}
           startupProbe:
             {{- if eq $component "console" }}
             httpGet: {scheme: HTTPS, path: /livez, port: https}
-            {{- else if eq $component "vault" }}
+            {{- else if and (eq $component "vault") $.Values.agent.enabled }}
+            tcpSocket: {port: grpc}
+            {{- else if has $component (list "edge" "vault") }}
             httpGet: {scheme: HTTP, path: /livez, port: health}
             {{- else }}
             tcpSocket: {port: https}
@@ -118,7 +159,7 @@ spec:
           livenessProbe:
             {{- if eq $component "console" }}
             httpGet: {scheme: HTTPS, path: /livez, port: https}
-            {{- else if eq $component "vault" }}
+            {{- else if has $component (list "edge" "vault") }}
             httpGet: {scheme: HTTP, path: /livez, port: health}
             {{- else }}
             tcpSocket: {port: https}
@@ -126,7 +167,7 @@ spec:
           readinessProbe:
             {{- if eq $component "console" }}
             httpGet: {scheme: HTTPS, path: /readyz, port: https}
-            {{- else if eq $component "vault" }}
+            {{- else if has $component (list "edge" "vault") }}
             httpGet: {scheme: HTTP, path: /readyz, port: health}
             {{- else }}
             tcpSocket: {port: https}
@@ -141,6 +182,9 @@ spec:
             - {name: tmp, mountPath: /tmp}
             {{- else }}
             - {name: secrets, mountPath: /run/secrets/sinete, readOnly: true}
+            {{- if $.Values.agent.enabled }}
+            - {name: application-pack, mountPath: /etc/sinete/packs, readOnly: true}
+            {{- end }}
             {{- if and (eq $component "console") $values.releaseCacheClaim }}
             - {name: release-cache, mountPath: /var/lib/sinete/releases, readOnly: true}
             {{- end }}
@@ -155,6 +199,12 @@ spec:
               {{- range index $secretSources $component }}
               {{- include "sinete-custody.secretProjection" . | nindent 14 }}
               {{- end }}
+        {{- if and $.Values.agent.enabled (not $gateway) }}
+        - name: application-pack
+          configMap:
+            name: {{ $.Values.agent.appPackConfigMap | quote }}
+            items: [{key: pack.toml, path: pack.toml}]
+        {{- end }}
         {{- if and (eq $component "console") $values.releaseCacheClaim }}
         - name: release-cache
           persistentVolumeClaim:
@@ -196,5 +246,8 @@ spec:
     {{- include "sinete-custody.selector" $ctx | nindent 4 }}
   ports:
     - {name: https, port: {{ ternary 443 (index $ports $component) $gateway }}, targetPort: https, protocol: TCP}
+    {{- if and $.Values.agent.enabled (eq $component "vault") }}
+    - {name: grpc, port: 7411, targetPort: grpc, protocol: TCP}
+    {{- end }}
 {{- end }}
 {{- end }}

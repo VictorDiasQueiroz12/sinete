@@ -30,6 +30,8 @@ pub mod checkpoint;
 pub mod console_store;
 pub mod content;
 pub mod custody_ledger;
+pub mod custody_quorum;
+pub mod custody_sso;
 mod db;
 mod error;
 pub mod export;
