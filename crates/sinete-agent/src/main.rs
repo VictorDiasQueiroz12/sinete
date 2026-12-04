@@ -1,11 +1,47 @@
-//! `sinete-agent`: the per-user agent service.
-//!
-//! Today this is a skeleton: it listens on the local socket and answers the
-//! app with fixed data.
+//! Command line interface for the Sinete agent.
 
-use std::process::ExitCode;
+mod portal;
+
+use std::{path::PathBuf, process::ExitCode};
+
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    version,
+    about = "Sinete device agent",
+    args_conflicts_with_subcommands = true
+)]
+struct Cli {
+    /// Start the local demonstration service.
+    #[arg(long, exclusive = true)]
+    demo: bool,
+
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Pair this device and connect to a configured HTTPS portal.
+    Portal {
+        /// Local configuration with the Console, Edge, portal and device identity.
+        #[arg(long)]
+        config: PathBuf,
+        /// Open Chromium with a temporary profile and a scoped loopback proxy.
+        #[arg(long, conflicts_with = "output")]
+        browser: Option<PathBuf>,
+        /// Print pairing instructions without opening the system browser.
+        #[arg(long)]
+        manual_pairing: bool,
+        /// Write the response body to a new file (GET mode).
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
+}
 
 fn main() -> ExitCode {
+    let cli = Cli::parse();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -23,7 +59,28 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(run()) {
+    let result = runtime.block_on(async {
+        match cli.command {
+            Some(Command::Portal {
+                config,
+                browser,
+                manual_pairing,
+                output,
+            }) => portal::run(
+                &config,
+                browser.as_deref(),
+                output.as_deref(),
+                manual_pairing,
+            )
+            .await
+            .map_err(|error| error.to_string()),
+            None if cli.demo || cfg!(target_os = "linux") => {
+                demo().await.map_err(|error| error.to_string())
+            }
+            None => Err(String::from("select `portal --config <file>` or `--demo`")),
+        }
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "agent service stopped");
@@ -33,7 +90,7 @@ fn main() -> ExitCode {
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-async fn run() -> Result<(), sinete_agent::ipc::IpcError> {
+async fn demo() -> Result<(), sinete_agent::ipc::IpcError> {
     use sinete_agent::service::{Service, fake_handler};
 
     #[cfg(target_os = "linux")]
@@ -50,13 +107,6 @@ async fn run() -> Result<(), sinete_agent::ipc::IpcError> {
         use sinete_agent::ipc::paths::{macos_demo_runtime_dir, prepare_macos_demo_socket_dir};
         use sinete_agent::ipc::peer::MacOsDemoPeerVerifier;
 
-        let mut args = std::env::args_os().skip(1);
-        if args.next().as_deref() != Some(std::ffi::OsStr::new("--demo")) || args.next().is_some() {
-            return Err(IpcError::Io(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "macOS currently requires exactly one argument: --demo",
-            )));
-        }
         let (dir, session_uid) = prepare_macos_demo_socket_dir(&macos_demo_runtime_dir()?)?;
         // Keep the directory lock until the listener drops and removes its socket.
         let instance_guard = std::fs::File::open(&dir)?;
@@ -84,7 +134,7 @@ async fn run() -> Result<(), sinete_agent::ipc::IpcError> {
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 #[allow(clippy::unused_async)] // same signature as the Unix `run`
-async fn run() -> Result<(), sinete_agent::ipc::IpcError> {
+async fn demo() -> Result<(), sinete_agent::ipc::IpcError> {
     Err(sinete_agent::ipc::IpcError::Io(std::io::Error::new(
         std::io::ErrorKind::Unsupported,
         "the agent service runs on Linux, with an explicit demo on macOS",

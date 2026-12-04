@@ -50,8 +50,8 @@ securityContext:
 {{- end -}}
 
 {{- define "sinete-custody.validate" -}}
-{{- if not (has .Values.stage (list "runtime" "migration")) -}}
-{{- fail "stage must be runtime or migration" -}}
+{{- if not (has .Values.stage (list "runtime" "migration" "policy")) -}}
+{{- fail "stage must be runtime, migration or policy" -}}
 {{- end -}}
 {{- $image := required "image.reference is required (use a single-origin Custody build)" .Values.image.reference -}}
 {{- $pg := .Values.postgres -}}
@@ -59,24 +59,62 @@ securityContext:
 {{- fail "set exactly one of postgres.cidrs or postgres.podSelector" -}}
 {{- end -}}
 {{- $s := .Values.secrets -}}
-{{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.consoleOidc $s.consoleOidcCa $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
+{{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.consoleOidc $s.consoleOidcCa $s.consoleOidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
+{{- if and .Values.agent.enabled (eq .Values.stage "runtime") -}}
+{{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeAuditKey $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa -}}
+{{- if ne (len (compact $extra)) (len $extra) -}}
+{{- fail "the agent profile requires the Edge and gRPC Secrets" -}}
+{{- end -}}
+{{- $names = concat $names $extra -}}
+{{- end -}}
 {{- $present := compact $names -}}
 {{- if ne (len $present) (len (uniq $present)) -}}
 {{- fail "use distinct Secret names for each secrets entry" -}}
 {{- end -}}
-{{- if eq .Values.stage "runtime" -}}
+{{- if ne .Values.stage "migration" -}}
 {{- $host := required "publicHost is required" .Values.publicHost -}}
 {{- if or (gt (len $host) 253) (not (regexMatch "^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$" $host)) -}}
 {{- fail "publicHost must be a lowercase DNS hostname without a scheme or port" -}}
 {{- end -}}
+{{- end -}}
+{{- if eq .Values.stage "runtime" -}}
 {{- if not (regexMatch "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" .Values.vault.kekId) -}}
 {{- fail "vault.kekId must be the wrapping key UUID" -}}
 {{- end -}}
 {{- if not .Values.gateway.sourceCidrs -}}
 {{- fail "gateway.sourceCidrs must contain the client networks" -}}
 {{- end -}}
+{{- if .Values.agent.enabled -}}
+{{- $agent := .Values.agent -}}
+{{- $_ := required "agent.appPackConfigMap is required" $agent.appPackConfigMap -}}
+{{- $_ := required "agent.packRevision is required" $agent.packRevision -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,62}$" $agent.organization) -}}
+{{- fail "agent.organization must match the installed primary organization ID" -}}
+{{- end -}}
+{{- if not (regexMatch "^([1-9]|10)$" ($agent.approvalQuorum | toString)) -}}
+{{- fail "agent.approvalQuorum must be an integer between 1 and 10" -}}
+{{- end -}}
+{{- if not $agent.applications -}}
+{{- fail "agent.applications must name the approved pack applications" -}}
+{{- end -}}
+{{- range $agent.applications -}}
+{{- if not (regexMatch "^[a-z0-9][a-z0-9-]*/[a-z0-9][a-z0-9-]*$" .) -}}
+{{- fail "each agent application needs an exact namespace/name identifier" -}}
+{{- end -}}
+{{- end -}}
+{{- if not .Values.networkPolicy.portalEgress -}}
+{{- fail "networkPolicy.portalEgress must allow the approved portal addresses" -}}
+{{- end -}}
+{{- range .Values.networkPolicy.portalEgress -}}
+{{- if or (not .cidrs) (not .ports) (has "0.0.0.0/0" .cidrs) (has "::/0" .cidrs) -}}
+{{- fail "each portal egress entry needs specific CIDRs and TCP ports" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- if ne .Values.stage "migration" -}}
 {{- if not .Values.networkPolicy.oidcEgress -}}
-{{- fail "networkPolicy.oidcEgress must allow the token and JWKS endpoints" -}}
+{{- fail "networkPolicy.oidcEgress must allow the provider's HTTPS endpoints" -}}
 {{- end -}}
 {{- range .Values.networkPolicy.oidcEgress -}}
 {{- if or (and .cidrs .podSelector) (not (or .cidrs (and .namespace .podSelector))) (not .ports) -}}

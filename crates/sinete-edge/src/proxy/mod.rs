@@ -542,6 +542,15 @@ fn refuse(reason: BlockReason, site: String, code: StatusCode) -> Response<Proxy
     .response(code)
 }
 
+fn refuse_for_assurance(site: String) -> Response<ProxyBody> {
+    let mut response = refuse(BlockReason::AssuranceRequired, site, StatusCode::FORBIDDEN);
+    response.headers_mut().insert(
+        crate::grpc::AUTH_RESULT,
+        HeaderValue::from_static(crate::grpc::ASSURANCE_REQUIRED),
+    );
+    response
+}
+
 #[allow(clippy::too_many_lines)]
 async fn handle_connect(
     proxy: Proxy,
@@ -616,6 +625,7 @@ async fn handle_connect(
         Err(SessionError::Invalid) => {
             return refuse(BlockReason::SessionInvalid, site, StatusCode::FORBIDDEN);
         }
+        Err(SessionError::AssuranceRequired) => return refuse_for_assurance(site),
         Err(SessionError::Unavailable(e)) => {
             tracing::warn!(error = %e, "session verifier unavailable");
             return refuse(
@@ -894,6 +904,7 @@ fn vault_block(error: SignError) -> (BlockReason, StatusCode) {
     match error {
         SignError::Denied(denial) => (BlockReason::Denied(denial), StatusCode::FORBIDDEN),
         SignError::SessionRejected => (BlockReason::SessionInvalid, StatusCode::FORBIDDEN),
+        SignError::AssuranceRequired => (BlockReason::AssuranceRequired, StatusCode::FORBIDDEN),
         SignError::UnknownCertificate => (BlockReason::NoCertificate, StatusCode::FORBIDDEN),
         e => {
             tracing::warn!(error = %e, "vault unavailable");
@@ -1218,6 +1229,24 @@ async fn connect_upstream(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_connect_assurance_refusal_sets_the_marker() {
+        let challenge = refuse_for_assurance("portal.example".into());
+        assert_eq!(challenge.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            challenge.headers()[crate::grpc::AUTH_RESULT],
+            crate::grpc::ASSURANCE_REQUIRED
+        );
+        for reason in [
+            BlockReason::SessionInvalid,
+            BlockReason::NoCertificate,
+            BlockReason::AssuranceRequired,
+        ] {
+            let ordinary = refuse(reason, "portal.example".into(), StatusCode::FORBIDDEN);
+            assert!(!ordinary.headers().contains_key(crate::grpc::AUTH_RESULT));
+        }
+    }
 
     fn app() -> Application {
         Application {

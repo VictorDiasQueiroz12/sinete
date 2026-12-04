@@ -4,12 +4,61 @@ Status: accepted
 
 ## Decision
 
-Users enter the console through their organization's OpenID Connect provider.
-Sinete uses Authorization Code with PKCE and verifies the identity token and
-its MFA evidence. Administrators register a Sinete passkey after sign-in to
-approve sensitive changes. Recovery of access belongs to the identity provider.
+Users enter the Console through their organization's OpenID Connect provider.
+Sinete uses Authorization Code with PKCE S256 and validates the signed ID
+token. Accounts are linked by exact issuer and subject. Access recovery
+belongs to the identity provider.
+
+Workspace administrators register a Sinete passkey after sign-in. The Vault
+verifies the Workspace passkey quorum for changes that require approval.
+
+### Custody OIDC policy in 0.1.0-alpha.3
+
+Custody uses one issuer and one client per installation. The Console reads
+the policy file named by `SINETE_CONSOLE_OIDC_CONFIG`. Version 1 defaults to
+a public client and uses verified HTTPS discovery. The discovery issuer
+must exactly match the configured issuer. The authorization, token and JWKS
+endpoints must share the issuer's HTTPS origin.
+
+Admission and roles are separate mappings of top-level string arrays in
+the signed ID token. A match in `[admission].any_of` is required to enter.
+The `[roles]` mapping identifies administrators and auditors. An ordinary
+login can accept an existing provider session or require verified MFA.
+Bootstrap requires an admitted administrator, an accepted MFA `acr` and
+recent `auth_time`. A protected role requires the same evidence and must
+remain bound to the signed-in subject during reauthentication. The active
+privilege window is at most `[assurance].max_age_seconds` (1 to 300).
+
+Certificate use has its own assurance setting. A rule for an admitted user,
+a certificate version and a portal defaults to the current authenticated
+session (`provider_session`). The administrator can select `verified_mfa`
+for that scope. The user confirms with the same identity at the IdP.
+The Console stores the expiry of that proof separately from administrative
+privileges. Custody stages each rule as a draft. The proposer submits the exact
+user, certificate version, portal, assurance and expected revision. Distinct
+enrolled administrators approve the signed change with their passkeys. The
+private Vault applies it transactionally. Members pair a device at
+`/devices` with their existing SSO session. Each new TLS signature checks
+the device identity, admission, live session, current certificate version,
+portal and published grant. Only a rule set to `verified_mfa` needs recent
+MFA from the member. Revocation takes effect on subsequent authorizations
+after commit. A remote portal controls the lifetime of sessions it issued.
 
 ## Consequences
 
-The identity provider controls console authentication. The vault verifies
-the administrator's signed approval before applying a sensitive change.
+The configured Custody provider is trusted to issue the admission and role
+claims and to reserve accepted ACRs for real MFA. The operator activates
+the policy with `sinete --config … activate-policy`. Activation records a
+new revision in the ledger and revokes prior Custody sessions and in-flight
+OIDC logins in the same transaction. `doctor` is read-only.
+
+The schema migration keeps the alpha.2 static provider usable at revision
+zero. Following activation, the active revision lives in Postgres. Restore
+a previous policy by activating it at a higher revision so the earlier
+sessions stay revoked. For deployment steps and the shared configuration,
+see the [Custody gateway guide](../../deploy/custody-gateway/README.md#configure-oidc).
+
+With no IdP logout or change notification, the Console learns of a role or
+admission change when it next verifies a token for that identity. A Custody
+session has an eight-hour absolute lifetime. Operator policy activation and
+local account disablement can revoke it earlier.

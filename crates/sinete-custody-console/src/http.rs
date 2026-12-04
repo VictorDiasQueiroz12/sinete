@@ -28,17 +28,24 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
-    Config,
+    Config, approval_keys,
     auth::{AccountName, AuthError, CookieKind, Origin},
     custody_gateway::CustodyGateway,
-    downloads,
+    device_pair, downloads,
     oidc::{self, OidcClient},
     oidc_routes, review,
     store::{self, Session, audit, user_event},
     ui,
 };
 
+struct Publication {
+    vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+    quorum: Option<u8>,
+    applications: Vec<crate::usage::Application>,
+}
+
 pub(crate) struct Console {
+    pub(crate) applications: Vec<crate::usage::Application>,
     pub(crate) pool: PgPool,
     pub(crate) origin: Origin,
     pub(crate) oidc: Option<OidcClient>,
@@ -46,10 +53,15 @@ pub(crate) struct Console {
     pub(crate) vault_origin: Option<String>,
     pub(crate) custody_gateway: Option<CustodyGateway>,
     pub(crate) release_cache: Option<PathBuf>,
+    pub(crate) approval_vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+    pub(crate) usage_approval_quorum: Option<u8>,
     vault_content_policy: Option<HeaderValue>,
     passkeys: Passki,
     enrollment_budget: Mutex<AuthBudget>,
     login_budget: Mutex<AuthBudget>,
+    pair_start_budget: Mutex<AuthBudget>,
+    pair_token_budget: Mutex<AuthBudget>,
+    pair_browser_budget: Mutex<AuthBudget>,
 }
 
 const AUTH_WINDOW: Duration = Duration::from_secs(60);
@@ -83,7 +95,18 @@ impl AuthBudget {
 
 pub(crate) type ConsoleState = State<Arc<Console>>;
 
-pub(crate) fn router(pool: PgPool, origin: Origin, config: &Config) -> Result<Router, AuthError> {
+pub(crate) async fn router(
+    pool: PgPool,
+    origin: Origin,
+    config: &Config,
+    approval_vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+) -> Result<Router, AuthError> {
+    if config
+        .usage_approval_quorum
+        .is_some_and(|required| !(1..=10).contains(&required))
+    {
+        return Err(AuthError::Input);
+    }
     let vault_origin = resolve_vault_origin(
         &origin,
         config.vault_origin.as_deref(),
@@ -94,9 +117,9 @@ pub(crate) fn router(pool: PgPool, origin: Origin, config: &Config) -> Result<Ro
         .as_deref()
         .map(|gateway| CustodyGateway::new(gateway, &origin))
         .transpose()?;
-    let client = oidc::configured(&origin, true)
-        .map_err(|_| AuthError::RequiredSso)?
-        .ok_or(AuthError::RequiredSso)?;
+    let mut client = crate::configured_client(config).await?;
+    let registration = crate::policy_revision::binding(&pool, &client).await?;
+    client.bind_registration(registration);
     build_router(
         pool,
         origin,
@@ -105,9 +128,18 @@ pub(crate) fn router(pool: PgPool, origin: Origin, config: &Config) -> Result<Ro
         vault_origin,
         custody_gateway,
         downloads::configured_cache(None),
+        Some(Publication {
+            quorum: config.usage_approval_quorum,
+            vault: approval_vault,
+            applications: crate::usage::applications(
+                config.application_pack.as_deref(),
+                config.application_ids.as_deref(),
+            )?,
+        }),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_router(
     pool: PgPool,
     origin: Origin,
@@ -116,6 +148,7 @@ fn build_router(
     vault_origin: Option<String>,
     custody_gateway: Option<CustodyGateway>,
     release_cache: Option<PathBuf>,
+    publication: Option<Publication>,
 ) -> Result<Router, AuthError> {
     let vault_content_policy = vault_origin
         .as_ref()
@@ -128,6 +161,14 @@ fn build_router(
         .map_err(|_| AuthError::Origin)
         })
         .transpose()?;
+    let publication = match publication {
+        Some(publication) => publication,
+        None => Publication {
+            vault: None,
+            quorum: None,
+            applications: crate::usage::applications(None, None)?,
+        },
+    };
     let oidc_enabled = oidc.is_some();
     let state = Arc::new(Console {
         pool,
@@ -138,9 +179,15 @@ fn build_router(
         vault_origin,
         custody_gateway,
         release_cache,
+        usage_approval_quorum: publication.quorum,
+        approval_vault: publication.vault,
+        applications: publication.applications,
         vault_content_policy,
         enrollment_budget: Mutex::new(AuthBudget::new()),
         login_budget: Mutex::new(AuthBudget::new()),
+        pair_start_budget: Mutex::new(AuthBudget::new()),
+        pair_token_budget: Mutex::new(AuthBudget::new()),
+        pair_browser_budget: Mutex::new(AuthBudget::new()),
     });
     let auth = Router::new()
         .route("/", get(home))
@@ -150,11 +197,14 @@ fn build_router(
         .route("/auth/logout", post(logout))
         .route("/auth/session-status", get(session_status))
         .route("/admin/users", get(admin_users))
+        .route("/admin/sso", get(crate::policy_admin::index))
         .route("/admin/users/{id}/disable", post(admin_disable))
         .route("/history", get(crate::history::index))
-        .route(review::PATH, get(review::index))
+        .merge(review::routes())
+        .merge(approval_keys::routes())
         .route("/downloads", get(downloads::index))
         .route(downloads::ASSET_ROUTE, get(downloads::asset))
+        .merge(device_pair::routes())
         .merge(crate::inventory::routes())
         .merge(crate::usage::routes());
     let auth = if sso_only {
@@ -210,8 +260,11 @@ fn resolve_vault_origin(
 }
 
 async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Response {
-    let oidc_form =
-        state.oidc.is_some() && matches!(request.uri().path(), "/" | "/login" | "/auth/reauth");
+    let form_page = state.oidc.is_some()
+        && matches!(
+            request.uri().path(),
+            "/" | "/login" | "/auth/reauth" | device_pair::PATH
+        );
     let oidc_callback = request.uri().path() == oidc::CALLBACK_PATH;
     let inventory_page = request.uri().path() == "/certificates";
     let protected_page = request.method() == Method::GET
@@ -222,9 +275,12 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
                 matches!(
                     path.as_str(),
                     "/admin/users"
+                        | "/admin/sso"
                         | "/certificates"
                         | "/history"
                         | "/downloads"
+                        | device_pair::PATH
+                        | approval_keys::PATH
                         | review::PATH
                         | downloads::ASSET_ROUTE
                         | oidc::CALLBACK_PATH
@@ -233,9 +289,19 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
                 )
             });
     let accepts_html = protected_page && explicitly_accepts_html(request.headers());
+    let machine_pair = matches!(
+        request.uri().path(),
+        device_pair::START_PATH | device_pair::TOKEN_PATH
+    );
+    let allowed_origin = if machine_pair {
+        !request.headers().contains_key(header::ORIGIN)
+            && !request.headers().contains_key(header::COOKIE)
+    } else {
+        state.origin.accepts(request.headers())
+    };
     let mut response = if request.method() != Method::POST {
         next.run(request).await
-    } else if !state.origin.accepts(request.headers()) {
+    } else if !allowed_origin {
         AuthError::Forbidden.into_response()
     } else if !allows_auth_request(&state, request.uri().path()) {
         (
@@ -252,8 +318,35 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
         && (matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
             || (oidc_callback && status == StatusCode::BAD_REQUEST))
     {
-        response = (status, ui::access_notice(status)).into_response();
+        let page = response
+            .extensions()
+            .get::<ui::AccessPage>()
+            .copied()
+            .map_or_else(|| ui::access_notice(status), ui::AccessPage::render);
+        *response.body_mut() = page.into_response().into_body();
+        response.headers_mut().remove(header::CONTENT_LENGTH);
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("text/html; charset=utf-8"),
+        );
     }
+    page_headers(
+        &mut response,
+        &state,
+        protected_page,
+        form_page,
+        inventory_page,
+    );
+    response
+}
+
+fn page_headers(
+    response: &mut Response,
+    state: &Console,
+    protected_page: bool,
+    form_page: bool,
+    inventory_page: bool,
+) {
     let headers = response.headers_mut();
     if protected_page {
         headers.append(header::VARY, HeaderValue::from_static("Accept"));
@@ -262,7 +355,7 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
     // Preserve the origin on same-origin form submissions for the CSRF check.
     headers.insert(
         header::REFERRER_POLICY,
-        HeaderValue::from_static(if oidc_form {
+        HeaderValue::from_static(if form_page {
             "same-origin"
         } else {
             "no-referrer"
@@ -272,7 +365,7 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    let policy = if oidc_form {
+    let policy = if form_page {
         concat!(
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; ",
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -292,7 +385,6 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
             .cloned()
             .unwrap_or_else(|| HeaderValue::from_static(policy)),
     );
-    response
 }
 
 fn explicitly_accepts_html(headers: &HeaderMap) -> bool {
@@ -320,6 +412,9 @@ fn allows_auth_request(state: &Console, path: &str) -> bool {
     // Limit anonymous writes before allocating a ceremony or appending a
     // failed login to the ledger. Keep enrollment independent of login load.
     let budget = match path {
+        device_pair::START_PATH => &state.pair_start_budget,
+        device_pair::TOKEN_PATH => &state.pair_token_budget,
+        device_pair::PATH => &state.pair_browser_budget,
         "/auth/enroll/start" | "/auth/enroll/finish" => &state.enrollment_budget,
         "/auth/login/start"
         | "/auth/login/finish"
@@ -358,7 +453,7 @@ mod protection_tests {
         let origin = Origin::from_config(&config).unwrap();
         let client = oidc::tests::sso_client(&origin);
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        build_router(pool, origin, true, Some(client), None, None, None).unwrap()
+        build_router(pool, origin, true, Some(client), None, None, None, None).unwrap()
     }
 
     #[test]
@@ -438,7 +533,7 @@ mod protection_tests {
         };
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
         assert!(matches!(
-            crate::authenticated_router(&config, pool),
+            crate::authenticated_router(&config, pool).await,
             Err(AuthError::LocalAuthDisabled)
         ));
         assert!(Config::default().sso_only);
@@ -547,6 +642,7 @@ mod protection_tests {
             None,
             None,
             Some(cache.0.clone()),
+            None,
         )
         .unwrap();
         let cookie = format!("__Host-sinete-session={}", proof.expose_secret());
@@ -693,7 +789,17 @@ mod protection_tests {
         .unwrap();
         let client = oidc::tests::sso_client(&origin);
         let (session, cookie) = review_data(&pool, &origin, &client).await;
-        let app = build_router(pool.clone(), origin, true, Some(client), None, None, None).unwrap();
+        let app = build_router(
+            pool.clone(),
+            origin,
+            true,
+            Some(client),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
         let get = |path| {
             app.clone().oneshot(
                 Request::get(path)
@@ -800,7 +906,7 @@ mod protection_tests {
         };
         let origin = Origin::from_config(&config).unwrap();
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        let app = build_router(pool, origin, false, None, None, None, None).unwrap();
+        let app = build_router(pool, origin, false, None, None, None, None, None).unwrap();
 
         for origin in [None, Some("https://unrelated.example.test")] {
             let mut request = Request::post("/auth/login/start");
@@ -824,7 +930,7 @@ mod protection_tests {
         };
         let origin = Origin::from_config(&config).unwrap();
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        let app = build_router(pool, origin, false, None, None, None, None).unwrap();
+        let app = build_router(pool, origin, false, None, None, None, None, None).unwrap();
 
         for (accept, expected_type) in [
             (
@@ -865,7 +971,7 @@ mod protection_tests {
         };
         let origin = Origin::from_config(&config).unwrap();
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        let app = build_router(pool, origin, false, None, None, None, None).unwrap();
+        let app = build_router(pool, origin, false, None, None, None, None, None).unwrap();
 
         for path in [
             "/certificates/00000000-0000-0000-0000-000000000001/usage",
@@ -893,17 +999,20 @@ async fn readyz(State(state): ConsoleState) -> StatusCode {
             SELECT s.oidc_admin_issued_at, s.oidc_auditor_issued_at, s.oidc_privileged_until,
                    pending.reauth_session_id, l.last_oidc_issued_at,
                    l.last_oidc_admin, l.last_oidc_auditor, a1.id AS a1_id, a3.id AS a3_id,
-                   usage_draft.id AS usage_draft_id
+                   usage_draft.confirmation, s.oidc_use_confirmed_until, l.last_oidc_admitted
             FROM custody.console_sessions s, custody.console_oidc_links l, custody.vault_a1_inventory a1,
                  custody.console_a3_inventory a3, custody.console_a1_usage_drafts usage_draft,
                  custody.console_oidc_pending pending WHERE FALSE
          )
-         SELECT o.origin IS NULL OR (o.origin = $1 AND ($2::text IS NULL OR o.name = $2))
+         SELECT (o.origin IS NULL OR (o.origin = $1 AND ($2::text IS NULL OR o.name = $2)))
+             AND (p.revision = 0 OR p.registration = $3)
          FROM custody.console_installation i
+         JOIN custody.sso_policy p ON p.singleton
          LEFT JOIN custody.console_organizations o ON o.id = i.organization_id WHERE i.singleton",
     )
     .bind(&state.origin.value)
     .bind(organization)
+    .bind(state.oidc.as_ref().map(OidcClient::registration))
     .fetch_one(&state.pool)
     .await;
     if matches!(ready, Ok(true)) {
@@ -988,8 +1097,7 @@ async fn session_status(
         context: workspace_context(&session),
         can_reauth: state.sso_only && !local,
         can_review_approvals: review::can_read(&state, &session).await?,
-        may_elevate: session.oidc_admin_issued_at.is_some()
-            || session.oidc_auditor_issued_at.is_some(),
+        may_elevate: can_step_up(&state, &session, false).await?,
         server_now: i64::try_from(now.as_secs()).map_err(|_| AuthError::Data)?,
     }))
 }
@@ -1355,13 +1463,80 @@ pub(crate) async fn read_session(
     state: &Console,
     headers: &HeaderMap,
 ) -> Result<Option<(Session, bool)>, AuthError> {
+    if state
+        .origin
+        .cookie_hash(headers, CookieKind::Session)
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let mut tx = state.pool.begin().await?;
+    let session = read_session_in_tx(state, headers, &mut tx).await?;
+    tx.commit().await?;
+    Ok(session)
+}
+
+async fn lock_registration(
+    state: &Console,
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<(), AuthError> {
+    if let Some(client) = &state.oidc {
+        crate::policy_revision::require_current(tx, client.registration()).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn read_session_in_tx(
+    state: &Console,
+    headers: &HeaderMap,
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Option<(Session, bool)>, AuthError> {
     let Some(proof) = state.origin.cookie_hash(headers, CookieKind::Session) else {
         return Ok(None);
     };
-    let Some(session) = store::session(&state.pool, &state.origin, proof, false).await? else {
+    lock_registration(state, tx).await?;
+    let Some(session) = store::session(&mut **tx, &state.origin, proof, false).await? else {
         return Ok(None);
     };
-    session_access(state, &state.pool, session).await
+    session_access(state, &mut **tx, session).await
+}
+
+pub(crate) async fn can_step_up(
+    state: &Console,
+    session: &Session,
+    admin_only: bool,
+) -> Result<bool, AuthError> {
+    eligible_role(state, &state.pool, session, admin_only).await
+}
+
+async fn eligible_role<'e>(
+    state: &Console,
+    db: impl sqlx::PgExecutor<'e>,
+    session: &Session,
+    admin_only: bool,
+) -> Result<bool, AuthError> {
+    let Some(client) = &state.oidc else {
+        return Ok(false);
+    };
+    if !state.sso_only || session.oidc_registration.as_deref() != Some(client.registration()) {
+        return Ok(false);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM custody.console_sessions s
+            JOIN custody.console_users u ON u.id = s.user_id
+            JOIN custody.console_oidc_links l ON l.user_id = s.user_id
+            WHERE s.id = $1 AND s.oidc_registration = $2 AND l.issuer = $3
+              AND u.disabled_at IS NULL AND s.expires_at > clock_timestamp()
+              AND l.last_oidc_admitted AND (l.last_oidc_admin OR (NOT $4 AND l.last_oidc_auditor))
+        )",
+    )
+    .bind(session.id)
+    .bind(client.registration())
+    .bind(client.issuer())
+    .bind(admin_only)
+    .fetch_one(db)
+    .await?)
 }
 
 async fn session_access<'e>(
@@ -1390,6 +1565,9 @@ async fn session_access<'e>(
     if let Some((issued_at, is_admin)) = lease.filter(|_| state.sso_only) {
         let current =
             store::oidc_role_is_current(db, &session, client.issuer(), issued_at, is_admin).await?;
+        if !current {
+            session.oidc_privileged_until = None;
+        }
         session.is_admin = current && is_admin;
         session.is_auditor = current && !is_admin;
     }
@@ -1402,15 +1580,21 @@ pub(crate) async fn require_admin(
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<Session, AuthError> {
     let proof = required_cookie(&state.origin, headers, CookieKind::Session)?;
+    lock_registration(state, tx).await?;
     let session = store::session(&mut **tx, &state.origin, proof, true)
         .await?
         .ok_or(AuthError::Unauthorized)?;
     check_workspace_context(headers, &session)?;
-    session_access(state, &mut **tx, session)
+    let (session, _) = session_access(state, &mut **tx, session)
         .await?
-        .filter(|(session, _)| session.is_admin)
-        .map(|(session, _)| session)
-        .ok_or(AuthError::Forbidden)
+        .ok_or(AuthError::Unauthorized)?;
+    if session.is_admin {
+        Ok(session)
+    } else if eligible_role(state, &mut **tx, &session, true).await? {
+        Err(AuthError::AssuranceRequired)
+    } else {
+        Err(AuthError::Forbidden)
+    }
 }
 
 pub(crate) fn required_cookie(

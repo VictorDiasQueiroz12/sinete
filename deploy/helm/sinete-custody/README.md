@@ -1,8 +1,8 @@
 # Sinete Custody on Kubernetes
 
-The chart runs the single-origin Custody profile from a build of Sinete
-that supports `[vault.custody].gateway_client_ca`,
-`[vault.custody].health_listen` and `[console.custody_gateway]`. It reuses the NGINX configuration
+The chart runs the single-origin Custody profile. Use a Sinete
+`0.1.0-alpha.3` image for the v1 OIDC policy and activation Job.
+The chart reuses the NGINX configuration
 from [the Compose gateway](../../custody-gateway/).
 The [Workspace chart](../sinete/) is a separate installation profile.
 
@@ -12,8 +12,8 @@ The [Workspace chart](../sinete/) is a separate installation profile.
 | Gateway | Console ClusterIP | HTTPS with CA and hostname verification |
 | Gateway | Vault ClusterIP | mTLS for the upload form, its assets and import |
 | Console | Vault ClusterIP | mTLS for the private `POST /a1/delete` |
-| Console, Vault, migration Job | PostgreSQL 18 | TLS with CA and hostname verification |
-| Console | OIDC provider token and JWKS endpoints | Verified HTTPS |
+| Console, Vault, migration and policy Jobs | PostgreSQL 18 | TLS with CA and hostname verification |
+| Console and policy Job | OIDC provider | Verified HTTPS |
 
 The gateway runs the shared route allowlist and strips browser cookies
 on the Vault proxy path. The Vault verifies distinct gateway and Console
@@ -68,13 +68,14 @@ names the chart projects.
 | `consoleTls` | `tls.crt`, `tls.key` for the Console HTTPS server, with serverAuth EKU. |
 | `consoleVaultClient` | `ca.crt` CA bundle for the Vault server, `tls.crt` client chain and `tls.key` client key. The leaf has exact DNS SAN `sinete-custody-console` and clientAuth EKU. |
 | `consoleDatabase` | `url` with the Console runtime database URL. |
-| `consoleOidc` | `oidc.toml` with the Custody OIDC provider registration. |
+| `consoleOidc` | `oidc.toml` with the Custody OIDC configuration. |
+| `consoleOidcClientSecret` | Optional `client-secret` for a confidential OIDC v1 client. |
 | `consoleOidcCa` | Optional `ca.crt` for a private OIDC CA. |
 | `vaultTls` | `tls.crt`, `tls.key` for the Vault HTTPS server, with serverAuth EKU. |
 | `vaultClientCa` | `ca.crt` for the dedicated CA issuing both client leaves. Keep the CA key outside the cluster. |
 | `vaultDatabase` | `url` with the Vault runtime database URL. |
 | `vaultKek` | `key` with exactly 32 raw random bytes, with its stable UUID in `vault.kekId`. Back up the key and UUID separately from the database. |
-| `migrationDatabase` | `url` with the schema owner database URL. Mounted by the migration Job only. |
+| `migrationDatabase` | `url` with the schema owner database URL. Mounted by the migration and policy Jobs. |
 | `postgresCa` | Optional `ca.crt` for a private PostgreSQL CA. |
 
 For the release and namespace used below, the Console and Vault server
@@ -90,43 +91,37 @@ UUID stable when replacing pods or restoring the database.
 
 ## Configure OIDC
 
-Register `https://<publicHost>/auth/oidc/callback` in the identity
-provider. Enable Authorization Code with PKCE S256 and require MFA. Set
-`networkPolicy.oidcEgress` for the token and JWKS endpoints. The first
-authorized administrator to sign in with fresh MFA bootstraps a new
-installation. The signed ID token must carry the accepted `acr`,
-`auth_time` for fresh authentication and the role claim with the
-administrator role value.
+Register a single client with `https://<publicHost>/auth/oidc/callback`
+and Authorization Code with PKCE S256. Copy the [shared v1 TOML
+sample](files/oidc-v1.toml), replace the example settings, and store it as
+the `oidc.toml` key of `secrets.consoleOidc`. The chart projects the file
+and sets `SINETE_CONSOLE_OIDC_CONFIG` for both Console and the policy Job.
+Set `networkPolicy.oidcEgress` so both can reach the provider's HTTPS
+discovery, token and JWKS endpoints. Discovered endpoints must share the
+origin of the configured HTTPS issuer. For a private CA use
+`secrets.consoleOidcCa`.
 
-For example, the file in the OIDC Secret for a registered public client
-looks like this. Use your provider's actual values.
+For a confidential v1 client, set `secrets.consoleOidcClientSecret` and
+configure `[oidc.authentication]` with `method = "client_secret_basic"`
+and `client_secret_file = "/run/secrets/sinete/oidc/client-secret"`.
 
-```toml
-enabled = true
+The sample uses the public client default and the `provider_session`
+ordinary login mode. Configure the provider to include both admission and
+role arrays in the signed ID token. Bootstrap requires an admitted
+administrator and verified MFA. Protected actions require an accepted
+`acr`, a recent `auth_time`, and the same subject on reauthentication.
+See the claim mappings and assurance options in the [Compose gateway
+guide](../../custody-gateway/README.md#configure-oidc).
 
-[provider]
-issuer = "https://sso.example.test"
-authorization_endpoint = "https://sso.example.test/oauth2/authorize"
-token_endpoint = "https://sso.example.test/oauth2/token"
-jwks_uri = "https://sso.example.test/oauth2/jwks"
-client_id = "sinete-custody"
-trusted_acr = "mfa"
-require_response_issuer = true
-organization = "Example Organization"
-role_claim = "sinete_roles"
-admin_role = "sinete-admin"
-auditor_role = "sinete-auditor"
-
-[provider.authentication]
-method = "public"
-```
-
-For an OIDC confidential client set `method = "client_secret_basic"` and
-set `client_secret` in the same Secret. Set `require_response_issuer`
-according to whether the provider sends the RFC 9207 `iss` parameter.
-An existing Custody installation binds login and passkeys to the stored
-Console origin. Preserve its public Console hostname when moving to this
-profile and use the same OIDC registration and wrapping key.
+On upgrade, keep the exact existing organization name, public Console
+origin, issuer, subject identifiers, and wrapping key and UUID. An alpha.2
+`[provider]` file can be carried forward unchanged at database policy
+revision zero, including its static endpoints and client authentication.
+For a legacy confidential client, the existing `[provider.authentication]`
+uses `method = "client_secret_basic"` and `client_secret` in the OIDC
+Secret. Keep the legacy `require_response_issuer` setting aligned with the
+provider's support for the authorization response `iss` parameter. Skip
+the policy stage until switching to v1. [Legacy provider file](../../local-sso/oidc.toml)
 
 ## Serve client downloads
 
@@ -142,37 +137,74 @@ the download page without a local catalog.
 
 ## Install or upgrade
 
+At the first Vault startup after migration 10011, all existing A1 envelopes
+are checked against the mounted wrapping key and its UUID. Stop every older
+Vault writer before this startup. The new Vault refuses a mismatched key.
+Keep the key backup together with the database recovery procedure.
+
 From the repository root, copy `ci/values.yaml` as a starting point
 for `my-values.yaml`. Set the image reference to a single-origin build
 (prefer a digest), `publicHost`, `vault.kekId`, Secret names and the
 database and OIDC destinations. Replace the example values before use.
 The release choices below produce the DNS SANs shown above. To distribute
 a standalone chart, run `helm package deploy/helm/sinete-custody` and
-use the resulting archive as the chart path in both commands. Helm
-includes both shared NGINX files in the archive.
+use the resulting archive as the chart path in the commands. Helm
+includes the shared NGINX files and the v1 TOML sample in the archive.
 
 Run the migration stage first and proceed only if the Job succeeds.
 The migration uses the same image and the `sinete database migrate`
-CLI. Run one migration release at a time for the database. Take a backup
-before upgrading the schema, and use a maintenance window when old and
-new binaries cannot share the upgraded schema.
+CLI. Run one migration release at a time for the database. For upgrades,
+take a protected backup, rehearse on an isolated restore, drain in-flight
+uploads and stop old writers before migrating and activating v1.
 
 ```sh
 helm upgrade --install sinete-schema deploy/helm/sinete-custody \
   --namespace custody --create-namespace --reset-values \
   --values my-values.yaml --set stage=migration \
   --wait --wait-for-jobs --timeout 22m
+```
 
+For a v1 rollout, run the explicit policy stage after migration and wait
+for it to succeed before installing the runtime. This stage runs
+`sinete --config … activate-policy` with the same public origin and OIDC
+files as Console. It uses a dedicated release and the schema-owner Secret.
+The runtime stage never runs activation. `doctor` checks the configured
+installation and ledger in read-only mode.
+
+Set `policy.operator` to your operator label for the ledger and
+`policy.expectedRevision` to the current database revision (`0` for the
+first activation). Record the new revision reported by the Job. Use
+`sinete policy-status` with the Console database URL and CA files or query
+`SELECT revision FROM custody.sso_policy WHERE singleton;` with the
+Console reader or schema-owner role if the Console is offline.
+
+```sh
+helm upgrade --install sinete-policy deploy/helm/sinete-custody \
+  --namespace custody --reset-values --values my-values.yaml \
+  --set stage=policy --set-string policy.operator=alice-ops \
+  --set-string policy.expectedRevision=0 --wait --wait-for-jobs --timeout 22m
+```
+
+```sh
 helm upgrade --install sinete deploy/helm/sinete-custody \
   --namespace custody --reset-values --values my-values.yaml \
   --set stage=runtime \
   --wait --timeout 10m
 ```
 
-For stricter separation, run the migration release in an operations
-namespace with its own Secret and PostgreSQL CA. Set
+For stricter separation, run the maintenance releases in an operations
+namespace with the required Secrets and CA files. Set
 `postgres.namespace` explicitly for a database in another namespace.
-Rolling back a Helm release does not undo PostgreSQL schema migrations.
+
+### Roll back an active policy
+
+The active revision and schema live in PostgreSQL across Helm rollbacks.
+To return to a known-good policy, restore the corresponding OIDC file,
+run the policy stage again using the current revision, and roll Console by
+changing `console.secretRevision`. This creates a higher revision even if
+the file matches a formerly active policy. Users must sign in again.
+An alpha.3 image can explicitly activate a legacy static file as a new
+revision. Keep alpha.3 or later after activation.
 
 ## Verify the rendering and rollout
 
@@ -186,14 +218,86 @@ helm lint --strict deploy/helm/sinete-custody \
 helm template sinete-schema deploy/helm/sinete-custody \
   --namespace custody --values deploy/helm/sinete-custody/ci/values.yaml \
   --set stage=migration
+
+helm template sinete-policy deploy/helm/sinete-custody \
+  --namespace custody --values deploy/helm/sinete-custody/ci/values.yaml \
+  --set stage=policy --set-string policy.operator=alice-ops \
+  --set-string policy.expectedRevision=0
 ```
 
 The kubelet probes the Console over HTTPS and the Vault over HTTP on a
-dedicated pod port (7401). The Vault health listener is absent from the
-Services and the allowed NetworkPolicy ingress ports. The Gateway probe
+dedicated pod port (7401). With the agent profile, the Vault startup probe
+also gates readiness on the private gRPC listener (7411). The Vault health
+listener is absent from the Services and the allowed NetworkPolicy ingress ports. The Gateway probe
 checks its TCP listener. For rollout verification, query Vault
 `GET /readyz` on the private mTLS Service using an authorized gateway or
 Console client identity. Verify that Vault rejects an unauthenticated TLS
 connection. Through the public hostname, verify that sign-in and the
 upload form work and that `POST /a1/delete`, `GET /readyz` and unknown
-routes return 404.
+routes return 404. With the configured provider, check ordinary sign-in,
+denial of a user outside the admission mapping, and reauthentication for
+an admitted administrator using fresh MFA. The administrator's read-only
+`/admin/sso` page shows the active revision and policy.
+
+## Enable certificate use from the agent
+
+Install the base profile and initialize the organization with an admitted
+SSO administrator first. Activate a v1 SSO policy for pairing. Use the
+same installation origin and database when upgrading to the agent profile.
+
+The agent connects on public TCP 443 with the `sinete-edge/1` TLS ALPN.
+The gateway passes that connection to Edge unchanged. Edge verifies the
+device's mTLS certificate and connects to Vault on the private gRPC service.
+Console uses a separate gRPC client identity for verified approvals.
+The original HTTPS entry and the same public hostname serve pairing and SSO.
+
+Set `agent.enabled=true` in the runtime values. Set `agent.organization`
+to the primary organization ID associated with the installed organization.
+Read it with the database operator connection after the first login.
+
+```sql
+SELECT mapping.primary_id
+FROM custody.console_installation AS install
+JOIN custody.primary_organizations AS mapping
+  ON mapping.custody_id = install.organization_id
+WHERE install.singleton;
+```
+
+Provide an existing ConfigMap `agent.appPackConfigMap` with a reviewed
+`pack.toml` and populate `agent.applications` with the exact application IDs
+to expose. Console, Vault and Edge mount the pack and use the same list of IDs.
+Draft entries stay disabled. Configure
+`networkPolicy.portalEgress` with only the approved endpoints and TCP
+ports. Use the same reviewed pack revision in all three processes and update
+`agent.packRevision` to roll them after a pack change. DNS changes may
+require an update to the egress CIDRs.
+
+Give the Edge runtime login membership in `sinete_edge` and permission to
+connect to the database. The Vault's intake and gRPC pools both use
+`secrets.vaultDatabase` and the configured PostgreSQL CA. The additional
+Secrets also apply to Compose as separate per-process mounts.
+
+| Secret value | Keys and role |
+|---|---|
+| `vaultGrpcTls` | `ca.crt`, `tls.crt`, `tls.key` for the internal Vault gRPC identity. |
+| `consoleGrpcIdentity` | `ca.crt`, `tls.crt`, `tls.key` for the Console gRPC client. |
+| `edgeGrpcIdentity` | `ca.crt`, `tls.crt`, `tls.key` for the Edge gRPC client. |
+| `edgeAuditKey` | `key` with a separate raw 32-byte key for Edge's encrypted audit content. |
+| `edgeDatabase` | `url` with the Edge runtime database URL. |
+| `edgeListenerTls` | `tls.crt`, `tls.key` for the public Edge hostname, with serverAuth EKU. |
+| `edgeDeviceCa` | `ca.crt` for the managed device certificates with clientAuth EKU and URI SAN `urn:sinete:device:<id>`. |
+| `edgeProxyCa` | `ca.crt`, `ca.key` for a dedicated CA that Edge uses on approved portal connections. Distribute trust to managed clients only. |
+
+Use the role identities issued by Sinete's internal PKI for the gRPC
+certificate set. `agent.approvalQuorum` sets the number of other administrators
+needed to approve a proposal. An authorized operator enrolls each admitted
+SSO administrator using `sinete quorum-member` and the issuer and subject from
+the verified identity. Administrators enroll their approval passkeys in
+`/account` and review or apply signed proposals in `/approvals`.
+
+The device must pair through SSO at `/devices` and use an active rule for
+its user, certificate version and portal. An ordinary rule accepts a live
+SSO session. When the published rule requires MFA, the user confirms their
+own identity through SSO. Roll certificate and key consumers with their
+`secretRevision` settings after coordinating trust changes. Preserve the
+Vault wrapping key and the separate Edge audit key.

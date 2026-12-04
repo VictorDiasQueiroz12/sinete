@@ -28,6 +28,12 @@ pub enum Action {
     IdentityLinked,
     /// A user was disabled.
     UserDisabled,
+    /// An operator activated a custody SSO policy revision.
+    SsoPolicyActivated,
+    /// The provider withdrew admission for a previously linked account.
+    AdmissionRevoked,
+    /// A newly observed role reduced the account's protected access.
+    RoleReduced,
     /// A software certificate was imported into custody.
     A1Imported,
     /// A staged software certificate was replaced.
@@ -42,8 +48,22 @@ pub enum Action {
     A3Deleted,
     /// An administrator proposed a draft certificate usage rule.
     CertificateUsageProposed,
+    /// An administrator changed the confirmation for a draft certificate usage rule.
+    CertificateUsageConfirmationChanged,
     /// An administrator withdrew a draft certificate usage rule.
     CertificateUsageWithdrawn,
+    /// An administrator submitted a publication to the approval quorum.
+    A1UsagePublicationRequested,
+    /// An administrator requested withdrawal of an active grant.
+    A1UsageWithdrawalRequested,
+    /// The Vault activated the approved usage grant.
+    A1UsagePublished,
+    /// The Vault withdrew the approved usage grant.
+    A1UsageWithdrawn,
+    /// The operator granted local rule approval membership.
+    CustodyQuorumGranted,
+    /// The operator removed local rule approval membership.
+    CustodyQuorumRevoked,
     /// The vault signed with a certificate.
     CertificateUsed,
     /// The vault rejected an operation under its policy.
@@ -216,7 +236,10 @@ fn rule_change(action: &str) -> Option<Action> {
         "console.invite.revoked" => Some(Action::InviteRevoked),
         "console.invite.claimed" | "console.oidc.provisioned" => Some(Action::UserJoined),
         "console.oidc.linked" => Some(Action::IdentityLinked),
+        "console.oidc.admission_revoked" => Some(Action::AdmissionRevoked),
+        "console.oidc.role_reduced" => Some(Action::RoleReduced),
         "console.user.disabled" => Some(Action::UserDisabled),
+        "console.sso_policy.activated" => Some(Action::SsoPolicyActivated),
         "vault.a1.imported" => Some(Action::A1Imported),
         "vault.a1.updated" => Some(Action::A1Updated),
         "vault.a1.deleted" => Some(Action::A1Deleted),
@@ -224,7 +247,16 @@ fn rule_change(action: &str) -> Option<Action> {
         "console.a3.updated" => Some(Action::A3Updated),
         "console.a3.deleted" => Some(Action::A3Deleted),
         "console.certificate_usage.proposed" => Some(Action::CertificateUsageProposed),
+        "console.certificate_usage.confirmation_changed" => {
+            Some(Action::CertificateUsageConfirmationChanged)
+        }
         "console.certificate_usage.withdrawn" => Some(Action::CertificateUsageWithdrawn),
+        "console.a1_usage.publication_requested" => Some(Action::A1UsagePublicationRequested),
+        "console.a1_usage.withdrawal_requested" => Some(Action::A1UsageWithdrawalRequested),
+        "vault.a1_usage.published" => Some(Action::A1UsagePublished),
+        "vault.a1_usage.withdrawn" => Some(Action::A1UsageWithdrawn),
+        "console.custody_quorum.granted" => Some(Action::CustodyQuorumGranted),
+        "console.custody_quorum.revoked" => Some(Action::CustodyQuorumRevoked),
         _ => None,
     }
 }

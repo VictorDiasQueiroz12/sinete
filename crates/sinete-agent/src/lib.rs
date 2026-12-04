@@ -1,14 +1,12 @@
-//! Sinete agent service for the user's PC (phase 4).
+//! Device agent for the user's PC.
 //!
-//! Runs without a UI and holds everything sensitive on the PC:
+//! The `sinete-agent portal` command pairs a provisioned device identity
+//! with the user's corporate SSO session and connects to configured HTTPS
+//! portals through the Sinete Edge. The device private key remains on the
+//! device and the portal's certificate signing key remains in the Vault.
 //!
-//! - the device key, kept in the TPM and used for the mTLS tunnel to the edge;
-//! - the login token, bound to the device key;
-//! - the local proxy that receives the policy's domains through the PAC file;
-//! - the relay for requests coming from the KSP and PKCS#11 modules.
-//!
-//! The iced app (`sinete-agent-ui`) talks to this service over an
-//! OS-authenticated local channel ([`ipc`]) and never sees keys or tokens.
+//! The desktop preview uses the local OS-authenticated channel ([`ipc`])
+//! and simulated service responses.
 
 pub mod ipc;
 pub mod service;

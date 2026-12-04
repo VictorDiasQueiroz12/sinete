@@ -6,7 +6,121 @@ use sinete_core::{
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::a1::SealedA1;
+use crate::a1::{CertificateContext, LocalA1Vault, SealedA1};
+
+#[derive(sqlx::FromRow)]
+struct KekWitness {
+    kek_id: Uuid,
+    witness: Vec<u8>,
+}
+
+impl KekWitness {
+    fn matches(&self, vault: &LocalA1Vault) -> bool {
+        self.kek_id == vault.kek_id() && vault.verify_witness(&self.witness).is_ok()
+    }
+}
+
+#[derive(sqlx::FromRow)]
+struct ExistingEnvelope {
+    id: Uuid,
+    organization_id: Uuid,
+    version_id: Uuid,
+    certificate_der: Vec<u8>,
+    envelope: Vec<u8>,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(super) enum KekError {
+    #[error("custody KEK witness storage or audit failed")]
+    Storage,
+    #[error("the mounted custody KEK does not match the installed witness")]
+    Witness,
+    #[error("the mounted custody KEK cannot authenticate existing A1 envelopes")]
+    Inventory,
+    #[error("could not create a custody KEK witness")]
+    Crypto,
+}
+
+impl From<sqlx::Error> for KekError {
+    fn from(_: sqlx::Error) -> Self {
+        Self::Storage
+    }
+}
+
+async fn get_witness<'e>(db: impl sqlx::PgExecutor<'e>) -> Result<Option<KekWitness>, sqlx::Error> {
+    sqlx::query_as("SELECT kek_id, witness FROM custody.vault_kek_witness WHERE singleton")
+        .fetch_optional(db)
+        .await
+}
+
+pub(super) async fn establish_kek(db: &PgPool, vault: &LocalA1Vault) -> Result<(), KekError> {
+    if let Some(witness) = get_witness(db).await? {
+        return witness
+            .matches(vault)
+            .then_some(())
+            .ok_or(KekError::Witness);
+    }
+
+    let mut tx = db.begin().await?;
+    // The lock is self-conflicting and blocks every inventory write until the
+    // initial scan and witness commit. Another replica may have won the race.
+    sqlx::query("LOCK TABLE custody.vault_a1_inventory IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    if let Some(witness) = get_witness(&mut *tx).await? {
+        if !witness.matches(vault) {
+            return Err(KekError::Witness);
+        }
+        tx.commit().await?;
+        return Ok(());
+    }
+
+    authenticate_inventory(&mut tx, vault).await?;
+    let witness = vault.create_witness().map_err(|_| KekError::Crypto)?;
+    sqlx::query("INSERT INTO custody.vault_kek_witness (kek_id, witness) VALUES ($1, $2)")
+        .bind(vault.kek_id())
+        .bind(witness)
+        .execute(&mut *tx)
+        .await?;
+    let event = AuditEvent::new(EventKind::RuleChanged, ActorId::new("process:vault"))
+        .with("action", "vault.a1.kek_registered")
+        .with("kek_id", vault.kek_id().to_string());
+    sinete_db::custody_ledger::append(&mut tx, &event)
+        .await
+        .map_err(|_| KekError::Storage)?;
+    tx.commit().await?;
+    Ok(())
+}
+
+async fn authenticate_inventory(
+    tx: &mut Transaction<'_, Postgres>,
+    vault: &LocalA1Vault,
+) -> Result<(), KekError> {
+    let mut after: Option<Uuid> = None;
+    loop {
+        let rows: Vec<ExistingEnvelope> = sqlx::query_as(
+            "SELECT id, organization_id, version_id, certificate_der, envelope
+             FROM custody.vault_a1_inventory
+             WHERE ($1::uuid IS NULL OR id > $1) ORDER BY id LIMIT 16",
+        )
+        .bind(after)
+        .fetch_all(&mut **tx)
+        .await?;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        for row in rows {
+            vault
+                .authenticate_envelope(
+                    CertificateContext::for_version(row.organization_id, row.version_id),
+                    &row.certificate_der,
+                    &row.envelope,
+                )
+                .map_err(|_| KekError::Inventory)?;
+            after = Some(row.id);
+        }
+    }
+}
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Grant {
@@ -100,22 +214,75 @@ pub(super) async fn prune(db: &PgPool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-pub(super) async fn ready(db: &PgPool) -> Result<bool, sqlx::Error> {
+pub(super) async fn ready(
+    db: &PgPool,
+    vault: &LocalA1Vault,
+    agent_mode: bool,
+) -> Result<bool, sqlx::Error> {
+    if !get_witness(db)
+        .await?
+        .is_some_and(|witness| witness.matches(vault))
+    {
+        return Ok(false);
+    }
     sqlx::query(
-        "SELECT i.envelope, g.actor_session_id
+        "SELECT i.envelope, i.certificate_intermediates, g.actor_session_id
          FROM custody.vault_a1_inventory i, custody.vault_a1_grants g
          WHERE i.organization_id = g.organization_id LIMIT 0",
     )
     .execute(db)
     .await?;
-    sqlx::query("SELECT custody.vault_a1_authorize(NULL, NULL, NULL, NULL)")
-        .execute(db)
-        .await?;
-    sqlx::query_scalar(
-        "SELECT has_function_privilege('custody.ledger_lock_head()', 'EXECUTE')
+    let base_ready: bool = sqlx::query_scalar(
+        "SELECT COALESCE(NOT custody.vault_a1_authorize(NULL, NULL, NULL, NULL), false)
+            AND has_table_privilege('custody.vault_a1_inventory', 'INSERT')
+            AND has_table_privilege('custody.vault_a1_inventory', 'UPDATE')
+            AND has_table_privilege('custody.vault_a1_inventory', 'DELETE')
+            AND has_table_privilege('custody.vault_a1_grants', 'DELETE')
+            AND has_function_privilege('custody.ledger_lock_head()', 'EXECUTE')
             AND has_function_privilege(
                 'custody.ledger_append(bigint, uuid, bytea, bytea, bytea)', 'EXECUTE'
             )",
+    )
+    .fetch_one(db)
+    .await?;
+    if !base_ready || !agent_mode {
+        return Ok(base_ready);
+    }
+    ready_for_agent(db).await
+}
+
+async fn ready_for_agent(db: &PgPool) -> Result<bool, sqlx::Error> {
+    sqlx::query(
+        "SELECT organization_id, user_id, certificate_id, version_id, application_id,
+                revision, confirmation, active
+         FROM custody.a1_usage_grants LIMIT 0",
+    )
+    .execute(db)
+    .await?;
+    let privileges: bool = sqlx::query_scalar(
+        "SELECT to_regclass('custody.agent_sessions') IS NOT NULL
+            AND has_function_privilege('custody.agent_session(bytea, text)', 'EXECUTE')
+            AND has_function_privilege(
+                'custody.lock_a1_usage_grant(uuid, uuid, uuid, uuid, text)', 'EXECUTE'
+            )",
+    )
+    .fetch_one(db)
+    .await?;
+    if !privileges {
+        return Ok(false);
+    }
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (
+            SELECT s.session_id, s.user_id, s.organization_id, s.use_confirmed_until
+            FROM custody.agent_session(decode(repeat('00', 32), 'hex'), 'readiness-probe') AS s
+        ) AND NOT EXISTS (
+            SELECT g.revision, g.confirmation FROM custody.lock_a1_usage_grant(
+                '00000000-0000-0000-0000-000000000000',
+                '00000000-0000-0000-0000-000000000000',
+                '00000000-0000-0000-0000-000000000000',
+                '00000000-0000-0000-0000-000000000000', 'readiness-probe'
+            ) AS g
+        )",
     )
     .fetch_one(db)
     .await
@@ -135,8 +302,9 @@ pub(super) async fn write(
             let fingerprint = fingerprint(&staged.sealed.certificate_der);
             let result = sqlx::query(
                 "INSERT INTO custody.vault_a1_inventory
-                    (id, organization_id, label, version_id, certificate_der, envelope, fingerprint)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7)",
+                    (id, organization_id, label, version_id, certificate_der, envelope, fingerprint,
+                     certificate_intermediates)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
             )
             .bind(certificate_id)
             .bind(grant.organization_id)
@@ -145,6 +313,7 @@ pub(super) async fn write(
             .bind(staged.sealed.certificate_der)
             .bind(staged.sealed.envelope)
             .bind(fingerprint)
+            .bind(staged.sealed.certificate_intermediates)
             .execute(&mut *tx)
             .await;
             (result, "vault.a1.imported")
@@ -154,7 +323,8 @@ pub(super) async fn write(
             let result = sqlx::query(
                 "UPDATE custody.vault_a1_inventory
                  SET label = $4, version_id = $5, certificate_der = $6,
-                     envelope = $7, fingerprint = $8, updated_at = clock_timestamp()
+                     envelope = $7, fingerprint = $8, certificate_intermediates = $9,
+                     updated_at = clock_timestamp()
                  WHERE id = $1 AND organization_id = $2 AND version_id = $3",
             )
             .bind(certificate_id)
@@ -165,6 +335,7 @@ pub(super) async fn write(
             .bind(staged.sealed.certificate_der)
             .bind(staged.sealed.envelope)
             .bind(fingerprint)
+            .bind(staged.sealed.certificate_intermediates)
             .execute(&mut *tx)
             .await;
             (result, "vault.a1.updated")
@@ -217,10 +388,15 @@ fn fingerprint(certificate_der: &[u8]) -> String {
     reason = "a failed fixture must fail its database test"
 )]
 pub(super) mod tests {
+    use std::fs;
+
+    use secrecy::SecretString;
     use sinete_core::audit::decode;
     use sqlx::postgres::PgPoolOptions;
+    use zeroize::Zeroizing;
 
     use super::*;
+    use crate::{a1::synthetic_pkcs12, custody::tests::TestMount};
 
     const ISSUER: &str = "https://sso.example.test";
     const PROOF_HASH: [u8; 32] = [1; 32];
@@ -306,9 +482,35 @@ pub(super) mod tests {
             version: Uuid::now_v7(),
             sealed: SealedA1 {
                 certificate_der: vec![1, 2],
+                certificate_intermediates: Vec::new(),
                 envelope: vec![3, 4],
             },
         }
+    }
+
+    fn test_kek(id: Uuid, byte: u8) -> LocalA1Vault {
+        let directory = TestMount::new();
+        let file = directory.0.join("kek");
+        fs::write(&file, [byte; 32]).unwrap();
+        LocalA1Vault::from_mounted_kek(id, &file).unwrap()
+    }
+
+    async fn witness_events(pool: &PgPool) -> usize {
+        let payloads: Vec<Vec<u8>> =
+            sqlx::query_scalar("SELECT payload FROM public.ledger_entries WHERE chain = 'main'")
+                .fetch_all(pool)
+                .await
+                .unwrap();
+        payloads
+            .iter()
+            .filter(|payload| {
+                decode(payload)
+                    .unwrap()
+                    .attributes
+                    .iter()
+                    .any(|(key, value)| key == "action" && value == "vault.a1.kek_registered")
+            })
+            .count()
     }
 
     pub(in crate::custody) async fn vault_pool(pool: &PgPool) -> PgPool {
@@ -333,7 +535,9 @@ pub(super) mod tests {
     async fn custody_write_uses_effective_sso_privilege_and_main_ledger(pool: PgPool) {
         let session = seed_create_grant(&pool, &PROOF_HASH).await.session;
         let runtime = vault_pool(&pool).await;
-        assert!(ready(&runtime).await.unwrap());
+        let vault = test_kek(Uuid::now_v7(), 7);
+        establish_kek(&runtime, &vault).await.unwrap();
+        assert!(ready(&runtime, &vault, false).await.unwrap());
         let grant = consume(&runtime, &PROOF_HASH).await.unwrap();
         assert!(matches!(
             consume(&runtime, &PROOF_HASH).await,
@@ -344,11 +548,13 @@ pub(super) mod tests {
             .await
             .unwrap();
 
-        let payload: Vec<u8> =
-            sqlx::query_scalar("SELECT payload FROM public.ledger_entries WHERE chain = 'main'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
+        let payload: Vec<u8> = sqlx::query_scalar(
+            "SELECT payload FROM public.ledger_entries WHERE chain = 'main'
+                 ORDER BY seq DESC LIMIT 1",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let event = decode(&payload).unwrap();
         assert_eq!(event.kind, Some(EventKind::RuleChanged));
         let certificate_id = certificate.to_string();
@@ -372,7 +578,7 @@ pub(super) mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        assert!(!ready(&runtime).await.unwrap());
+        assert!(!ready(&runtime, &vault, false).await.unwrap());
         assert!(matches!(
             write(&runtime, &grant, Uuid::now_v7(), Some(staged_fixture())).await,
             Err(Error::Internal)
@@ -394,5 +600,142 @@ pub(super) mod tests {
             write(&runtime, &grant, Uuid::now_v7(), Some(staged_fixture())).await,
             Err(Error::Unauthorized)
         ));
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn witness_requires_authenticating_every_old_envelope(pool: PgPool) {
+        let seed = seed_create_grant(&pool, &PROOF_HASH).await;
+        let runtime = vault_pool(&pool).await;
+        let kek_id = Uuid::now_v7();
+        let current = test_kek(kek_id, 7);
+        let wrong_key = test_kek(kek_id, 8);
+        let wrong_id = test_kek(Uuid::now_v7(), 7);
+        let grant = consume(&runtime, &PROOF_HASH).await.unwrap();
+        let (bundle, password) = synthetic_pkcs12();
+        let bundle = Zeroizing::new(bundle.to_vec());
+        let password = SecretString::from(password);
+        let old_id = Uuid::from_u128(1);
+        let incompatible_id = Uuid::from_u128(2);
+        for (certificate_id, version_id, vault) in [
+            (old_id, Uuid::from_u128(101), &current),
+            (incompatible_id, Uuid::from_u128(102), &wrong_key),
+        ] {
+            let sealed = vault
+                .import_pkcs12(
+                    CertificateContext {
+                        organization_id: seed.organization,
+                        certificate_id: version_id,
+                    },
+                    &bundle,
+                    &password,
+                )
+                .unwrap();
+            write(
+                &runtime,
+                &grant,
+                certificate_id,
+                Some(Staged {
+                    version: version_id,
+                    sealed,
+                }),
+            )
+            .await
+            .unwrap();
+        }
+        assert!(matches!(
+            establish_kek(&runtime, &current).await,
+            Err(KekError::Inventory)
+        ));
+        assert!(matches!(
+            establish_kek(&runtime, &wrong_key).await,
+            Err(KekError::Inventory)
+        ));
+        assert!(get_witness(&runtime).await.unwrap().is_none());
+        assert_eq!(witness_events(&pool).await, 0);
+        sqlx::query("DELETE FROM custody.vault_a1_inventory WHERE id = $1")
+            .bind(incompatible_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        establish_kek(&runtime, &current).await.unwrap();
+        assert_eq!(witness_events(&pool).await, 1);
+
+        // An empty inventory still has an installed KEK. It is not initialized again.
+        sqlx::query("DELETE FROM custody.vault_a1_inventory")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(matches!(
+            establish_kek(&runtime, &wrong_key).await,
+            Err(KekError::Witness)
+        ));
+        assert!(matches!(
+            establish_kek(&runtime, &wrong_id).await,
+            Err(KekError::Witness)
+        ));
+        establish_kek(&runtime, &current).await.unwrap();
+        assert_eq!(witness_events(&pool).await, 1);
+        assert!(
+            sqlx::query("DELETE FROM custody.vault_kek_witness")
+                .execute(&runtime)
+                .await
+                .is_err()
+        );
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn only_one_concurrent_vault_can_register_a_kek(pool: PgPool) {
+        let runtime = vault_pool(&pool).await;
+        let kek_id = Uuid::now_v7();
+        let first = test_kek(kek_id, 7);
+        let second = test_kek(kek_id, 8);
+        let outcomes = tokio::join!(
+            establish_kek(&runtime, &first),
+            establish_kek(&runtime, &second),
+        );
+        assert!(matches!(
+            outcomes,
+            (Ok(()), Err(KekError::Witness)) | (Err(KekError::Witness), Ok(()))
+        ));
+        assert_eq!(witness_events(&pool).await, 1);
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn agent_readiness_requires_kek_and_authorization_negatives(pool: PgPool) {
+        let runtime = vault_pool(&pool).await;
+        let kek_id = Uuid::now_v7();
+        let vault = test_kek(kek_id, 7);
+        let wrong_key = test_kek(kek_id, 8);
+        assert!(!ready(&runtime, &vault, true).await.unwrap());
+        establish_kek(&runtime, &vault).await.unwrap();
+        assert!(ready(&runtime, &vault, true).await.unwrap());
+        assert!(!ready(&runtime, &wrong_key, true).await.unwrap());
+
+        sqlx::query(
+            "REVOKE EXECUTE ON FUNCTION custody.agent_session(bytea, text) FROM sinete_vault",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!ready(&runtime, &vault, true).await.unwrap());
+        assert!(ready(&runtime, &vault, false).await.unwrap());
+        sqlx::query("GRANT EXECUTE ON FUNCTION custody.agent_session(bytea, text) TO sinete_vault")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(ready(&runtime, &vault, true).await.unwrap());
+
+        sqlx::query(
+            "CREATE OR REPLACE FUNCTION custody.lock_a1_usage_grant(
+                p_org uuid, p_user uuid, p_certificate uuid, p_version uuid, p_application text
+            ) RETURNS TABLE (revision bigint, confirmation text)
+            LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
+            AS $$ SELECT 1::bigint, 'provider_session'::text $$",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert!(!ready(&runtime, &vault, true).await.unwrap());
+        assert!(ready(&runtime, &vault, false).await.unwrap());
     }
 }

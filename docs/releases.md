@@ -8,9 +8,12 @@ A published preview release can also offer these desktop archives.
 | macOS Apple Silicon | `sinete-macos-arm64-preview.zip` | Extract the archive and open **Sinete Preview.app**. |
 | Windows x64 | `sinete-windows-x86_64-preview.zip` | Extract the archive and run **Sinete Preview.cmd** from the extracted folder. |
 
-Both desktop previews use simulated data. Portal access, SSO and certificate
-operations require the production desktop integration. The preview packages
-ship without publisher signing or macOS notarization.
+The desktop launcher shows the simulated UI. Starting with alpha.3, both ZIPs
+also contain `sinete-agent portal` and its operator instructions. With the
+agent profile enabled on the server, members can pair their provisioned device
+in the Console and use an approved A1 on a configured TLS portal. See the
+[agent setup](../crates/sinete-agent/README.md). The desktop archives ship
+without publisher signing or macOS notarization.
 
 A pull request that touches a build input or a manual run of the **release**
 workflow validates and uploads the archives to that workflow run.

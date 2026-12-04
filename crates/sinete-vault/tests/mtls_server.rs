@@ -17,6 +17,7 @@ use sinete_core::pki::{
 };
 use sinete_core::policy::{EXAMPLE_POLICIES, PolicyEngine};
 use sinete_core::sealed_kek::SealedKekFile;
+use sinete_proto::v1::vault_admin_client::VaultAdminClient;
 use sinete_proto::v1::{ListAllowedCertificatesRequest, SealStatusRequest, UnsealRequest};
 use sinete_vault::Config;
 use sinete_vault::admin::{AdminError, CertificateAdmin, Imported};
@@ -76,16 +77,20 @@ struct Running {
     ca: InternalCa,
     shares: Vec<sinete_core::shamir::Share>,
     _stop: tokio::sync::oneshot::Sender<()>,
+    _task: tokio::task::JoinHandle<Result<(), sinete_vault::server::ServeError>>,
 }
 
 async fn start() -> Running {
-    let now = OffsetDateTime::now_utc();
-    let ca = InternalCa::generate(now, CA_LIFETIME).unwrap();
-    let leaf = ca.issue_leaf(Identity::Vault, now, LEAF_LIFETIME).unwrap();
+    let ca = InternalCa::generate(OffsetDateTime::now_utc(), CA_LIFETIME).unwrap();
+    start_on(ca, "127.0.0.1:0".parse().unwrap()).await
+}
+
+async fn start_on(ca: InternalCa, grpc_listen: SocketAddr) -> Running {
+    let leaf = leaf(&ca, Identity::Vault);
     let (file, shares) = SealedKekFile::create("sealed:test", 2, 3).unwrap();
     let config = Config {
         listen: "127.0.0.1:0".parse().unwrap(),
-        grpc_listen: "127.0.0.1:0".parse().unwrap(),
+        grpc_listen,
         organization: "acme".into(),
         ..Config::default()
     };
@@ -113,7 +118,7 @@ async fn start() -> Running {
     let grpc = server.grpc_addr().unwrap();
     let health = server.health_addr().unwrap();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(server.run(deps, async move {
+    let task = tokio::spawn(server.run(deps, async move {
         let _ = stopped.await;
     }));
     Running {
@@ -122,6 +127,7 @@ async fn start() -> Running {
         ca,
         shares,
         _stop: stop,
+        _task: task,
     }
 }
 
@@ -178,6 +184,50 @@ async fn sealed_start_unseal_and_readiness() {
         assert_eq!(r.sealed, i == 0);
     }
     assert!(readyz(vault.health).await.contains("200"));
+}
+
+#[tokio::test]
+async fn runtime_channel_can_call_vault_again_after_restart() {
+    let Running {
+        grpc,
+        ca,
+        _stop: stop,
+        _task: task,
+        ..
+    } = start().await;
+    let op = leaf(&ca, Identity::Operator);
+    let channel =
+        client::connect_endpoint("localhost", grpc.port(), tls_for(&ca, &op, Identity::Vault))
+            .await
+            .unwrap();
+    // The runtime clients construct their tonic stub without an explicit origin.
+    let mut admin = VaultAdminClient::new(channel.clone());
+    assert!(
+        admin
+            .seal_status(SealStatusRequest {})
+            .await
+            .unwrap()
+            .into_inner()
+            .sealed
+    );
+
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(admin.seal_status(SealStatusRequest {}).await.is_err());
+
+    let _restarted = start_on(ca, grpc).await;
+    let status = admin
+        .seal_status(SealStatusRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert!(status.sealed);
+    let status = VaultAdminClient::new(channel)
+        .seal_status(SealStatusRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    assert_eq!(status.threshold, 2);
 }
 
 #[tokio::test]

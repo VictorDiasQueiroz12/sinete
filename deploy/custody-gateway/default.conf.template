@@ -18,10 +18,14 @@ map "$request_method:$request_uri" $vault_route {
 
 map "$request_method:$request_uri" $console_route {
     default 0;
-    ~^(?:GET|HEAD):/(?:login|claim|auth/(?:session-status|reauth|oidc/callback)|admin/users|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
-    ~^(?:GET|HEAD):/assets/(?:console\.(?:js|css)|inventory\.(?:js|css)|usage\.css)(?:\?.*)?$ 1;
+    ~^(?:GET|HEAD):/(?:login|claim|account|auth/(?:session-status|reauth|oidc/callback)|admin/(?:users|sso)|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
+    ~^(?:GET|HEAD):/assets/(?:console\.(?:js|css)|inventory\.(?:js|css)|custody-passkeys\.js|usage\.css)(?:\?.*)?$ 1;
     "~^(?:GET|HEAD):/downloads/[a-z0-9_-]+/[0-9a-f]{64}(?:\?.*)?$" 1;
     ~^(?:GET|HEAD|POST):/(?:certificates/[0-9A-Fa-f-]+/usage|admin/users/[0-9A-Fa-f-]+/certificate-usage)(?:\?.*)?$ 1;
+    "~^POST:/approvals/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/(?:approve|apply)$" 1;
+    ~^POST:/account/passkeys(?:/start)?$ 1;
+    ~^(?:GET|HEAD|POST):/devices$ 1;
+    ~^POST:/agent/pair/(?:start|token)$ 1;
     ~^POST:/(?:auth/(?:logout|oidc/(?:login|reauth|link)|(?:login|enroll)/(?:start|finish))|admin/invites|certificates/(?:a1/grant|a3))$ 1;
     ~^POST:/(?:admin/(?:users/[0-9A-Fa-f-]+/disable|invites/[0-9A-Fa-f-]+/revoke)|certificates/a3/[0-9A-Fa-f-]+/(?:update|delete))$ 1;
 }
@@ -59,7 +63,7 @@ upstream custody_console {
 }
 
 server {
-    listen 8443 ssl default_server;
+    listen 127.0.0.1:8444 ssl default_server;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_reject_handshake on;
     access_log off;
@@ -68,7 +72,7 @@ server {
 }
 
 server {
-    listen 8443 ssl;
+    listen 127.0.0.1:8444 ssl;
     server_name ${PUBLIC_HOST};
     ssl_certificate /etc/nginx/tls/public.crt;
     ssl_certificate_key /etc/nginx/tls/public.key;

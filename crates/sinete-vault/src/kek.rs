@@ -61,6 +61,7 @@ pub struct SealStatus {
 }
 
 enum State {
+    Unconfigured,
     Sealed(Unsealer),
     File(Arc<SealedFileKek>),
     Fixed(Arc<dyn KekProvider>),
@@ -89,6 +90,17 @@ impl std::fmt::Debug for KekSlot {
 }
 
 impl KekSlot {
+    /// A permanently unavailable Workspace KEK for the isolated Custody RPC mode.
+    pub(crate) fn unconfigured() -> Self {
+        Self {
+            inner: RwLock::new(Inner {
+                state: State::Unconfigured,
+                file: None,
+                path: None,
+            }),
+        }
+    }
+
     /// A sealed slot for `file`. Rotations write to `path` when given.
     #[must_use]
     pub fn sealed(file: SealedKekFile, path: Option<PathBuf>) -> Self {
@@ -128,9 +140,9 @@ impl KekSlot {
     /// Whether keys are unavailable.
     #[must_use]
     pub fn is_sealed(&self) -> bool {
-        self.inner
-            .read()
-            .map_or(true, |i| matches!(i.state, State::Sealed(_)))
+        self.inner.read().map_or(true, |i| {
+            matches!(i.state, State::Sealed(_) | State::Unconfigured)
+        })
     }
 
     /// The seal status.
@@ -146,6 +158,12 @@ impl KekSlot {
         };
         let threshold = inner.file.as_ref().map_or(0, SealedKekFile::threshold);
         match &inner.state {
+            State::Unconfigured => SealStatus {
+                sealed: true,
+                shares_submitted: 0,
+                threshold: 0,
+                current: None,
+            },
             State::Sealed(u) => SealStatus {
                 sealed: true,
                 shares_submitted: u.progress().0,
@@ -213,7 +231,7 @@ impl KekSlot {
         let mut inner = self.inner.write().map_err(|_| KekError::Unavailable)?;
         let current = match &inner.state {
             State::File(k) => Arc::clone(k),
-            State::Sealed(_) => return Err(KekError::Sealed),
+            State::Unconfigured | State::Sealed(_) => return Err(KekError::Sealed),
             State::Fixed(_) => return Err(KekError::NotRotatable),
         };
         let (next, file) = current.rotated()?;
@@ -236,7 +254,7 @@ impl KekSlot {
         let mut inner = self.inner.write().map_err(|_| KekError::Unavailable)?;
         let current = match &inner.state {
             State::File(k) => Arc::clone(k),
-            State::Sealed(_) => return Err(KekError::Sealed),
+            State::Unconfigured | State::Sealed(_) => return Err(KekError::Sealed),
             State::Fixed(_) => return Err(KekError::NotRotatable),
         };
         let (next, file) = current.retired(version)?;
@@ -251,7 +269,7 @@ impl KekSlot {
     fn provider(&self) -> Option<Arc<dyn KekProvider>> {
         let inner = self.inner.read().ok()?;
         match &inner.state {
-            State::Sealed(_) => None,
+            State::Unconfigured | State::Sealed(_) => None,
             State::File(k) => Some(Arc::clone(k) as Arc<dyn KekProvider>),
             State::Fixed(k) => Some(Arc::clone(k)),
         }

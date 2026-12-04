@@ -46,7 +46,9 @@ use tonic::codegen::{Body, Bytes, StdError};
 pub use config::{Config, DEFAULT_PORT};
 pub use packs::ApplicationPack;
 
-use grpc::{GrpcRemoteSigner, PemDirectoryChains, VaultClientOptions};
+use grpc::{
+    CertificateChains, GrpcRemoteSigner, PemDirectoryChains, StaticChains, VaultClientOptions,
+};
 use ledger::PostgresRecorder;
 use packs::PackError;
 use proxy::{Proxy, ProxyDeps, ProxyError};
@@ -64,9 +66,6 @@ pub enum EdgeError {
     /// The proxy configuration is invalid.
     #[error("proxy: {0}")]
     Proxy(#[from] ProxyError),
-    /// `[edge.vault] certificate_chains` is required with the proxy.
-    #[error("[edge.vault] certificate_chains is required when [edge.proxy] is configured")]
-    MissingCertificateChains,
     /// A listener failed.
     #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
@@ -92,11 +91,11 @@ impl EdgeDeps {
     ///
     /// The vault is both the [`proxy::ProxyDeps::signer`] and the
     /// [`proxy::ProxyDeps::sessions`] verifier.
+    /// Without a local chain directory, only certificates carrying a chain
+    /// from the authenticated Vault are usable.
     ///
     /// # Errors
-    ///
-    /// [`EdgeError::MissingCertificateChains`] if the proxy is configured
-    /// without `[edge.vault] certificate_chains`.
+    /// Reserved for failures constructing the configured dependencies.
     pub fn production<T>(
         vault: T,
         db: sinete_db::Db,
@@ -110,14 +109,13 @@ impl EdgeDeps {
         T::ResponseBody: Body<Data = Bytes> + Send + 'static,
         <T::ResponseBody as Body>::Error: Into<StdError> + Send,
     {
-        let chains = match (&config.vault.certificate_chains, &config.proxy) {
-            (Some(dir), _) => PemDirectoryChains::new(dir.clone()),
-            (None, Some(_)) => return Err(EdgeError::MissingCertificateChains),
-            (None, None) => PemDirectoryChains::new(std::path::PathBuf::new()),
+        let chains: Arc<dyn CertificateChains> = match &config.vault.certificate_chains {
+            Some(dir) => Arc::new(PemDirectoryChains::new(dir)),
+            None => Arc::new(StaticChains::new()),
         };
         let signer = Arc::new(GrpcRemoteSigner::new(
             vault,
-            Arc::new(chains),
+            chains,
             VaultClientOptions::from(&config.vault),
         ));
         Ok(Self {

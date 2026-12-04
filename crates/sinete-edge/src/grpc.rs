@@ -83,6 +83,9 @@ pub const DENIAL_EVENT_KEY: &str = "sinete-denial-event-bin";
 /// Longest denial field shown, in bytes.
 pub const MAX_DENIAL_FIELD: usize = 512;
 
+pub(crate) const AUTH_RESULT: &str = "x-sinete-auth-result";
+pub(crate) const ASSURANCE_REQUIRED: &str = "assurance-required";
+
 const OID_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const OID_EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
 const OID_P256: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.3.1.7");
@@ -293,6 +296,20 @@ pub fn sign_error(status: &Status) -> SignError {
     }
 }
 
+fn list_error(status: &Status) -> SignError {
+    let result = status.metadata().get_all(AUTH_RESULT);
+    let mut values = result.iter();
+    if status.code() == Code::PermissionDenied
+        && values
+            .next()
+            .is_some_and(|value| value.as_encoded_bytes() == ASSURANCE_REQUIRED.as_bytes())
+        && values.next().is_none()
+    {
+        return SignError::AssuranceRequired;
+    }
+    sign_error(status)
+}
+
 fn retryable(error: &SignError) -> bool {
     matches!(error, SignError::Timeout | SignError::Unavailable(_))
 }
@@ -355,7 +372,7 @@ where
         )
         .await
         .map_err(|_| SignError::Timeout)?
-        .map_err(|s| sign_error(&s))?;
+        .map_err(|s| list_error(&s))?;
         Ok(response
             .into_inner()
             .certificates
@@ -425,11 +442,17 @@ where
     fn certificate<'a>(
         &'a self,
         certificate: &'a CertificateId,
-        _context: &'a SigningContext,
+        context: &'a SigningContext,
     ) -> BoxFuture<'a, Result<RemoteCertificate, SignError>> {
         Box::pin(async move {
+            let custody = certificate.as_str().starts_with("ca1.");
             let chain = match self.vault_chain(certificate) {
                 Some(chain) => chain,
+                None if custody => {
+                    self.list(context).await?;
+                    self.vault_chain(certificate)
+                        .ok_or(SignError::UnknownCertificate)?
+                }
                 None => self.chains.chain(certificate).await?,
             };
             let leaf = chain.first().ok_or(SignError::UnknownCertificate)?;
@@ -438,10 +461,21 @@ where
                 KeyAlgorithm::EcdsaP256 => SignatureAlgorithm::ECDSA,
                 _ => SignatureAlgorithm::RSA,
             };
+            let schemes = if custody {
+                if key != KeyAlgorithm::Rsa {
+                    return Err(SignError::UnsupportedScheme);
+                }
+                vec![
+                    SignatureScheme::RSA_PSS_SHA256,
+                    SignatureScheme::RSA_PKCS1_SHA256,
+                ]
+            } else {
+                schemes_for(key)
+            };
             Ok(RemoteCertificate {
                 chain,
                 algorithm,
-                schemes: schemes_for(key),
+                schemes,
             })
         })
     }
@@ -507,6 +541,7 @@ where
                     actor: session_actor(token),
                     allowed: Some(allowed),
                 }),
+                Err(SignError::AssuranceRequired) => Err(SessionError::AssuranceRequired),
                 Err(SignError::SessionRejected | SignError::Denied(_)) => {
                     Err(SessionError::Invalid)
                 }
@@ -528,6 +563,27 @@ pub fn session_actor(token: &SecretString) -> String {
 mod tests {
     use super::*;
     use tonic::metadata::MetadataValue;
+
+    #[test]
+    fn only_one_exact_marker_on_a_list_denial_requires_confirmation() {
+        let mut status = Status::permission_denied("fixture");
+        assert!(matches!(list_error(&status), SignError::Denied(_)));
+        status
+            .metadata_mut()
+            .insert(AUTH_RESULT, MetadataValue::from_static(ASSURANCE_REQUIRED));
+        assert!(matches!(list_error(&status), SignError::AssuranceRequired));
+        assert!(matches!(sign_error(&status), SignError::Denied(_)));
+        status
+            .metadata_mut()
+            .append(AUTH_RESULT, MetadataValue::from_static(ASSURANCE_REQUIRED));
+        assert!(matches!(list_error(&status), SignError::Denied(_)));
+
+        let mut status = Status::unauthenticated("fixture");
+        status
+            .metadata_mut()
+            .insert(AUTH_RESULT, MetadataValue::from_static(ASSURANCE_REQUIRED));
+        assert!(matches!(list_error(&status), SignError::SessionRejected));
+    }
 
     #[test]
     fn maps_statuses_fail_closed() {

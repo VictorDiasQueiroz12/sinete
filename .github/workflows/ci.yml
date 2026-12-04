@@ -103,6 +103,16 @@ jobs:
           python3 -m unittest discover -s deploy/local-sso -p 'test_*.py'
       - name: Check the read-only Custody gateway
         run: python3 deploy/custody-gateway/test-startup.py
+      - name: Render Custody deployment profiles
+        run: |
+          helm_dir=$(mktemp -d)
+          trap 'rm -rf "$helm_dir"' EXIT
+          curl --fail --silent --show-error --location \
+            https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz \
+            -o "$helm_dir/helm.tar.gz"
+          printf '%s  %s\n' a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496 "$helm_dir/helm.tar.gz" | sha256sum --check
+          tar -xzf "$helm_dir/helm.tar.gz" -C "$helm_dir"
+          bash deploy/helm/sinete-custody/ci/test-render.sh "$helm_dir/linux-amd64/helm"
       - name: Tests (nextest)
         run: cargo nextest run --locked --no-fail-fast --no-tests=warn
       - name: Doctests

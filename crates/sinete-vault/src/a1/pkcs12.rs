@@ -16,6 +16,8 @@ use super::A1Error;
 
 const RSA_ENCRYPTION: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 pub(super) const MAX_CERTIFICATE_LEN: usize = 64 * 1024;
+const MAX_INTERMEDIATE_COUNT: usize = 8;
+const MAX_CHAIN_BYTES: usize = 256 * 1024;
 const IMPORT_LIMITS: Pkcs12Limits = Pkcs12Limits {
     max_input_len: 1024 * 1024,
     max_password_len: 1024,
@@ -26,10 +28,13 @@ const IMPORT_LIMITS: Pkcs12Limits = Pkcs12Limits {
     max_bags: 32,
 };
 
-pub(super) fn validate(
-    bundle: &[u8],
-    password: &SecretString,
-) -> Result<(PrivateKeyDer, Vec<u8>), A1Error> {
+pub(super) struct Validated {
+    pub(super) private_key: PrivateKeyDer,
+    pub(super) leaf: Vec<u8>,
+    pub(super) intermediates: Vec<Vec<u8>>,
+}
+
+pub(super) fn validate(bundle: &[u8], password: &SecretString) -> Result<Validated, A1Error> {
     let password = password.expose_secret();
     if bundle.len() > IMPORT_LIMITS.max_input_len
         || password.is_empty()
@@ -50,6 +55,7 @@ pub(super) fn validate(
     let key =
         rsa::KeyPair::from_pkcs8(private_key.as_ref()).map_err(|_| A1Error::InvalidPrivateKey)?;
     let mut matching = None;
+    let mut candidates = Vec::new();
     for der in certificates {
         let cert = parse_certificate(&der)?;
         if has_public_key(&cert, &key) {
@@ -57,10 +63,54 @@ pub(super) fn validate(
                 return Err(A1Error::CertificateMismatch);
             }
             validate_certificate(&cert)?;
-            matching = Some(der);
+            matching = Some((der, cert));
+        } else if cert
+            .tbs_certificate()
+            .get_extension::<BasicConstraints>()
+            .is_ok_and(|constraints| constraints.is_some_and(|(_, constraint)| constraint.ca))
+        {
+            candidates.push((der, cert));
         }
     }
-    Ok((private_key, matching.ok_or(A1Error::CertificateMismatch)?))
+    let (leaf, certificate) = matching.ok_or(A1Error::CertificateMismatch)?;
+    let intermediates = intermediates(&certificate, leaf.len(), candidates);
+    Ok(Validated {
+        private_key,
+        leaf,
+        intermediates,
+    })
+}
+
+// Package only the issuer path present in the bundle. Its trust and
+// signatures are checked by the TLS peer against its own trust store.
+fn intermediates(
+    leaf: &Certificate,
+    mut bytes: usize,
+    mut candidates: Vec<(Vec<u8>, Certificate)>,
+) -> Vec<Vec<u8>> {
+    let mut issuer = leaf.tbs_certificate().issuer().clone();
+    let mut chain = Vec::new();
+    for _ in 0..MAX_INTERMEDIATE_COUNT {
+        let mut matches = candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, cert))| cert.tbs_certificate().subject() == &issuer);
+        let Some((index, _)) = matches.next() else {
+            break;
+        };
+        if matches.next().is_some() {
+            break;
+        }
+        let (der, certificate) = candidates.swap_remove(index);
+        let info = certificate.tbs_certificate();
+        bytes += der.len();
+        if bytes > MAX_CHAIN_BYTES || info.subject() == info.issuer() {
+            break;
+        }
+        issuer = info.issuer().clone();
+        chain.push(der);
+    }
+    chain
 }
 
 fn classify_parse_error(error: Pkcs12Error) -> A1Error {

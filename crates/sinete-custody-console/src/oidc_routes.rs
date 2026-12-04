@@ -8,13 +8,17 @@ use axum::{
 };
 use secrecy::{ExposeSecret, SecretString};
 use sinete_core::audit::EventKind;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, CookieKind, Origin, new_proof, proof_hash},
     http::{Console, ConsoleState, read_session, required_cookie, with_cookie},
-    oidc::{CALLBACK_PATH, Callback, FederatedIdentity, FederatedRole, OidcClient},
+    oidc::{
+        CALLBACK_PATH, Callback, FederatedIdentity, FederatedRole, OidcClient, OidcError,
+        VerifiedObservation,
+    },
+    policy_revision,
     store::{self, audit, user_event},
     ui,
 };
@@ -75,6 +79,8 @@ async fn reauth_start(
 
 async fn start(state: &Console, flow: Flow) -> Result<Response, AuthError> {
     let client = state.oidc.as_ref().ok_or(AuthError::Forbidden)?;
+    let mut tx = state.pool.begin().await?;
+    policy_revision::require_current(&mut tx, client.registration()).await?;
     let (link_session, reauth_session) = match flow {
         Flow::Login => (None, None),
         Flow::Link(id) => (Some(id), None),
@@ -85,7 +91,7 @@ async fn start(state: &Console, flow: Flow) -> Result<Response, AuthError> {
             Flow::Login if state.sso_only => sqlx::query_scalar::<_, bool>(
                 "SELECT organization_id IS NULL FROM custody.console_installation WHERE singleton",
             )
-            .fetch_one(&state.pool)
+            .fetch_one(&mut *tx)
             .await?,
             _ => link_session.is_some() || reauth_session.is_some(),
         };
@@ -101,7 +107,7 @@ async fn start(state: &Console, flow: Flow) -> Result<Response, AuthError> {
     )?;
 
     sqlx::query("DELETE FROM custody.console_oidc_pending WHERE expires_at <= clock_timestamp()")
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
     sqlx::query(
         "INSERT INTO custody.console_oidc_pending
@@ -118,8 +124,9 @@ async fn start(state: &Console, flow: Flow) -> Result<Response, AuthError> {
     )
     .bind(i64::try_from(request.pending.expires_at()).map_err(|_| AuthError::Data)?)
     .bind(reauth_session)
-    .execute(&state.pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(response)
 }
 
@@ -128,6 +135,7 @@ struct TakenLogin {
     pending: Vec<u8>,
     link_session_id: Option<Uuid>,
     reauth_session_id: Option<Uuid>,
+    reauth_user_id: Option<Uuid>,
 }
 
 async fn callback(
@@ -140,20 +148,31 @@ async fn callback(
         return Ok((StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "GET")]).into_response());
     }
     let client = state.oidc.as_ref().ok_or(AuthError::Forbidden)?;
-    let browser = required_cookie(&state.origin, &headers, CookieKind::Oidc)?;
-    let callback = Callback::parse(query.as_deref().ok_or(AuthError::Unauthorized)?)
-        .map_err(|_| AuthError::Unauthorized)?;
-    // Use the pool directly so the delete commits before contacting the IdP.
+    let browser = required_cookie(&state.origin, &headers, CookieKind::Oidc)
+        .map_err(|_| AuthError::OidcAttemptExpired)?;
+    let callback = Callback::parse(query.as_deref().ok_or(AuthError::OidcFailed)?)
+        .map_err(|_| AuthError::OidcFailed)?;
+    let mut tx = state.pool.begin().await?;
+    policy_revision::require_current(&mut tx, client.registration()).await?;
+    // Commit the one-time take before contacting the IdP. Keep the initiating
+    // user so a concurrent session rotation cannot hide a later denial.
     let taken: TakenLogin = sqlx::query_as(
-        "DELETE FROM custody.console_oidc_pending
-         WHERE state_hash = $1 AND browser_hash = $2 AND expires_at > clock_timestamp()
-         RETURNING pending, link_session_id, reauth_session_id",
+        "WITH taken AS (
+             DELETE FROM custody.console_oidc_pending
+             WHERE state_hash = $1 AND browser_hash = $2 AND expires_at > clock_timestamp()
+             RETURNING pending, link_session_id, reauth_session_id
+         )
+         SELECT taken.*, s.user_id AS reauth_user_id
+         FROM taken LEFT JOIN custody.console_sessions s ON s.id = taken.reauth_session_id
+           AND s.oidc_registration = $3 AND s.expires_at > clock_timestamp()",
     )
     .bind(digest(&SHA256, callback.state().as_bytes()).as_ref())
     .bind(browser)
-    .fetch_optional(&state.pool)
+    .bind(client.registration())
+    .fetch_optional(&mut *tx)
     .await?
-    .ok_or(AuthError::Unauthorized)?;
+    .ok_or(AuthError::OidcAttemptExpired)?;
+    tx.commit().await?;
 
     let result = complete(&state, client, taken, callback).await;
     let mut response = result.into_response();
@@ -183,18 +202,25 @@ async fn complete(
     let uri = format!("{}{CALLBACK_PATH}", state.origin.value);
     let pending = client
         .open_pending(callback.state(), taken.pending)
-        .map_err(|_| AuthError::Unauthorized)?;
-    let identity = client
-        .complete(
-            &uri,
-            pending,
-            callback,
-            matches!(&flow, Flow::Reauthenticate(_)),
-        )
+        .map_err(|error| callback_error(&error, false))?;
+    let requested_at = pending.requested_at();
+    let confirming_user = match flow {
+        Flow::Reauthenticate(_) => Some(taken.reauth_user_id.ok_or(AuthError::OidcAttemptExpired)?),
+        _ => None,
+    };
+    let identity = match client
+        .complete(&uri, pending, callback, confirming_user.is_some())
         .await
-        .map_err(|_| AuthError::Unauthorized)?;
+    {
+        Ok(identity) => identity,
+        Err(error) => return complete_rejected(state, client, confirming_user, &error).await,
+    };
+
+    let role_reduced =
+        persist_returned_demotion(state, client, confirming_user, &identity, requested_at).await?;
 
     let mut tx = state.pool.begin().await?;
+    policy_revision::require_current(&mut tx, client.registration()).await?;
     let response = match flow {
         Flow::Login => login(state, &mut tx, client, &identity).await?,
         Flow::Link(session_id) => {
@@ -203,7 +229,7 @@ async fn complete(
         }
         Flow::Reauthenticate(session_id) => {
             let proof = new_proof()?;
-            rotate_session(
+            let rotation = rotate_session(
                 &mut tx,
                 &state.origin,
                 client.registration(),
@@ -211,17 +237,271 @@ async fn complete(
                 &identity,
                 &proof,
             )
-            .await?;
-            with_cookie(
-                ui::reauth_success(),
+            .await;
+            let (_, had_privileged_role) = match rotation {
+                Err(AuthError::Unauthorized) if role_reduced => {
+                    tx.rollback().await?;
+                    return Ok(demotion_response());
+                }
+                result => result?,
+            };
+            let (status, outcome) = match (
+                identity.privileged_until.is_some(),
+                identity.use_confirmed_until.is_some(),
+                had_privileged_role && identity.role == FederatedRole::Member,
+            ) {
+                (true, _, _) => (StatusCode::OK, ui::ConfirmationOutcome::Privileged),
+                (false, true, true) => (StatusCode::OK, ui::ConfirmationOutcome::UseAfterDemotion),
+                (false, true, false) => (StatusCode::OK, ui::ConfirmationOutcome::Use),
+                (false, false, _) if !client.is_versioned() => {
+                    (StatusCode::OK, ui::ConfirmationOutcome::Session)
+                }
+                (false, false, true) => (StatusCode::FORBIDDEN, ui::ConfirmationOutcome::Demoted),
+                (false, false, false) => {
+                    (StatusCode::FORBIDDEN, ui::ConfirmationOutcome::NeedsProof)
+                }
+            };
+            let mut response = with_cookie(
+                (status, ui::reauth_result(outcome)),
                 &state.origin,
                 CookieKind::Session,
                 Some(&proof),
-            )?
+            )?;
+            if status == StatusCode::FORBIDDEN {
+                response
+                    .extensions_mut()
+                    .insert(ui::AccessPage::Confirmation(outcome));
+            }
+            response
         }
     };
     tx.commit().await?;
     Ok(response)
+}
+
+fn callback_error(error: &OidcError, confirming: bool) -> AuthError {
+    match error {
+        OidcError::AdmissionDenied(_) => AuthError::AdmissionDenied,
+        OidcError::AssuranceRequired { .. } if confirming => AuthError::AssuranceRequired,
+        OidcError::AssuranceRequired { .. } => AuthError::LoginAssuranceRequired,
+        OidcError::InvalidTransaction => AuthError::OidcAttemptExpired,
+        _ => {
+            // OidcError contains fixed categories. Never log callback parameters or claims.
+            tracing::warn!(reason = %error, "console SSO response rejected");
+            AuthError::OidcFailed
+        }
+    }
+}
+
+async fn complete_rejected(
+    state: &Console,
+    client: &OidcClient,
+    confirming_user: Option<Uuid>,
+    error: &OidcError,
+) -> Result<Response, AuthError> {
+    let confirming = confirming_user.is_some();
+    let (identity, restriction) = match error {
+        OidcError::AdmissionDenied(identity) => (identity, Restriction::Admission),
+        OidcError::AssuranceRequired { observation, role } => {
+            (observation, Restriction::Role(*role))
+        }
+        _ => return Err(callback_error(error, confirming)),
+    };
+    let changed = persist_restriction(
+        &state.pool,
+        &state.origin,
+        client.registration(),
+        confirming_user,
+        identity,
+        restriction,
+    )
+    .await?;
+
+    if changed && confirming && matches!(restriction, Restriction::Role(_)) {
+        return Ok(demotion_response());
+    }
+    Err(callback_error(error, confirming))
+}
+
+fn demotion_response() -> Response {
+    let outcome = ui::ConfirmationOutcome::Demoted;
+    let mut response = (StatusCode::FORBIDDEN, ui::reauth_result(outcome)).into_response();
+    response
+        .extensions_mut()
+        .insert(ui::AccessPage::Confirmation(outcome));
+    response
+}
+
+async fn persist_returned_demotion(
+    state: &Console,
+    client: &OidcClient,
+    confirming_user: Option<Uuid>,
+    identity: &FederatedIdentity,
+    requested_at: u64,
+) -> Result<bool, AuthError> {
+    // A different callback may replace the starting session while the IdP
+    // responds. Commit any restriction for its verified owner before rotation.
+    if !client.is_versioned()
+        || identity.role == FederatedRole::Administrator
+        || confirming_user.is_none()
+    {
+        return Ok(false);
+    }
+    let Some(observation) = identity.recent_observation(requested_at) else {
+        return Ok(false);
+    };
+    persist_restriction(
+        &state.pool,
+        &state.origin,
+        client.registration(),
+        confirming_user,
+        &observation,
+        Restriction::Role(identity.role),
+    )
+    .await
+}
+
+#[derive(Clone, Copy)]
+enum Restriction {
+    Admission,
+    Role(FederatedRole),
+}
+
+async fn persist_restriction(
+    pool: &PgPool,
+    origin: &Origin,
+    registration: &[u8],
+    confirming_user: Option<Uuid>,
+    identity: &VerifiedObservation,
+    restriction: Restriction,
+) -> Result<bool, AuthError> {
+    let mut tx = pool.begin().await?;
+    policy_revision::require_current(&mut tx, registration).await?;
+    let changed =
+        record_restriction(&mut tx, origin, confirming_user, identity, restriction).await?;
+    tx.commit().await?;
+    Ok(changed)
+}
+
+async fn record_restriction(
+    tx: &mut Transaction<'_, Postgres>,
+    origin: &Origin,
+    confirming_user: Option<Uuid>,
+    identity: &VerifiedObservation,
+    restriction: Restriction,
+) -> Result<bool, AuthError> {
+    if matches!(restriction, Restriction::Role(FederatedRole::Administrator)) {
+        return Ok(false);
+    }
+    let Some(organization) = store::lock_installation(tx).await? else {
+        return Ok(false);
+    };
+    let Some(user) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT u.id
+         FROM custody.console_oidc_links l JOIN custody.console_users u ON u.id = l.user_id
+         JOIN custody.console_organizations o ON o.id = u.organization_id
+         WHERE l.issuer = $1 AND l.subject = $2 AND u.organization_id = $3
+           AND o.origin = $4 AND u.disabled_at IS NULL
+           AND ($5::uuid IS NULL OR u.id = $5)
+         FOR UPDATE OF u",
+    )
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .bind(organization)
+    .bind(&origin.value)
+    .bind(confirming_user)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    match restriction {
+        Restriction::Admission => revoke_admission(tx, identity, user, organization).await,
+        Restriction::Role(role) => reduce_role(tx, identity, user, organization, role).await,
+    }
+}
+
+async fn revoke_admission(
+    tx: &mut Transaction<'_, Postgres>,
+    identity: &VerifiedObservation,
+    user: Uuid,
+    organization: Uuid,
+) -> Result<bool, AuthError> {
+    // A denial takes precedence at equal issuance time. A newer observation
+    // of this exact identity is required to restore admission.
+    let observed = sqlx::query(
+        "UPDATE custody.console_oidc_links
+         SET last_oidc_issued_at = $3, last_oidc_admitted = FALSE,
+             last_oidc_admin = FALSE, last_oidc_auditor = FALSE
+         WHERE issuer = $1 AND subject = $2 AND user_id = $4
+           AND (last_oidc_issued_at IS NULL OR last_oidc_issued_at < $3
+                OR (last_oidc_issued_at = $3 AND last_oidc_admitted))",
+    )
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .bind(identity.issued_at)
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
+    if observed.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    // The session foreign keys cascade to pending reauthentication and to
+    // any outstanding Vault authorizations associated with those sessions.
+    let revoked = sqlx::query(
+        "DELETE FROM custody.console_sessions WHERE user_id = $1 AND oidc_registration IS NOT NULL",
+    )
+    .bind(user)
+    .execute(&mut **tx)
+    .await?;
+    audit(
+        tx,
+        &user_event(EventKind::RuleChanged, user, organization)
+            .with("action", "console.oidc.admission_revoked")
+            .with("revoked_sessions", revoked.rows_affected().to_string()),
+    )
+    .await?;
+    Ok(true)
+}
+
+async fn reduce_role(
+    tx: &mut Transaction<'_, Postgres>,
+    identity: &VerifiedObservation,
+    user: Uuid,
+    organization: Uuid,
+    role: FederatedRole,
+) -> Result<bool, AuthError> {
+    let auditor = role == FederatedRole::Auditor;
+    // Only accept a strict reduction from a token without sufficient MFA.
+    // Leaving an equal role observation alone also preserves the user's
+    // earlier, independently verified privileged lease.
+    let reduced = sqlx::query(
+        "UPDATE custody.console_oidc_links
+         SET last_oidc_issued_at = $3, last_oidc_admin = FALSE, last_oidc_auditor = $5
+         WHERE issuer = $1 AND subject = $2 AND user_id = $4
+           AND last_oidc_admitted AND last_oidc_issued_at <= $3
+           AND (last_oidc_admin OR (last_oidc_auditor AND NOT $5))",
+    )
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .bind(identity.issued_at)
+    .bind(user)
+    .bind(auditor)
+    .execute(&mut **tx)
+    .await?;
+    if reduced.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    audit(
+        tx,
+        &user_event(EventKind::RuleChanged, user, organization)
+            .with("action", "console.oidc.role_reduced")
+            .with("role", if auditor { "auditor" } else { "member" }),
+    )
+    .await?;
+    Ok(true)
 }
 
 async fn link(
@@ -293,20 +573,22 @@ async fn rotate_session(
     previous: Uuid,
     identity: &FederatedIdentity,
     proof: &SecretString,
-) -> Result<Uuid, AuthError> {
+) -> Result<(Uuid, bool), AuthError> {
     // The callback cannot rely on the Strict session cookie. Revalidate the
     // initiating session from the same browser-bound pending flow and require
     // that the signed identity is already linked to its exact user.
     let organization = store::lock_installation(tx)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    let user = sqlx::query_scalar::<_, Uuid>(
-        "SELECT u.id
+    let (user, same_account, had_privileged_role): (Uuid, bool, bool) = sqlx::query_as(
+        "SELECT u.id, EXISTS (
+             SELECT 1 FROM custody.console_oidc_links l
+             WHERE l.user_id = u.id AND l.issuer = $4 AND l.subject = $5
+         ), (s.oidc_admin_issued_at IS NOT NULL OR s.oidc_auditor_issued_at IS NOT NULL)
          FROM custody.console_sessions s JOIN custody.console_users u ON u.id = s.user_id
          JOIN custody.console_organizations o ON o.id = u.organization_id
-         JOIN custody.console_oidc_links l ON l.user_id = u.id
          WHERE s.id = $1 AND o.origin = $2 AND s.oidc_registration = $3
-           AND l.issuer = $4 AND l.subject = $5 AND u.organization_id = $6
+           AND u.organization_id = $6
            AND u.disabled_at IS NULL AND s.expires_at > clock_timestamp()
          FOR UPDATE OF u, s",
     )
@@ -319,6 +601,9 @@ async fn rotate_session(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or(AuthError::Unauthorized)?;
+    if !same_account {
+        return Err(AuthError::OidcAccountMismatch);
+    }
     observe_role(tx, user, identity).await?;
 
     let id = Uuid::now_v7();
@@ -336,6 +621,7 @@ async fn rotate_session(
         return Err(AuthError::Unauthorized);
     }
     set_federated_session(tx, id, registration, identity).await?;
+    crate::device_pair::transfer(tx, previous, id).await?;
     let deleted = sqlx::query(
         "DELETE FROM custody.console_sessions WHERE id = $1 AND expires_at > clock_timestamp()",
     )
@@ -346,7 +632,7 @@ async fn rotate_session(
         return Err(AuthError::Unauthorized);
     }
     record_session(tx, identity.role, user, organization, id, Some(previous)).await?;
-    Ok(id)
+    Ok((id, had_privileged_role))
 }
 
 async fn record_session(
@@ -402,8 +688,8 @@ async fn provision_sso_account(
     // Serialize the first login and concurrent session replacement. An earlier
     // token response must not reintroduce a privilege removed by a newer one.
     let installed = store::lock_installation(tx).await?;
-    let organization = match installed {
-        Some(id) => sqlx::query_scalar(
+    let organization = if let Some(id) = installed {
+        sqlx::query_scalar(
             "SELECT id FROM custody.console_organizations WHERE id = $1 AND origin = $2 AND name = $3",
         )
         .bind(id)
@@ -411,26 +697,34 @@ async fn provision_sso_account(
         .bind(organization_name)
         .fetch_optional(&mut **tx)
         .await?
-        .ok_or(AuthError::Conflict)?,
-        None if identity.role != FederatedRole::Administrator
-            || identity.privileged_until.is_none() =>
-        {
-            return Err(AuthError::Forbidden);
+        .ok_or(AuthError::Conflict)?
+    } else {
+        if identity.role != FederatedRole::Administrator {
+            return Err(AuthError::BootstrapRoleRequired);
         }
-        None => {
-            let id = Uuid::now_v7();
-            sqlx::query("INSERT INTO custody.console_organizations (id, name, origin) VALUES ($1, $2, $3)")
-                .bind(id)
-                .bind(organization_name)
-                .bind(&origin.value)
-                .execute(&mut **tx)
-                .await?;
-            sqlx::query("UPDATE custody.console_installation SET organization_id = $1 WHERE singleton")
-                .bind(id)
-                .execute(&mut **tx)
-                .await?;
-            id
+        let fresh: bool = sqlx::query_scalar(
+            "SELECT (to_timestamp($1::bigint::double precision) > clock_timestamp()) IS TRUE",
+        )
+        .bind(identity.privileged_until)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !fresh {
+            return Err(AuthError::LoginAssuranceRequired);
         }
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO custody.console_organizations (id, name, origin) VALUES ($1, $2, $3)",
+        )
+        .bind(id)
+        .bind(organization_name)
+        .bind(&origin.value)
+        .execute(&mut **tx)
+        .await?;
+        sqlx::query("UPDATE custody.console_installation SET organization_id = $1 WHERE singleton")
+            .bind(id)
+            .execute(&mut **tx)
+            .await?;
+        id
     };
 
     let linked = sqlx::query_as::<_, (Uuid, Uuid, bool)>(
@@ -444,7 +738,7 @@ async fn provision_sso_account(
     .await?;
     let user = match linked {
         Some((user, scoped, false)) if scoped == organization => user,
-        Some(_) => return Err(AuthError::Unauthorized),
+        Some(_) => return Err(AuthError::AdmissionDenied),
         None => {
             let user = Uuid::now_v7();
             let username = format!("oidc-{}", user.simple());
@@ -475,7 +769,7 @@ async fn provision_sso_account(
             .fetch_one(&mut **tx)
             .await?;
             if !enabled {
-                return Err(AuthError::Unauthorized);
+                return Err(AuthError::AdmissionDenied);
             }
             let action = if installed.is_none() {
                 "console.oidc.bootstrap"
@@ -500,14 +794,15 @@ async fn observe_role(
     user: Uuid,
     identity: &FederatedIdentity,
 ) -> Result<(), AuthError> {
-    // OIDC timestamps have second precision. Only an equal or more restricted
-    // role can replace another observation of the same second.
+    // OIDC timestamps have second precision. An admission denial wins a tie;
+    // within admitted observations, only an equal or more restricted role wins.
     let updated = sqlx::query(
         "UPDATE custody.console_oidc_links
-         SET last_oidc_issued_at = $3, last_oidc_admin = $4, last_oidc_auditor = $5
+         SET last_oidc_issued_at = $3, last_oidc_admin = $4, last_oidc_auditor = $5,
+             last_oidc_admitted = TRUE
          WHERE issuer = $1 AND subject = $2 AND user_id = $6
            AND (last_oidc_issued_at IS NULL OR last_oidc_issued_at < $3
-                OR (last_oidc_issued_at = $3
+                OR (last_oidc_issued_at = $3 AND last_oidc_admitted
                     AND CASE WHEN $4 THEN 2 WHEN $5 THEN 1 ELSE 0 END
                         <= CASE WHEN last_oidc_admin THEN 2 WHEN last_oidc_auditor THEN 1 ELSE 0 END))",
     )
@@ -548,6 +843,9 @@ async fn set_federated_session(
          SET oidc_registration = $1, oidc_admin_issued_at = $4, oidc_auditor_issued_at = $5,
              oidc_privileged_until = CASE WHEN $3::bigint IS NOT NULL
                  THEN LEAST(expires_at, to_timestamp($3::bigint::double precision))
+                 ELSE NULL END,
+             oidc_use_confirmed_until = CASE WHEN $6::bigint IS NOT NULL
+                 THEN LEAST(expires_at, to_timestamp($6::bigint::double precision))
                  ELSE NULL END
          WHERE id = $2",
     )
@@ -556,9 +854,87 @@ async fn set_federated_session(
     .bind(identity.privileged_until)
     .bind((identity.role == FederatedRole::Administrator).then_some(identity.issued_at))
     .bind((identity.role == FederatedRole::Auditor).then_some(identity.issued_at))
+    .bind(identity.use_confirmed_until)
     .execute(&mut **tx)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod responses {
+    use axum::body::to_bytes;
+
+    use super::*;
+    use crate::ui::AccessPage;
+
+    #[tokio::test]
+    async fn reports_distinct_callback_failures_and_a_step_up_that_preserves_the_session() {
+        for (failure, confirming, status, title, target) in [
+            (
+                OidcError::AdmissionDenied(VerifiedObservation {
+                    issuer: "https://idp.example.test".into(),
+                    subject: "sample".into(),
+                    issued_at: 1,
+                }),
+                true,
+                StatusCode::FORBIDDEN,
+                "Acesso ao Sinete recusado",
+                "/",
+            ),
+            (
+                OidcError::AssuranceRequired {
+                    observation: VerifiedObservation {
+                        issuer: "https://idp.example.test".into(),
+                        subject: "sample".into(),
+                        issued_at: 1,
+                    },
+                    role: FederatedRole::Member,
+                },
+                false,
+                StatusCode::FORBIDDEN,
+                "Confirmação exigida para entrar",
+                "/",
+            ),
+            (
+                OidcError::AssuranceRequired {
+                    observation: VerifiedObservation {
+                        issuer: "https://idp.example.test".into(),
+                        subject: "sample".into(),
+                        issued_at: 1,
+                    },
+                    role: FederatedRole::Member,
+                },
+                true,
+                StatusCode::FORBIDDEN,
+                "Confirme sua identidade",
+                "/auth/reauth",
+            ),
+            (
+                OidcError::InvalidTransaction,
+                false,
+                StatusCode::UNAUTHORIZED,
+                "Tentativa de login expirada",
+                "/",
+            ),
+            (
+                OidcError::AuthorizationFailed,
+                false,
+                StatusCode::BAD_REQUEST,
+                "Falha na entrada pelo SSO",
+                "/",
+            ),
+        ] {
+            let response = callback_error(&failure, confirming).into_response();
+            assert_eq!(response.status(), status);
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+            let page = *response.extensions().get::<AccessPage>().unwrap();
+            let rendered = page.render().into_response();
+            let body = to_bytes(rendered.into_body(), 64 * 1024).await.unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            assert!(html.contains(title));
+            assert!(html.contains(&format!("href=\"{target}\"")));
+        }
+    }
 }
 
 #[cfg(all(test, sinete_db_tests))]
@@ -584,6 +960,7 @@ mod tests {
             issued_at: 1,
             role: FederatedRole::Administrator,
             privileged_until: Some(i64::from(u32::MAX)),
+            use_confirmed_until: None,
         };
         let mut other = FederatedIdentity {
             issuer: admin.issuer.clone(),
@@ -592,6 +969,7 @@ mod tests {
             issued_at: 2,
             role: FederatedRole::Member,
             privileged_until: None,
+            use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
         let (user, _) = provision_sso_account(&mut tx, &origin, "Sample Org", &admin)
@@ -620,18 +998,32 @@ mod tests {
         let mut tx = pool.begin().await.unwrap();
         assert!(matches!(
             rotate_session(&mut tx, &origin, registration, old, &other, &new_proof).await,
-            Err(AuthError::Unauthorized)
+            Err(AuthError::OidcAccountMismatch)
         ));
         tx.rollback().await.unwrap();
+        assert!(
+            store::session(
+                &pool,
+                &origin,
+                proof_hash(old_proof.expose_secret()).unwrap(),
+                false
+            )
+            .await
+            .unwrap()
+            .is_some()
+        );
 
         // A fresh response for the same subject may remove privilege.
         other.subject.clone_from(&admin.subject);
+        other.use_confirmed_until = Some(i64::from(u32::MAX));
         let mut tx = pool.begin().await.unwrap();
-        let new = rotate_session(&mut tx, &origin, registration, old, &other, &new_proof)
-            .await
-            .unwrap();
+        let (new, had_privileged_role) =
+            rotate_session(&mut tx, &origin, registration, old, &other, &new_proof)
+                .await
+                .unwrap();
         tx.commit().await.unwrap();
         assert_ne!(old, new);
+        assert!(had_privileged_role);
         assert!(
             store::session(
                 &pool,
@@ -643,17 +1035,19 @@ mod tests {
             .unwrap()
             .is_none()
         );
-        let (new_user, new_expiry, privileged): (Uuid, String, bool) = sqlx::query_as(
-            "SELECT user_id, expires_at::text, oidc_privileged_until IS NOT NULL
+        let (new_user, new_expiry, privileged, use_expiry): (Uuid, String, bool, String) =
+            sqlx::query_as(
+                "SELECT user_id, expires_at::text, oidc_privileged_until IS NOT NULL,
+                    oidc_use_confirmed_until::text
              FROM custody.console_sessions WHERE id = $1",
-        )
-        .bind(new)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+            )
+            .bind(new)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(
-            (new_user, new_expiry, privileged),
-            (user, expires_at, false)
+            (new_user, new_expiry, privileged, use_expiry),
+            (user, expires_at.clone(), false, expires_at)
         );
     }
 
@@ -671,11 +1065,17 @@ mod tests {
             issued_at: 1,
             role: FederatedRole::Administrator,
             privileged_until: None,
+            use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
         assert!(matches!(
             provision_sso_account(&mut tx, &origin, "Sample Org", &admin).await,
-            Err(AuthError::Forbidden)
+            Err(AuthError::LoginAssuranceRequired)
+        ));
+        admin.privileged_until = Some(1);
+        assert!(matches!(
+            provision_sso_account(&mut tx, &origin, "Sample Org", &admin).await,
+            Err(AuthError::LoginAssuranceRequired)
         ));
         tx.rollback().await.unwrap();
 
@@ -735,11 +1135,12 @@ mod tests {
             issued_at: 1,
             role: FederatedRole::Member,
             privileged_until: None,
+            use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
         assert!(matches!(
             provision_sso_account(&mut tx, &origin, "Sample Org", &member).await,
-            Err(AuthError::Forbidden)
+            Err(AuthError::BootstrapRoleRequired)
         ));
         tx.rollback().await.unwrap();
 
@@ -750,11 +1151,12 @@ mod tests {
             issued_at: 1,
             role: FederatedRole::Auditor,
             privileged_until: Some(i64::from(u32::MAX)),
+            use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
         assert!(matches!(
             provision_sso_account(&mut tx, &origin, "Sample Org", &auditor).await,
-            Err(AuthError::Forbidden)
+            Err(AuthError::BootstrapRoleRequired)
         ));
         tx.rollback().await.unwrap();
 
@@ -765,6 +1167,7 @@ mod tests {
             issued_at: 1,
             role: FederatedRole::Administrator,
             privileged_until: Some(i64::from(u32::MAX)),
+            use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
         let (admin_user, organization) =
@@ -882,5 +1285,336 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+}
+
+#[cfg(all(test, sinete_db_tests))]
+mod revocation_tests {
+    #![allow(
+        clippy::unwrap_used,
+        reason = "fixture setup must fail the test on error"
+    )]
+
+    use sqlx::PgPool;
+
+    use super::*;
+    use crate::Config;
+
+    const ISSUER: &str = "https://idp.example.test";
+    const REGISTRATION: &[u8; 32] = &[1; 32];
+
+    struct Account {
+        identity: FederatedIdentity,
+        user: Uuid,
+        organization: Uuid,
+        session: Uuid,
+    }
+
+    fn origin() -> Origin {
+        Origin::from_config(&Config {
+            origin: Some("https://console.example.test".into()),
+            sso_only: true,
+            ..Config::default()
+        })
+        .unwrap()
+    }
+
+    async fn account(pool: &PgPool, origin: &Origin, subject: &str) -> Account {
+        let identity = FederatedIdentity {
+            issuer: ISSUER.into(),
+            subject: subject.into(),
+            display_name: None,
+            issued_at: 10,
+            role: FederatedRole::Administrator,
+            privileged_until: Some(i64::from(u32::MAX)),
+            use_confirmed_until: None,
+        };
+        let mut tx = pool.begin().await.unwrap();
+        let (user, organization) = provision_sso_account(&mut tx, origin, "Sample Org", &identity)
+            .await
+            .unwrap();
+        let session = issue_session(
+            &mut tx,
+            REGISTRATION,
+            &identity,
+            user,
+            &new_proof().unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        Account {
+            identity,
+            user,
+            organization,
+            session,
+        }
+    }
+
+    async fn restrict(
+        pool: &PgPool,
+        origin: &Origin,
+        initiator: Option<Uuid>,
+        subject: &str,
+        issued_at: i64,
+        restriction: Restriction,
+    ) -> bool {
+        let mut tx = pool.begin().await.unwrap();
+        let changed = record_restriction(
+            &mut tx,
+            origin,
+            initiator,
+            &VerifiedObservation {
+                issuer: ISSUER.into(),
+                subject: subject.into(),
+                issued_at,
+            },
+            restriction,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        changed
+    }
+
+    async fn has_session(pool: &PgPool, session: Uuid) -> bool {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM custody.console_sessions WHERE id = $1)")
+            .bind(session)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn can_administer_vault(pool: &PgPool, account: &Account) -> bool {
+        sqlx::query_scalar("SELECT custody.vault_a1_authorize($1, $2, $3, $4)")
+            .bind(account.organization)
+            .bind(account.user)
+            .bind(account.session)
+            .bind(ISSUER)
+            .fetch_one(pool)
+            .await
+            .unwrap()
+    }
+
+    async fn recorded(pool: &PgPool, action: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM public.ledger_entries
+             WHERE kind = 'sinete.rule.changed' AND position(convert_to($1, 'UTF8') IN payload) > 0",
+        )
+        .bind(action)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn signed_denial_revokes_only_its_linked_identity_and_wins_a_timestamp_tie(pool: PgPool) {
+        let origin = origin();
+        let mut primary = account(&pool, &origin, "subject-1").await;
+        let other = account(&pool, &origin, "subject-2").await;
+        let deny = Restriction::Admission;
+        assert!(!restrict(&pool, &origin, Some(primary.user), "subject-2", 11, deny).await);
+        assert!(!restrict(&pool, &origin, Some(primary.user), "subject-1", 9, deny).await);
+        assert!(!restrict(&pool, &origin, None, "unknown-subject", 11, deny).await);
+        assert!(can_administer_vault(&pool, &primary).await);
+        assert!(can_administer_vault(&pool, &other).await);
+        assert_eq!(recorded(&pool, "console.oidc.admission_revoked").await, 0);
+
+        let mut tx = pool.begin().await.unwrap();
+        let second = issue_session(
+            &mut tx,
+            REGISTRATION,
+            &primary.identity,
+            primary.user,
+            &new_proof().unwrap(),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.vault_a1_grants
+                (proof_hash, organization_id, actor_user_id, actor_session_id,
+                 actor_issuer, operation, label, expires_at)
+             VALUES (decode(repeat('7f', 32), 'hex'), $1, $2, $3, $4,
+                     'create', 'Test fixture', clock_timestamp() + interval '60 seconds')",
+        )
+        .bind(primary.organization)
+        .bind(primary.user)
+        .bind(second)
+        .bind(ISSUER)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        // A Login observation can revoke the same linked identity without a
+        // current cookie. The denial also wins at the previously seen iat.
+        assert!(restrict(&pool, &origin, None, "subject-1", 10, deny).await);
+        assert!(!has_session(&pool, primary.session).await);
+        assert!(!has_session(&pool, second).await);
+        assert!(has_session(&pool, other.session).await);
+        assert!(!can_administer_vault(&pool, &primary).await);
+        let grant_count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM custody.vault_a1_grants WHERE actor_session_id = $1",
+        )
+        .bind(second)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(grant_count, 0);
+        assert_eq!(recorded(&pool, "console.oidc.admission_revoked").await, 1);
+
+        let mut tx = pool.begin().await.unwrap();
+        assert!(matches!(
+            provision_sso_account(&mut tx, &origin, "Sample Org", &primary.identity).await,
+            Err(AuthError::Unauthorized)
+        ));
+        tx.rollback().await.unwrap();
+        primary.identity.issued_at = 11;
+        let mut tx = pool.begin().await.unwrap();
+        let (restored, _) =
+            provision_sso_account(&mut tx, &origin, "Sample Org", &primary.identity)
+                .await
+                .unwrap();
+        assert_eq!(restored, primary.user);
+        let restored_session = issue_session(
+            &mut tx,
+            REGISTRATION,
+            &primary.identity,
+            restored,
+            &new_proof().unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        assert!(restrict(&pool, &origin, Some(primary.user), "subject-1", 12, deny).await);
+        assert!(!has_session(&pool, restored_session).await);
+        assert!(has_session(&pool, other.session).await);
+        assert_eq!(recorded(&pool, "console.oidc.admission_revoked").await, 2);
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn insufficient_assurance_only_reduces_observed_roles_and_preserves_basic_session(
+        pool: PgPool,
+    ) {
+        let origin = origin();
+        let primary = account(&pool, &origin, "subject-1").await;
+        let initiator = Some(primary.user);
+        let admin = Restriction::Role(FederatedRole::Administrator);
+        let auditor = Restriction::Role(FederatedRole::Auditor);
+        let member = Restriction::Role(FederatedRole::Member);
+        assert!(!restrict(&pool, &origin, initiator, "subject-1", 12, admin).await);
+        assert!(!restrict(&pool, &origin, initiator, "subject-1", 9, member).await);
+        assert!(
+            !restrict(
+                &pool,
+                &origin,
+                Some(Uuid::now_v7()),
+                "subject-1",
+                11,
+                member
+            )
+            .await
+        );
+        assert!(can_administer_vault(&pool, &primary).await);
+
+        assert!(restrict(&pool, &origin, initiator, "subject-1", 11, auditor).await);
+        assert!(!restrict(&pool, &origin, initiator, "subject-1", 12, auditor).await);
+        assert!(!restrict(&pool, &origin, initiator, "subject-1", 13, admin).await);
+        assert!(!can_administer_vault(&pool, &primary).await);
+        assert!(has_session(&pool, primary.session).await);
+        let observation: (Option<i64>, bool, bool, bool) = sqlx::query_as(
+            "SELECT last_oidc_issued_at, last_oidc_admitted, last_oidc_admin, last_oidc_auditor
+             FROM custody.console_oidc_links WHERE issuer = $1 AND subject = 'subject-1'",
+        )
+        .bind(ISSUER)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(observation, (Some(11), true, false, true));
+        assert_eq!(recorded(&pool, "console.oidc.role_reduced").await, 1);
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn later_demotion_applies_after_a_concurrent_confirmation_rotates_the_session(
+        pool: PgPool,
+    ) {
+        let origin = origin();
+        let mut account = account(&pool, &origin, "subject-1").await;
+        let original_session = account.session;
+        let initiating_user = account.user;
+        account.identity.issued_at = 20;
+
+        // Both callbacks captured the same initiating user before contacting
+        // the provider. The administrator response completes first.
+        let mut tx = pool.begin().await.unwrap();
+        let (replacement, _) = rotate_session(
+            &mut tx,
+            &origin,
+            REGISTRATION,
+            original_session,
+            &account.identity,
+            &new_proof().unwrap(),
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        account.session = replacement;
+        assert!(can_administer_vault(&pool, &account).await);
+
+        let member = FederatedIdentity {
+            issuer: ISSUER.into(),
+            subject: "subject-1".into(),
+            issued_at: 20,
+            display_name: None,
+            role: FederatedRole::Member,
+            privileged_until: None,
+            use_confirmed_until: None,
+        };
+        // A stale result for the browser request cannot supply an observation.
+        assert!(member.recent_observation(26).is_none());
+        let observation = member.recent_observation(20).unwrap();
+        let demotion = Restriction::Role(member.role);
+        assert!(
+            persist_restriction(
+                &pool,
+                &origin,
+                REGISTRATION,
+                Some(initiating_user),
+                &observation,
+                demotion,
+            )
+            .await
+            .unwrap()
+        );
+        let mut tx = pool.begin().await.unwrap();
+        assert!(matches!(
+            rotate_session(
+                &mut tx,
+                &origin,
+                REGISTRATION,
+                original_session,
+                &member,
+                &new_proof().unwrap(),
+            )
+            .await,
+            Err(AuthError::Unauthorized)
+        ));
+        tx.rollback().await.unwrap();
+        assert!(has_session(&pool, replacement).await);
+        assert!(!can_administer_vault(&pool, &account).await);
+        assert!(
+            !persist_restriction(
+                &pool,
+                &origin,
+                REGISTRATION,
+                Some(initiating_user),
+                &observation,
+                demotion,
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(recorded(&pool, "console.oidc.role_reduced").await, 1);
     }
 }

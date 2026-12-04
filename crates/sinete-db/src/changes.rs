@@ -20,12 +20,13 @@
 
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::change::{ApprovedChange, ChangeKind};
+use sinete_core::change::{A1UsageChange, ApprovedChange, ChangeKind};
 use sinete_core::crypto::KekProvider;
 use sinete_core::id::ActorId;
 use sinete_core::policy::{self, PolicyError};
 use sinete_core::webauthn::{AdminCredential, VerifiedApproval};
 use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
 
 use crate::Db;
 use crate::certificates::{CertificateError, CertificateRepo, ImportRequest, hex};
@@ -56,6 +57,9 @@ pub enum ChangeApplyError {
         /// Version the change is based on.
         base: u64,
     },
+    /// The requested custody grant no longer refers to an applicable scope or revision.
+    #[error("custody certificate usage scope or revision changed")]
+    StaleA1Usage,
     /// The import failed (bad file or password, duplicate, sealed KEK).
     #[error(transparent)]
     Certificate(#[from] CertificateError),
@@ -76,7 +80,7 @@ impl From<sqlx::Error> for ChangeApplyError {
 /// What applying a change produced.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppliedChange {
-    /// The new policy set version, for a `rule.set`.
+    /// The new policy set version or the activated custody usage revision.
     pub policy_version: Option<u64>,
     /// The new certificate id, for a `certificate.import`.
     pub certificate_id: Option<String>,
@@ -244,8 +248,10 @@ pub async fn apply_change(
         .with("proposal", change.proposal_id.as_str())
         .with("proposed_by", change.proposed_by.as_str())
         .with("approved_by", approvers(approvals).join(","));
-    let (event, mut applied) =
-        apply_effect(&mut tx, ledger, kek, org, change, &actor, hash, event).await?;
+    let (event, mut applied) = apply_effect(
+        &mut tx, ledger, kek, org, change, &actor, hash, approvals, event,
+    )
+    .await?;
 
     let receipt = ledger.append(&mut tx, &event).await?;
     let ledger_seq = i64::try_from(receipt.seq).map_err(|_| crate::Error::SeqOutOfRange)?;
@@ -290,6 +296,7 @@ async fn apply_effect(
     change: &ApprovedChange,
     actor: &ActorId,
     hash: &[u8; 32],
+    approvals: &[VerifiedApproval],
     mut event: AuditEvent,
 ) -> Result<(AuditEvent, AppliedChange), ChangeApplyError> {
     let mut applied = AppliedChange {
@@ -382,8 +389,65 @@ async fn apply_effect(
             applied.certificate_id = Some(id);
         }
         ChangeKind::ContentAccess { .. } => return Err(ChangeApplyError::NotForVault),
+        ChangeKind::CustodyA1Usage(grant) => {
+            let revision = apply_a1_usage_grant(tx, org, grant, change, hash, approvals).await?;
+            applied.policy_version = Some(revision);
+            event = a1_usage_event(event, grant, revision);
+        }
     }
     Ok((event, applied))
+}
+
+fn a1_usage_event(event: AuditEvent, grant: &A1UsageChange, revision: u64) -> AuditEvent {
+    let action = if grant.active {
+        "vault.a1_usage.published"
+    } else {
+        "vault.a1_usage.withdrawn"
+    };
+    event
+        .with("action", action)
+        .with("organization_id", grant.organization_id.to_string())
+        .with("certificate_id", grant.certificate_id.to_string())
+        .with("version_id", grant.version_id.to_string())
+        .with("user_id", grant.user_id.to_string())
+        .with("application_id", grant.application_id.as_str())
+        .with("confirmation", grant.confirmation.name())
+        .with("revision", revision.to_string())
+}
+
+async fn apply_a1_usage_grant(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_org: &str,
+    grant: &A1UsageChange,
+    change: &ApprovedChange,
+    hash: &[u8; 32],
+    approvals: &[VerifiedApproval],
+) -> Result<u64, ChangeApplyError> {
+    let base_revision =
+        i64::try_from(grant.base_revision).map_err(|_| ChangeApplyError::StaleA1Usage)?;
+    let proposal_id =
+        Uuid::parse_str(&change.proposal_id).map_err(|_| ChangeApplyError::StaleA1Usage)?;
+    let revision: Option<i64> = sqlx::query_scalar(
+        "SELECT custody.apply_a1_usage_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+    )
+    .bind(workspace_org)
+    .bind(grant.organization_id)
+    .bind(grant.user_id)
+    .bind(grant.certificate_id)
+    .bind(grant.version_id)
+    .bind(&grant.application_id)
+    .bind(grant.confirmation.name())
+    .bind(grant.active)
+    .bind(base_revision)
+    .bind(proposal_id)
+    .bind(hash.as_slice())
+    .bind(&change.proposed_by)
+    .bind(approvers(approvals))
+    .fetch_one(&mut **tx)
+    .await?;
+    revision
+        .and_then(|number| u64::try_from(number).ok())
+        .ok_or(ChangeApplyError::StaleA1Usage)
 }
 
 fn approvers(approvals: &[VerifiedApproval]) -> Vec<String> {

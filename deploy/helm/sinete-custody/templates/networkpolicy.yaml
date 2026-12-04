@@ -1,6 +1,10 @@
 {{- include "sinete-custody.validate" . }}
 {{- $runtime := eq .Values.stage "runtime" }}
-{{- $components := ternary (list "gateway" "console" "vault") (list "migration") $runtime }}
+{{- $components := ternary (list "gateway" "console" "vault") (list .Values.stage) $runtime }}
+{{- $agent := and $runtime .Values.agent.enabled }}
+{{- if $agent }}
+{{- $components = append $components "edge" }}
+{{- end }}
 {{- $rootName := include "sinete-custody.fullname" . }}
 {{- $dns := .Values.networkPolicy.dns }}
 {{- $pg := .Values.postgres }}
@@ -24,7 +28,7 @@ spec:
         {{- end }}
       ports:
         - {protocol: TCP, port: 8443}
-  {{- else if eq $component "migration" }}
+  {{- else if not $runtime }}
   ingress: []
   {{- else }}
   ingress:
@@ -38,7 +42,17 @@ spec:
               {{- include "sinete-custody.selector" (dict "root" $ "component" "console") | nindent 14 }}
         {{- end }}
       ports:
-        - {protocol: TCP, port: {{ ternary 7445 7403 (eq $component "vault") }}}
+        - {protocol: TCP, port: {{ index (dict "edge" 7404 "vault" 7445 "console" 7403) $component }}}
+    {{- if and $agent (eq $component "vault") }}
+    - from:
+        {{- range $client := list "edge" "console" }}
+        - podSelector:
+            matchLabels:
+              {{- include "sinete-custody.selector" (dict "root" $ "component" $client) | nindent 14 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 7411}
+    {{- end }}
   {{- end }}
   egress:
     - to:
@@ -89,7 +103,35 @@ spec:
       ports:
         - {protocol: TCP, port: 7445}
     {{- end }}
-    {{- if eq $component "console" }}
+    {{- if and $agent (eq $component "gateway") }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "sinete-custody.selector" (dict "root" $ "component" "edge") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 7404}
+    {{- end }}
+    {{- if and $agent (has $component (list "edge" "console")) }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "sinete-custody.selector" (dict "root" $ "component" "vault") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 7411}
+    {{- end }}
+    {{- if and $agent (eq $component "edge") }}
+    {{- range $.Values.networkPolicy.portalEgress }}
+    - to:
+        {{- range .cidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports:
+        {{- range .ports }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- if has $component (list "console" "policy") }}
     {{- range $.Values.networkPolicy.oidcEgress }}
     - to:
         {{- if .cidrs }}

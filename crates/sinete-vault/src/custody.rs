@@ -1,3 +1,4 @@
+pub(crate) mod agent;
 mod health;
 mod http;
 mod store;
@@ -26,7 +27,7 @@ pub struct CustodyConfig {
     /// Address for isolated HTTPS. With gRPC disabled, defaults to `vault.listen`.
     pub listen: Option<SocketAddr>,
     /// Optional HTTP endpoint for private orchestrator probes in gateway mode.
-    /// This listener exposes only liveness and database readiness.
+    /// This listener exposes only liveness and readiness.
     pub health_listen: Option<SocketAddr>,
     /// Private file containing the vault runtime's Postgres connection URL.
     pub database_url_file: PathBuf,
@@ -51,15 +52,77 @@ pub struct CustodyConfig {
     pub console_origin: String,
     /// Public HTTPS origin that serves and receives the isolated A1 upload form.
     pub public_origin: String,
+    /// Exact application and host allowlist shared with the edge. Applies to
+    /// custody signing over internal gRPC. Defaults to the shipped Brazil pack.
+    pub application_pack: Option<PathBuf>,
+    /// Pack applications exposed by the Edge. Defaults to every confirmed or active application.
+    pub application_ids: Option<Vec<String>>,
 }
 
 struct Custody {
     db: sqlx::PgPool,
-    vault: LocalA1Vault,
+    vault: Arc<LocalA1Vault>,
     console_origin: HeaderValue,
     vault_origin: HeaderValue,
     gateway_mode: bool,
+    agent_mode: bool,
     in_flight: Arc<Semaphore>,
+}
+
+pub(super) struct Storage {
+    db: sqlx::PgPool,
+    vault: Arc<LocalA1Vault>,
+}
+
+impl Storage {
+    pub(super) async fn open(config: &CustodyConfig) -> io::Result<Self> {
+        let config = config.clone();
+        let (options, vault) = tokio::task::spawn_blocking(move || {
+            let url = Zeroizing::new(
+                fs::read_to_string(config.database_url_file)
+                    .map_err(|_| io::Error::other("unable to read custody database URL file"))?,
+            );
+            let disable_tls = config.disable_database_tls_for_local_dev
+                || std::env::var(DISABLE_LOCAL_DB_TLS_ENV).is_ok_and(|value| value == "true");
+            let database_tls = if disable_tls {
+                Tls::DisabledForLocalDev
+            } else {
+                Tls::VerifyFull {
+                    root_cert: config.database_ca_cert,
+                }
+            };
+            let options = DbConfig::new(SecretString::from(url.trim()), Process::Vault)
+                .with_tls(database_tls)
+                .with_statement_timeout(Duration::from_secs(10))
+                .connect_options()
+                .map_err(|_| {
+                    io::Error::new(io::ErrorKind::InvalidInput, "invalid custody database URL")
+                })?
+                .options([
+                    ("search_path", "pg_catalog,custody"),
+                    ("lock_timeout", "3s"),
+                ])
+                .disable_statement_logging();
+            let vault = LocalA1Vault::from_mounted_kek(config.kek_id, &config.kek_path)
+                .map_err(|error| io::Error::other(error.to_string()))?;
+            Ok::<_, io::Error>((options, vault))
+        })
+        .await
+        .map_err(|_| io::Error::other("unable to load custody configuration"))??;
+        let db = PgPoolOptions::new()
+            .max_connections(3)
+            .acquire_timeout(Duration::from_secs(3))
+            .connect_with(options)
+            .await
+            .map_err(|_| io::Error::other("unable to connect to custody database"))?;
+        store::establish_kek(&db, &vault)
+            .await
+            .map_err(io::Error::other)?;
+        Ok(Self {
+            db,
+            vault: Arc::new(vault),
+        })
+    }
 }
 
 fn parse_origin(value: &str) -> io::Result<url::Url> {
@@ -97,6 +160,26 @@ pub(super) async fn serve(
     config: CustodyConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
+    let storage = Storage::open(&config).await?;
+    serve_intake(address, config, storage, false, shutdown).await
+}
+
+pub(super) async fn serve_with_storage(
+    address: SocketAddr,
+    config: CustodyConfig,
+    storage: Storage,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
+    serve_intake(address, config, storage, true, shutdown).await
+}
+
+async fn serve_intake(
+    address: SocketAddr,
+    config: CustodyConfig,
+    storage: Storage,
+    agent_mode: bool,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> io::Result<()> {
     let gateway_mode = config.gateway_client_ca.is_some();
     let health_address = config.health_listen;
     if health_address.is_some() && !gateway_mode {
@@ -110,60 +193,29 @@ pub(super) async fn serve(
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid console origin"))?;
     let vault_origin = HeaderValue::from_str(&config.public_origin)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid vault origin"))?;
-    let (options, vault, tls) = tokio::task::spawn_blocking(move || {
-        let url = Zeroizing::new(
-            fs::read_to_string(config.database_url_file)
-                .map_err(|_| io::Error::other("unable to read custody database URL file"))?,
-        );
-        let disable_tls = config.disable_database_tls_for_local_dev
-            || std::env::var(DISABLE_LOCAL_DB_TLS_ENV).is_ok_and(|value| value == "true");
-        let database_tls = if disable_tls {
-            Tls::DisabledForLocalDev
-        } else {
-            Tls::VerifyFull {
-                root_cert: config.database_ca_cert,
-            }
-        };
-        let options = DbConfig::new(SecretString::from(url.trim()), Process::Vault)
-            .with_tls(database_tls)
-            .with_statement_timeout(Duration::from_secs(10))
-            .connect_options()
-            .map_err(|_| {
-                io::Error::new(io::ErrorKind::InvalidInput, "invalid custody database URL")
-            })?
-            .options([
-                ("search_path", "pg_catalog,custody"),
-                ("lock_timeout", "3s"),
-            ])
-            .disable_statement_logging();
-        let vault = LocalA1Vault::from_mounted_kek(config.kek_id, &config.kek_path)
-            .map_err(|error| io::Error::other(error.to_string()))?;
-        let tls = tls::load(
+    let tls = tokio::task::spawn_blocking(move || {
+        tls::load(
             &config.cert_path,
             &config.key_path,
             config.gateway_client_ca.as_deref(),
-        )?;
-        Ok::<_, io::Error>((options, vault, tls))
+        )
     })
     .await
     .map_err(|_| io::Error::other("unable to load custody configuration"))??;
-    let db = PgPoolOptions::new()
-        .max_connections(3)
-        .acquire_timeout(Duration::from_secs(3))
-        .connect_with(options)
-        .await
-        .map_err(|_| io::Error::other("unable to connect to custody database"))?;
-    if gateway_mode && !store::ready(&db).await.unwrap_or(false) {
+    let Storage { db, vault } = storage;
+    if gateway_mode && !store::ready(&db, &vault, agent_mode).await.unwrap_or(false) {
         return Err(io::Error::other(
             "custody database schema or permissions are not ready",
         ));
     }
+    let probe_vault = Arc::clone(&vault);
     let app = http::router(Arc::new(Custody {
         db: db.clone(),
         vault,
         console_origin,
         vault_origin,
         gateway_mode,
+        agent_mode,
         in_flight: Arc::new(Semaphore::new(2)),
     }));
     let listener = tokio::net::TcpListener::bind(address).await?;
@@ -179,7 +231,7 @@ pub(super) async fn serve(
     };
     tokio::select! {
         result = serving => result,
-        result = health::serve(health_address, db.clone()) => result,
+        result = health::serve(health_address, db.clone(), probe_vault, agent_mode) => result,
         () = cleanup => Ok(()),
     }
 }

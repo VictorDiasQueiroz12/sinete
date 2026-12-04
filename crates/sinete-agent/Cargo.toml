@@ -18,4 +18,22 @@ serde_json.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal", "time", "process"] }
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+clap.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["client", "server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+reqwest = { workspace = true, features = ["rustls", "json"] }
+rustls.workspace = true
+rustls-pki-types.workspace = true
+secrecy = { workspace = true, features = ["serde"] }
+tokio-rustls.workspace = true
+toml.workspace = true
+url.workspace = true
+uuid.workspace = true
+x509-cert.workspace = true
+zeroize.workspace = true

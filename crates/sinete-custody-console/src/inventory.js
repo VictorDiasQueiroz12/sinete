@@ -81,6 +81,11 @@
             if (response.status === 401 || response.status === 403) {
                 document.dispatchEvent(new Event("sinete-session-check"));
             }
+            if (response.headers.get("X-Sinete-Auth-Result") === "assurance-required") {
+                throw new Error("Confirme sua identidade para continuar. Sua sessão continua ativa.", {
+                    cause: response.status,
+                });
+            }
             const messages = {
                 400: "Confira os campos e tente novamente.",
                 401: "Sua sessão expirou.",

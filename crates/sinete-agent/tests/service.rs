@@ -46,20 +46,33 @@ impl Running {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn macos_requires_exact_demo_flag() {
-    for args in [&[][..], &["--unknown"][..], &["--demo", "--unknown"][..]] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinete-agent"))
+fn macos_requires_an_explicit_agent_mode() {
+    let agent = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_sinete-agent"))
             .args(args)
             .env_remove("TMPDIR")
             .env("RUST_LOG", "error")
             .output()
-            .unwrap();
-        assert_eq!(output.status.code(), Some(1));
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let message = "macOS currently requires exactly one argument: --demo";
-        assert!(stdout.contains(message) || stderr.contains(message));
+            .unwrap()
+    };
+    let missing = agent(&[]);
+    assert!(!missing.status.success());
+    let message = "select `portal --config <file>` or `--demo`";
+    assert!(
+        String::from_utf8_lossy(&missing.stdout).contains(message)
+            || String::from_utf8_lossy(&missing.stderr).contains(message)
+    );
+    for invalid in [
+        &["--unknown"][..],
+        &["--demo", "--unknown"],
+        &["--demo", "portal"],
+        &["portal"],
+    ] {
+        assert!(!agent(invalid).status.success());
     }
+    let help = agent(&["portal", "--help"]);
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--config"));
 }
 
 fn scratch_dir(name: &str) -> PathBuf {

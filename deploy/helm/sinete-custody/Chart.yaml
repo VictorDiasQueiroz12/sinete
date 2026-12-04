@@ -2,7 +2,8 @@ apiVersion: v2
 name: sinete-custody
 description: Single-origin Sinete Custody
 type: application
-version: 0.1.0
+version: 0.2.0
+appVersion: "0.1.0-alpha.3"
 kubeVersion: ">=1.29.0-0"
 annotations:
   sinete.io/creates-secrets: "false"

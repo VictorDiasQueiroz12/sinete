@@ -174,7 +174,7 @@ fn private_response(mut response: Response) -> Response {
 }
 
 async fn ready(State(state): State<Arc<Custody>>) -> StatusCode {
-    super::health::status(&state.db).await
+    super::health::status(&state.db, &state.vault, state.agent_mode).await
 }
 
 async fn preflight(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Response {
@@ -274,10 +274,8 @@ async fn mutate(
     let (staged, _permit) = if grant.operation == "delete" {
         (None, permit)
     } else {
-        let context = CertificateContext {
-            organization_id: grant.organization_id,
-            certificate_id: Uuid::now_v7(),
-        };
+        let version = Uuid::now_v7();
+        let context = CertificateContext::for_version(grant.organization_id, version);
         let (password, bundle) = import_body(&raw)?;
         drop(raw);
         let importer = Arc::clone(&state);
@@ -289,13 +287,7 @@ async fn mutate(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
         let (sealed, permit) = result;
         let sealed = sealed?;
-        (
-            Some(store::Staged {
-                sealed,
-                version: context.certificate_id,
-            }),
-            permit,
-        )
+        (Some(store::Staged { version, sealed }), permit)
     };
 
     store::write(&state.db, &grant, certificate, staged)

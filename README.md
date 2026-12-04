@@ -13,8 +13,11 @@ pack in `packs/`.
 certificate inventory with direct A1 upload to the vault, scoped history
 and a client download page. See the [local setup](deploy/local-sso/README.md).
 The desktop release pipeline packages previews for macOS Apple Silicon and
-Windows x64. The previews use simulated data. Access to a government portal
-with a real device and certificate still needs end-to-end validation.
+Windows x64. Starting with alpha.3, the archives also include the
+`sinete-agent portal` command. An admitted SSO user pairs a provisioned
+computer and uses the published grant for a specific A1 version and portal.
+The desktop preview UI uses simulated data. Each government portal still
+needs interoperability testing with its own certificate and account.
 See [binary releases](docs/releases.md).
 
 **Install Custody with one public hostname.** A single HTTPS gateway serves the
@@ -38,8 +41,9 @@ All state lives in **Postgres** (including the insert-only, hash-chained
 ledger) and **S3** with Object Lock (session content, checkpoints, backups).
 The same image runs as a single container or replicated on Kubernetes.
 
-On the user's PC, the agent service (TPM device key, local proxy, token relay)
-and its iced app arrive in phase 4.
+For the paired desktop command, see the [agent setup](crates/sinete-agent/README.md).
+An operator supplies the device mTLS identity, trusted CAs and an allowed
+portal. The optional browser mode uses an isolated Chromium profile.
 
 See [docs/architecture.md](docs/architecture.md) and the decisions in
 [docs/adr](docs/adr).
@@ -75,7 +79,7 @@ crates/
   sinete-custody-console  SSO custody console for the lab     AGPL-3.0-only
   sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
-  sinete-agent     agent service on the PC (phase 4)          Apache-2.0
+  sinete-agent     device agent and paired portal CLI          Apache-2.0
   sinete-agent-ui  agent app, iced (phase 4)                  Apache-2.0
   sinete-ksp       Windows KSP (phase 4)                      Apache-2.0
   sinete-pkcs11    PKCS#11 module (phase 4)                   Apache-2.0

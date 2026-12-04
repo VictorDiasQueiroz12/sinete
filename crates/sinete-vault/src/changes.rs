@@ -197,6 +197,11 @@ impl ChangeStore for InMemoryChangeStore {
                 ChangeKind::ContentAccess { .. } => {
                     return Err(ChangeStoreError::Rejected("applied by the console"));
                 }
+                ChangeKind::CustodyA1Usage(_) => {
+                    return Err(ChangeStoreError::Rejected(
+                        "custody usage requires a database",
+                    ));
+                }
             }
             s.applied.insert(hash);
             s.kinds.push(change.kind.name());

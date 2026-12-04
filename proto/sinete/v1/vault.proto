@@ -52,6 +52,8 @@ message ListAllowedCertificatesRequest {
 }
 
 message CertificateSummary {
+  // Opaque identifier returned unchanged to Sign. Custody identifiers bind
+  // the selected certificate version and the active usage grant revision.
   string id = 1;
   string holder_name = 2;
   string holder_document = 3;

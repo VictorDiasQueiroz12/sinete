@@ -68,6 +68,10 @@
 .usage-entry:last-child { border-bottom: 0; padding-bottom: 0; }
 .usage-entry h3 { margin: 0; font-size: .98rem; font-weight: 680; }
 .usage-entry-label > p { margin: .25rem 0 0; font-size: .86rem; }
+.usage-assurance { color: var(--green-dark); }
+.usage-confirmation { margin-top: .55rem; }
+.usage-confirmation summary { cursor: pointer; font-size: .86rem; font-weight: 620; }
+.usage-confirmation .usage-form { margin-top: .55rem; }
 .usage-remove { min-width: 0; max-width: 18ch; text-align: right; }
 .usage-remove button { min-height: 2.55rem; }
 

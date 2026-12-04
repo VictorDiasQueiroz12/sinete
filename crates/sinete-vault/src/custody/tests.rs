@@ -37,10 +37,10 @@ fn custody_gateway_requires_an_exact_canonical_https_origin() {
     }
 }
 
-struct TestMount(PathBuf);
+pub(super) struct TestMount(pub(super) PathBuf);
 
 impl TestMount {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!("sinete-custody-{}", Uuid::now_v7()));
         fs::create_dir(&path).unwrap();
         Self(path)
@@ -125,7 +125,7 @@ fn test_state(path: &Path, gateway_mode: bool, db: sqlx::PgPool) -> Arc<Custody>
     fs::write(&kek, [7_u8; 32]).unwrap();
     Arc::new(Custody {
         db,
-        vault: LocalA1Vault::from_mounted_kek(Uuid::now_v7(), &kek).unwrap(),
+        vault: Arc::new(LocalA1Vault::from_mounted_kek(Uuid::now_v7(), &kek).unwrap()),
         console_origin: HeaderValue::from_static(PUBLIC_ORIGIN),
         vault_origin: HeaderValue::from_static(if gateway_mode {
             PUBLIC_ORIGIN
@@ -133,6 +133,7 @@ fn test_state(path: &Path, gateway_mode: bool, db: sqlx::PgPool) -> Arc<Custody>
             LEGACY_ORIGIN
         }),
         gateway_mode,
+        agent_mode: false,
         in_flight: Arc::new(Semaphore::new(2)),
     })
 }
@@ -368,6 +369,7 @@ async fn custody_gateway_imports_real_pkcs12_once_and_records_the_ledger(pool: s
     assert_eq!(records.len(), 1);
     let record = &records[0];
     assert_eq!(record.organization_id, grant.organization);
+    assert_ne!(record.id, record.version_id);
     assert!(
         state
             .vault
@@ -405,4 +407,6 @@ async fn custody_gateway_imports_real_pkcs12_once_and_records_the_ledger(pool: s
         event.get("certificate_id"),
         Some(record.id.to_string().as_str())
     );
+    // Model the first startup after upgrading a database populated by legacy intake.
+    store::establish_kek(&state.db, &state.vault).await.unwrap();
 }

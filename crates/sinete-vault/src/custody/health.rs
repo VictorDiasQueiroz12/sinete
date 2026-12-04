@@ -1,20 +1,33 @@
-use std::{future::pending, io, net::SocketAddr};
+use std::{future::pending, io, net::SocketAddr, sync::Arc};
 
 use axum::{Router, extract::State, http::StatusCode, routing::get};
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 
 use super::store;
+use crate::a1::LocalA1Vault;
 
-pub(super) async fn status(db: &PgPool) -> StatusCode {
-    if matches!(store::ready(db).await, Ok(true)) {
+pub(super) async fn status(db: &PgPool, vault: &LocalA1Vault, agent_mode: bool) -> StatusCode {
+    if matches!(store::ready(db, vault, agent_mode).await, Ok(true)) {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     }
 }
 
-pub(super) async fn serve(address: Option<SocketAddr>, db: PgPool) -> io::Result<()> {
+#[derive(Clone)]
+struct Probe {
+    db: PgPool,
+    vault: Arc<LocalA1Vault>,
+    agent_mode: bool,
+}
+
+pub(super) async fn serve(
+    address: Option<SocketAddr>,
+    db: PgPool,
+    vault: Arc<LocalA1Vault>,
+    agent_mode: bool,
+) -> io::Result<()> {
     let Some(address) = address else {
         return pending().await;
     };
@@ -22,8 +35,14 @@ pub(super) async fn serve(address: Option<SocketAddr>, db: PgPool) -> io::Result
         .route("/livez", get(|| async { StatusCode::OK }))
         .route(
             "/readyz",
-            get(|State(db): State<PgPool>| async move { status(&db).await }),
+            get(|State(probe): State<Probe>| async move {
+                status(&probe.db, &probe.vault, probe.agent_mode).await
+            }),
         )
-        .with_state(db);
+        .with_state(Probe {
+            db,
+            vault,
+            agent_mode,
+        });
     axum::serve(TcpListener::bind(address).await?, router).await
 }

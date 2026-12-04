@@ -322,7 +322,8 @@ async fn member_downloads_only_the_current_verified_github_release_asset() {
     cache.write_asset(RELEASE_BYTES);
     let page = body(send(&app, get("/downloads", Some(&cookie))).await).await;
     assert!(page.contains("https://github.com/ryro-hq/sinete/releases/tag/v0.1.0-beta.1"));
-    assert!(page.contains("Prévia com dados simulados"));
+    assert!(page.contains("interface de prévia usa dados simulados"));
+    assert!(page.contains("comando portal"));
     assert!(page.contains(&path));
 
     let asset = send(&app, get(&path, Some(&cookie))).await;

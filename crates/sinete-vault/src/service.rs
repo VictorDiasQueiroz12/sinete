@@ -39,6 +39,7 @@ use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::change::{ApprovedChange, ChangeError, ChangeKind, challenge_of};
 use sinete_core::crypto;
 use sinete_core::id::ActorId;
+use sinete_core::pki::Identity;
 use sinete_core::policy::{
     Action, AuthContext, Decision, DeviceContext, LocalTime, ProcessContext, UseContext, UseRequest,
 };
@@ -56,6 +57,7 @@ use tonic::{Request, Response, Status};
 
 use crate::audit::AuditSink;
 use crate::changes::{ApprovalSettings, ChangeStore, ChangeStoreError};
+use crate::custody::agent::{CustodySigner, TOKEN_PREFIX};
 use crate::kek::KekSlot;
 use crate::policy::PolicyHandle;
 use crate::session::{Session, SessionError, SessionVerifier};
@@ -121,6 +123,8 @@ pub struct Parts<S, A, V, C> {
 /// The `Vault` gRPC service.
 pub struct VaultService<S, A, V, C> {
     parts: Parts<S, A, V, C>,
+    custody: Option<CustodySigner>,
+    custody_only: bool,
 }
 
 impl<S, A, V, C> VaultService<S, A, V, C>
@@ -133,7 +137,132 @@ where
     /// Builds the service.
     #[must_use]
     pub fn new(parts: Parts<S, A, V, C>) -> Self {
-        Self { parts }
+        Self {
+            parts,
+            custody: None,
+            custody_only: false,
+        }
+    }
+
+    pub(crate) fn with_custody(mut self, custody: Option<CustodySigner>, only: bool) -> Self {
+        self.custody_only = only;
+        self.custody = custody;
+        self
+    }
+
+    #[allow(clippy::result_large_err, reason = "tonic defines the RPC error type")]
+    fn custody_request<T>(&self, request: &Request<T>) -> Result<&CustodySigner, Status> {
+        if request.extensions().get::<Identity>() != Some(&Identity::Edge) {
+            return Err(Status::permission_denied("edge identity required"));
+        }
+        self.custody
+            .as_ref()
+            .ok_or_else(|| Status::unauthenticated("invalid session"))
+    }
+
+    async fn sign_workspace(&self, req: SignRequest) -> Result<Response<SignResponse>, Status> {
+        if self.custody_only {
+            return Err(Status::unauthenticated("paired session required"));
+        }
+        if self.parts.kek.is_sealed() {
+            return Err(Status::unavailable("vault is sealed"));
+        }
+        let ctx = req
+            .context
+            .as_ref()
+            .ok_or_else(|| Status::invalid_argument("context is required"))?;
+        let session = self.session(ctx).await?;
+        let actor = ActorId::new(format!("user:{}", session.user));
+        let action = action_for(req.purpose)?;
+        let algorithm: SignatureAlgorithm = req
+            .algorithm
+            .parse()
+            .map_err(|_| Status::invalid_argument("unsupported algorithm"))?;
+        if req.digest.len() != algorithm.digest_len() {
+            return Err(Status::invalid_argument(
+                "digest length does not match the algorithm",
+            ));
+        }
+
+        let Some(cert) = self
+            .parts
+            .store
+            .get(&req.certificate_id)
+            .await
+            .map_err(|_| Status::unavailable("certificate store unavailable"))?
+        else {
+            // Same answer as a policy denial: do not reveal which ids exist.
+            return Err(self
+                .record_denial(
+                    &actor,
+                    ctx,
+                    &req.certificate_id,
+                    action,
+                    "unknown_certificate",
+                    &[],
+                )
+                .await);
+        };
+
+        let publisher = req.process.as_ref().map(|p| p.publisher.as_str());
+        let context = self.use_context(ctx, &session, publisher);
+        let decision = self.decide(&Self::use_request(&session, &cert, action, context));
+        let policies = match decision {
+            Decision::Allow { policies } => policies,
+            Decision::Deny { policies, errors } => {
+                let reason = if errors { "evaluation_error" } else { "policy" };
+                return Err(self
+                    .record_denial(&actor, ctx, &cert.id, action, reason, &policies)
+                    .await);
+            }
+        };
+
+        if algorithm.key_algorithm() != cert.key_algorithm {
+            return Err(Status::invalid_argument(
+                "algorithm does not match the certificate key",
+            ));
+        }
+
+        let signature = {
+            let pkcs8 = crypto::open(self.parts.kek.as_ref(), &cert.id, &cert.sealed_key).map_err(
+                |_| {
+                    tracing::error!("cannot open a certificate envelope");
+                    Status::internal("key unavailable")
+                },
+            )?;
+            let key = SigningKey::from_pkcs8(cert.key_algorithm, &pkcs8)
+                .map_err(|_| Status::internal("key unavailable"))?;
+            key.sign_digest(algorithm, &req.digest)
+                .map_err(|_| Status::internal("signing failed"))?
+            // `key` and `pkcs8` are dropped (and cleansed) here.
+        };
+
+        let mut event = AuditEvent::new(EventKind::CertificateUsed, actor)
+            .with("certificate", cert.id.as_str())
+            .with("action", action.name())
+            .with("algorithm", algorithm.name())
+            .with("digest", hex(&req.digest))
+            .with("app", ctx.app_id.as_str())
+            .with("host", ctx.host.as_str())
+            .with("device", ctx.device_id.as_str())
+            .with("source_ip", ctx.source_ip.as_str())
+            .with("trace_id", ctx.trace_id.as_str())
+            .with("policies", policies.join(","));
+        if let Some(p) = &req.process {
+            event = event
+                .with("process.path", p.path.as_str())
+                .with("process.sha256", hex(&p.sha256))
+                .with("process.publisher", p.publisher.as_str());
+        }
+        let ledger_seq = self.parts.audit.commit(event).await.map_err(|_| {
+            tracing::error!("audit commit failed; signature discarded");
+            Status::unavailable("audit ledger unavailable")
+        })?;
+
+        Ok(Response::new(SignResponse {
+            signature,
+            ledger_seq,
+        }))
     }
 
     /// Evaluates with the current policies; no policies means deny.
@@ -144,6 +273,20 @@ where
                 policies: Vec::new(),
                 errors: true,
             },
+        }
+    }
+
+    fn change_preflight(&self, change: &ApprovedChange) -> Option<&'static str> {
+        match &change.kind {
+            ChangeKind::CustodyA1Usage(_) => None,
+            _ if self.custody_only => Some("custody_only"),
+            ChangeKind::ContentAccess { .. } => Some("applied_by_console"),
+            ChangeKind::RuleSet { rule_id, cedar, .. }
+                if sinete_core::policy::validate_rule(rule_id, cedar).is_err() =>
+            {
+                Some("invalid_rule")
+            }
+            _ => None,
         }
     }
 
@@ -340,6 +483,21 @@ where
         &self,
         request: Request<ListAllowedCertificatesRequest>,
     ) -> Result<Response<ListAllowedCertificatesResponse>, Status> {
+        if let Some(ctx) = request
+            .get_ref()
+            .context
+            .as_ref()
+            .filter(|ctx| ctx.session_token.starts_with(TOKEN_PREFIX))
+        {
+            return self
+                .custody_request(&request)?
+                .list(ctx)
+                .await
+                .map(Response::new);
+        }
+        if self.custody_only {
+            return Err(Status::unauthenticated("paired session required"));
+        }
         let ctx = request
             .into_inner()
             .context
@@ -375,106 +533,19 @@ where
     }
 
     async fn sign(&self, request: Request<SignRequest>) -> Result<Response<SignResponse>, Status> {
-        if self.parts.kek.is_sealed() {
-            return Err(Status::unavailable("vault is sealed"));
-        }
-        let req = request.into_inner();
-        let ctx = req
+        if let Some(ctx) = request
+            .get_ref()
             .context
             .as_ref()
-            .ok_or_else(|| Status::invalid_argument("context is required"))?;
-        let session = self.session(ctx).await?;
-        let actor = ActorId::new(format!("user:{}", session.user));
-        let action = action_for(req.purpose)?;
-        let algorithm: SignatureAlgorithm = req
-            .algorithm
-            .parse()
-            .map_err(|_| Status::invalid_argument("unsupported algorithm"))?;
-        if req.digest.len() != algorithm.digest_len() {
-            return Err(Status::invalid_argument(
-                "digest length does not match the algorithm",
-            ));
+            .filter(|ctx| ctx.session_token.starts_with(TOKEN_PREFIX))
+        {
+            return self
+                .custody_request(&request)?
+                .sign(request.get_ref(), ctx)
+                .await
+                .map(Response::new);
         }
-
-        let Some(cert) = self
-            .parts
-            .store
-            .get(&req.certificate_id)
-            .await
-            .map_err(|_| Status::unavailable("certificate store unavailable"))?
-        else {
-            // Same answer as a policy denial: do not reveal which ids exist.
-            return Err(self
-                .record_denial(
-                    &actor,
-                    ctx,
-                    &req.certificate_id,
-                    action,
-                    "unknown_certificate",
-                    &[],
-                )
-                .await);
-        };
-
-        let publisher = req.process.as_ref().map(|p| p.publisher.as_str());
-        let context = self.use_context(ctx, &session, publisher);
-        let decision = self.decide(&Self::use_request(&session, &cert, action, context));
-        let policies = match decision {
-            Decision::Allow { policies } => policies,
-            Decision::Deny { policies, errors } => {
-                let reason = if errors { "evaluation_error" } else { "policy" };
-                return Err(self
-                    .record_denial(&actor, ctx, &cert.id, action, reason, &policies)
-                    .await);
-            }
-        };
-
-        if algorithm.key_algorithm() != cert.key_algorithm {
-            return Err(Status::invalid_argument(
-                "algorithm does not match the certificate key",
-            ));
-        }
-
-        let signature = {
-            let pkcs8 = crypto::open(self.parts.kek.as_ref(), &cert.id, &cert.sealed_key).map_err(
-                |_| {
-                    tracing::error!("cannot open a certificate envelope");
-                    Status::internal("key unavailable")
-                },
-            )?;
-            let key = SigningKey::from_pkcs8(cert.key_algorithm, &pkcs8)
-                .map_err(|_| Status::internal("key unavailable"))?;
-            key.sign_digest(algorithm, &req.digest)
-                .map_err(|_| Status::internal("signing failed"))?
-            // `key` and `pkcs8` are dropped (and cleansed) here.
-        };
-
-        let mut event = AuditEvent::new(EventKind::CertificateUsed, actor)
-            .with("certificate", cert.id.as_str())
-            .with("action", action.name())
-            .with("algorithm", algorithm.name())
-            .with("digest", hex(&req.digest))
-            .with("app", ctx.app_id.as_str())
-            .with("host", ctx.host.as_str())
-            .with("device", ctx.device_id.as_str())
-            .with("source_ip", ctx.source_ip.as_str())
-            .with("trace_id", ctx.trace_id.as_str())
-            .with("policies", policies.join(","));
-        if let Some(p) = &req.process {
-            event = event
-                .with("process.path", p.path.as_str())
-                .with("process.sha256", hex(&p.sha256))
-                .with("process.publisher", p.publisher.as_str());
-        }
-        let ledger_seq = self.parts.audit.commit(event).await.map_err(|_| {
-            tracing::error!("audit commit failed; signature discarded");
-            Status::unavailable("audit ledger unavailable")
-        })?;
-
-        Ok(Response::new(SignResponse {
-            signature,
-            ledger_seq,
-        }))
+        self.sign_workspace(request.into_inner()).await
     }
 
     async fn apply_signed_change(
@@ -497,16 +568,9 @@ where
         };
         // Dropped now: a certificate.import carries the .pfx and password.
         drop(req.change);
-        if matches!(change.kind, ChangeKind::ContentAccess { .. }) {
+        if let Some(reason) = self.change_preflight(&change) {
             return Err(self
-                .record_refused_change(Some(&change), &hash, "applied_by_console")
-                .await);
-        }
-        if let ChangeKind::RuleSet { rule_id, cedar, .. } = &change.kind
-            && sinete_core::policy::validate_rule(rule_id, cedar).is_err()
-        {
-            return Err(self
-                .record_refused_change(Some(&change), &hash, "invalid_rule")
+                .record_refused_change(Some(&change), &hash, reason)
                 .await);
         }
 
@@ -555,6 +619,17 @@ where
                     .await);
             }
         };
+        if let ChangeKind::CustodyA1Usage(grant) = &change.kind
+            && grant.active
+            && !self
+                .custody
+                .as_ref()
+                .is_some_and(|custody| custody.exposes_application(&grant.application_id))
+        {
+            return Err(self
+                .record_refused_change(Some(&change), &hash, "custody_application_disabled")
+                .await);
+        }
 
         let applied = match self
             .parts

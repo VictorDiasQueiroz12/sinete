@@ -50,6 +50,8 @@ pub struct Config {
     pub listen: SocketAddr,
     /// gRPC (mTLS) address. Loopback by default.
     pub grpc_listen: SocketAddr,
+    /// Serve only paired Custody TLS operations and signed Custody usage grants on gRPC.
+    pub custody_rpc_only: bool,
     /// The organization this vault serves (certificates, policies, admins).
     pub organization: String,
     /// The organization's UTC offset in minutes, for `context.local_time`
@@ -72,6 +74,7 @@ impl Default for Config {
         Self {
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)),
             grpc_listen: SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_GRPC_PORT)),
+            custody_rpc_only: false,
             organization: "default".to_owned(),
             utc_offset_minutes: -180,
             database: DatabaseConfig::default(),
@@ -201,6 +204,9 @@ impl Config {
                     || b.is_ascii_digit()
                     || (i > 0 && matches!(b, b'_' | b'.' | b'-'))
             });
+        if self.custody_rpc_only && self.kek.sealed_file.is_some() {
+            return Err(ConfigError::Invalid("kek.sealed_file"));
+        }
         if !org_ok {
             return Err(ConfigError::Invalid("organization"));
         }
@@ -225,7 +231,8 @@ impl Config {
     }
 
     pub(crate) fn grpc_is_configured(&self) -> bool {
-        self.database.url_file.is_some()
+        self.custody_rpc_only
+            || self.database.url_file.is_some()
             || self.tls.ca_cert.is_some()
             || self.tls.cert.is_some()
             || self.tls.key.is_some()

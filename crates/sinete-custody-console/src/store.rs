@@ -296,7 +296,7 @@ pub(crate) async fn oidc_role_is_current<'e>(
               AND CASE WHEN $4 THEN l.last_oidc_admin AND s.oidc_admin_issued_at = $3
                        ELSE l.last_oidc_auditor AND s.oidc_auditor_issued_at = $3 END
               AND s.expires_at > clock_timestamp()
-              AND s.oidc_privileged_until > clock_timestamp()
+              AND l.last_oidc_admitted AND s.oidc_privileged_until > clock_timestamp()
         )",
     )
     .bind(session.id)

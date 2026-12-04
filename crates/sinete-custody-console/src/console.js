@@ -118,10 +118,12 @@ const refreshConsoleSession = (() => {
         setContentHidden(!canOpenPage);
 
         let next = sessionRemaining;
-        const mayConfirm = canReauth && (mayElevate || sessionRequired !== "member");
+        const mayConfirm = canReauth && mayElevate;
         if (!canOpenPage) {
-            render("expired", "O acesso a esta área venceu. Confirme em outra aba para continuar.",
-                { confirm: mayConfirm, leave: true });
+            const message = mayConfirm
+                ? "Confirme sua identidade em outra aba para continuar nesta área."
+                : "Seu acesso atual não permite abrir esta área.";
+            render("expired", message, { confirm: mayConfirm, leave: true });
             if (containedFocus) (mayConfirm ? renew : home).focus();
         } else if (sessionRequired !== "member" && elevated) {
             const remaining = Math.min(sessionRemaining, privilegedUntil - now());
@@ -133,7 +135,7 @@ const refreshConsoleSession = (() => {
                 `Acesso válido até ${timeLabel(privilegedUntil)}.${upload}`, { confirm: mayConfirm });
             next = Math.min(next, warning ? remaining : remaining - 60);
         } else if (mayConfirm && !elevated) {
-            render("active", "Confirme o acesso para voltar às áreas administrativas.", { confirm: true });
+            render("active", "Confirme sua identidade para abrir as áreas protegidas pelo seu papel.", { confirm: true });
         } else {
             render("active");
         }
@@ -264,6 +266,11 @@ async function post(path, body, errorMessages = {}) {
         redirect: "error",
     });
     if (!response.ok) {
+        if (response.headers.get("X-Sinete-Auth-Result") === "assurance-required") {
+            throw new Error("Confirme sua identidade para continuar. Sua sessão continua ativa.", {
+                cause: response.status,
+            });
+        }
         const messages = {
             400: "Confira os dados e tente novamente.",
             401: "O link, a passkey ou a sessão é inválida ou expirou.",

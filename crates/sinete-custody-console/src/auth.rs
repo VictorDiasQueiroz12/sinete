@@ -12,7 +12,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use zeroize::Zeroizing;
 
-use crate::Config;
+use crate::{Config, ui::AccessPage};
 
 pub(crate) const SESSION_SECONDS: i64 = 8 * 60 * 60;
 pub(crate) const CEREMONY_SECONDS: i64 = 120;
@@ -21,6 +21,9 @@ pub(crate) const INVITE_SECONDS: i64 = 24 * 60 * 60;
 /// An error configuring or using console authentication.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
+    /// The configured application pack is unreadable or invalid.
+    #[error("invalid console application pack")]
+    ApplicationPack,
     /// The public origin is absent, invalid or unsafe for the listener.
     #[error(
         "configure a canonical HTTPS console origin or explicitly enable localhost development"
@@ -39,6 +42,15 @@ pub enum AuthError {
     /// SSO-only mode requires an enabled OIDC provider and an explicit role mapping.
     #[error("configure a valid OIDC provider and administrator role for SSO-only mode")]
     RequiredSso,
+    /// The configured issuer could not provide valid discovery metadata.
+    #[error("cannot validate OIDC discovery; check the issuer, HTTPS CA and endpoint metadata")]
+    SsoDiscovery,
+    /// The policy file does not match the active database revision.
+    #[error("the mounted OIDC policy is inactive; check policy-status and the mounted policy")]
+    InactiveSsoPolicy,
+    /// An initialized installation keeps its public origin and organization name.
+    #[error("SSO policy activation requires the installed console origin and organization name")]
+    SsoInstallationMismatch,
     /// An administrator or organization name did not meet the input rules.
     #[error("invalid organization, username or display name")]
     Input,
@@ -51,6 +63,27 @@ pub enum AuthError {
     #[doc(hidden)]
     #[error("the operation is not allowed")]
     Forbidden,
+    #[doc(hidden)]
+    #[error("this identity has not been granted access to Sinete")]
+    AdmissionDenied,
+    #[doc(hidden)]
+    #[error("an administrator must initialize this installation")]
+    BootstrapRoleRequired,
+    #[doc(hidden)]
+    #[error("your provider must confirm the configured authentication level to sign in")]
+    LoginAssuranceRequired,
+    #[doc(hidden)]
+    #[error("confirm your identity to continue this operation")]
+    AssuranceRequired,
+    #[doc(hidden)]
+    #[error("this sign-in attempt expired or was already used")]
+    OidcAttemptExpired,
+    #[doc(hidden)]
+    #[error("the sign-in response from your provider could not be accepted")]
+    OidcFailed,
+    #[doc(hidden)]
+    #[error("confirm your identity using the same account")]
+    OidcAccountMismatch,
     /// A legacy configuration attempts to opt out of required SSO.
     #[error("local console authentication is disabled; remove console.sso_only = false")]
     LocalAuthDisabled,
@@ -81,16 +114,42 @@ impl From<sqlx::Error> for AuthError {
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::Input => StatusCode::BAD_REQUEST,
+            Self::Input | Self::OidcFailed => StatusCode::BAD_REQUEST,
             Self::Conflict => StatusCode::CONFLICT,
-            Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Unauthorized | Self::OidcAttemptExpired => StatusCode::UNAUTHORIZED,
+            Self::Forbidden
+            | Self::AdmissionDenied
+            | Self::BootstrapRoleRequired
+            | Self::LoginAssuranceRequired
+            | Self::AssuranceRequired
+            | Self::OidcAccountMismatch => StatusCode::FORBIDDEN,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         if status == StatusCode::INTERNAL_SERVER_ERROR {
             tracing::error!(error = %self, "console authentication operation failed");
         }
-        (status, self.to_string()).into_response()
+        let page = match self {
+            Self::AdmissionDenied => Some(AccessPage::AdmissionDenied),
+            Self::BootstrapRoleRequired => Some(AccessPage::BootstrapRoleRequired),
+            Self::LoginAssuranceRequired => Some(AccessPage::LoginAssuranceRequired),
+            Self::AssuranceRequired => Some(AccessPage::AssuranceRequired),
+            Self::OidcAttemptExpired => Some(AccessPage::OidcAttemptExpired),
+            Self::OidcFailed => Some(AccessPage::OidcFailed),
+            Self::OidcAccountMismatch => Some(AccessPage::OidcAccountMismatch),
+            _ => None,
+        };
+        let needs_confirmation = matches!(self, Self::AssuranceRequired);
+        let mut response = (status, self.to_string()).into_response();
+        if let Some(page) = page {
+            response.extensions_mut().insert(page);
+        }
+        if needs_confirmation {
+            response.headers_mut().insert(
+                "x-sinete-auth-result",
+                HeaderValue::from_static("assurance-required"),
+            );
+        }
+        response
     }
 }
 

@@ -51,8 +51,7 @@ pub(crate) const DOWNLOADS_WINDOWS_X86_64: &str = "Windows · x64";
 pub(crate) const DOWNLOADS_WINDOWS_ARM64: &str = "Windows · ARM64";
 pub(crate) const DOWNLOADS_STABLE: &str = "Estável";
 pub(crate) const DOWNLOADS_PRERELEASE: &str = "Pré-lançamento";
-pub(crate) const DOWNLOADS_PREVIEW: &str =
-    "Prévia com dados simulados. O acesso ao gov.br está em desenvolvimento.";
+pub(crate) const DOWNLOADS_PREVIEW: &str = "A interface de prévia usa dados simulados. A partir da alpha.3, o comando portal conecta o computador aos portais configurados pela organização.";
 pub(crate) const DOWNLOADS_ACTION: &str = "Baixar";
 pub(crate) const DOWNLOADS_VERIFY: &str = "Verificar arquivo";
 

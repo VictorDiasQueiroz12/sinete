@@ -1,0 +1,22 @@
+# Keep the device TLS session intact through the gateway. Edge verifies its
+# client certificate. Ordinary browser TLS is terminated on the local listener.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
+
+map $ssl_preread_server_name $device_upstream {
+    default 127.0.0.1:1;
+    "${PUBLIC_HOST}" "${EDGE_UPSTREAM}";
+}
+
+map $ssl_preread_alpn_protocols $tls_upstream {
+    default 127.0.0.1:8444;
+    "~(?:^|,)sinete-edge/1(?:,|$)" $device_upstream;
+}
+
+server {
+    listen 8443;
+    ssl_preread on;
+    preread_timeout 10s;
+    proxy_connect_timeout 5s;
+    proxy_timeout 10m;
+    proxy_pass $tls_upstream;
+}
