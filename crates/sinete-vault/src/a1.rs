@@ -215,3 +215,6 @@ fn certificate_fingerprint(certificate_der: &[u8]) -> digest::Digest {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, sinete_db_tests))]
+pub(crate) use tests::synthetic_pkcs12;

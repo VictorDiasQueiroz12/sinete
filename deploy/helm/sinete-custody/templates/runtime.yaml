@@ -1,0 +1,200 @@
+{{- if eq .Values.stage "runtime" }}
+{{- $s := .Values.secrets }}
+{{- $gatewaySecrets := list
+  (dict "name" $s.gatewayPublicTls "items" (dict "tls.crt" "public.crt" "tls.key" "public.key"))
+  (dict "name" $s.gatewayConsoleCa "items" (dict "ca.crt" "console-ca.crt"))
+  (dict "name" $s.gatewayVaultClient "items" (dict "ca.crt" "vault-ca.crt" "tls.crt" "vault-client.crt" "tls.key" "vault-client.key"))
+}}
+{{- $consoleSecrets := list
+  (dict "name" $s.consoleTls "items" (dict "tls.crt" "server/tls.crt" "tls.key" "server/tls.key"))
+  (dict "name" $s.consoleVaultClient "items" (dict "ca.crt" "vault/ca.crt" "tls.crt" "vault/tls.crt" "tls.key" "vault/tls.key"))
+  (dict "name" $s.consoleDatabase "items" (dict "url" "db/url"))
+  (dict "name" $s.consoleOidc "items" (dict "oidc.toml" "oidc/config.toml"))
+}}
+{{- with $s.consoleOidcCa }}
+{{- $consoleSecrets = append $consoleSecrets (dict "name" . "items" (dict "ca.crt" "oidc/ca.crt")) }}
+{{- end }}
+{{- $vaultSecrets := list
+  (dict "name" $s.vaultTls "items" (dict "tls.crt" "server/tls.crt" "tls.key" "server/tls.key"))
+  (dict "name" $s.vaultClientCa "items" (dict "ca.crt" "clients/ca.crt"))
+  (dict "name" $s.vaultDatabase "items" (dict "url" "db/url"))
+  (dict "name" $s.vaultKek "items" (dict "key" "kek/key"))
+}}
+{{- with $s.postgresCa }}
+{{- $ca := dict "name" . "items" (dict "ca.crt" "db/ca.crt") }}
+{{- $consoleSecrets = append $consoleSecrets $ca }}
+{{- $vaultSecrets = append $vaultSecrets $ca }}
+{{- end }}
+{{- $secretSources := dict "gateway" $gatewaySecrets "console" $consoleSecrets "vault" $vaultSecrets }}
+{{- $ports := dict "gateway" 8443 "console" 7403 "vault" 7445 }}
+{{- range $component := list "gateway" "console" "vault" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $name := printf "%s-%s" (include "sinete-custody.fullname" $) $component }}
+{{- $values := index $.Values $component }}
+{{- $gateway := eq $component "gateway" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+  labels:
+    {{- include "sinete-custody.selector" $ctx | nindent 4 }}
+spec:
+  {{- if eq $component "console" }}
+  # Each Console process encrypts in-flight OIDC logins with its own key.
+  replicas: 1
+  strategy: {type: Recreate}
+  {{- else }}
+  replicas: {{ $values.replicas }}
+  strategy:
+    rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "sinete-custody.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "sinete-custody.selector" $ctx | nindent 8 }}
+      annotations:
+        {{- if $gateway }}
+        checksum/config: {{ include "sinete-custody.gatewayConfig" $ | sha256sum }}
+        {{- else }}
+        checksum/config: {{ include (printf "sinete-custody.%sConfig" $component) $ | sha256sum }}
+        {{- end }}
+        sinete.io/secret-revision: {{ $values.secretRevision | quote }}
+    spec:
+      {{- include "sinete-custody.podSecurity" $ | nindent 6 }}
+      containers:
+        - name: {{ $component }}
+          {{- if $gateway }}
+          image: {{ $values.image | quote }}
+          args: ["nginx", "-c", "/etc/sinete/config/nginx.conf", "-g", "daemon off;"]
+          env:
+            - {name: NGINX_ENVSUBST_TEMPLATE_DIR, value: /etc/sinete/config}
+            - {name: NGINX_ENTRYPOINT_LOCAL_RESOLVERS, value: "1"}
+            - name: NGINX_ENVSUBST_FILTER
+              value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|NGINX_LOCAL_RESOLVERS)$"
+            {{- $console := include "sinete-custody.serviceHost" (dict "root" $ "component" "console") }}
+            {{- $vault := include "sinete-custody.serviceHost" (dict "root" $ "component" "vault") }}
+            - {name: PUBLIC_HOST, value: {{ $.Values.publicHost | quote }}}
+            - {name: PUBLIC_AUTHORITY, value: {{ $.Values.publicHost | quote }}}
+            - {name: CONSOLE_UPSTREAM, value: {{ printf "%s:7403" $console | quote }}}
+            - {name: CONSOLE_TLS_NAME, value: {{ $console | quote }}}
+            - {name: VAULT_UPSTREAM, value: {{ printf "%s:7445" $vault | quote }}}
+            - {name: VAULT_TLS_NAME, value: {{ $vault | quote }}}
+          {{- else }}
+          image: {{ $.Values.image.reference | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          args: ["--config", "/etc/sinete/config/sinete.toml", {{ $component | quote }}]
+          {{- if eq $component "console" }}
+          env:
+            - {name: SINETE_CONSOLE_OIDC_CONFIG, value: /run/secrets/sinete/oidc/config.toml}
+            {{- if $values.releaseCacheClaim }}
+            - {name: SINETE_RELEASE_CACHE_DIR, value: /var/lib/sinete/releases}
+            {{- end }}
+            {{- if $s.consoleOidcCa }}
+            - {name: SINETE_CONSOLE_OIDC_CA_FILE, value: /run/secrets/sinete/oidc/ca.crt}
+            {{- end }}
+          {{- end }}
+          {{- end }}
+          {{- include "sinete-custody.containerSecurity" $ | nindent 10 }}
+          ports:
+            - {name: https, containerPort: {{ index $ports $component }}, protocol: TCP}
+            {{- if eq $component "vault" }}
+            - {name: health, containerPort: 7401, protocol: TCP}
+            {{- end }}
+          startupProbe:
+            {{- if eq $component "console" }}
+            httpGet: {scheme: HTTPS, path: /livez, port: https}
+            {{- else if eq $component "vault" }}
+            httpGet: {scheme: HTTP, path: /livez, port: health}
+            {{- else }}
+            tcpSocket: {port: https}
+            {{- end }}
+            failureThreshold: 30
+            periodSeconds: 5
+          livenessProbe:
+            {{- if eq $component "console" }}
+            httpGet: {scheme: HTTPS, path: /livez, port: https}
+            {{- else if eq $component "vault" }}
+            httpGet: {scheme: HTTP, path: /livez, port: health}
+            {{- else }}
+            tcpSocket: {port: https}
+            {{- end }}
+          readinessProbe:
+            {{- if eq $component "console" }}
+            httpGet: {scheme: HTTPS, path: /readyz, port: https}
+            {{- else if eq $component "vault" }}
+            httpGet: {scheme: HTTP, path: /readyz, port: health}
+            {{- else }}
+            tcpSocket: {port: https}
+            {{- end }}
+          resources:
+            {{- toYaml $values.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/sinete/config, readOnly: true}
+            {{- if $gateway }}
+            - {name: secrets, mountPath: /etc/nginx/tls, readOnly: true}
+            - {name: nginx-conf, mountPath: /etc/nginx/conf.d}
+            - {name: tmp, mountPath: /tmp}
+            {{- else }}
+            - {name: secrets, mountPath: /run/secrets/sinete, readOnly: true}
+            {{- if and (eq $component "console") $values.releaseCacheClaim }}
+            - {name: release-cache, mountPath: /var/lib/sinete/releases, readOnly: true}
+            {{- end }}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap: {name: {{ $name }}}
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- range index $secretSources $component }}
+              {{- include "sinete-custody.secretProjection" . | nindent 14 }}
+              {{- end }}
+        {{- if and (eq $component "console") $values.releaseCacheClaim }}
+        - name: release-cache
+          persistentVolumeClaim:
+            claimName: {{ $values.releaseCacheClaim | quote }}
+            readOnly: true
+        {{- end }}
+        {{- if $gateway }}
+        - name: nginx-conf
+          emptyDir: {sizeLimit: 1Mi}
+        - name: tmp
+          emptyDir: {medium: Memory, sizeLimit: 64Mi}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ $name }}
+  labels:
+    {{- include "sinete-custody.selector" $ctx | nindent 4 }}
+  {{- if $gateway }}
+  {{- with $values.serviceAnnotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- end }}
+spec:
+  {{- if $gateway }}
+  type: LoadBalancer
+  allocateLoadBalancerNodePorts: {{ $values.allocateLoadBalancerNodePorts }}
+  externalTrafficPolicy: {{ $values.externalTrafficPolicy }}
+  {{- with $values.loadBalancerClass }}
+  loadBalancerClass: {{ . | quote }}
+  {{- end }}
+  {{- else }}
+  type: ClusterIP
+  {{- end }}
+  selector:
+    {{- include "sinete-custody.selector" $ctx | nindent 4 }}
+  ports:
+    - {name: https, port: {{ ternary 443 (index $ports $component) $gateway }}, targetPort: https, protocol: TCP}
+{{- end }}
+{{- end }}

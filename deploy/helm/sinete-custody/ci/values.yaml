@@ -1,0 +1,14 @@
+image:
+  reference: ghcr.io/ryro-hq/sinete:test-single-origin
+publicHost: custody.example.test
+vault:
+  kekId: "444c6932-b565-47f4-a76a-a2db1d2bee78"
+secrets:
+  postgresCa: test-postgres-ca
+  consoleOidcCa: test-oidc-ca
+postgres:
+  cidrs: ["192.0.2.10/32"]
+networkPolicy:
+  oidcEgress:
+    - cidrs: ["192.0.2.20/32"]
+      ports: [443]

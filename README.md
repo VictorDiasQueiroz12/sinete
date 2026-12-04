@@ -17,6 +17,13 @@ Windows x64. The previews use simulated data. Access to a government portal
 with a real device and certificate still needs end-to-end validation.
 See [binary releases](docs/releases.md).
 
+**Install Custody with one public hostname.** A single HTTPS gateway serves the
+SSO console and sends A1 uploads to a private Vault listener over mTLS. The
+gateway can read the PFX and its password during import. Use the
+[Compose deployment](deploy/custody-gateway/) or the
+[Kubernetes chart](deploy/helm/sinete-custody/). This profile requires a build
+from this source tree. The alpha.1 binaries support the separate-origin flow.
+
 ## How it works
 
 Three processes from one binary:

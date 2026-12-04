@@ -59,6 +59,12 @@ fn bundle() -> &'static Zeroizing<Vec<u8>> {
     })
 }
 
+#[cfg(sinete_db_tests)]
+/// The synthetic A1 bundle and its test password.
+pub(crate) fn synthetic_pkcs12() -> (&'static [u8], &'static str) {
+    (bundle().as_slice(), PASSWORD)
+}
+
 fn import(vault: &LocalA1Vault) -> SealedA1 {
     vault
         .import_pkcs12(CONTEXT, bundle(), &PASSWORD.into())

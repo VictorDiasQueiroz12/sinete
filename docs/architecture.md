@@ -15,8 +15,15 @@ certificate.
 | Token | Desktop programs through KSP or PKCS#11 | User, attested device, calling program (hash, Authenticode publisher) | 4 |
 | API | ERP, legal systems | Calling service and the whole document | 5 |
 
-All three enter through the **edge**. The vault accepts connections only from
-the edge and the console, over mTLS.
+All three signing paths enter through the **edge**. The signing gRPC
+interface accepts only authorized internal identities over mTLS.
+
+For A1 inventory, a single-origin Custody deployment exposes an HTTPS gateway.
+It routes the Console UI and the upload form under one hostname. The gateway
+streams upload requests to the private Custody listener using its client
+certificate. The Console uses a separate client identity to delete a
+certificate. The gateway and browser UI are trusted during import.
+See the [Custody decision](adr/0009-integrated-installation.md).
 
 ## Processes
 

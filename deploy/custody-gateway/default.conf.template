@@ -1,0 +1,137 @@
+map $http_host $host_allowed {
+    default 0;
+    "${PUBLIC_AUTHORITY}" 1;
+}
+
+# Require origin-form requests and check the raw, case-sensitive method and path.
+# NGINX's location matching also decodes escapes and normalizes path segments.
+map $request $origin_form {
+    default 0;
+    "~^[A-Z]+ /" 1;
+}
+
+map "$request_method:$request_uri" $vault_route {
+    default 0;
+    ~^GET:/a1/upload(?:\.css|\.js)?$ 1;
+    ~^POST:/a1$ 1;
+}
+
+map "$request_method:$request_uri" $console_route {
+    default 0;
+    ~^(?:GET|HEAD):/(?:login|claim|auth/(?:session-status|reauth|oidc/callback)|admin/users|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
+    ~^(?:GET|HEAD):/assets/(?:console\.(?:js|css)|inventory\.(?:js|css)|usage\.css)(?:\?.*)?$ 1;
+    "~^(?:GET|HEAD):/downloads/[a-z0-9_-]+/[0-9a-f]{64}(?:\?.*)?$" 1;
+    ~^(?:GET|HEAD|POST):/(?:certificates/[0-9A-Fa-f-]+/usage|admin/users/[0-9A-Fa-f-]+/certificate-usage)(?:\?.*)?$ 1;
+    ~^POST:/(?:auth/(?:logout|oidc/(?:login|reauth|link)|(?:login|enroll)/(?:start|finish))|admin/invites|certificates/(?:a1/grant|a3))$ 1;
+    ~^POST:/(?:admin/(?:users/[0-9A-Fa-f-]+/disable|invites/[0-9A-Fa-f-]+/revoke)|certificates/a3/[0-9A-Fa-f-]+/(?:update|delete))$ 1;
+}
+
+map "$request_method:$http_content_length:$http_transfer_encoding" $read_has_body {
+    default 0;
+    ~^(?:GET|HEAD):(?:[1-9][0-9]*|0+[1-9][0-9]*): 1;
+    ~^(?:GET|HEAD):[^:]*:.+ 1;
+}
+
+map "$request_method:$http_content_type:$http_content_length:$http_transfer_encoding" $console_media_allowed {
+    default 0;
+    ~^(?:GET|HEAD): 1;
+    "~*^POST:application/(?:json|x-www-form-urlencoded)(?:[ ]*;[^:]*)?:" 1;
+    ~^POST::0*:$ 1;
+}
+
+map "$request_method:$http_content_type" $vault_media_allowed {
+    default 0;
+    ~^GET: 1;
+    ~*^POST:application/octet-stream$ 1;
+}
+
+# Use the container's DNS so service IP changes do not require a gateway reload.
+resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
+
+upstream custody_vault {
+    zone custody_vault 64k;
+    server ${VAULT_UPSTREAM} resolve;
+}
+
+upstream custody_console {
+    zone custody_console 64k;
+    server ${CONSOLE_UPSTREAM} resolve;
+}
+
+server {
+    listen 8443 ssl default_server;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    ssl_reject_handshake on;
+    access_log off;
+    error_log /dev/null crit;
+    return 421;
+}
+
+server {
+    listen 8443 ssl;
+    server_name ${PUBLIC_HOST};
+    ssl_certificate /etc/nginx/tls/public.crt;
+    ssl_certificate_key /etc/nginx/tls/public.key;
+
+    access_log off;
+    error_log /dev/null crit;
+    server_tokens off;
+    client_header_timeout 10s;
+    client_body_timeout 15s;
+
+    # Stream request bodies, including chunked uploads, and upstream responses.
+    proxy_http_version 1.1;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_ignore_headers X-Accel-Buffering X-Accel-Redirect;
+    proxy_max_temp_file_size 0;
+    proxy_next_upstream off;
+
+    proxy_ssl_server_name on;
+    proxy_ssl_verify on;
+    proxy_ssl_verify_depth 3;
+    proxy_ssl_protocols TLSv1.2 TLSv1.3;
+    proxy_redirect off;
+
+    if ($host_allowed = 0) { return 421; }
+    if ($origin_form = 0) { return 400; }
+    if ($read_has_body = 1) { return 400; }
+
+    location ~ ^/a1(?:$|/upload(?:\.css|\.js)?$) {
+        if ($vault_route = 0) { return 404; }
+        if ($vault_media_allowed = 0) { return 415; }
+
+        client_max_body_size 1049602;  # Vault's 1 MiB bundle + 1 KiB password + framing.
+        proxy_ssl_trusted_certificate /etc/nginx/tls/vault-ca.crt;
+        proxy_ssl_name ${VAULT_TLS_NAME};
+        proxy_ssl_certificate /etc/nginx/tls/vault-client.crt;
+        proxy_ssl_certificate_key /etc/nginx/tls/vault-client.key;
+
+        proxy_pass_request_headers off;
+        proxy_set_header Host "${PUBLIC_AUTHORITY}";
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Authorization $http_authorization;
+        proxy_hide_header Set-Cookie;
+        proxy_pass https://custody_vault;
+    }
+
+    location / {
+        if ($console_route = 0) { return 404; }
+        if ($console_media_allowed = 0) { return 415; }
+
+        client_max_body_size 32k;
+        proxy_ssl_trusted_certificate /etc/nginx/tls/console-ca.crt;
+        proxy_ssl_name ${CONSOLE_TLS_NAME};
+
+        proxy_set_header Host "${PUBLIC_AUTHORITY}";
+        proxy_set_header Forwarded "";
+        proxy_set_header X-Forwarded-Host "";
+        proxy_set_header X-Forwarded-Port "";
+        proxy_set_header X-Forwarded-Proto "";
+        proxy_set_header X-Forwarded-For "";
+        proxy_set_header X-Real-IP "";
+        proxy_set_header Authorization "";
+        proxy_pass https://custody_console;
+    }
+}

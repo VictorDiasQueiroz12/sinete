@@ -10,8 +10,13 @@ independent approval policy.
 
 Configure `listen`, `database_url_file`, `kek_path`, `kek_id`, `cert_path`,
 `key_path`, `console_origin` and `public_origin` inside `[vault.custody]`.
-Use a vault runtime account that belongs to `sinete_vault` and a distinct HTTPS
-hostname. The console origin must match exactly. The database connection
+Use a Vault runtime account that belongs to `sinete_vault`. With two public
+origins, the Console and Vault require distinct HTTPS hostnames. With the
+[single-origin gateway](../../deploy/custody-gateway/), set both origins to
+the same canonical HTTPS URL and set `gateway_client_ca` to the dedicated
+client CA. The listener authenticates the gateway for upload and the Console
+for private deletion. Optional `health_listen` exposes only liveness and
+database readiness on a separate, private HTTP port. The database connection
 verifies TLS by default. Set `database_ca_cert` for a private CA or use
 `disable_database_tls_for_local_dev = true` for the local Compose database.
 The lab container can set `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV=true`

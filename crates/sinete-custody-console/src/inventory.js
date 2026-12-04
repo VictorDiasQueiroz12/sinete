@@ -59,7 +59,7 @@
         location.reload();
     }
 
-    async function postJson(path, data) {
+    async function postJson(path, data, upstreamErrors = {}) {
         const headers = new Headers({ "Content-Type": "application/json" });
         const context = document.querySelector("[data-session-context]")?.dataset.sessionContext;
         if (context) headers.set("X-Sinete-Workspace", context);
@@ -67,6 +67,7 @@
         try {
             response = await fetch(path, {
                 method: "POST",
+                mode: "cors",
                 credentials: "same-origin",
                 cache: "no-store",
                 redirect: "error",
@@ -87,9 +88,9 @@
                 409: "O registro mudou. Atualize a página e tente novamente.",
                 422: "Confira os campos e tente novamente.",
             };
-            throw new Error(messages[response.status] || "O console não conseguiu concluir a operação.", {
-                cause: response.status,
-            });
+            const message = upstreamErrors[response.status] || messages[response.status]
+                || "O console não conseguiu concluir a operação.";
+            throw new Error(message, { cause: response.status });
         }
         return response;
     }
@@ -186,8 +187,19 @@
     });
 
     async function deleteA1(form) {
+        const request = a1GrantRequest(form, "delete");
+        if (inventory.dataset.a1DeleteViaConsole === "true") {
+            const unconfirmed = "O cofre não confirmou a exclusão. Atualize a lista antes de tentar novamente.";
+            const response = await postJson("/certificates/a1/grant", request, {
+                502: unconfirmed,
+                503: "O cofre está ocupado. Tente novamente em instantes.",
+            });
+            if (response.status !== 204) throw new Error(unconfirmed);
+            return;
+        }
+
         const address = vaultUrl("/a1");
-        const grant = await issueGrant(a1GrantRequest(form, "delete"));
+        const grant = await issueGrant(request);
         let response;
         try {
             response = await fetch(address, {

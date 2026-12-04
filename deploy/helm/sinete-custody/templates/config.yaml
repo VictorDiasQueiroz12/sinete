@@ -1,0 +1,70 @@
+{{- define "sinete-custody.consoleConfig" -}}
+[console]
+listen = "0.0.0.0:7403"
+origin = {{ printf "https://%s" .Values.publicHost | toJson }}
+sso_only = true
+
+[console.tls]
+cert_path = "/run/secrets/sinete/server/tls.crt"
+key_path = "/run/secrets/sinete/server/tls.key"
+
+[console.custody_gateway]
+delete_url = {{ printf "https://%s:7445/a1/delete" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
+ca_path = "/run/secrets/sinete/vault/ca.crt"
+cert_path = "/run/secrets/sinete/vault/tls.crt"
+key_path = "/run/secrets/sinete/vault/tls.key"
+
+[database]
+console_url_file = "/run/secrets/sinete/db/url"
+{{- if .Values.secrets.postgresCa }}
+ca_file = "/run/secrets/sinete/db/ca.crt"
+{{- end }}
+{{- end -}}
+
+{{- define "sinete-custody.vaultConfig" -}}
+[vault]
+listen = "0.0.0.0:7445"
+
+[vault.custody]
+health_listen = "0.0.0.0:7401"
+database_url_file = "/run/secrets/sinete/db/url"
+{{- if .Values.secrets.postgresCa }}
+database_ca_cert = "/run/secrets/sinete/db/ca.crt"
+{{- end }}
+kek_path = "/run/secrets/sinete/kek/key"
+kek_id = {{ .Values.vault.kekId | toJson }}
+cert_path = "/run/secrets/sinete/server/tls.crt"
+key_path = "/run/secrets/sinete/server/tls.key"
+gateway_client_ca = "/run/secrets/sinete/clients/ca.crt"
+{{- $origin := printf "https://%s" .Values.publicHost | toJson }}
+console_origin = {{ $origin }}
+public_origin = {{ $origin }}
+{{- end -}}
+
+{{- define "sinete-custody.gatewayConfig" -}}
+nginx.conf: |
+  {{- required "the chart must include files/nginx.conf" (.Files.Get "files/nginx.conf") | nindent 2 }}
+default.conf.template: |
+  {{- required "the chart must include files/default.conf.template" (.Files.Get "files/default.conf.template") | nindent 2 }}
+{{- end -}}
+
+{{- if eq .Values.stage "runtime" }}
+{{- range $component := list "console" "vault" "gateway" }}
+{{- $ctx := dict "root" $ "component" $component }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: {{ $.Release.Namespace }}
+  name: {{ include "sinete-custody.fullname" $ }}-{{ $component }}
+  labels:
+    {{- include "sinete-custody.selector" $ctx | nindent 4 }}
+data:
+  {{- if eq $component "gateway" }}
+  {{- include "sinete-custody.gatewayConfig" $ | nindent 2 }}
+  {{- else }}
+  sinete.toml: |
+    {{- include (printf "sinete-custody.%sConfig" $component) $ | nindent 4 }}
+  {{- end }}
+{{- end }}
+{{- end }}

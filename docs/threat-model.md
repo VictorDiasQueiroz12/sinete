@@ -35,6 +35,24 @@ login and quorum, checkpoints, OTLP export, Kubernetes chart).
   verification (TSA tokens, ID tokens) or they only receive data (S3,
   OTLP).
 
+### Custody with a single browser origin
+
+The gateway terminates browser TLS. Its process and anyone who can modify it
+can read the PFX and password during an upload. The Console serves code on
+the same browser origin and can also affect the upload form. Treat control
+of TLS termination, HTML, JavaScript and deployment as custody privileges.
+Keep body logging, tracing of request data, disk buffering and TLS interception
+out of this path, including any load balancer placed in front of the gateway.
+
+The gateway strips browser cookies from traffic to the Vault. The Vault
+checks an exact Origin, authenticated service identity, one-use grant and
+current administrative privilege. The Console sends deletion grants directly
+over its own mTLS channel. Only the Vault receives the wrapping key. Keeping
+separate public origins remains an option when browser isolation and TLS
+termination at the Vault are required. The following table describes the
+workspace profile; the SSO Custody profile derives its short-lived admin
+privileges from the configured identity provider.
+
 ## Compromise scenarios
 
 | Compromised | Attacker can | What limits the damage |

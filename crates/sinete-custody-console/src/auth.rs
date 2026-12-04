@@ -26,6 +26,16 @@ pub enum AuthError {
         "configure a canonical HTTPS console origin or explicitly enable localhost development"
     )]
     Origin,
+    /// The custody gateway URL or mutual TLS configuration is invalid.
+    #[error(
+        "configure console.custody_gateway with a private HTTPS deletion URL, CA and client identity"
+    )]
+    CustodyGateway,
+    /// The custody gateway needs a single exact HTTPS public origin for both services.
+    #[error(
+        "console.custody_gateway requires an HTTPS console.origin and a matching or omitted console.vault_origin"
+    )]
+    CustodyGatewayOrigin,
     /// SSO-only mode requires an enabled OIDC provider and an explicit role mapping.
     #[error("configure a valid OIDC provider and administrator role for SSO-only mode")]
     RequiredSso,

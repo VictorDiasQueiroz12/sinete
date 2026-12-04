@@ -1,3 +1,4 @@
+mod health;
 mod http;
 mod store;
 mod tls;
@@ -24,6 +25,9 @@ const DISABLE_LOCAL_DB_TLS_ENV: &str = "SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_
 pub struct CustodyConfig {
     /// Address for isolated HTTPS. With gRPC disabled, defaults to `vault.listen`.
     pub listen: Option<SocketAddr>,
+    /// Optional HTTP endpoint for private orchestrator probes in gateway mode.
+    /// This listener exposes only liveness and database readiness.
+    pub health_listen: Option<SocketAddr>,
     /// Private file containing the vault runtime's Postgres connection URL.
     pub database_url_file: PathBuf,
     /// CA certificate of the Postgres server. Defaults to system roots.
@@ -40,6 +44,9 @@ pub struct CustodyConfig {
     pub cert_path: PathBuf,
     /// PEM private key for this listener's certificate.
     pub key_path: PathBuf,
+    /// PEM trust anchors for the gateway and console client certificates.
+    /// Enables shared-origin mode and requires mTLS on the entire listener.
+    pub gateway_client_ca: Option<PathBuf>,
     /// Exact HTTPS origin of the console that authorizes A1 operations.
     pub console_origin: String,
     /// Public HTTPS origin that serves and receives the isolated A1 upload form.
@@ -51,6 +58,7 @@ struct Custody {
     vault: LocalA1Vault,
     console_origin: HeaderValue,
     vault_origin: HeaderValue,
+    gateway_mode: bool,
     in_flight: Arc<Semaphore>,
 }
 
@@ -66,19 +74,38 @@ fn parse_origin(value: &str) -> io::Result<url::Url> {
     Ok(url)
 }
 
+fn validate_origins(console: &str, public: &str, gateway_mode: bool) -> io::Result<()> {
+    let console_url = parse_origin(console)?;
+    let public_url = parse_origin(public)?;
+    if gateway_mode && console != public {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the custody gateway requires matching console and public origins",
+        ))
+    } else if !gateway_mode && console_url.host() == public_url.host() {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "vault and console require distinct hostnames",
+        ))
+    } else {
+        Ok(())
+    }
+}
+
 pub(super) async fn serve(
     address: SocketAddr,
     config: CustodyConfig,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let console_url = parse_origin(&config.console_origin)?;
-    let vault_url = parse_origin(&config.public_origin)?;
-    if console_url.host() == vault_url.host() {
+    let gateway_mode = config.gateway_client_ca.is_some();
+    let health_address = config.health_listen;
+    if health_address.is_some() && !gateway_mode {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "vault and console require distinct hostnames",
+            "separate custody probes require gateway mode",
         ));
     }
+    validate_origins(&config.console_origin, &config.public_origin, gateway_mode)?;
     let console_origin = HeaderValue::from_str(&config.console_origin)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid console origin"))?;
     let vault_origin = HeaderValue::from_str(&config.public_origin)
@@ -111,7 +138,11 @@ pub(super) async fn serve(
             .disable_statement_logging();
         let vault = LocalA1Vault::from_mounted_kek(config.kek_id, &config.kek_path)
             .map_err(|error| io::Error::other(error.to_string()))?;
-        let tls = tls::load(&config.cert_path, &config.key_path)?;
+        let tls = tls::load(
+            &config.cert_path,
+            &config.key_path,
+            config.gateway_client_ca.as_deref(),
+        )?;
         Ok::<_, io::Error>((options, vault, tls))
     })
     .await
@@ -122,14 +153,21 @@ pub(super) async fn serve(
         .connect_with(options)
         .await
         .map_err(|_| io::Error::other("unable to connect to custody database"))?;
+    if gateway_mode && !store::ready(&db).await.unwrap_or(false) {
+        return Err(io::Error::other(
+            "custody database schema or permissions are not ready",
+        ));
+    }
     let app = http::router(Arc::new(Custody {
         db: db.clone(),
         vault,
         console_origin,
         vault_origin,
+        gateway_mode,
         in_flight: Arc::new(Semaphore::new(2)),
     }));
-    let serving = tls::serve(address, tls, app, shutdown);
+    let listener = tokio::net::TcpListener::bind(address).await?;
+    let serving = tls::serve(listener, tls, app, shutdown);
     let cleanup = async {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         loop {
@@ -141,6 +179,10 @@ pub(super) async fn serve(
     };
     tokio::select! {
         result = serving => result,
+        result = health::serve(health_address, db.clone()) => result,
         () = cleanup => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests;
