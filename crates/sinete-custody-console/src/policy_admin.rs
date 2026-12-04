@@ -53,8 +53,16 @@ fn panel(revision: i64, policy: &PolicySummary<'_>) -> Markup {
                     @if !policy.auditor_roles.is_empty() { (fact("Auditor", &policy.auditor_roles.join(", "))) }
                 }
                 (fact("Login comum", if policy.login_requires_mfa { "MFA comprovado pelo SSO" } else { "Sessão válida do SSO" }))
-                div { dt { "Operações administrativas protegidas" } dd { "MFA com validade de até " (policy.max_age_seconds) " segundos" } }
-                (fact("Classes de autenticação aceitas", &policy.accepted_acr.join(", ")))
+                @if policy.privileged_requires_mfa {
+                    div { dt { "Acesso administrativo e de auditoria" } dd { "MFA com validade de até " (policy.max_age_seconds) " segundos" } }
+                } @else {
+                    (fact("Acesso administrativo e de auditoria", "Sessão SSO ativa com papel atribuído pelo provedor"))
+                }
+                @if policy.accepted_acr.is_empty() {
+                    (fact("MFA para uso de certificados", "Sem classes de autenticação configuradas"))
+                } @else {
+                    (fact("Classes de autenticação aceitas para MFA", &policy.accepted_acr.join(", ")))
+                }
             }
         }
     }

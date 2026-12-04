@@ -235,16 +235,24 @@ pub(crate) async fn session<'e>(
     lock: bool,
 ) -> Result<Option<Session>, AuthError> {
     let sql = if lock {
-        "SELECT s.id, u.id AS user_id, u.organization_id, u.is_admin,
+        // OIDC role observations lock the user before updating its sessions.
+        "WITH locked_user AS MATERIALIZED (
+             SELECT u.id, u.organization_id, u.is_admin, u.display_name
+             FROM custody.console_sessions s JOIN custody.console_users u ON u.id = s.user_id
+             JOIN custody.console_organizations o ON o.id = u.organization_id
+             WHERE s.proof_hash = $1 AND o.origin = $2
+               AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL
+             FOR UPDATE OF u
+         )
+          SELECT s.id, u.id AS user_id, u.organization_id, u.is_admin,
                  FALSE AS is_auditor, u.display_name, s.oidc_registration,
                  s.oidc_admin_issued_at, s.oidc_auditor_issued_at, o.name AS organization_name,
                  trunc(extract(epoch FROM s.expires_at))::bigint AS expires_at,
                  trunc(extract(epoch FROM s.oidc_privileged_until))::bigint AS oidc_privileged_until
-          FROM custody.console_sessions s JOIN custody.console_users u ON u.id = s.user_id
+          FROM custody.console_sessions s JOIN locked_user u ON u.id = s.user_id
           JOIN custody.console_organizations o ON o.id = u.organization_id
-          WHERE s.proof_hash = $1 AND o.origin = $2
-            AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL
-          FOR UPDATE OF s, u"
+          WHERE s.proof_hash = $1 AND s.expires_at > clock_timestamp()
+          FOR UPDATE OF s"
     } else {
         "SELECT s.id, u.id AS user_id, u.organization_id, u.is_admin,
                       FALSE AS is_auditor, u.display_name, s.oidc_registration,

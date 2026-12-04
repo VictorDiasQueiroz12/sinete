@@ -274,6 +274,15 @@ pub(crate) enum FederatedRole {
     Administrator,
 }
 
+/// Lifetime of an admitted identity's administrator or auditor access.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PrivilegedLease {
+    /// Access lasts through the locally authenticated session.
+    ProviderSession,
+    /// Access ends when fresh MFA evidence expires, within the local session.
+    VerifiedUntil(i64),
+}
+
 /// Verified federated identity and its optional confirmation leases.
 pub(crate) struct FederatedIdentity {
     /// Exact, verified issuer identifier.
@@ -283,8 +292,8 @@ pub(crate) struct FederatedIdentity {
     pub(crate) display_name: Option<String>,
     pub(crate) issued_at: i64,
     pub(crate) role: FederatedRole,
-    /// Expiration of the privileged role's verified confirmation.
-    pub(crate) privileged_until: Option<i64>,
+    /// Assurance verified for this identity's administrator or auditor role.
+    pub(crate) privilege: Option<PrivilegedLease>,
     /// V1 confirmation for certificate use, available independently of role.
     pub(crate) use_confirmed_until: Option<i64>,
 }
@@ -511,6 +520,16 @@ impl OidcClient {
         matches!(self.config.policy, AssurancePolicy::V1 { .. })
     }
 
+    /// Whether administrative or audit access requires fresh MFA.
+    pub(crate) fn privileged_requires_mfa(&self) -> bool {
+        self.config.policy.privileged_requires_mfa()
+    }
+
+    /// Whether any MFA evidence is configured for this provider.
+    pub(crate) fn has_accepted_acr(&self) -> bool {
+        !self.config.policy.accepted_acr().is_empty()
+    }
+
     /// Returns non-secret operator settings for the Console.
     pub(crate) fn policy_summary(&self) -> PolicySummary<'_> {
         let admission = self.config.policy.admission();
@@ -525,6 +544,7 @@ impl OidcClient {
             admin_roles: admin.map_or(&[], |settings| &settings.admin_roles),
             auditor_roles: admin.map_or(&[], |settings| &settings.auditor_roles),
             login_requires_mfa: self.config.policy.login_requires_mfa(),
+            privileged_requires_mfa: self.privileged_requires_mfa(),
             accepted_acr: self.config.policy.accepted_acr(),
             max_age_seconds: self.config.policy.max_age(),
         }
@@ -840,11 +860,12 @@ fn verify_id_token(
         requested_at,
         require_fresh_auth,
     )?;
-    let privileged_until = if matches!(role, FederatedRole::Administrator | FederatedRole::Auditor)
-    {
-        confirmed_until
-    } else {
-        None
+    let privilege = match role {
+        FederatedRole::Member => None,
+        _ if config.policy.privileged_requires_mfa() => {
+            confirmed_until.map(PrivilegedLease::VerifiedUntil)
+        }
+        _ => Some(PrivilegedLease::ProviderSession),
     };
     let use_confirmed_until = if config.policy.admission().is_some() {
         confirmed_until
@@ -862,7 +883,7 @@ fn verify_id_token(
         display_name,
         issued_at,
         role,
-        privileged_until,
+        privilege,
         use_confirmed_until,
     })
 }
@@ -887,9 +908,11 @@ pub(crate) struct PolicySummary<'a> {
     pub(crate) auditor_roles: &'a [String],
     /// Whether a normal Console login requires the configured MFA evidence.
     pub(crate) login_requires_mfa: bool,
+    /// Whether administrative or audit access requires fresh MFA.
+    pub(crate) privileged_requires_mfa: bool,
     /// Authentication context classes accepted from the configured issuer.
     pub(crate) accepted_acr: &'a [String],
-    /// Maximum age of privileged authentication in seconds.
+    /// Maximum age of fresh MFA in seconds.
     pub(crate) max_age_seconds: u64,
 }
 
@@ -997,6 +1020,10 @@ fn registration(config: &ProviderConfig) -> [u8; 32] {
             binding.update(&[u8::from(config.policy.login_requires_mfa())]);
             fields(&mut binding, accepted_acr);
             binding.update(&max_age_seconds.to_be_bytes());
+            if !config.policy.privileged_requires_mfa() {
+                // Keep already activated verified_mfa policies byte-for-byte compatible.
+                binding.update(b"sinete:oidc:privileged-provider-session\0");
+            }
         }
     }
     binding.update(&[
@@ -1174,6 +1201,7 @@ pub(crate) mod tests {
                     any_of: vec!["sinete-access".into()],
                 },
                 login,
+                privileged: settings::PrivilegedAssurance::VerifiedMfa,
                 accepted_acr: vec![TRUSTED_ACR.into(), "urn:example:stronger".into()],
                 max_age_seconds: 120,
             },
@@ -1196,11 +1224,23 @@ pub(crate) mod tests {
         ];
         let mut config = versioned_config(settings::LoginAssurance::ProviderSession);
         let original = registration(&config);
-        assert_ne!(original, expected);
+        assert_eq!(
+            original,
+            [
+                0x43, 0x37, 0x11, 0xec, 0x06, 0xe9, 0x52, 0x8b, 0xc5, 0x19, 0x72, 0xec, 0xde, 0x7e,
+                0x4f, 0x4b, 0x79, 0x54, 0xa4, 0x78, 0xd7, 0x7b, 0x44, 0x85, 0xb3, 0x02, 0x89, 0x59,
+                0xcc, 0x18, 0x9d, 0x8e,
+            ]
+        );
         assert_ne!(
             original,
             registration(&versioned_config(settings::LoginAssurance::VerifiedMfa))
         );
+        let mut provider = versioned_config(settings::LoginAssurance::ProviderSession);
+        if let AssurancePolicy::V1 { privileged, .. } = &mut provider.policy {
+            *privileged = settings::PrivilegedAssurance::ProviderSession;
+        }
+        assert_ne!(original, registration(&provider));
         if let AssurancePolicy::V1 { admission, .. } = &mut config.policy {
             admission.any_of.push("extra-group".into());
         }
@@ -1576,7 +1616,7 @@ pub(crate) mod tests {
         claims["sinete_roles"] = json!(["sinete-access", "sinete-admin"]);
         let identity = verify(&versioned, &claims, false).unwrap();
         assert!(matches!(identity.role, FederatedRole::Administrator));
-        assert!(identity.privileged_until.is_none());
+        assert!(identity.privilege.is_none());
         assert!(identity.use_confirmed_until.is_none());
         assert!(matches!(
             verify(&strict, &claims, false),
@@ -1589,25 +1629,22 @@ pub(crate) mod tests {
 
         claims["acr"] = json!("urn:example:stronger");
         claims["auth_time"] = json!(now - 6);
-        assert!(
-            verify(&strict, &claims, false)
-                .unwrap()
-                .privileged_until
-                .is_none()
-        );
+        assert!(verify(&strict, &claims, false).unwrap().privilege.is_none());
         assert!(matches!(
             verify(&versioned, &claims, true),
             Err(OidcError::AssuranceRequired { .. })
         ));
         claims["auth_time"] = json!(now);
         assert_eq!(
-            verify(&versioned, &claims, true).unwrap().privileged_until,
-            Some(i64::try_from(now + 120).unwrap())
+            verify(&versioned, &claims, true).unwrap().privilege,
+            Some(PrivilegedLease::VerifiedUntil(
+                i64::try_from(now + 120).unwrap()
+            ))
         );
         assert!(
             verify(&versioned, &claims, false)
                 .unwrap()
-                .privileged_until
+                .privilege
                 .is_none()
         );
 
@@ -1615,13 +1652,103 @@ pub(crate) mod tests {
         claims.as_object_mut().unwrap().remove("acr");
         let demoted = verify(&versioned, &claims, true).unwrap();
         assert!(matches!(demoted.role, FederatedRole::Member));
-        assert!(demoted.privileged_until.is_none());
+        assert!(demoted.privilege.is_none());
         assert!(demoted.use_confirmed_until.is_none());
 
         claims["acr"] = json!(TRUSTED_ACR);
         let confirmed = verify(&versioned, &claims, true).unwrap();
         assert!(matches!(confirmed.role, FederatedRole::Member));
-        assert!(confirmed.privileged_until.is_none());
+        assert!(confirmed.privilege.is_none());
+        assert_eq!(
+            confirmed.use_confirmed_until,
+            Some(i64::try_from(now + 120).unwrap())
+        );
+    }
+
+    #[test]
+    fn provider_session_privilege_is_independent_of_certificate_mfa() {
+        let nonce = random_value().unwrap();
+        let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
+        let public = pair.public_key();
+        let key = DecodingKey::from_rsa_components(
+            &URL_SAFE_NO_PAD.encode(public.modulus().big_endian_without_leading_zero()),
+            &URL_SAFE_NO_PAD.encode(public.exponent().big_endian_without_leading_zero()),
+        )
+        .unwrap();
+        let now = unix_now().unwrap();
+        let header = json!({"kid": "key-1", "alg": "RS256"});
+        let mut claims = json!({
+            "iss": ISSUER, "aud": CLIENT_ID, "sub": "CaseSensitive-1",
+            "iat": now, "exp": now + 300, "nonce": nonce,
+            "sinete_roles": ["sinete-access", "sinete-admin"]
+        });
+        let verify = |config: &ProviderConfig, claims: &Value, fresh: bool| {
+            verify_id_token(
+                &sign(claims, &header, &pair),
+                &key,
+                config,
+                &nonce,
+                now,
+                now,
+                fresh,
+            )
+        };
+
+        let mut provider = versioned_config(settings::LoginAssurance::ProviderSession);
+        let AssurancePolicy::V1 {
+            privileged,
+            accepted_acr,
+            ..
+        } = &mut provider.policy
+        else {
+            panic!("expected versioned settings");
+        };
+        *privileged = settings::PrivilegedAssurance::ProviderSession;
+        let configured_acr = std::mem::take(accepted_acr);
+
+        let admin = verify(&provider, &claims, false).unwrap();
+        assert_eq!(admin.role, FederatedRole::Administrator);
+        assert_eq!(admin.privilege, Some(PrivilegedLease::ProviderSession));
+        assert!(admin.use_confirmed_until.is_none());
+
+        claims["sinete_roles"] = json!(["sinete-access", "sinete-auditor"]);
+        let auditor = verify(&provider, &claims, false).unwrap();
+        assert_eq!(auditor.role, FederatedRole::Auditor);
+        assert_eq!(auditor.privilege, Some(PrivilegedLease::ProviderSession));
+        assert!(auditor.use_confirmed_until.is_none());
+
+        claims["sinete_roles"] = json!(["sinete-access", "Sinete-Admin"]);
+        let member = verify(&provider, &claims, false).unwrap();
+        assert_eq!(member.role, FederatedRole::Member);
+        assert!(member.privilege.is_none());
+
+        claims["sinete_roles"] = json!(["sinete-admin"]);
+        assert!(matches!(
+            verify(&provider, &claims, false),
+            Err(OidcError::AdmissionDenied(_))
+        ));
+
+        claims["sinete_roles"] = json!(["sinete-access", "sinete-admin"]);
+        claims["acr"] = json!(TRUSTED_ACR);
+        claims["auth_time"] = json!(now);
+        assert!(
+            verify(&provider, &claims, false)
+                .unwrap()
+                .use_confirmed_until
+                .is_none()
+        );
+        let AssurancePolicy::V1 { accepted_acr, .. } = &mut provider.policy else {
+            panic!("expected versioned settings");
+        };
+        *accepted_acr = configured_acr;
+        assert!(
+            verify(&provider, &claims, false)
+                .unwrap()
+                .use_confirmed_until
+                .is_none()
+        );
+        let confirmed = verify(&provider, &claims, true).unwrap();
+        assert_eq!(confirmed.privilege, Some(PrivilegedLease::ProviderSession));
         assert_eq!(
             confirmed.use_confirmed_until,
             Some(i64::try_from(now + 120).unwrap())
@@ -1658,7 +1785,7 @@ pub(crate) mod tests {
         assert_eq!(identity.issuer, ISSUER);
         assert_eq!(identity.subject, "CaseSensitive-1");
         assert!(matches!(identity.role, FederatedRole::Member));
-        assert!(identity.privileged_until.is_none());
+        assert!(identity.privilege.is_none());
 
         for (claim, value) in [
             ("iss", json!(format!("{ISSUER}/"))),
@@ -1730,7 +1857,7 @@ pub(crate) mod tests {
                 false,
             )
         };
-        assert!(verify(&claims).unwrap().privileged_until.is_none());
+        assert!(verify(&claims).unwrap().privilege.is_none());
         let verify_reauth = |claims: &Value| {
             verify_id_token(
                 &sign(claims, &header, &pair),
@@ -1750,21 +1877,25 @@ pub(crate) mod tests {
         assert!(verify_reauth(&claims).is_err());
         claims["auth_time"] = json!(now);
         claims["sinete_roles"] = json!(["Sinete-Admin"]);
-        assert!(verify(&claims).unwrap().privileged_until.is_none());
+        assert!(verify(&claims).unwrap().privilege.is_none());
         claims["sinete_roles"] = json!(["sinete-auditor"]);
         let auditor = verify(&claims).unwrap();
         assert!(matches!(auditor.role, FederatedRole::Auditor));
         assert_eq!(
-            auditor.privileged_until,
-            Some(i64::try_from(now + PRIVILEGED_TTL).unwrap())
+            auditor.privilege,
+            Some(PrivilegedLease::VerifiedUntil(
+                i64::try_from(now + PRIVILEGED_TTL).unwrap()
+            ))
         );
         claims["auth_time"] = json!(now - 3);
         assert_eq!(
-            verify(&claims).unwrap().privileged_until,
-            Some(i64::try_from(now - 3 + PRIVILEGED_TTL).unwrap())
+            verify(&claims).unwrap().privilege,
+            Some(PrivilegedLease::VerifiedUntil(
+                i64::try_from(now - 3 + PRIVILEGED_TTL).unwrap()
+            ))
         );
         claims["auth_time"] = json!(now - 6);
-        assert!(verify(&claims).unwrap().privileged_until.is_none());
+        assert!(verify(&claims).unwrap().privilege.is_none());
         assert!(verify_reauth(&claims).is_err());
         claims["auth_time"] = json!(now);
         claims["sinete_roles"] = json!(["sinete-auditor", "sinete-admin"]);
@@ -1778,7 +1909,7 @@ pub(crate) mod tests {
         assert!(verify(&claims).is_err());
         claims["sinete_roles"] = json!(["sinete-admin"]);
         claims["auth_time"] = json!(now - 6);
-        assert!(verify(&claims).unwrap().privileged_until.is_none());
+        assert!(verify(&claims).unwrap().privilege.is_none());
         assert!(verify_reauth(&claims).is_err());
     }
 }

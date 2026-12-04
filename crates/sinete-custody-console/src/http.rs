@@ -1518,7 +1518,10 @@ async fn eligible_role<'e>(
     let Some(client) = &state.oidc else {
         return Ok(false);
     };
-    if !state.sso_only || session.oidc_registration.as_deref() != Some(client.registration()) {
+    if !state.sso_only
+        || !client.privileged_requires_mfa()
+        || session.oidc_registration.as_deref() != Some(client.registration())
+    {
         return Ok(false);
     }
     Ok(sqlx::query_scalar(

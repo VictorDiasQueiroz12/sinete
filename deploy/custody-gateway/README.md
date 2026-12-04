@@ -119,19 +119,19 @@ the public Console. Configure the provider to sign ID tokens with RS256.
   each role. Omit `auditor` if you have no auditor mapping. Include
   privileged users in the admission mapping as well. If you reuse one
   claim for both mappings, use distinct admission and role values.
-- `[assurance]` accepts `login = "provider_session"` for ordinary access
-  based on the provider session or `login = "verified_mfa"` to require
-  accepted MFA evidence at sign-in. Set `privileged = "verified_mfa"`. List the exact
-  `accepted_acr` values that your provider issues only after verified MFA,
-  and set `max_age_seconds` to an integer from 1 through 300.
-
-On a fresh database the first administrator must pass admission, match the
-admin role and return a signed ID token with an accepted `acr` and recent
-`auth_time`. For protected actions, reauthentication must return the same
-subject as the signed-in session, with an accepted `acr` and recent
-`auth_time`. Use the Console's reauthentication action to obtain that
-privilege window after signing in. Test that the provider can return this
-evidence for the registered client.
+- `[assurance].login` accepts `"provider_session"` for ordinary
+  access or `"verified_mfa"` to require accepted MFA evidence at sign-in.
+- With `privileged = "verified_mfa"`, the first administrator and protected
+  roles require the signed `acr` and recent `auth_time`. Configure
+  `accepted_acr` with the classes the IdP reserves for verified MFA and
+  `max_age_seconds` from 1 through 300. Reauthentication must return the
+  same issuer and subject as the signed-in session.
+- With alpha.4 or later, `privileged = "provider_session"` explicitly
+  trusts the admitted provider session and signed role for bootstrap and
+  administrative actions. Use `accepted_acr = []` when the provider
+  has no verified MFA capability. Such a profile cannot satisfy a
+  certificate-use rule requiring verified MFA. Signed approval quorum
+  still governs publication of rules.
 
 ## Install or upgrade
 

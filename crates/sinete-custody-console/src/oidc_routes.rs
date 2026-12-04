@@ -16,7 +16,7 @@ use crate::{
     http::{Console, ConsoleState, read_session, required_cookie, with_cookie},
     oidc::{
         CALLBACK_PATH, Callback, FederatedIdentity, FederatedRole, OidcClient, OidcError,
-        VerifiedObservation,
+        PrivilegedLease, VerifiedObservation,
     },
     policy_revision,
     store::{self, audit, user_event},
@@ -86,15 +86,18 @@ async fn start(state: &Console, flow: Flow) -> Result<Response, AuthError> {
         Flow::Link(id) => (Some(id), None),
         Flow::Reauthenticate(id) => (None, Some(id)),
     };
-    let require_fresh_auth =
-        match flow {
-            Flow::Login if state.sso_only => sqlx::query_scalar::<_, bool>(
+    let require_fresh_auth = match flow {
+        Flow::Login if state.sso_only && client.privileged_requires_mfa() => {
+            sqlx::query_scalar::<_, bool>(
                 "SELECT organization_id IS NULL FROM custody.console_installation WHERE singleton",
             )
             .fetch_one(&mut *tx)
-            .await?,
-            _ => link_session.is_some() || reauth_session.is_some(),
-        };
+            .await?
+        }
+        Flow::Reauthenticate(_) => client.has_accepted_acr(),
+        Flow::Link(_) => true,
+        Flow::Login => false,
+    };
     let request = client
         .begin(link_session.is_some(), require_fresh_auth)
         .map_err(|_| AuthError::Data)?;
@@ -209,7 +212,12 @@ async fn complete(
         _ => None,
     };
     let identity = match client
-        .complete(&uri, pending, callback, confirming_user.is_some())
+        .complete(
+            &uri,
+            pending,
+            callback,
+            confirming_user.is_some() && client.has_accepted_acr(),
+        )
         .await
     {
         Ok(identity) => identity,
@@ -246,9 +254,9 @@ async fn complete(
                 result => result?,
             };
             let (status, outcome) = match (
-                identity.privileged_until.is_some(),
+                matches!(identity.privilege, Some(PrivilegedLease::VerifiedUntil(_))),
                 identity.use_confirmed_until.is_some(),
-                had_privileged_role && identity.role == FederatedRole::Member,
+                role_reduced || (had_privileged_role && identity.role == FederatedRole::Member),
             ) {
                 (true, _, _) => (StatusCode::OK, ui::ConfirmationOutcome::Privileged),
                 (false, true, true) => (StatusCode::OK, ui::ConfirmationOutcome::UseAfterDemotion),
@@ -257,6 +265,10 @@ async fn complete(
                     (StatusCode::OK, ui::ConfirmationOutcome::Session)
                 }
                 (false, false, true) => (StatusCode::FORBIDDEN, ui::ConfirmationOutcome::Demoted),
+                (false, false, false) if !client.has_accepted_acr() => (
+                    StatusCode::FORBIDDEN,
+                    ui::ConfirmationOutcome::UseUnavailable,
+                ),
                 (false, false, false) => {
                     (StatusCode::FORBIDDEN, ui::ConfirmationOutcome::NeedsProof)
                 }
@@ -473,9 +485,8 @@ async fn reduce_role(
     role: FederatedRole,
 ) -> Result<bool, AuthError> {
     let auditor = role == FederatedRole::Auditor;
-    // Only accept a strict reduction from a token without sufficient MFA.
-    // Leaving an equal role observation alone also preserves the user's
-    // earlier, independently verified privileged lease.
+    // Apply strict reductions even when the callback lacks MFA or cannot
+    // rotate its initiating session. Equal roles preserve earlier leases.
     let reduced = sqlx::query(
         "UPDATE custody.console_oidc_links
          SET last_oidc_issued_at = $3, last_oidc_admin = FALSE, last_oidc_auditor = $5
@@ -581,16 +592,22 @@ async fn rotate_session(
         .await?
         .ok_or(AuthError::Unauthorized)?;
     let (user, same_account, had_privileged_role): (Uuid, bool, bool) = sqlx::query_as(
-        "SELECT u.id, EXISTS (
+        "WITH locked_user AS MATERIALIZED (
+             SELECT u.id FROM custody.console_sessions s
+             JOIN custody.console_users u ON u.id = s.user_id
+             JOIN custody.console_organizations o ON o.id = u.organization_id
+             WHERE s.id = $1 AND o.origin = $2 AND s.oidc_registration = $3
+               AND u.organization_id = $6
+               AND u.disabled_at IS NULL AND s.expires_at > clock_timestamp()
+             FOR UPDATE OF u
+         )
+         SELECT u.id, EXISTS (
              SELECT 1 FROM custody.console_oidc_links l
              WHERE l.user_id = u.id AND l.issuer = $4 AND l.subject = $5
          ), (s.oidc_admin_issued_at IS NOT NULL OR s.oidc_auditor_issued_at IS NOT NULL)
-         FROM custody.console_sessions s JOIN custody.console_users u ON u.id = s.user_id
-         JOIN custody.console_organizations o ON o.id = u.organization_id
-         WHERE s.id = $1 AND o.origin = $2 AND s.oidc_registration = $3
-           AND u.organization_id = $6
-           AND u.disabled_at IS NULL AND s.expires_at > clock_timestamp()
-         FOR UPDATE OF u, s",
+         FROM custody.console_sessions s JOIN locked_user u ON u.id = s.user_id
+         WHERE s.id = $1 AND s.oidc_registration = $3 AND s.expires_at > clock_timestamp()
+         FOR UPDATE OF s",
     )
     .bind(previous)
     .bind(&origin.value)
@@ -679,6 +696,30 @@ async fn find_linked_account(
     Ok((user, organization))
 }
 
+async fn require_bootstrap_admin(
+    tx: &mut Transaction<'_, Postgres>,
+    identity: &FederatedIdentity,
+) -> Result<(), AuthError> {
+    if identity.role != FederatedRole::Administrator {
+        return Err(AuthError::BootstrapRoleRequired);
+    }
+    let can_bootstrap = match identity.privilege {
+        Some(PrivilegedLease::ProviderSession) => true,
+        Some(PrivilegedLease::VerifiedUntil(deadline)) => {
+            sqlx::query_scalar(
+                "SELECT to_timestamp($1::bigint::double precision) > clock_timestamp()",
+            )
+            .bind(deadline)
+            .fetch_one(&mut **tx)
+            .await?
+        }
+        None => false,
+    };
+    can_bootstrap
+        .then_some(())
+        .ok_or(AuthError::LoginAssuranceRequired)
+}
+
 async fn provision_sso_account(
     tx: &mut Transaction<'_, Postgres>,
     origin: &Origin,
@@ -699,18 +740,7 @@ async fn provision_sso_account(
         .await?
         .ok_or(AuthError::Conflict)?
     } else {
-        if identity.role != FederatedRole::Administrator {
-            return Err(AuthError::BootstrapRoleRequired);
-        }
-        let fresh: bool = sqlx::query_scalar(
-            "SELECT (to_timestamp($1::bigint::double precision) > clock_timestamp()) IS TRUE",
-        )
-        .bind(identity.privileged_until)
-        .fetch_one(&mut **tx)
-        .await?;
-        if !fresh {
-            return Err(AuthError::LoginAssuranceRequired);
-        }
+        require_bootstrap_admin(tx, identity).await?;
         let id = Uuid::now_v7();
         sqlx::query(
             "INSERT INTO custody.console_organizations (id, name, origin) VALUES ($1, $2, $3)",
@@ -796,15 +826,36 @@ async fn observe_role(
 ) -> Result<(), AuthError> {
     // OIDC timestamps have second precision. An admission denial wins a tie;
     // within admitted observations, only an equal or more restricted role wins.
-    let updated = sqlx::query(
-        "UPDATE custody.console_oidc_links
-         SET last_oidc_issued_at = $3, last_oidc_admin = $4, last_oidc_auditor = $5,
-             last_oidc_admitted = TRUE
-         WHERE issuer = $1 AND subject = $2 AND user_id = $6
-           AND (last_oidc_issued_at IS NULL OR last_oidc_issued_at < $3
-                OR (last_oidc_issued_at = $3 AND last_oidc_admitted
-                    AND CASE WHEN $4 THEN 2 WHEN $5 THEN 1 ELSE 0 END
-                        <= CASE WHEN last_oidc_admin THEN 2 WHEN last_oidc_auditor THEN 1 ELSE 0 END))",
+    // Retain existing provider-session leases only across observations of the
+    // same role. Never extend their deadlines or revive an earlier role.
+    let updated: bool = sqlx::query_scalar(
+        "WITH previous_role AS (
+             SELECT last_oidc_issued_at FROM custody.console_oidc_links
+             WHERE issuer = $1 AND subject = $2 AND user_id = $6
+               AND last_oidc_admitted AND last_oidc_admin = $4 AND last_oidc_auditor = $5
+               AND last_oidc_issued_at < $3 AND $7
+         ), observation AS (
+             UPDATE custody.console_oidc_links
+             SET last_oidc_issued_at = $3, last_oidc_admin = $4, last_oidc_auditor = $5,
+                 last_oidc_admitted = TRUE
+             WHERE issuer = $1 AND subject = $2 AND user_id = $6
+               AND (last_oidc_issued_at IS NULL OR last_oidc_issued_at < $3
+                    OR (last_oidc_issued_at = $3 AND last_oidc_admitted
+                        AND CASE WHEN $4 THEN 2 WHEN $5 THEN 1 ELSE 0 END
+                            <= CASE WHEN last_oidc_admin THEN 2 WHEN last_oidc_auditor THEN 1 ELSE 0 END))
+             RETURNING user_id
+         ), maintained_sessions AS (
+             UPDATE custody.console_sessions AS s
+             SET oidc_admin_issued_at = CASE WHEN $4 THEN $3 ELSE NULL END,
+                 oidc_auditor_issued_at = CASE WHEN $5 THEN $3 ELSE NULL END
+             FROM previous_role, observation, custody.sso_policy AS policy
+             WHERE s.user_id = observation.user_id
+               AND policy.revision > 0 AND s.oidc_registration = policy.registration
+               AND s.oidc_privileged_until = s.expires_at AND s.expires_at > clock_timestamp()
+               AND (($4 AND s.oidc_admin_issued_at = previous_role.last_oidc_issued_at)
+                 OR ($5 AND s.oidc_auditor_issued_at = previous_role.last_oidc_issued_at))
+         )
+         SELECT EXISTS (SELECT 1 FROM observation)",
     )
     .bind(&identity.issuer)
     .bind(&identity.subject)
@@ -812,9 +863,10 @@ async fn observe_role(
     .bind(identity.role == FederatedRole::Administrator)
     .bind(identity.role == FederatedRole::Auditor)
     .bind(user)
-    .execute(&mut **tx)
+    .bind(identity.privilege == Some(PrivilegedLease::ProviderSession))
+    .fetch_one(&mut **tx)
     .await?;
-    if updated.rows_affected() != 1 {
+    if !updated {
         return Err(AuthError::Unauthorized);
     }
     Ok(())
@@ -838,11 +890,17 @@ async fn set_federated_session(
     registration: &[u8],
     identity: &FederatedIdentity,
 ) -> Result<(), AuthError> {
+    let verified_until = match identity.privilege {
+        Some(PrivilegedLease::VerifiedUntil(deadline)) => Some(deadline),
+        _ => None,
+    };
     sqlx::query(
         "UPDATE custody.console_sessions
          SET oidc_registration = $1, oidc_admin_issued_at = $4, oidc_auditor_issued_at = $5,
-             oidc_privileged_until = CASE WHEN $3::bigint IS NOT NULL
-                 THEN LEAST(expires_at, to_timestamp($3::bigint::double precision))
+             oidc_privileged_until = CASE
+                 WHEN $7 THEN expires_at
+                 WHEN $3::bigint IS NOT NULL
+                     THEN LEAST(expires_at, to_timestamp($3::bigint::double precision))
                  ELSE NULL END,
              oidc_use_confirmed_until = CASE WHEN $6::bigint IS NOT NULL
                  THEN LEAST(expires_at, to_timestamp($6::bigint::double precision))
@@ -851,10 +909,11 @@ async fn set_federated_session(
     )
     .bind(registration)
     .bind(id)
-    .bind(identity.privileged_until)
+    .bind(verified_until)
     .bind((identity.role == FederatedRole::Administrator).then_some(identity.issued_at))
     .bind((identity.role == FederatedRole::Auditor).then_some(identity.issued_at))
     .bind(identity.use_confirmed_until)
+    .bind(identity.privilege == Some(PrivilegedLease::ProviderSession))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -959,7 +1018,7 @@ mod tests {
             display_name: None,
             issued_at: 1,
             role: FederatedRole::Administrator,
-            privileged_until: Some(i64::from(u32::MAX)),
+            privilege: Some(PrivilegedLease::VerifiedUntil(i64::from(u32::MAX))),
             use_confirmed_until: None,
         };
         let mut other = FederatedIdentity {
@@ -968,7 +1027,7 @@ mod tests {
             display_name: None,
             issued_at: 2,
             role: FederatedRole::Member,
-            privileged_until: None,
+            privilege: None,
             use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
@@ -1052,7 +1111,7 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-    async fn an_existing_provider_session_never_bootstraps_or_elevates(pool: PgPool) {
+    async fn a_session_without_a_privileged_lease_never_bootstraps_or_elevates(pool: PgPool) {
         let origin = Origin::from_config(&Config {
             origin: Some("https://console.example.test".into()),
             ..Config::default()
@@ -1064,7 +1123,7 @@ mod tests {
             display_name: Some("Administrator".into()),
             issued_at: 1,
             role: FederatedRole::Administrator,
-            privileged_until: None,
+            privilege: None,
             use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
@@ -1072,21 +1131,21 @@ mod tests {
             provision_sso_account(&mut tx, &origin, "Sample Org", &admin).await,
             Err(AuthError::LoginAssuranceRequired)
         ));
-        admin.privileged_until = Some(1);
+        admin.privilege = Some(PrivilegedLease::VerifiedUntil(1));
         assert!(matches!(
             provision_sso_account(&mut tx, &origin, "Sample Org", &admin).await,
             Err(AuthError::LoginAssuranceRequired)
         ));
         tx.rollback().await.unwrap();
 
-        admin.privileged_until = Some(i64::from(u32::MAX));
+        admin.privilege = Some(PrivilegedLease::VerifiedUntil(i64::from(u32::MAX)));
         let mut tx = pool.begin().await.unwrap();
         let (user, _) = provision_sso_account(&mut tx, &origin, "Sample Org", &admin)
             .await
             .unwrap();
         tx.commit().await.unwrap();
 
-        admin.privileged_until = None;
+        admin.privilege = None;
         admin.issued_at += 1;
         let proof = new_proof().unwrap();
         let mut tx = pool.begin().await.unwrap();
@@ -1121,7 +1180,14 @@ mod tests {
         clippy::too_many_lines,
         reason = "the scenario follows competing role observations on the same account"
     )]
-    async fn federated_bootstrap_and_same_second_demotion(pool: PgPool) {
+    async fn provider_session_bootstrap_and_same_second_demotion(pool: PgPool) {
+        sqlx::query(
+            "UPDATE custody.sso_policy SET revision = 1, fingerprint = $1, registration = $1 WHERE singleton",
+        )
+        .bind(&[1_u8; 32][..])
+        .execute(&pool)
+        .await
+        .unwrap();
         let origin = Origin::from_config(&Config {
             origin: Some("https://console.example.test".into()),
             sso_only: true,
@@ -1134,7 +1200,7 @@ mod tests {
             display_name: Some("Member".into()),
             issued_at: 1,
             role: FederatedRole::Member,
-            privileged_until: None,
+            privilege: None,
             use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
@@ -1148,9 +1214,9 @@ mod tests {
             issuer: member.issuer.clone(),
             subject: "admin".into(),
             display_name: Some("Auditor".into()),
-            issued_at: 1,
+            issued_at: 2,
             role: FederatedRole::Auditor,
-            privileged_until: Some(i64::from(u32::MAX)),
+            privilege: Some(PrivilegedLease::ProviderSession),
             use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
@@ -1166,7 +1232,7 @@ mod tests {
             display_name: Some("Administrator".into()),
             issued_at: 1,
             role: FederatedRole::Administrator,
-            privileged_until: Some(i64::from(u32::MAX)),
+            privilege: Some(PrivilegedLease::ProviderSession),
             use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
@@ -1176,12 +1242,22 @@ mod tests {
                 .unwrap();
         let proof = new_proof().unwrap();
         let admin_proof_hash = proof_hash(proof.expose_secret()).unwrap();
-        issue_session(&mut tx, &[1; 32], &admin, admin_user, &proof)
+        let session_id = issue_session(&mut tx, &[1; 32], &admin, admin_user, &proof)
             .await
             .unwrap();
         tx.commit().await.unwrap();
 
-        let session = store::session(&pool, &origin, admin_proof_hash, false)
+        let (full_session, use_unconfirmed): (bool, bool) = sqlx::query_as(
+            "SELECT oidc_privileged_until = expires_at, oidc_use_confirmed_until IS NULL
+             FROM custody.console_sessions WHERE id = $1",
+        )
+        .bind(session_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(full_session && use_unconfirmed);
+
+        let session = store::session(&pool, &origin, admin_proof_hash.clone(), false)
             .await
             .unwrap()
             .unwrap();
@@ -1192,6 +1268,32 @@ mod tests {
                 .await
                 .unwrap()
         );
+
+        admin.issued_at += 1;
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("SET LOCAL ROLE sinete_console")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(
+            provision_sso_account(&mut tx, &origin, "Sample Org", &admin)
+                .await
+                .unwrap(),
+            (admin_user, organization)
+        );
+        tx.commit().await.unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        let maintained = store::session(&mut *tx, &origin, admin_proof_hash, true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(maintained.oidc_admin_issued_at, Some(admin.issued_at));
+        assert_eq!(
+            maintained.oidc_privileged_until,
+            session.oidc_privileged_until
+        );
+        assert_eq!(maintained.expires_at, session.expires_at);
+        tx.commit().await.unwrap();
 
         let mut tx = pool.begin().await.unwrap();
         let (_, member_org) = provision_sso_account(&mut tx, &origin, "Sample Org", &member)
@@ -1234,12 +1336,13 @@ mod tests {
             .unwrap()
         );
         assert!(
-            !store::oidc_role_is_current(&pool, &session, &admin.issuer, admin.issued_at, true)
+            !store::oidc_role_is_current(&pool, &maintained, &admin.issuer, admin.issued_at, true)
                 .await
                 .unwrap()
         );
 
         member.subject.clone_from(&admin.subject);
+        member.issued_at = auditor.issued_at;
         let mut tx = pool.begin().await.unwrap();
         let (returning, _) = provision_sso_account(&mut tx, &origin, "Sample Org", &member)
             .await
@@ -1281,9 +1384,15 @@ mod tests {
         );
         tx.commit().await.unwrap();
         assert!(
-            !store::oidc_role_is_current(&pool, &session, &admin.issuer, 1, true)
-                .await
-                .unwrap()
+            !store::oidc_role_is_current(
+                &pool,
+                &maintained,
+                &admin.issuer,
+                auditor.issued_at,
+                true,
+            )
+            .await
+            .unwrap()
         );
     }
 }
@@ -1326,7 +1435,7 @@ mod revocation_tests {
             display_name: None,
             issued_at: 10,
             role: FederatedRole::Administrator,
-            privileged_until: Some(i64::from(u32::MAX)),
+            privilege: Some(PrivilegedLease::VerifiedUntil(i64::from(u32::MAX))),
             use_confirmed_until: None,
         };
         let mut tx = pool.begin().await.unwrap();
@@ -1568,7 +1677,7 @@ mod revocation_tests {
             issued_at: 20,
             display_name: None,
             role: FederatedRole::Member,
-            privileged_until: None,
+            privilege: None,
             use_confirmed_until: None,
         };
         // A stale result for the browser request cannot supply an observation.

@@ -242,6 +242,7 @@ pub(crate) enum ConfirmationOutcome {
     Session,
     Demoted,
     NeedsProof,
+    UseUnavailable,
 }
 
 pub(crate) fn reauth_result(outcome: ConfirmationOutcome) -> Markup {
@@ -265,6 +266,10 @@ pub(crate) fn reauth_result(outcome: ConfirmationOutcome) -> Markup {
         ConfirmationOutcome::Demoted => (
             "Seu papel mudou",
             "Sua sessão continua disponível. O provedor alterou seu papel. Volte ao console para ver as ações disponíveis.",
+        ),
+        ConfirmationOutcome::UseUnavailable => (
+            "MFA indisponível",
+            "As regras de uso que exigem MFA precisam de uma classe de autenticação configurada para este provedor. Sua sessão continua disponível.",
         ),
         ConfirmationOutcome::NeedsProof => (
             "Confirmação adicional necessária",

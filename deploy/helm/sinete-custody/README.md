@@ -107,9 +107,10 @@ and `client_secret_file = "/run/secrets/sinete/oidc/client-secret"`.
 
 The sample uses the public client default and the `provider_session`
 ordinary login mode. Configure the provider to include both admission and
-role arrays in the signed ID token. Bootstrap requires an admitted
-administrator and verified MFA. Protected actions require an accepted
-`acr`, a recent `auth_time`, and the same subject on reauthentication.
+role arrays in the signed ID token. The sample requires verified MFA
+for bootstrap and protected roles. On alpha.4 and later, an operator can
+explicitly set `privileged = "provider_session"` to trust the admitted
+provider session and signed roles for these actions.
 See the claim mappings and assurance options in the [Compose gateway
 guide](../../custody-gateway/README.md#configure-oidc).
 

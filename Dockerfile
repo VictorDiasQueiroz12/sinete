@@ -19,6 +19,10 @@ RUN cargo install --locked just@1.59.0 cargo-deny@0.22.1 cargo-nextest@0.9.151 \
 WORKDIR /src
 
 FROM base AS build
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends musl-tools \
+ && rm -rf /var/lib/apt/lists/*
 # cargo-auditable embeds the dependency list in the binary, so Trivy and Syft
 # can scan the Rust crates inside the runtime image.
 RUN cargo install --locked cargo-auditable@0.7.7 \
@@ -31,13 +35,19 @@ COPY . .
 # A shared target directory can contain objects newer than source files from
 # another checkout. Keep the registry cache and let the COPY layer key the build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo auditable build --release --locked -p sinete \
- && cp target/release/sinete /sinete \
+    case "$TARGETARCH" in \
+      amd64) rust_target=x86_64-unknown-linux-musl ;; \
+      arm64) rust_target=aarch64-unknown-linux-musl ;; \
+      *) echo "Unsupported runtime architecture: $TARGETARCH" >&2; exit 1 ;; \
+    esac \
+ && rustup target add "$rust_target" \
+ && cargo auditable build --release --locked --target "$rust_target" -p sinete \
+ && cp "target/$rust_target/release/sinete" /sinete \
  && rm -rf target
 
 # Runtime: one image for both modes, `sinete all` (single container) or one
 # process per pod on Kubernetes.
-FROM gcr.io/distroless/cc-debian13:nonroot@sha256:29ee70762214fe8190cea04ef1c0a84a8365879e047ce8f911ae5a5ab2355fa2 AS runtime
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS runtime
 COPY --from=build /sinete /usr/local/bin/sinete
 COPY LICENSES/ /usr/share/licenses/sinete/
 ENV SINETE_LOG_FORMAT=json
