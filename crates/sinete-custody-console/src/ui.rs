@@ -269,7 +269,7 @@ pub(crate) fn reauth_result(outcome: ConfirmationOutcome) -> Markup {
         ),
         ConfirmationOutcome::UseUnavailable => (
             "MFA indisponível",
-            "As regras de uso que exigem MFA precisam de uma classe de autenticação configurada para este provedor. Sua sessão continua disponível.",
+            "As regras de uso que exigem MFA precisam de comprovação adicional do provedor. Sua sessão continua disponível.",
         ),
         ConfirmationOutcome::NeedsProof => (
             "Confirmação adicional necessária",
