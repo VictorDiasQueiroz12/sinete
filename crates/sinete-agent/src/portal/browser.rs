@@ -83,7 +83,7 @@ impl Profile {
     fn create() -> Result<Self, Error> {
         let name = random_secret::<16>()?;
         let path = std::env::temp_dir().join(format!("sinete-browser-{}", name.expose_secret()));
-        let mut builder = fs::DirBuilder::new();
+        let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
         {
             use std::os::unix::fs::DirBuilderExt;
