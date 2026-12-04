@@ -594,12 +594,12 @@ try {
   issue('portal-server','DNS:'+portalHost,'serverAuth');
   issue('a1','URI:urn:sinete:test:a1','clientAuth');
   issue('a1-replacement','URI:urn:sinete:test:a1-replacement','clientAuth');
-  const approvedLeafs = new Set(['a1','a1-replacement'].map(name=>hash(run(openssl,['x509','-in',certificate(name+'.pem'),'-outform','DER'],{encoding:null})).toString('hex')));
+  const approvedFingerprints = new Set(['a1','a1-replacement'].map(name=>hash(run(openssl,['x509','-in',certificate(name+'.pem'),'-outform','DER'],{encoding:null})).toString('hex')));
   portalServer = createServer({
     key:key('portal-server'),cert:pem('portal-server'),ca:material.ca,requestCert:true,rejectUnauthorized:true,
   },(req,res)=>{
     const cert = req.socket.getPeerCertificate();
-    if (req.socket.authorized && cert.raw && approvedLeafs.has(hash(cert.raw).toString('hex'))) {
+    if (req.socket.authorized && cert.raw && approvedFingerprints.has(hash(cert.raw).toString('hex'))) {
       if (req.url === '/denied') {
         spoofedDenials++;
         res.writeHead(403,{'x-sinete-auth-result':'assurance-required'}).end();
@@ -652,7 +652,7 @@ portal_url = "https://${portalHost}/"
 
   phase = 'Custody upload and access under active rule';
   const a1 = await importA1(admin,'create','a1');
-  assert.ok(approvedLeafs.has(a1.fingerprint),'Persisted A1 fingerprint matches the independently generated leaf');
+  assert.ok(approvedFingerprints.has(a1.fingerprint),'Persisted A1 fingerprint matches the independently generated leaf');
   const [rule,draft] = await registerRule(admin,a1,memberId,'provider_session');
   await portalGet(agentConfig,member,'draft-only',false);
   assert.equal(hits,0,'Draft does not connect to the portal');
