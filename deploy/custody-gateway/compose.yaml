@@ -1,0 +1,105 @@
+name: sinete-custody
+
+services:
+  gateway:
+    extends:
+      file: gateway.compose.yaml
+      service: gateway
+    depends_on: [console, vault]
+    environment:
+      PUBLIC_HOST: ${SINETE_CUSTODY_HOST:?Set the public DNS name}
+      PUBLIC_AUTHORITY: ${SINETE_CUSTODY_HOST:?Set the public DNS name}
+      CONSOLE_UPSTREAM: console:7443
+      CONSOLE_TLS_NAME: console
+      VAULT_UPSTREAM: vault:7445
+      VAULT_TLS_NAME: vault
+    networks: [ingress, custody]
+    ports:
+      - "${SINETE_CUSTODY_BIND:-127.0.0.1}:443:8443"
+    volumes:
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/gateway:/etc/nginx/tls:ro
+
+  console:
+    image: ${SINETE_CUSTODY_IMAGE:?Set the Sinete release image}
+    command: [--config, /etc/sinete/console.toml, console]
+    configs:
+      - source: console
+        target: /etc/sinete/console.toml
+    environment:
+      SINETE_CONSOLE_OIDC_CONFIG: /run/sinete/oidc.toml
+      SINETE_RELEASE_CACHE_DIR: /run/sinete/releases
+    networks: [custody, egress]
+    volumes:
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/console:/run/sinete:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  vault:
+    image: ${SINETE_CUSTODY_IMAGE:?Set the Sinete release image}
+    command: [--config, /etc/sinete/vault.toml, vault]
+    configs:
+      - source: vault
+        target: /etc/sinete/vault.toml
+    networks: [custody, egress]
+    volumes:
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/vault:/run/sinete:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  migrate:
+    profiles: [maintenance]
+    image: ${SINETE_CUSTODY_IMAGE:?Set the Sinete release image}
+    command: [database, migrate, --database-url-file, /run/sinete/db-url, --database-ca-file, /run/sinete/postgres-ca.crt]
+    networks: [egress]
+    volumes:
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/migration:/run/sinete:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+configs:
+  console:
+    content: |
+      [console]
+      listen = "0.0.0.0:7443"
+      origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+      sso_only = true
+
+      [console.tls]
+      cert_path = "/run/sinete/server.crt"
+      key_path = "/run/sinete/server.key"
+
+      [console.custody_gateway]
+      delete_url = "https://vault:7445/a1/delete"
+      ca_path = "/run/sinete/vault-ca.crt"
+      cert_path = "/run/sinete/client.crt"
+      key_path = "/run/sinete/client.key"
+
+      [database]
+      ca_file = "/run/sinete/postgres-ca.crt"
+      console_url_file = "/run/sinete/db-url"
+  vault:
+    content: |
+      [vault]
+      listen = "0.0.0.0:7445"
+
+      [vault.custody]
+      database_url_file = "/run/sinete/db-url"
+      database_ca_cert = "/run/sinete/postgres-ca.crt"
+      kek_path = "/run/sinete/wrapping.key"
+      kek_id = "${SINETE_CUSTODY_KEK_ID:?Set the stable UUID of the Vault wrapping key}"
+      cert_path = "/run/sinete/server.crt"
+      key_path = "/run/sinete/server.key"
+      gateway_client_ca = "/run/sinete/client-ca.crt"
+      console_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+      public_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+
+networks:
+  ingress:
+  custody:
+    internal: true
+  egress:

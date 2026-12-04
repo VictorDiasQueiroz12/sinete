@@ -99,8 +99,10 @@ jobs:
           tool: cargo-nextest@0.9.151
       - name: Console session and release catalog tests
         run: |
-          node --test crates/sinete-custody-console/tests/session-ui.test.cjs
+          node --test crates/sinete-custody-console/tests/*.test.cjs
           python3 -m unittest discover -s deploy/local-sso -p 'test_*.py'
+      - name: Check the read-only Custody gateway
+        run: python3 deploy/custody-gateway/test-startup.py
       - name: Tests (nextest)
         run: cargo nextest run --locked --no-fail-fast --no-tests=warn
       - name: Doctests

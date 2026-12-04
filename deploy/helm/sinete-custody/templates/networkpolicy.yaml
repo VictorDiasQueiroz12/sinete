@@ -1,0 +1,113 @@
+{{- include "sinete-custody.validate" . }}
+{{- $runtime := eq .Values.stage "runtime" }}
+{{- $components := ternary (list "gateway" "console" "vault") (list "migration") $runtime }}
+{{- $rootName := include "sinete-custody.fullname" . }}
+{{- $dns := .Values.networkPolicy.dns }}
+{{- $pg := .Values.postgres }}
+{{- range $component := $components }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rootName }}-{{ $component }}
+  namespace: {{ $.Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "sinete-custody.selector" (dict "root" $ "component" $component) | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  {{- if eq $component "gateway" }}
+  ingress:
+    - from:
+        {{- range $.Values.gateway.sourceCidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: 8443}
+  {{- else if eq $component "migration" }}
+  ingress: []
+  {{- else }}
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "sinete-custody.selector" (dict "root" $ "component" "gateway") | nindent 14 }}
+        {{- if eq $component "vault" }}
+        - podSelector:
+            matchLabels:
+              {{- include "sinete-custody.selector" (dict "root" $ "component" "console") | nindent 14 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ ternary 7445 7403 (eq $component "vault") }}}
+  {{- end }}
+  egress:
+    - to:
+        {{- if $dns.cidrs }}
+        {{- range $dns.cidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "networkPolicy.dns.namespace is required" $dns.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml (required "networkPolicy.dns.podSelector is required" $dns.podSelector) | nindent 14 }}
+        {{- end }}
+      ports:
+        - {protocol: UDP, port: {{ $dns.port }}}
+        - {protocol: TCP, port: {{ $dns.port }}}
+    {{- if eq $component "gateway" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "sinete-custody.selector" (dict "root" $ "component" "console") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 7403}
+    {{- else }}
+    - to:
+        {{- if $pg.cidrs }}
+        {{- range $pg.cidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ default $.Release.Namespace $pg.namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml $pg.podSelector | nindent 14 }}
+        {{- end }}
+      ports:
+        - {protocol: TCP, port: {{ $pg.port }}}
+    {{- end }}
+    {{- if has $component (list "gateway" "console") }}
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "sinete-custody.selector" (dict "root" $ "component" "vault") | nindent 14 }}
+      ports:
+        - {protocol: TCP, port: 7445}
+    {{- end }}
+    {{- if eq $component "console" }}
+    {{- range $.Values.networkPolicy.oidcEgress }}
+    - to:
+        {{- if .cidrs }}
+        {{- range .cidrs }}
+        - ipBlock: {cidr: {{ . | quote }}}
+        {{- end }}
+        {{- else }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .namespace | quote }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .podSelector | nindent 14 }}
+        {{- end }}
+      ports:
+        {{- range .ports }}
+        - {protocol: TCP, port: {{ . }}}
+        {{- end }}
+    {{- end }}
+    {{- end }}
+{{- end }}

@@ -223,6 +223,10 @@ async fn record(
 }
 
 #[cfg(all(test, sinete_db_tests))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed fixture must fail its database test"
+)]
 mod tests {
     use sqlx::PgPool;
 

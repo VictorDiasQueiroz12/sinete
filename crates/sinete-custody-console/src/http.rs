@@ -28,7 +28,9 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::{
+    Config,
     auth::{AccountName, AuthError, CookieKind, Origin},
+    custody_gateway::CustodyGateway,
     downloads,
     oidc::{self, OidcClient},
     oidc_routes, review,
@@ -42,6 +44,7 @@ pub(crate) struct Console {
     pub(crate) oidc: Option<OidcClient>,
     pub(crate) sso_only: bool,
     pub(crate) vault_origin: Option<String>,
+    pub(crate) custody_gateway: Option<CustodyGateway>,
     pub(crate) release_cache: Option<PathBuf>,
     vault_content_policy: Option<HeaderValue>,
     passkeys: Passki,
@@ -80,11 +83,17 @@ impl AuthBudget {
 
 pub(crate) type ConsoleState = State<Arc<Console>>;
 
-pub(crate) fn router(
-    pool: PgPool,
-    origin: Origin,
-    vault_origin: Option<&str>,
-) -> Result<Router, AuthError> {
+pub(crate) fn router(pool: PgPool, origin: Origin, config: &Config) -> Result<Router, AuthError> {
+    let vault_origin = resolve_vault_origin(
+        &origin,
+        config.vault_origin.as_deref(),
+        config.custody_gateway.is_some(),
+    )?;
+    let custody_gateway = config
+        .custody_gateway
+        .as_deref()
+        .map(|gateway| CustodyGateway::new(gateway, &origin))
+        .transpose()?;
     let client = oidc::configured(&origin, true)
         .map_err(|_| AuthError::RequiredSso)?
         .ok_or(AuthError::RequiredSso)?;
@@ -94,6 +103,7 @@ pub(crate) fn router(
         true,
         Some(client),
         vault_origin,
+        custody_gateway,
         downloads::configured_cache(None),
     )
 }
@@ -103,14 +113,13 @@ fn build_router(
     origin: Origin,
     sso_only: bool,
     oidc: Option<OidcClient>,
-    vault_origin: Option<&str>,
+    vault_origin: Option<String>,
+    custody_gateway: Option<CustodyGateway>,
     release_cache: Option<PathBuf>,
 ) -> Result<Router, AuthError> {
-    let vault_origin = vault_origin
-        .map(|value| distinct_https_origin(&origin, value))
-        .transpose()?;
     let vault_content_policy = vault_origin
         .as_ref()
+        .filter(|_| custody_gateway.is_none())
         .map(|value| {
             HeaderValue::from_str(&format!(
             "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' {value}; \
@@ -127,6 +136,7 @@ fn build_router(
         oidc,
         sso_only,
         vault_origin,
+        custody_gateway,
         release_cache,
         vault_content_policy,
         enrollment_budget: Mutex::new(AuthBudget::new()),
@@ -173,7 +183,20 @@ fn build_router(
         .with_state(state))
 }
 
-fn distinct_https_origin(console: &Origin, value: &str) -> Result<String, AuthError> {
+fn resolve_vault_origin(
+    console: &Origin,
+    value: Option<&str>,
+    shared_origin: bool,
+) -> Result<Option<String>, AuthError> {
+    if shared_origin {
+        if !console.is_secure() || value.is_some_and(|value| value != console.value) {
+            return Err(AuthError::CustodyGatewayOrigin);
+        }
+        return Ok(Some(console.value.clone()));
+    }
+    let Some(value) = value else {
+        return Ok(None);
+    };
     let parsed = Url::parse(value).map_err(|_| AuthError::Origin)?;
     if !console.is_secure()
         || parsed.scheme() != "https"
@@ -183,7 +206,7 @@ fn distinct_https_origin(console: &Origin, value: &str) -> Result<String, AuthEr
     {
         return Err(AuthError::Origin);
     }
-    Ok(value.to_owned())
+    Ok(Some(value.to_owned()))
 }
 
 async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Response {
@@ -335,7 +358,75 @@ mod protection_tests {
         let origin = Origin::from_config(&config).unwrap();
         let client = oidc::tests::sso_client(&origin);
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        build_router(pool, origin, true, Some(client), None, None).unwrap()
+        build_router(pool, origin, true, Some(client), None, None, None).unwrap()
+    }
+
+    #[test]
+    fn public_upload_origin_is_shared_only_in_the_explicit_gateway_profile() {
+        let origin = Origin::from_config(&Config {
+            origin: Some("https://console.example.test:7443".into()),
+            ..Config::default()
+        })
+        .unwrap();
+        assert_eq!(
+            resolve_vault_origin(&origin, None, true)
+                .unwrap()
+                .as_deref(),
+            Some(origin.value.as_str())
+        );
+        assert!(resolve_vault_origin(&origin, Some(&origin.value), true).is_ok());
+        assert!(resolve_vault_origin(&origin, Some(&origin.value), false).is_err());
+        assert!(resolve_vault_origin(&origin, Some("https://console.example.test"), true).is_err());
+        assert!(
+            resolve_vault_origin(&origin, Some("https://console.example.test"), false).is_err()
+        );
+        for malformed in ["http://vault.example.test", "https://vault.example.test/"] {
+            assert!(resolve_vault_origin(&origin, Some(malformed), false).is_err());
+        }
+        let legacy = "https://vault.example.test";
+        assert_eq!(
+            resolve_vault_origin(&origin, Some(legacy), false)
+                .unwrap()
+                .as_deref(),
+            Some(legacy)
+        );
+        assert!(resolve_vault_origin(&origin, Some(legacy), true).is_err());
+
+        let dev = Origin::from_config(&Config {
+            origin: Some("http://localhost:7403".into()),
+            allow_insecure_loopback: true,
+            ..Config::default()
+        })
+        .unwrap();
+        assert!(resolve_vault_origin(&dev, None, true).is_err());
+        assert!(resolve_vault_origin(&dev, None, false).unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a1_delete_rejects_missing_wrong_and_duplicate_origins() {
+        let app = sso_router();
+        let console_origin = "https://console.example.test";
+        for origins in [
+            vec![],
+            vec!["https://vault.example.test"],
+            vec![console_origin, console_origin],
+        ] {
+            let mut request = Request::post("/certificates/a1/grant")
+                .header(header::CONTENT_TYPE, "application/json");
+            for origin in origins {
+                request = request.header(header::ORIGIN, origin);
+            }
+            let response = app
+                .clone()
+                .oneshot(
+                    request
+                        .body(Body::from(r#"{"operation":"delete","id":"00000000-0000-0000-0000-000000000001","version_id":"00000000-0000-0000-0000-000000000002"}"#))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        }
     }
 
     #[tokio::test]
@@ -453,6 +544,7 @@ mod protection_tests {
             origin,
             true,
             Some(client),
+            None,
             None,
             Some(cache.0.clone()),
         )
@@ -601,7 +693,7 @@ mod protection_tests {
         .unwrap();
         let client = oidc::tests::sso_client(&origin);
         let (session, cookie) = review_data(&pool, &origin, &client).await;
-        let app = build_router(pool.clone(), origin, true, Some(client), None, None).unwrap();
+        let app = build_router(pool.clone(), origin, true, Some(client), None, None, None).unwrap();
         let get = |path| {
             app.clone().oneshot(
                 Request::get(path)
@@ -708,7 +800,7 @@ mod protection_tests {
         };
         let origin = Origin::from_config(&config).unwrap();
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        let app = build_router(pool, origin, false, None, None, None).unwrap();
+        let app = build_router(pool, origin, false, None, None, None, None).unwrap();
 
         for origin in [None, Some("https://unrelated.example.test")] {
             let mut request = Request::post("/auth/login/start");
@@ -732,7 +824,7 @@ mod protection_tests {
         };
         let origin = Origin::from_config(&config).unwrap();
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        let app = build_router(pool, origin, false, None, None, None).unwrap();
+        let app = build_router(pool, origin, false, None, None, None, None).unwrap();
 
         for (accept, expected_type) in [
             (
@@ -773,7 +865,7 @@ mod protection_tests {
         };
         let origin = Origin::from_config(&config).unwrap();
         let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
-        let app = build_router(pool, origin, false, None, None, None).unwrap();
+        let app = build_router(pool, origin, false, None, None, None, None).unwrap();
 
         for path in [
             "/certificates/00000000-0000-0000-0000-000000000001/usage",

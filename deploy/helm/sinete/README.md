@@ -4,6 +4,8 @@ Runs the three Sinete processes from one image, each as its own Deployment
 (`args: [vault]`, `[edge]`, `[console]`), as described in
 [`docs/architecture.md`](../../../docs/architecture.md).
 
+For single-origin Custody, see the [Sinete Custody chart](../sinete-custody/).
+
 | Component | Replicas | Exposed | Talks to |
 |---|---|---|---|
 | vault | ≥ 2, fixed | gRPC (mTLS) to edge and console only | Postgres |

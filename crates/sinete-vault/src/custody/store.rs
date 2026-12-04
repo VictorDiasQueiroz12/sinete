@@ -212,7 +212,11 @@ fn fingerprint(certificate_der: &[u8]) -> String {
 }
 
 #[cfg(all(test, sinete_db_tests))]
-mod tests {
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed fixture must fail its database test"
+)]
+pub(super) mod tests {
     use sinete_core::audit::decode;
     use sqlx::postgres::PgPoolOptions;
 
@@ -221,7 +225,16 @@ mod tests {
     const ISSUER: &str = "https://sso.example.test";
     const PROOF_HASH: [u8; 32] = [1; 32];
 
-    async fn seed_grant(db: &PgPool) -> Uuid {
+    pub(in crate::custody) struct CreateGrant {
+        pub(in crate::custody) organization: Uuid,
+        pub(in crate::custody) user: Uuid,
+        session: Uuid,
+    }
+
+    pub(in crate::custody) async fn seed_create_grant(
+        db: &PgPool,
+        proof_hash: &[u8],
+    ) -> CreateGrant {
         let organization = Uuid::now_v7();
         let user = Uuid::now_v7();
         let session = Uuid::now_v7();
@@ -273,7 +286,7 @@ mod tests {
              VALUES ($1, $2, $3, $4, $5, 'create', 'Test credential',
                      clock_timestamp() + interval '1 minute')",
         )
-        .bind(PROOF_HASH.as_slice())
+        .bind(proof_hash)
         .bind(organization)
         .bind(user)
         .bind(session)
@@ -281,7 +294,11 @@ mod tests {
         .execute(db)
         .await
         .unwrap();
-        session
+        CreateGrant {
+            organization,
+            user,
+            session,
+        }
     }
 
     fn staged_fixture() -> Staged {
@@ -294,10 +311,8 @@ mod tests {
         }
     }
 
-    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-    async fn custody_write_uses_effective_sso_privilege_and_main_ledger(pool: PgPool) {
-        let session = seed_grant(&pool).await;
-        let runtime = PgPoolOptions::new()
+    pub(in crate::custody) async fn vault_pool(pool: &PgPool) -> PgPool {
+        PgPoolOptions::new()
             .after_connect(|connection, _| {
                 Box::pin(async move {
                     sqlx::query("SET ROLE sinete_vault")
@@ -311,8 +326,13 @@ mod tests {
             })
             .connect_with(pool.connect_options().as_ref().clone())
             .await
-            .unwrap();
+            .unwrap()
+    }
 
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn custody_write_uses_effective_sso_privilege_and_main_ledger(pool: PgPool) {
+        let session = seed_create_grant(&pool, &PROOF_HASH).await.session;
+        let runtime = vault_pool(&pool).await;
         assert!(ready(&runtime).await.unwrap());
         let grant = consume(&runtime, &PROOF_HASH).await.unwrap();
         assert!(matches!(

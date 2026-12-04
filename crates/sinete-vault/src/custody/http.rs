@@ -5,16 +5,18 @@ use axum::{
     Router,
     body::Body,
     extract::{Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
+    middleware::{Next, from_fn_with_state},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
+use axum_server::tls::TlsInfo;
 use http_body_util::BodyExt as _;
 use secrecy::SecretString;
 use uuid::Uuid;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::{Custody, store};
+use super::{Custody, store, tls::Peer};
 use crate::a1::{A1Error, CertificateContext};
 
 const MAX_BUNDLE: usize = 1024 * 1024;
@@ -73,14 +75,52 @@ impl IntoResponse for UploadFailure {
 }
 
 pub(super) fn router(state: Arc<Custody>) -> Router {
-    Router::new()
+    let health = Router::new()
         .route("/livez", get(|| async { StatusCode::OK }))
-        .route("/readyz", get(ready))
-        .route("/a1", post(submit).options(preflight))
+        .route("/readyz", get(ready));
+    let uploads = Router::new()
         .route("/a1/upload", get(upload))
         .route("/a1/upload.css", get(upload_css))
-        .route("/a1/upload.js", get(upload_script))
-        .with_state(state)
+        .route("/a1/upload.js", get(upload_script));
+    let routes = if state.gateway_mode {
+        health
+            .route_layer(from_fn_with_state(None::<Peer>, authorize_peer))
+            .merge(
+                uploads
+                    .route("/a1", post(submit))
+                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
+            )
+            .merge(
+                Router::new()
+                    .route("/a1/delete", post(remove))
+                    .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
+            )
+    } else {
+        health
+            .merge(uploads)
+            .route("/a1", post(submit).options(preflight))
+    };
+    routes.with_state(state)
+}
+
+async fn authorize_peer(
+    State(expected): State<Option<Peer>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    // axum-server supplies the certificate chain from the TLS handshake.
+    let peer = request
+        .extensions()
+        .get::<Arc<TlsInfo>>()
+        .and_then(|info| Peer::from_tls(info));
+    if peer.is_none() || expected.is_some() && peer != expected {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    // Axum handles HEAD using GET handlers by default.
+    if request.method() == Method::HEAD {
+        return StatusCode::METHOD_NOT_ALLOWED.into_response();
+    }
+    next.run(request).await
 }
 
 async fn upload(State(state): State<Arc<Custody>>) -> Response {
@@ -134,10 +174,7 @@ fn private_response(mut response: Response) -> Response {
 }
 
 async fn ready(State(state): State<Arc<Custody>>) -> StatusCode {
-    match store::ready(&state.db).await {
-        Ok(true) => StatusCode::OK,
-        Ok(false) | Err(_) => StatusCode::SERVICE_UNAVAILABLE,
-    }
+    super::health::status(&state.db).await
 }
 
 async fn preflight(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Response {
@@ -161,25 +198,53 @@ async fn preflight(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Res
 }
 
 async fn submit(State(state): State<Arc<Custody>>, request: Request) -> Response {
-    let from_console = allows_origin(request.headers(), &state.console_origin);
-    if !from_console && !allows_origin(request.headers(), &state.vault_origin) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let response = match mutate(Arc::clone(&state), request, from_console).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(error) => error.into_response(),
-    };
-    if from_console {
+    if allows_origin(request.headers(), &state.vault_origin) {
+        private_response(mutation_response(state, request, Operation::Import).await)
+    } else if !state.gateway_mode && allows_origin(request.headers(), &state.console_origin) {
+        let response = mutation_response(Arc::clone(&state), request, Operation::Delete).await;
         cors(response, &state.console_origin)
     } else {
-        private_response(response)
+        StatusCode::FORBIDDEN.into_response()
+    }
+}
+
+async fn remove(State(state): State<Arc<Custody>>, request: Request) -> Response {
+    if !allows_origin(request.headers(), &state.console_origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    private_response(mutation_response(state, request, Operation::Delete).await)
+}
+
+async fn mutation_response(
+    state: Arc<Custody>,
+    request: Request,
+    operation: Operation,
+) -> Response {
+    match mutate(state, request, operation).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => error.into_response(),
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Operation {
+    Import,
+    Delete,
+}
+
+impl Operation {
+    fn allows(self, grant_operation: &str) -> bool {
+        matches!(
+            (self, grant_operation),
+            (Self::Import, "create" | "update") | (Self::Delete, "delete")
+        )
     }
 }
 
 async fn mutate(
     state: Arc<Custody>,
     request: Request,
-    from_console: bool,
+    operation: Operation,
 ) -> Result<(), UploadFailure> {
     let hash = proof_hash(request.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
     let permit = Arc::clone(&state.in_flight)
@@ -190,7 +255,7 @@ async fn mutate(
     let grant = store::consume(&state.db, hash.as_ref())
         .await
         .map_err(|error| store_status(&error))?;
-    if !allows_operation(from_console, &grant.operation) {
+    if !operation.allows(&grant.operation) {
         return Err(StatusCode::FORBIDDEN.into());
     }
     let mut body = request.into_body();
@@ -237,14 +302,6 @@ async fn mutate(
         .await
         .map_err(|error| store_status(&error))?;
     Ok(())
-}
-
-fn allows_operation(from_console: bool, operation: &str) -> bool {
-    match operation {
-        "delete" => from_console,
-        "create" | "update" => !from_console,
-        _ => false,
-    }
 }
 
 async fn read_body(body: &mut Body, limit: usize) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
@@ -364,13 +421,14 @@ mod tests {
     }
 
     #[test]
-    fn only_the_vault_page_can_submit_certificate_material() {
+    fn imports_and_removals_require_different_grants() {
         for operation in ["create", "update"] {
-            assert!(allows_operation(false, operation));
-            assert!(!allows_operation(true, operation));
+            assert!(Operation::Import.allows(operation));
+            assert!(!Operation::Delete.allows(operation));
         }
-        assert!(allows_operation(true, "delete"));
-        assert!(!allows_operation(false, "delete"));
-        assert!(!allows_operation(false, "read"));
+        assert!(Operation::Delete.allows("delete"));
+        assert!(!Operation::Import.allows("delete"));
+        assert!(!Operation::Import.allows("read"));
+        assert!(!Operation::Delete.allows("read"));
     }
 }

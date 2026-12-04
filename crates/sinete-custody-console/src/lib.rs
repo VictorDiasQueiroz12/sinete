@@ -3,6 +3,7 @@
 //! Console authentication uses OIDC single sign-on.
 
 mod auth;
+mod custody_gateway;
 mod downloads;
 mod history;
 mod http;
@@ -16,6 +17,7 @@ mod ui;
 mod usage;
 
 pub use auth::AuthError;
+pub use custody_gateway::CustodyGatewayConfig;
 pub use tls::TlsConfig;
 
 use std::future::Future;
@@ -50,8 +52,10 @@ pub struct Config {
     /// Must be enabled to serve the console UI. Defaults to true.
     /// Retained so an older configuration that opts out of SSO fails explicitly.
     pub sso_only: bool,
-    /// Dedicated HTTPS origin that accepts pending A1 uploads directly from the browser.
+    /// Public HTTPS origin for A1 uploads. With a custody gateway, defaults to the console origin.
     pub vault_origin: Option<String>,
+    /// Enables a shared public origin and configures the private A1 deletion client.
+    pub custody_gateway: Option<Box<CustodyGatewayConfig>>,
 }
 
 impl Default for Config {
@@ -63,6 +67,7 @@ impl Default for Config {
             tls: None,
             sso_only: true,
             vault_origin: None,
+            custody_gateway: None,
         }
     }
 }
@@ -79,16 +84,12 @@ pub fn router() -> Router {
 /// # Errors
 ///
 /// Returns an error if SSO is disabled or if the public origin or OIDC provider
-/// is missing or invalid.
+/// is missing or invalid, or the custody gateway configuration is invalid.
 pub fn authenticated_router(config: &Config, pool: PgPool) -> Result<Router, AuthError> {
     if !config.sso_only {
         return Err(AuthError::LocalAuthDisabled);
     }
-    http::router(
-        pool,
-        auth::Origin::from_config(config)?,
-        config.vault_origin.as_deref(),
-    )
+    http::router(pool, auth::Origin::from_config(config)?, config)
 }
 
 /// Runs the process with an existing pool for the migrated Postgres database.
@@ -129,7 +130,11 @@ pub async fn run(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    if config.origin.is_some() || config.allow_insecure_loopback || config.vault_origin.is_some() {
+    if config.origin.is_some()
+        || config.allow_insecure_loopback
+        || config.vault_origin.is_some()
+        || config.custody_gateway.is_some()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "console authentication requires a Postgres pool",

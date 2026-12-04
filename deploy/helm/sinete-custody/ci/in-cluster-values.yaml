@@ -1,0 +1,13 @@
+postgres:
+  cidrs: []
+  namespace: databases
+  podSelector:
+    cnpg.io/cluster: sinete-pg
+networkPolicy:
+  oidcEgress:
+    - namespace: identity
+      podSelector:
+        app: keycloak
+      ports: [8443]
+console:
+  releaseCacheClaim: test-release-cache

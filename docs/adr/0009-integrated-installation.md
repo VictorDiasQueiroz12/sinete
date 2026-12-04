@@ -30,6 +30,23 @@ identifies SSO accounts by their exact issuer and subject. Privileged SSO
 session claims remain time-bound. Pending inventory entries require a separate
 authorized release before any device may use them.
 
+## Browser entry for Custody
+
+New single-origin installations publish the Console and the A1 form under
+one canonical HTTPS origin. The gateway serves the Console routes and streams
+only the allowlisted A1 form, assets and upload to the private Custody HTTPS
+listener. The signing and operator gRPC services stay on their private network.
+Deployments that require a separate browser origin for the upload can keep
+their existing configuration.
+
+The gateway verifies the internal server identities. A dedicated client CA
+and separate client certificates let the Vault distinguish the gateway's
+import capability from the Console's private deletion capability. For each
+mutation, the Vault also requires an operation-specific, short-lived grant
+and rechecks the administrator's session. Deletion takes place on the private
+Console-to-Vault connection. Certificate version checks and the ledger commit
+still apply to inventory changes.
+
 ## Consequences
 
 - Loss of the wrapping key can make encrypted signing keys unrecoverable.

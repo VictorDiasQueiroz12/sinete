@@ -1,0 +1,83 @@
+# Use a dedicated release with stage=migration, then install/upgrade stage=runtime.
+stage: runtime
+image:
+  # Sinete image built from a revision that supports single-origin Custody.
+  reference: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# DNS hostname only. The public origin is always https://<publicHost> on port 443.
+publicHost: ""
+clusterDomain: cluster.local
+
+gateway:
+  image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+  secretRevision: ""
+  replicas: 2
+  serviceAnnotations: {}
+  loadBalancerClass: ""
+  # Enable only if the controller requires forwarding through private node ports.
+  allocateLoadBalancerNodePorts: false
+  externalTrafficPolicy: Local
+  sourceCidrs: ["0.0.0.0/0"]
+  resources:
+    requests: {cpu: 50m, memory: 32Mi}
+    limits: {memory: 128Mi}
+
+console:
+  # Optional existing PVC with a populated release catalog, mounted read-only.
+  releaseCacheClaim: ""
+  # Rollout marker for updates to externally managed Secrets.
+  secretRevision: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+
+vault:
+  replicas: 2
+  secretRevision: ""
+  # UUID of the mounted, backed-up wrapping key. Keep stable across releases.
+  kekId: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+
+# Existing Secrets in the release namespace. See README.md for each key.
+secrets:
+  gatewayPublicTls: sinete-custody-public-tls
+  gatewayConsoleCa: sinete-custody-console-ca
+  gatewayVaultClient: sinete-custody-gateway-vault-client
+  consoleTls: sinete-custody-console-tls
+  consoleVaultClient: sinete-custody-console-vault-client
+  consoleDatabase: sinete-custody-console-db
+  consoleOidc: sinete-custody-oidc
+  consoleOidcCa: ""
+  vaultTls: sinete-custody-vault-tls
+  vaultClientCa: sinete-custody-vault-client-ca
+  vaultDatabase: sinete-custody-vault-db
+  vaultKek: sinete-custody-vault-kek
+  migrationDatabase: sinete-custody-migration-db
+  postgresCa: ""
+
+postgres:
+  port: 5432
+  # Set exactly one of cidrs (external database) or podSelector (in-cluster).
+  cidrs: []
+  namespace: ""
+  podSelector: {}
+
+networkPolicy:
+  dns:
+    # Optional resolver CIDRs in place of the pod selector (e.g. NodeLocal DNSCache).
+    cidrs: []
+    namespace: kube-system
+    podSelector:
+      k8s-app: kube-dns
+    port: 53
+  # Required for runtime. Allow the Console to reach the OIDC token and JWKS endpoints.
+  oidcEgress: []
+  # - cidrs: ["192.0.2.12/32"]
+  #   ports: [443]
+  # - namespace: identity
+  #   podSelector: {app: oidc}
+  #   ports: [8443]

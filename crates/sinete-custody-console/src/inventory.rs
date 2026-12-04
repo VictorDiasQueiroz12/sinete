@@ -73,7 +73,12 @@ async fn index(State(state): ConsoleState, headers: HeaderMap) -> Result<Respons
     Ok(ui::workspace(
         &session,
         WorkspacePage::Certificates,
-        &page(&a1, &a3, state.vault_origin.as_deref()),
+        &page(
+            &a1,
+            &a3,
+            state.vault_origin.as_deref(),
+            state.custody_gateway.is_some(),
+        ),
     )
     .into_response())
 }
@@ -169,6 +174,17 @@ async fn a1_grant(
     if inserted.rows_affected() != 1 {
         return Err(AuthError::Unauthorized);
     }
+    if let Some(gateway) = state
+        .custody_gateway
+        .as_ref()
+        .filter(|_| operation == "delete")
+    {
+        // Vault can consume the grant only after this transaction commits.
+        tx.commit().await?;
+        let status = gateway.delete(&proof).await?;
+        return Ok(status.into_response());
+    }
+
     let response = (
         StatusCode::CREATED,
         Json(Grant {
@@ -302,9 +318,15 @@ async fn finish_a3(
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn page(a1: &[A1Record], a3: &[A3Record], vault_origin: Option<&str>) -> Markup {
+fn page(
+    a1: &[A1Record],
+    a3: &[A3Record],
+    vault_origin: Option<&str>,
+    delete_via_console: bool,
+) -> Markup {
     html! {
-        div id="certificate-inventory" data-vault-origin=[vault_origin] {
+        div id="certificate-inventory" data-vault-origin=[vault_origin]
+            data-a1-delete-via-console=[delete_via_console.then_some("true")] {
             section class="inventory-list" aria-labelledby="inventory-title" {
                 header class="inventory-list-header" {
                     h2 id="inventory-title" { "Certificados cadastrados" }
@@ -336,7 +358,7 @@ fn page(a1: &[A1Record], a3: &[A3Record], vault_origin: Option<&str>) -> Markup 
                     (close_dialog_button())
                 }
                 @if vault_origin.is_some() {
-                    p id="a1-import-hint" { "O arquivo será enviado na janela do cofre. O A1 fica pendente de liberação." }
+                    p id="a1-import-hint" { "Envie o arquivo na janela do cofre. Depois da importação, o A1 ficará pendente de liberação." }
                     form class="inventory-form" method="post" data-certificate-operation="a1-create" {
                         (label_field("", true))
                         button class="primary-action console-card-action" type="submit" { "Abrir cofre para importar" }
