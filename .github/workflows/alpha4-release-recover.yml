@@ -1,0 +1,82 @@
+name: Assemble verified alpha.4 build artifacts
+
+on:
+  push:
+    branches: [ops/alpha4-release-recover]
+
+permissions: {}
+
+jobs:
+  assemble:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: v0.1.0-alpha.4
+          persist-credentials: false
+      - name: Verify and assemble build artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="ryro-hq/sinete"
+          tag_commit=08f078ef196f01b550ab295b1c710f3399ef9035
+          mac_commit=dfd08b42066b9ff47c6cbd2768bda854ec0092c1
+          test "$(git rev-parse HEAD)" = "$tag_commit"
+          mac_tree=$(gh api "repos/$repo/git/commits/$mac_commit" --jq .tree.sha)
+          test "$(git rev-parse HEAD^{tree})" = "$mac_tree"
+          test "$(gh api "repos/$repo/actions/runs/47358464323" --jq .head_sha)" = "$tag_commit"
+          test "$(gh api "repos/$repo/actions/runs/47356779487" --jq .conclusion)" = success
+          mkdir dist
+
+          copy_asset() {
+            local id=$1 run=$2 digest=$3 asset=$4
+            gh api "repos/$repo/actions/artifacts/$id" | jq -e \
+              --argjson run "$run" --arg digest "sha256:$digest" \
+              '.workflow_run.id == $run and .digest == $digest and (.expired | not)'
+            local zip="$RUNNER_TEMP/$id.zip"
+            gh api "repos/$repo/actions/artifacts/$id/zip" > "$zip"
+            printf '%s  %s\n' "$digest" "$zip" | sha256sum --check
+            unzip -p "$zip" "$asset" > "dist/$asset"
+            test -s "dist/$asset"
+          }
+
+          copy_asset 15852534694 47358464323 536fb0223da283d4c24ccd9b992c5a7e6429f4c4d519749cae5bc41dadc47fe3 sinete-v0.1.0-alpha.4-x86_64-unknown-linux-gnu.tar.gz
+          copy_asset 15853292542 47358464323 feec9ddadf36b44b8aa8ace21e506b8fd1df62ab25c529685cd41674a956ea1a sinete-v0.1.0-alpha.4-x86_64-unknown-linux-musl.tar.gz
+          copy_asset 15854875130 47358464323 302e3a88559695f88de056cee39e9f503895081fe0dbdaa3cc78e0f54df02245 sinete-windows-x86_64-preview.zip
+          copy_asset 15851318578 47356779487 88e4e2698894e21465f26875ed852e161975f292236b99bf858a48cc09673f0e sinete-macos-arm64-preview.zip
+
+          cd dist
+          sha256sum -- *.tar.gz *.zip > SHA256SUMS
+          sha256sum --check SHA256SUMS
+          jq -n --arg commit "$tag_commit" --arg mac_commit "$mac_commit" --arg tree "$mac_tree" \
+            '{tag_commit:$commit,tag_tree:$tree,linux_and_windows_build:47358464323,macos_build:47356779487,macos_commit:$mac_commit}' \
+            > BUILD-SOURCES.json
+      - uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: dist/sinete-v0.1.0-alpha.4.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: assembly
+        with:
+          subject-checksums: dist/SHA256SUMS
+      - name: Keep the assembly attestation
+        env:
+          BUNDLE: ${{ steps.assembly.outputs.bundle-path }}
+        run: cp "$BUNDLE" dist/sinete-v0.1.0-alpha.4.intoto.jsonl
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verified-alpha4-release
+          path: dist/
+          retention-days: 2
+          if-no-files-found: error
