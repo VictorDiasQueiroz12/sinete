@@ -24,17 +24,29 @@ Admission and roles are separate mappings of top-level string arrays in
 the signed ID token. A match in `[admission].any_of` is required to enter.
 The `[roles]` mapping identifies administrators and auditors. An ordinary
 login can accept an existing provider session or require verified MFA.
-Bootstrap requires an admitted administrator, an accepted MFA `acr` and
-recent `auth_time`. A protected role requires the same evidence and must
-remain bound to the signed-in subject during reauthentication. The active
-privilege window is at most `[assurance].max_age_seconds` (1 to 300).
+With `privileged = "verified_mfa"`, bootstrap requires an admitted
+administrator, an accepted MFA `acr` and recent `auth_time`. A protected
+role requires the same evidence and must remain bound to the signed-in
+subject during reauthentication. The proof lasts at most
+`[assurance].max_age_seconds` (1 to 300).
+
+Starting with alpha.4, an operator can explicitly select
+`privileged = "provider_session"`. An admitted account with the signed
+administrator role can bootstrap. Admitted administrators and auditors
+keep their authorized roles for the current Sinete session. The provider
+must issue the admission and role claims from its authoritative membership
+data. With this setting, the provider session is the authentication
+evidence for administrative operations. Passkey quorum still protects
+the publication of certificate-use rules.
 
 Certificate use has its own assurance setting. A rule for an admitted user,
 a certificate version and a portal defaults to the current authenticated
 session (`provider_session`). The administrator can select `verified_mfa`
 for that scope. The user confirms with the same identity at the IdP.
-The Console stores the expiry of that proof separately from administrative
-privileges. Custody stages each rule as a draft. The proposer submits the exact
+The Console stores the expiry of verified MFA separately from administrative
+privileges. A provider session alone never satisfies a rule that requires
+verified MFA. An installation without configured MFA classes cannot satisfy
+such a rule. Custody stages each rule as a draft. The proposer submits the exact
 user, certificate version, portal, assurance and expected revision. Distinct
 enrolled administrators approve the signed change with their passkeys. The
 private Vault applies it transactionally. Members pair a device at

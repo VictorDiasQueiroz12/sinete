@@ -162,9 +162,7 @@ impl AdmissionPolicy {
 #[serde(deny_unknown_fields)]
 struct AssuranceSettings {
     login: LoginAssurance,
-    // A required field with exactly one supported value.
-    #[serde(rename = "privileged")]
-    _privileged: PrivilegedAssurance,
+    privileged: PrivilegedAssurance,
     accepted_acr: Vec<String>,
     max_age_seconds: u64,
 }
@@ -176,9 +174,10 @@ pub(super) enum LoginAssurance {
     VerifiedMfa,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum PrivilegedAssurance {
+pub(super) enum PrivilegedAssurance {
+    ProviderSession,
     VerifiedMfa,
 }
 
@@ -187,6 +186,7 @@ pub(super) enum AssurancePolicy {
     V1 {
         admission: AdmissionPolicy,
         login: LoginAssurance,
+        privileged: PrivilegedAssurance,
         accepted_acr: Vec<String>,
         max_age_seconds: u64,
     },
@@ -204,6 +204,13 @@ impl AssurancePolicy {
         match self {
             Self::Legacy(_) => true,
             Self::V1 { login, .. } => *login == LoginAssurance::VerifiedMfa,
+        }
+    }
+
+    pub(super) fn privileged_requires_mfa(&self) -> bool {
+        match self {
+            Self::Legacy(_) => true,
+            Self::V1 { privileged, .. } => *privileged == PrivilegedAssurance::VerifiedMfa,
         }
     }
 
@@ -237,7 +244,9 @@ impl AssurancePolicy {
                 if !valid_claim_name(&admission.claim)
                     || !valid_claim_values(&admission.any_of)
                     || !(1..=PRIVILEGED_TTL).contains(max_age_seconds)
-                    || !unique_values(accepted_acr)
+                    || (accepted_acr.is_empty()
+                        && (self.login_requires_mfa() || self.privileged_requires_mfa()))
+                    || !distinct_values(accepted_acr)
                     || !accepted_acr.iter().all(|acr| valid_acr(acr))
                     || (admin.role_claim == admission.claim
                         && admission.any_of.iter().any(|value| {
@@ -252,14 +261,13 @@ impl AssurancePolicy {
     }
 }
 
-fn unique_values(values: &[String]) -> bool {
-    !values.is_empty()
-        && values.len() <= MAX_POLICY_VALUES
+fn distinct_values(values: &[String]) -> bool {
+    values.len() <= MAX_POLICY_VALUES
         && values.iter().collect::<BTreeSet<_>>().len() == values.len()
 }
 
 pub(super) fn valid_claim_values(values: &[String]) -> bool {
-    unique_values(values) && values.iter().all(|value| valid_code(value))
+    !values.is_empty() && distinct_values(values) && values.iter().all(|value| valid_code(value))
 }
 
 pub(super) fn valid_claim_name(name: &str) -> bool {
@@ -406,6 +414,7 @@ async fn versioned_client(
     let policy = AssurancePolicy::V1 {
         admission: settings.admission,
         login: settings.assurance.login,
+        privileged: settings.assurance.privileged,
         accepted_acr: settings.assurance.accepted_acr,
         max_age_seconds: settings.assurance.max_age_seconds,
     };
@@ -502,14 +511,12 @@ mod tests {
         assert_eq!(settings.assurance.max_age_seconds, PRIVILEGED_TTL);
         for invalid in [
             POLICY.replace("version = 1", "version = 1\nenabled = true"),
-            POLICY.replace(
-                "privileged = \"verified_mfa\"",
-                "privileged = \"provider_session\"",
-            ),
+            POLICY.replace("privileged = \"verified_mfa\"", "privileged = \"unknown\""),
             POLICY.replace(
                 "max_age_seconds = 300",
                 "max_age_seconds = 300\nmax_age = 60",
             ),
+            POLICY.replace("privileged = \"verified_mfa\"", ""),
             POLICY.replace("any_of =", "values ="),
             POLICY.replace("client_id = \"sinete\"", "client_secret = \"fixture\""),
         ] {
@@ -519,6 +526,47 @@ mod tests {
             Settings::parse("enabled = false").unwrap(),
             Settings::Legacy(config) if !config.enabled
         ));
+    }
+
+    #[test]
+    fn empty_acr_requires_provider_session_for_both_modes() {
+        let Settings::Versioned(settings) = Settings::parse(
+            &POLICY
+                .replace(
+                    "privileged = \"verified_mfa\"",
+                    "privileged = \"provider_session\"",
+                )
+                .replace(
+                    "accepted_acr = [\"2\", \"urn:example:mfa\"]",
+                    "accepted_acr = []",
+                ),
+        )
+        .unwrap() else {
+            panic!("expected versioned settings");
+        };
+
+        let admin = AdminPolicy {
+            role_claim: settings.roles.claim,
+            admin_roles: settings.roles.admin,
+            auditor_roles: settings.roles.auditor,
+            organization: "Test Office".into(),
+        };
+        let validate = |login, privileged| {
+            AssurancePolicy::V1 {
+                admission: AdmissionPolicy {
+                    claim: settings.admission.claim.clone(),
+                    any_of: settings.admission.any_of.clone(),
+                },
+                login,
+                privileged,
+                accepted_acr: vec![],
+                max_age_seconds: settings.assurance.max_age_seconds,
+            }
+            .validate(Some(&admin))
+        };
+        assert!(validate(settings.assurance.login, settings.assurance.privileged).is_ok());
+        assert!(validate(LoginAssurance::VerifiedMfa, settings.assurance.privileged).is_err());
+        assert!(validate(settings.assurance.login, PrivilegedAssurance::VerifiedMfa).is_err());
     }
 
     #[tokio::test]

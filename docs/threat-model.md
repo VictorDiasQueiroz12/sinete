@@ -152,7 +152,11 @@ In alpha.3, a Custody installation can activate a v1 policy for one OIDC
 client. The IdP is inside the authorization trust boundary for user identity,
 admission, administrator and auditor role claims, and MFA evidence. The
 deployment operator and database schema owner are inside the policy
-activation boundary.
+activation boundary. Starting with alpha.4, an operator can explicitly
+trust an admitted provider session for privileged roles. A compromised
+session carrying the permitted role can then administer the installation
+for the session lifetime. Verified MFA for certificate use and passkey
+quorum for rule publication keep their independent checks.
 
 | | Threat | Mitigation | Residual |
 |---|---|---|---|

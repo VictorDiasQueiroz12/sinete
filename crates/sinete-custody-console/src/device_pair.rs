@@ -199,11 +199,18 @@ async fn lock_active_session(
     session: Uuid,
 ) -> Result<bool, AuthError> {
     Ok(sqlx::query_scalar::<_, Uuid>(
-        "SELECT s.id FROM custody.console_sessions AS s
-         JOIN custody.console_users AS u ON u.id = s.user_id
+        "WITH locked_user AS MATERIALIZED (
+             SELECT u.id FROM custody.console_sessions AS s
+             JOIN custody.console_users AS u ON u.id = s.user_id
+             WHERE s.id = $1 AND s.oidc_registration IS NOT NULL
+               AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL
+             FOR SHARE OF u
+         )
+         SELECT s.id FROM custody.console_sessions AS s
+         JOIN locked_user AS u ON u.id = s.user_id
          WHERE s.id = $1 AND s.oidc_registration IS NOT NULL
-           AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL
-         FOR SHARE OF u, s",
+           AND s.expires_at > clock_timestamp()
+         FOR SHARE OF s",
     )
     .bind(session)
     .fetch_optional(&mut **tx)
