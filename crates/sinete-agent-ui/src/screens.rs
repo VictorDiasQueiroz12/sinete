@@ -1,6 +1,12 @@
 //! The views: home (Status / Meu uso / Avisos tabs), Entrar and Escolher
 //! certificado, following `docs/design/screens/Agente*.html`.
 //!
+//! The live mode reuses the home header and the login screen, and shows one
+//! status page instead of the tabs: the setup error, the pairing prompt, or
+//! the session with the portal, the proxy credentials and the identity
+//! confirmation. The live agent has no usage, notices or pause, so those
+//! tabs and the footer are not shown.
+//!
 //! Views only read [`App`]; every decision is in [`App::update`].
 
 use std::time::{Instant, SystemTime};
@@ -13,7 +19,7 @@ use sinete_agent::ipc::protocol::{
     AccessPath, CertificateKind, CertificateSummary, NoticeLevel, PickRequest, UsageEntry, UserInfo,
 };
 
-use crate::app::{App, Connection, Login, Message, Screen};
+use crate::app::{App, Connection, Login, Message, OpenPortal, PortalView, Screen};
 use crate::clock;
 use crate::fonts::{BOLD, MONO, REGULAR, SEMIBOLD};
 use crate::mark::{Glyph, Surface, icon, mark};
@@ -125,13 +131,9 @@ impl App {
     fn view_banners(&self, s: &'static Strings) -> Option<El<'_>> {
         let mut banners = column![].spacing(8);
         let mut any = false;
-        if self.connection == Connection::ServiceNotRunning {
+        if self.is_demo() && self.connection == Connection::ServiceNotRunning {
             any = true;
-            let (title, hint) = if self.is_demo() {
-                (s.demo_service_stopped, s.demo_service_stopped_hint)
-            } else {
-                (s.service_not_running, s.service_not_running_hint)
-            };
+            let (title, hint) = (s.demo_service_stopped, s.demo_service_stopped_hint);
             banners = banners.push(
                 container(
                     column![
@@ -173,26 +175,40 @@ impl App {
     // ----- home -----------------------------------------------------------
 
     fn view_home(&self, s: &'static Strings) -> El<'_> {
-        let body = match self.screen {
-            Screen::Usage => self.view_usage(s),
-            Screen::Notices => self.view_notices(s),
-            _ => self.view_status(s),
+        let body = if self.is_live() {
+            self.view_live(s)
+        } else {
+            match self.screen {
+                Screen::Usage => self.view_usage(s),
+                Screen::Notices => self.view_notices(s),
+                _ => self.view_status(s),
+            }
         };
         let mut main = column![].spacing(12).padding(16);
         if let Some(banners) = self.view_banners(s) {
             main = main.push(banners);
         }
         main = main.push(body);
-        column![
-            self.view_header(s),
-            container(self.view_tabs(s)).padding(pad(16.0, 16.0, 0.0, 16.0)),
-            scrollable(main).height(Length::Fill).style(theme::scroll),
-            self.view_footer(s),
-        ]
-        .into()
+        let mut page = column![self.view_header(s)];
+        if !self.is_live() {
+            page = page.push(container(self.view_tabs(s)).padding(pad(16.0, 16.0, 0.0, 16.0)));
+        }
+        page = page.push(scrollable(main).height(Length::Fill).style(theme::scroll));
+        if !self.is_live() {
+            page = page.push(self.view_footer(s));
+        }
+        page.into()
     }
 
     fn pill(&self, s: &'static Strings) -> (&'static str, theme::DarkPill) {
+        if self.is_live() {
+            return match (&self.setup, &self.session, &self.portal) {
+                (Some(_), _, _) => (s.pill_setup, theme::PILL_BAD_ON_INK),
+                (None, None, _) => (s.pill_unpaired, theme::PILL_WARN_ON_INK),
+                (None, Some(_), PortalView::Open(_)) => (s.pill_portal_open, theme::PILL_OK_ON_INK),
+                (None, Some(_), _) => (s.pill_paired, theme::PILL_OK_ON_INK),
+            };
+        }
         match (self.connection, &self.status) {
             (Connection::ServiceNotRunning, _) => (s.pill_no_service, theme::PILL_BAD_ON_INK),
             (Connection::Connecting, _) | (_, None) => (s.pill_connecting, theme::PILL_WARN_ON_INK),
@@ -255,12 +271,15 @@ impl App {
             .align_y(Alignment::Center)
             .into(),
             None if self.is_demo() => space().into(),
-            None => column![
-                label(s.not_logged_in, 17.0, BOLD, Color::WHITE),
-                label(s.login_prompt, 13.0, REGULAR, theme::ON_INK_MUTED),
-            ]
-            .spacing(3)
-            .into(),
+            None => {
+                let (title, detail) = self.live_identity();
+                column![
+                    label(title, 17.0, BOLD, Color::WHITE),
+                    label(detail, 13.0, REGULAR, theme::ON_INK_MUTED),
+                ]
+                .spacing(3)
+                .into()
+            }
         };
         container(column![top, who].spacing(18))
             .padding(pad(20.0, 20.0, 22.0, 20.0))
@@ -300,34 +319,17 @@ impl App {
         .into()
     }
 
+    /// The demonstration's status tab.
     fn view_status(&self, s: &'static Strings) -> El<'_> {
         let mut content = column![].spacing(12);
         let Some(status) = &self.status else {
-            if self.is_demo() && self.connection == Connection::ServiceNotRunning {
+            if self.connection == Connection::ServiceNotRunning {
                 return self.view_settings(s);
             }
             return content
                 .push(label(s.connecting, 13.0, REGULAR, theme::MUTED))
                 .into();
         };
-        if status.user.is_none() && !self.is_demo() {
-            content = content.push(
-                container(
-                    column![
-                        label(s.login_prompt, 14.0, SEMIBOLD, theme::INK),
-                        button(button_label(s.sign_in, 14.0))
-                            .width(Length::Fill)
-                            .padding([12, 16])
-                            .style(theme::primary)
-                            .on_press(Message::Navigate(Screen::Login)),
-                    ]
-                    .spacing(12),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(theme::card),
-            );
-        }
 
         let running = |ok: bool| {
             if status.paused {
@@ -595,6 +597,151 @@ impl App {
         content.into()
     }
 
+    // ----- live -----------------------------------------------------------
+
+    /// The live mode's status page.
+    fn view_live(&self, s: &'static Strings) -> El<'_> {
+        let mut content = column![].spacing(12);
+        if let Some(error) = &self.setup {
+            content = content.push(self.view_setup(s, error));
+        } else if let Some(session) = &self.session {
+            content = content.push(
+                container(
+                    column![
+                        row![
+                            text(s.paired_title)
+                                .size(14)
+                                .font(SEMIBOLD)
+                                .width(Length::Fill),
+                            label(session.device_id.as_str(), 12.0, MONO, theme::MUTED),
+                        ]
+                        .spacing(12)
+                        .align_y(Alignment::Center),
+                        label(
+                            format!(
+                                "{} · {}",
+                                s.session_label,
+                                fill(
+                                    s.session_expires,
+                                    "time",
+                                    &self.session_left(Instant::now()).unwrap_or_default()
+                                )
+                            ),
+                            13.0,
+                            REGULAR,
+                            theme::MUTED
+                        ),
+                    ]
+                    .spacing(8),
+                )
+                .padding(16)
+                .width(Length::Fill)
+                .style(theme::card),
+            );
+            // The confirmation comes first: the portal waits for it.
+            if self.assurance.is_some() {
+                content = content.push(view_assurance(s));
+            }
+            content = content.push(self.view_portal(s));
+        } else {
+            content = content.push(self.view_pair(s));
+        }
+        content.push(self.view_settings(s)).into()
+    }
+
+    fn view_setup<'a>(
+        &'a self,
+        s: &'static Strings,
+        error: &'a crate::setup::SetupError,
+    ) -> El<'a> {
+        let (title, detail, file) = self.setup_text(error);
+        let color = if error.is_first_run() {
+            theme::INK
+        } else {
+            theme::BLOCKED.0
+        };
+        let mut card = column![
+            label(title, 15.0, SEMIBOLD, color),
+            label(detail, 13.0, REGULAR, theme::TEXT_SOFT),
+        ]
+        .spacing(10);
+        if let Some(file) = file {
+            card = card.push(
+                column![
+                    label(s.setup_profile_label, 12.0, REGULAR, theme::MUTED),
+                    label(file, 12.0, MONO, theme::INK),
+                ]
+                .spacing(4),
+            );
+        }
+        card = card.push(
+            button(button_label(s.setup_retry, 14.0))
+                .width(Length::Fill)
+                .padding([12, 16])
+                .style(theme::primary)
+                .on_press(Message::RetrySetup),
+        );
+        container(card)
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::card)
+            .into()
+    }
+
+    fn view_pair(&self, s: &'static Strings) -> El<'_> {
+        let mut card = column![].spacing(12);
+        if let Some(ended) = self.ended_text() {
+            card = card.push(
+                container(label(ended, 13.0, SEMIBOLD, theme::WARNING.0))
+                    .padding([10, 12])
+                    .width(Length::Fill)
+                    .style(theme::banner(theme::WARNING)),
+            );
+        }
+        card = card
+            .push(label(s.pair_title, 15.0, SEMIBOLD, theme::INK))
+            .push(label(s.pair_hint, 13.0, REGULAR, theme::TEXT_SOFT))
+            .push(
+                button(button_label(s.pair_start, 14.0))
+                    .width(Length::Fill)
+                    .padding([12, 16])
+                    .style(theme::primary)
+                    .on_press(Message::Navigate(Screen::Login)),
+            );
+        container(card)
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::card)
+            .into()
+    }
+
+    fn view_portal(&self, s: &'static Strings) -> El<'_> {
+        let mut card = column![label(s.portal_title, 14.0, SEMIBOLD, theme::INK)].spacing(12);
+        match &self.portal {
+            PortalView::Closed => {
+                if let Some(ended) = self.ended_text() {
+                    card = card.push(label(ended, 13.0, REGULAR, theme::MUTED));
+                }
+                card = card.push(
+                    button(button_label(s.portal_open, 14.0))
+                        .width(Length::Fill)
+                        .padding([12, 16])
+                        .style(theme::primary)
+                        .on_press(Message::OpenPortal),
+                );
+            }
+            PortalView::Opening => {
+                card = card.push(label(s.portal_opening, 13.0, REGULAR, theme::MUTED));
+            }
+            PortalView::Open(open) => card = card.push(view_credentials(s, open)),
+        }
+        container(card)
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::card)
+            .into()
+    }
+
     // ----- login ----------------------------------------------------------
 
     fn view_login(&self, s: &'static Strings) -> El<'_> {
@@ -619,6 +766,13 @@ impl App {
                 Color::WHITE,
             ));
             return main.into();
+        }
+        if self.session.is_some() {
+            main = main.push(label(s.paired_title, 22.0, BOLD, Color::WHITE));
+            return main.into();
+        }
+        if let Some(ended) = self.ended_text() {
+            main = main.push(label(ended, 14.0, SEMIBOLD, theme::SEAL_ON_DARK));
         }
         main = main.push(
             column![
@@ -874,6 +1028,68 @@ impl App {
         .on_press(pick)
         .into()
     }
+}
+
+/// The proxy credentials, for the user to type into the browser's prompt:
+/// the password in monospaced groups, with no copy button.
+fn view_credentials<'a>(s: &'static Strings, open: &'a OpenPortal) -> El<'a> {
+    let field = |name: &'static str, value: El<'a>| {
+        row![text(name).size(13).color(theme::MUTED).width(80), value,]
+            .spacing(12)
+            .align_y(Alignment::Center)
+    };
+    let mut groups = row![].spacing(10);
+    for group in open.password_groups() {
+        groups = groups.push(label(group, 20.0, MONO, theme::INK));
+    }
+    column![
+        label(s.portal_prompt, 13.0, REGULAR, theme::TEXT_SOFT),
+        field(
+            s.portal_user,
+            label(open.username.as_str(), 20.0, MONO, theme::INK)
+        ),
+        field(s.portal_password, groups.into()),
+        label(s.portal_password_hint, 12.0, REGULAR, theme::MUTED),
+        label(
+            fill(s.portal_proxy, "address", &open.proxy_address),
+            12.0,
+            MONO,
+            theme::MUTED
+        ),
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// A certificate rule asks for recent MFA: the confirmation page opens in
+/// the user's usual browser.
+fn view_assurance(s: &'static Strings) -> El<'static> {
+    container(
+        column![
+            label(s.assurance_title, 14.0, SEMIBOLD, theme::WARNING.0),
+            label(s.assurance_body, 13.0, REGULAR, theme::WARNING.0),
+            button(
+                container(
+                    row![
+                        text(s.assurance_open).size(14).font(SEMIBOLD),
+                        icon(Glyph::External, 16.0, Color::WHITE),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                )
+                .center_x(Length::Fill),
+            )
+            .width(Length::Fill)
+            .padding([12, 16])
+            .style(theme::primary)
+            .on_press(Message::ConfirmIdentity),
+        ]
+        .spacing(10),
+    )
+    .padding(16)
+    .width(Length::Fill)
+    .style(theme::banner(theme::WARNING))
+    .into()
 }
 
 fn view_picker_header<'a>(s: &'static Strings, pick: &'a PickRequest) -> El<'a> {

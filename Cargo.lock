@@ -5368,9 +5368,13 @@ version = "0.1.0-alpha.4"
 dependencies = [
  "iced",
  "png",
+ "rcgen",
+ "rustls",
+ "secrecy",
  "sinete-agent",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "tray-icon",

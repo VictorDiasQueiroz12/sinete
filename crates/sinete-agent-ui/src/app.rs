@@ -2,24 +2,45 @@
 //!
 //! All decisions live in [`App::update`], which is a plain function over
 //! [`App`] and [`Message`] and is unit-tested without opening a window.
-//! Side effects (calls to the service, opening the browser, window
-//! commands) are returned as [`Task`]s.
+//! Side effects (calls to the agent, opening the browser, window commands)
+//! are returned as [`Task`]s.
+//!
+//! The app runs in one of two modes, chosen at launch ([`Launch`]):
+//!
+//! - **Demo** (`--demo`): simulated data from the demo service or the
+//!   in-memory fake; sign-in and the portal are disabled.
+//! - **Live** (the default): the agent's portal engine in this process
+//!   ([`crate::client::LocalAgent`]). Its answers and events drive pairing,
+//!   the session, the isolated browser and the identity confirmation. When
+//!   the engine cannot start, the app says why (with the profile path) and
+//!   never shows simulated data.
+//!
+//! In the live mode the app holds, in memory only, the paired session's
+//! device id and expiry and, while the isolated browser is open, the proxy
+//! password the user types into the browser's prompt. The password is
+//! shown on screen only, never copied to the clipboard, logged, put in a
+//! window title or `Debug` output, and dropped (zeroized) when the browser
+//! closes or the session ends. The session token stays inside the engine.
 
+use std::fmt;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Subscription, Task, Theme, window};
+use secrecy::{ExposeSecret, SecretString};
 use sinete_agent::ipc::protocol::{
-    CertificateId, DeviceFlowInfo, Notice, PickCertificateResponse, PickRequest, Request, Response,
-    StatusInfo, UsageReport,
+    CertificateId, DeviceFlowInfo, ErrorCode, Event, Notice, PickCertificateResponse, PickRequest,
+    ProxyCredential, Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
 };
 
 use crate::browser;
-use crate::client::{AgentClient, ClientError, FakeAgent, SocketClient};
+use crate::client::{self, AgentClient, ClientError, EventFeed};
 use crate::clock;
+use crate::setup::{self, Engine, Launch, SetupError};
 use crate::strings::{Lang, Strings};
 
-/// How often the app asks the service for its status.
+/// How often the app asks the agent for its status.
 const STATUS_INTERVAL: Duration = Duration::from_secs(3);
 /// How long "Pausar por 15 min" pauses before the app resumes by itself.
 pub(crate) const PAUSE_FOR: Duration = Duration::from_mins(15);
@@ -28,6 +49,8 @@ const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the tray menu is checked for clicks.
 #[cfg(feature = "tray")]
 const TRAY_POLL_INTERVAL: Duration = Duration::from_millis(250);
+/// Characters per group when the proxy password is shown.
+const PASSWORD_GROUP: usize = 4;
 
 /// The screens of the main window. Status, usage and notices are the three
 /// tabs of the home screen; login and the picker take the whole window.
@@ -35,7 +58,7 @@ const TRAY_POLL_INTERVAL: Duration = Duration::from_millis(250);
 pub(crate) enum Screen {
     /// Agent and login state, pause/resume, language.
     Status,
-    /// Device-flow login.
+    /// Device pairing (live) or device-flow login.
     Login,
     /// Certificate choice for token mode.
     Picker,
@@ -45,26 +68,95 @@ pub(crate) enum Screen {
     Usage,
 }
 
-/// Whether the real service answers.
+/// Whether the agent answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Connection {
     /// No answer yet.
     Connecting,
-    /// The real service answered.
+    /// The agent answered.
     Connected,
-    /// The service is unreachable.
+    /// The demo service is unreachable.
     ServiceNotRunning,
 }
 
-/// Progress of the device-flow login.
+/// Progress of the pairing (device-flow login).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Login {
     /// Nothing started.
     Idle,
-    /// Waiting for the service to return a code.
+    /// Waiting for the agent to return a code.
     Starting,
     /// Code shown; waiting for the user to finish in the browser.
     Waiting(DeviceFlowInfo),
+}
+
+/// The paired device session, as the live engine reported it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Paired {
+    /// Device identifier from the device certificate.
+    pub(crate) device_id: String,
+    /// When the session expires.
+    pub(crate) until: Instant,
+}
+
+/// The isolated browser, in the live mode.
+#[derive(Debug, Default)]
+pub(crate) enum PortalView {
+    /// Not running.
+    #[default]
+    Closed,
+    /// `OpenPortal` was sent; waiting for the proxy credentials.
+    Opening,
+    /// Running; the user types these credentials into its proxy prompt.
+    Open(OpenPortal),
+}
+
+/// The credentials of the running isolated browser's proxy. The password
+/// is zeroized when this is dropped and never shown by `Debug`.
+pub(crate) struct OpenPortal {
+    /// Loopback address of the proxy.
+    pub(crate) proxy_address: String,
+    /// Proxy user name.
+    pub(crate) username: String,
+    password: SecretString,
+}
+
+impl OpenPortal {
+    fn new(credential: ProxyCredential) -> Self {
+        Self {
+            proxy_address: credential.proxy_address,
+            username: credential.username,
+            password: credential.password,
+        }
+    }
+
+    /// The password in groups of [`PASSWORD_GROUP`] characters, for the
+    /// screen only.
+    pub(crate) fn password_groups(&self) -> Vec<&str> {
+        let password = self.password.expose_secret();
+        let mut groups = Vec::new();
+        let mut start = 0;
+        for (count, (index, _)) in password.char_indices().enumerate() {
+            if count > 0 && count % PASSWORD_GROUP == 0 {
+                groups.push(&password[start..index]);
+                start = index;
+            }
+        }
+        if start < password.len() {
+            groups.push(&password[start..]);
+        }
+        groups
+    }
+}
+
+impl fmt::Debug for OpenPortal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OpenPortal")
+            .field("proxy_address", &self.proxy_address)
+            .field("username", &self.username)
+            .field("password", &"[redacted]")
+            .finish()
+    }
 }
 
 /// A certificate choice the user asked to remember ("até o fim do dia").
@@ -96,29 +188,38 @@ pub(crate) enum Call {
     Usage,
     /// [`Request::SetPaused`].
     SetPaused,
+    /// [`Request::OpenPortal`].
+    OpenPortal,
 }
 
-/// Everything that can happen in the app.
+/// Everything that can happen in the app. `Debug` never shows the proxy
+/// password: [`ProxyCredential`] redacts it.
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     /// Go to a screen.
     Navigate(Screen),
     /// Periodic status refresh.
     Tick,
-    /// The service answered (or failed to).
+    /// The agent answered (or failed to).
     Replied(Call, Result<Response, ClientError>),
-    /// Answer to a probe of the real service while running on the fake.
-    Probed(Result<Response, ClientError>),
-    /// Start the device-flow login.
+    /// The live agent reported an event.
+    Agent(Event),
+    /// Start the pairing (device-flow login).
     StartLogin,
     /// Open the verification page in the system browser.
     OpenBrowser,
-    /// Copy the device code to the clipboard.
+    /// Copy the pairing code to the clipboard.
     CopyCode,
     /// Redraw the login countdown.
     Countdown,
     /// The browser opener finished; `true` on success.
     BrowserOpened(bool),
+    /// Open the portal in the isolated browser.
+    OpenPortal,
+    /// Open the identity confirmation page in the system browser.
+    ConfirmIdentity,
+    /// Start the live engine again after the profile was fixed.
+    RetrySetup,
     /// The user highlighted a certificate in the picker.
     SelectCertificate(CertificateId),
     /// Tick or untick "remember until the end of the day".
@@ -149,26 +250,49 @@ pub(crate) enum Message {
 }
 
 impl Message {
-    fn is_login_action(&self) -> bool {
+    /// Actions of the live device flow, which the demo ignores.
+    fn is_live_action(&self) -> bool {
         matches!(
             self,
-            Self::Navigate(Screen::Login) | Self::StartLogin | Self::OpenBrowser | Self::CopyCode
+            Self::Navigate(Screen::Login)
+                | Self::StartLogin
+                | Self::OpenBrowser
+                | Self::CopyCode
+                | Self::OpenPortal
+                | Self::ConfirmIdentity
+                | Self::RetrySetup
         )
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum Mode {
-    Normal,
+/// Which agent the app talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mode {
+    /// Simulated data, sign-in and portal disabled.
     Demo,
+    /// The real device flow in this process.
+    Live,
 }
 
 /// Application state.
 pub(crate) struct App {
-    real: Arc<dyn AgentClient>,
-    fake: Arc<FakeAgent>,
-    using_fake: bool,
+    /// `None` in the live mode when the engine could not start.
+    client: Option<Arc<dyn AgentClient>>,
+    /// The live engine's events.
+    feed: Option<EventFeed>,
     mode: Mode,
+    /// Live mode: the profile in use, when a location is known.
+    profile: Option<PathBuf>,
+    /// Live mode: why the engine could not start.
+    pub(crate) setup: Option<SetupError>,
+    /// Live mode: the paired device session.
+    pub(crate) session: Option<Paired>,
+    /// Live mode: the isolated browser.
+    pub(crate) portal: PortalView,
+    /// Live mode: the page where the user confirms their identity (MFA).
+    pub(crate) assurance: Option<String>,
+    /// Live mode: how the last pairing, session or browser ended.
+    pub(crate) ended: Option<SessionEndReason>,
     pub(crate) connection: Connection,
     pub(crate) screen: Screen,
     pub(crate) lang: Lang,
@@ -179,9 +303,9 @@ pub(crate) struct App {
     pub(crate) notices: Vec<Notice>,
     pub(crate) usage: Option<UsageReport>,
     pub(crate) error: Option<String>,
-    /// When the device code expires.
+    /// When the pairing code expires.
     pub(crate) login_deadline: Option<Instant>,
-    /// The device code was copied to the clipboard.
+    /// The pairing code was copied to the clipboard.
     pub(crate) code_copied: bool,
     /// When a "pause for 15 min" ends; `None` for an open-ended pause.
     pub(crate) pause_until: Option<Instant>,
@@ -193,14 +317,50 @@ pub(crate) struct App {
     tray: Option<crate::tray::Tray>,
 }
 
+impl fmt::Debug for App {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("App")
+            .field("mode", &self.mode)
+            .field("profile", &self.profile)
+            .field("setup", &self.setup)
+            .field("session", &self.session)
+            .field("portal", &self.portal)
+            .field("assurance", &self.assurance)
+            .field("ended", &self.ended)
+            .field("connection", &self.connection)
+            .field("screen", &self.screen)
+            .field("status", &self.status)
+            .field("login", &self.login)
+            .field("error", &self.error)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The agent of the demonstration: the demo service's socket on macOS and
+/// Linux, the in-memory fake elsewhere (Windows).
+fn demo_client() -> Arc<dyn AgentClient> {
+    #[cfg(unix)]
+    {
+        Arc::new(client::SocketClient::from_env(true))
+    }
+    #[cfg(not(unix))]
+    {
+        client::FakeAgent::new()
+    }
+}
+
 impl App {
-    /// State talking to `real`, before anything was received.
-    pub(crate) fn new(real: Arc<dyn AgentClient>, lang: Lang) -> Self {
+    fn blank(mode: Mode, lang: Lang) -> Self {
         Self {
-            real,
-            fake: FakeAgent::new(),
-            using_fake: false,
-            mode: Mode::Normal,
+            client: None,
+            feed: None,
+            mode,
+            profile: None,
+            setup: None,
+            session: None,
+            portal: PortalView::Closed,
+            assurance: None,
+            ended: None,
             connection: Connection::Connecting,
             screen: Screen::Status,
             lang,
@@ -221,21 +381,54 @@ impl App {
         }
     }
 
-    /// iced boot function with the transport for the current platform and mode.
-    pub(crate) fn boot(demo: bool) -> (Self, Task<Message>) {
-        let client: Arc<dyn AgentClient> = if cfg!(windows) && demo {
-            // Preview the desktop app without starting a Windows service.
-            FakeAgent::new()
-        } else {
-            Arc::new(SocketClient::from_env(demo))
+    /// State in `mode` talking to `client`, before anything was received.
+    pub(crate) fn with_client(mode: Mode, client: Arc<dyn AgentClient>, lang: Lang) -> Self {
+        let mut app = Self::blank(mode, lang);
+        app.client = Some(client);
+        app
+    }
+
+    /// Live state for `profile`: the started engine, or why it could not
+    /// start.
+    pub(crate) fn live(
+        profile: Option<PathBuf>,
+        engine: Result<Engine, SetupError>,
+        lang: Lang,
+    ) -> Self {
+        let mut app = Self::blank(Mode::Live, lang);
+        app.profile = profile;
+        match engine {
+            Ok(engine) => app.attach(engine),
+            Err(error) => app.setup = Some(error),
+        }
+        app
+    }
+
+    fn attach(&mut self, engine: Engine) {
+        self.client = Some(Arc::new(engine.client));
+        self.feed = Some(engine.feed);
+        self.setup = None;
+    }
+
+    /// iced boot function for the selected mode.
+    pub(crate) fn boot(launch: Launch) -> (Self, Task<Message>) {
+        let lang = Lang::detect();
+        let app = match launch {
+            Launch::Demo => Self::with_client(Mode::Demo, demo_client(), lang),
+            Launch::Live { config } => match setup::profile_path(config) {
+                Ok(profile) => {
+                    let engine = setup::start(&profile);
+                    Self::live(Some(profile), engine, lang)
+                }
+                Err(error) => Self::live(None, Err(error), lang),
+            },
         };
-        let mut app = Self::new(client, Lang::detect());
-        if demo {
-            app.mode = Mode::Demo;
+        if let Some(error) = &app.setup {
+            tracing::warn!(?error, "the live agent could not start");
         }
         let status = app.refresh();
         #[cfg(feature = "tray")]
-        let status = if demo {
+        let status = if app.is_demo() {
             status
         } else {
             Task::batch([status, Task::done(Message::TrayInit)])
@@ -243,38 +436,32 @@ impl App {
         (app, status)
     }
 
-    /// Whether the in-memory fake is answering instead of the service.
-    #[cfg(test)]
-    pub(crate) fn using_fake(&self) -> bool {
-        self.using_fake
-    }
-
     pub(crate) fn strings(&self) -> &'static Strings {
         self.lang.strings()
     }
 
-    fn client(&self) -> Arc<dyn AgentClient> {
-        if self.using_fake {
-            Arc::clone(&self.fake) as Arc<dyn AgentClient>
-        } else {
-            Arc::clone(&self.real)
+    fn call(&self, call: Call, request: Request) -> Task<Message> {
+        match &self.client {
+            Some(client) => Task::perform(client.call(request), move |result| {
+                Message::Replied(call, result)
+            }),
+            None => Task::none(),
         }
     }
 
-    fn call(&self, call: Call, request: Request) -> Task<Message> {
-        Task::perform(self.client().call(request), move |result| {
-            Message::Replied(call, result)
-        })
-    }
-
-    /// Requests that keep the current screen up to date.
+    /// Requests that keep the current screen up to date. The live agent
+    /// has no notices, usage or pause: only its status is asked for.
     fn refresh(&self) -> Task<Message> {
         let mut tasks = vec![self.call(Call::Status, Request::Status)];
-        match self.screen {
-            Screen::Notices => tasks.push(self.call(Call::Notices, Request::ListNotices)),
-            // The status tab lists today's uses too.
-            Screen::Status | Screen::Usage => tasks.push(self.call(Call::Usage, Request::MyUsage)),
-            Screen::Login | Screen::Picker => {}
+        if self.is_demo() {
+            match self.screen {
+                Screen::Notices => tasks.push(self.call(Call::Notices, Request::ListNotices)),
+                // The status tab lists today's uses too.
+                Screen::Status | Screen::Usage => {
+                    tasks.push(self.call(Call::Usage, Request::MyUsage));
+                }
+                Screen::Login | Screen::Picker => {}
+            }
         }
         Task::batch(tasks)
     }
@@ -293,7 +480,7 @@ impl App {
 
     /// Handles one message.
     pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
-        if self.is_demo() && message.is_login_action() {
+        if self.is_demo() && message.is_live_action() {
             return Task::none();
         }
         match message {
@@ -303,28 +490,32 @@ impl App {
             }
             Message::Tick => {
                 let resume = self.resume_if_due(Instant::now());
-                let refresh = Task::batch([self.refresh(), resume]);
-                if self.using_fake {
-                    let probe = Task::perform(self.real.call(Request::Status), Message::Probed);
-                    Task::batch([refresh, probe])
-                } else {
-                    refresh
-                }
+                Task::batch([self.refresh(), resume])
             }
-            Message::Probed(Ok(Response::Status(status))) => {
-                self.using_fake = false;
-                self.connection = Connection::Connected;
-                self.apply_status(status)
-            }
-            Message::Probed(_) => Task::none(),
             Message::Replied(call, result) => self.on_reply(call, result),
+            Message::Agent(event) => self.on_event(event),
+            // Without an agent there is nothing to pair with.
+            Message::StartLogin if self.client.is_none() => Task::none(),
             Message::StartLogin => {
                 self.login = Login::Starting;
+                self.ended = None;
                 self.call(Call::StartLogin, Request::StartLogin)
             }
-            Message::OpenBrowser => self.open_browser(),
+            Message::OpenBrowser => match &self.login {
+                Login::Waiting(info) => {
+                    let url = info.verification_uri.clone();
+                    self.open_url(url)
+                }
+                _ => Task::none(),
+            },
             Message::CopyCode => self.copy_code(),
             Message::Countdown => Task::none(),
+            Message::OpenPortal => self.open_portal(),
+            Message::ConfirmIdentity => match self.assurance.clone() {
+                Some(uri) => self.open_url(uri),
+                None => Task::none(),
+            },
+            Message::RetrySetup => self.retry_setup(),
             Message::ToggleRemember(on) => {
                 self.remember = on
                     && self
@@ -354,12 +545,13 @@ impl App {
                 None => Task::none(),
             },
             Message::TogglePause => match &self.status {
-                Some(status) => {
+                // The live agent cannot pause.
+                Some(status) if self.is_demo() => {
                     let paused = !status.paused;
                     self.pause_until = paused.then(|| Instant::now() + PAUSE_FOR);
                     self.call(Call::SetPaused, Request::SetPaused { paused })
                 }
-                None => Task::none(),
+                _ => Task::none(),
             },
             Message::SetLanguage(lang) => {
                 self.lang = lang;
@@ -393,7 +585,9 @@ impl App {
 
     fn on_reply(&mut self, call: Call, result: Result<Response, ClientError>) -> Task<Message> {
         match result {
-            Err(ClientError::Unreachable) if self.is_demo() => {
+            // Only the demo service's socket can be unreachable. Nothing
+            // stands in for it.
+            Err(ClientError::Unreachable) => {
                 self.connection = Connection::ServiceNotRunning;
                 self.status = None;
                 self.usage = None;
@@ -403,24 +597,102 @@ impl App {
                 self.clear_pick();
                 Task::none()
             }
-            Err(ClientError::Unreachable) => {
-                if self.using_fake {
-                    Task::none()
-                } else {
-                    self.using_fake = true;
-                    self.connection = Connection::ServiceNotRunning;
-                    self.refresh()
-                }
-            }
             Err(ClientError::Protocol(message)) => {
                 self.error = Some(message);
                 Task::none()
             }
             Ok(response) => {
-                if !self.using_fake {
-                    self.connection = Connection::Connected;
-                }
+                self.connection = Connection::Connected;
                 self.apply_response(call, response)
+            }
+        }
+    }
+
+    /// An event from the live agent.
+    fn on_event(&mut self, event: Event) -> Task<Message> {
+        match event {
+            Event::LoginCompleted(info) => {
+                self.session = Some(paired(info));
+                self.login = Login::Idle;
+                self.login_deadline = None;
+                self.ended = None;
+                if self.screen == Screen::Login {
+                    self.screen = Screen::Status;
+                }
+                // The user approved in the browser: bring the app back.
+                self.update(Message::ShowWindow)
+            }
+            Event::AssuranceRequired { confirmation_uri } => {
+                self.assurance = Some(confirmation_uri);
+                self.update(Message::ShowWindow)
+            }
+            Event::SessionEnded { reason } => self.session_ended(reason),
+            // The live agent has no certificate choices, notices or pause;
+            // the status poll carries them for other agents.
+            Event::PickCertificate(_) | Event::Notice(_) | Event::PausedChanged { .. } => {
+                Task::none()
+            }
+        }
+    }
+
+    fn session_ended(&mut self, reason: SessionEndReason) -> Task<Message> {
+        self.ended = Some(reason);
+        match reason {
+            SessionEndReason::PairingFailed => {
+                self.login = Login::Idle;
+                self.login_deadline = None;
+                Task::none()
+            }
+            SessionEndReason::BrowserClosed => {
+                // The session stays; the portal can be opened again.
+                self.close_portal();
+                Task::none()
+            }
+            SessionEndReason::Expired | SessionEndReason::Invalid => {
+                self.session = None;
+                self.close_portal();
+                self.login = Login::Idle;
+                self.login_deadline = None;
+                self.screen = Screen::Login;
+                self.update(Message::ShowWindow)
+            }
+        }
+    }
+
+    /// Forgets the isolated browser: its password is zeroized here.
+    fn close_portal(&mut self) {
+        self.portal = PortalView::Closed;
+        self.assurance = None;
+    }
+
+    fn open_portal(&mut self) -> Task<Message> {
+        if self.session.is_none() || !matches!(self.portal, PortalView::Closed) {
+            return Task::none();
+        }
+        self.portal = PortalView::Opening;
+        self.assurance = None;
+        if self.ended == Some(SessionEndReason::BrowserClosed) {
+            self.ended = None;
+        }
+        self.call(Call::OpenPortal, Request::OpenPortal)
+    }
+
+    fn retry_setup(&mut self) -> Task<Message> {
+        if self.client.is_some() {
+            return Task::none();
+        }
+        let engine = match &self.profile {
+            Some(profile) => setup::start(profile),
+            None => Err(SetupError::NoProfileLocation),
+        };
+        match engine {
+            Ok(engine) => {
+                self.attach(engine);
+                self.refresh()
+            }
+            Err(error) => {
+                self.setup = Some(error);
+                Task::none()
             }
         }
     }
@@ -478,15 +750,12 @@ impl App {
         .then(|| r.certificate.clone())
     }
 
-    fn open_browser(&mut self) -> Task<Message> {
-        let Login::Waiting(info) = &self.login else {
-            return Task::none();
-        };
-        if !browser::is_safe_url(&info.verification_uri) {
+    /// Opens `url` in the system browser, after checking it.
+    fn open_url(&mut self, url: String) -> Task<Message> {
+        if !browser::is_safe_url(&url) {
             self.error = Some(self.strings().invalid_url.to_owned());
             return Task::none();
         }
-        let url = info.verification_uri.clone();
         Task::perform(
             async move {
                 tokio::task::spawn_blocking(move || browser::open(&url).is_ok())
@@ -550,8 +819,17 @@ impl App {
                 self.login_deadline =
                     Some(Instant::now() + Duration::from_secs(u64::from(info.expires_in_secs)));
                 self.code_copied = false;
+                self.ended = None;
+                // A new code opens the verification page by itself; asking
+                // again for a pending pairing returns the same code.
+                let new_code = !matches!(&self.login, Login::Waiting(shown) if shown.user_code == info.user_code);
+                let uri = info.verification_uri.clone();
                 self.login = Login::Waiting(info);
-                Task::none()
+                if new_code {
+                    self.open_url(uri)
+                } else {
+                    Task::none()
+                }
             }
             (_, Response::Notices(list)) => {
                 self.notices = list.notices;
@@ -561,23 +839,44 @@ impl App {
                 self.usage = Some(report);
                 Task::none()
             }
+            (Call::OpenPortal, Response::PortalOpened(credential)) => {
+                // Shown only for the browser the user asked for; if it closed
+                // or the session ended meanwhile, the credential is dropped.
+                if matches!(self.portal, PortalView::Opening) && self.session.is_some() {
+                    self.portal = PortalView::Open(OpenPortal::new(credential));
+                }
+                Task::none()
+            }
             (Call::Pick, Response::Ack) => {
                 self.clear_pick();
                 self.call(Call::Status, Request::Status)
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
-            // The app does not ask to open the portal yet.
+            // An unsolicited credential is dropped unseen.
             (_, Response::Ack | Response::PortalOpened(_)) => Task::none(),
             (call, Response::Error(error)) => {
-                if call == Call::StartLogin {
-                    self.login = Login::Idle;
-                    self.login_deadline = None;
-                }
-                if call == Call::Pick {
-                    // The choice expired or was answered elsewhere.
-                    self.clear_pick();
-                }
-                self.error = Some(error.message);
+                let s = self.strings();
+                let message = match call {
+                    Call::StartLogin => {
+                        self.login = Login::Idle;
+                        self.login_deadline = None;
+                        format!("{}: {}", s.pair_failed, error.message)
+                    }
+                    Call::OpenPortal => {
+                        self.portal = PortalView::Closed;
+                        if error.code == ErrorCode::NotLoggedIn {
+                            self.session = None;
+                        }
+                        format!("{}: {}", s.portal_failed, error.message)
+                    }
+                    Call::Pick => {
+                        // The choice expired or was answered elsewhere.
+                        self.clear_pick();
+                        error.message
+                    }
+                    Call::Status | Call::Notices | Call::Usage | Call::SetPaused => error.message,
+                };
+                self.error = Some(message);
                 Task::none()
             }
         }
@@ -644,7 +943,12 @@ impl App {
         self.mode == Mode::Demo
     }
 
-    /// Window title.
+    /// Whether the app runs the real device flow.
+    pub(crate) fn is_live(&self) -> bool {
+        self.mode == Mode::Live
+    }
+
+    /// Window title. Never shows a secret.
     pub(crate) fn title(&self) -> String {
         let s = self.strings();
         if self.is_demo() {
@@ -661,7 +965,8 @@ impl App {
         crate::theme::brand()
     }
 
-    /// Timers, window close requests and tray polling.
+    /// Timers, window close requests, tray polling and the live agent's
+    /// events.
     pub(crate) fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![
             iced::time::every(STATUS_INTERVAL).map(|_| Message::Tick),
@@ -674,7 +979,106 @@ impl App {
         if self.screen == Screen::Login && matches!(self.login, Login::Waiting(_)) {
             subscriptions.push(iced::time::every(COUNTDOWN_INTERVAL).map(|_| Message::Countdown));
         }
+        if let Some(feed) = &self.feed {
+            subscriptions
+                .push(Subscription::run_with(feed.clone(), client::events).map(Message::Agent));
+        }
         Subscription::batch(subscriptions)
+    }
+
+    /// The text of the live mode's setup error: title, explanation and the
+    /// file to look at.
+    pub(crate) fn setup_text(&self, error: &SetupError) -> (&'static str, String, Option<String>) {
+        let s = self.strings();
+        let profile = error.profile().map(setup::display);
+        let (title, detail) = match error {
+            SetupError::NoProfileLocation => (s.setup_first_run, s.setup_no_location.to_owned()),
+            SetupError::ProfileMissing(_) => {
+                (s.setup_first_run, s.setup_profile_missing.to_owned())
+            }
+            SetupError::ProfileUnreadable(_) => {
+                (s.setup_failed, s.setup_profile_unreadable.to_owned())
+            }
+            SetupError::ProfileInvalid(_) => (s.setup_failed, s.setup_profile_invalid.to_owned()),
+            SetupError::Certificate(_) => (s.setup_failed, s.setup_certificate.to_owned()),
+            SetupError::BrowserPortalCa(_) => (s.setup_failed, s.setup_browser_ca.to_owned()),
+            SetupError::DeviceIdentity(_) => (s.setup_failed, s.setup_identity.to_owned()),
+            SetupError::BrowserMissing { browser, .. } => (
+                s.setup_failed,
+                crate::strings::fill(s.setup_browser_missing, "path", &setup::display(browser)),
+            ),
+            SetupError::NoBrowser(_) => (s.setup_failed, s.setup_no_browser.to_owned()),
+            SetupError::Engine { message, .. } => {
+                (s.setup_failed, format!("{}: {message}", s.setup_engine))
+            }
+        };
+        (title, detail, profile)
+    }
+
+    /// The live header's two lines: what state the computer is in, and a
+    /// hint or the device id.
+    pub(crate) fn live_identity(&self) -> (&'static str, String) {
+        let s = self.strings();
+        match (&self.setup, &self.session) {
+            (Some(_), _) => (s.setup_title, s.setup_hint.to_owned()),
+            (None, None) => (s.not_paired, s.pair_prompt.to_owned()),
+            (None, Some(session)) => (
+                s.paired_title,
+                crate::strings::fill(s.device, "device", &session.device_id),
+            ),
+        }
+    }
+
+    /// What the last end of a pairing, session or browser means for the
+    /// user, if anything is to be said.
+    pub(crate) fn ended_text(&self) -> Option<&'static str> {
+        let s = self.strings();
+        self.ended.map(|reason| match reason {
+            SessionEndReason::PairingFailed => s.ended_pairing,
+            SessionEndReason::Expired => s.ended_expired,
+            SessionEndReason::Invalid => s.ended_invalid,
+            SessionEndReason::BrowserClosed => s.ended_browser,
+        })
+    }
+
+    /// Time left in the paired session at `now`, for the screen.
+    pub(crate) fn session_left(&self, now: Instant) -> Option<String> {
+        let session = self.session.as_ref()?;
+        Some(clock::duration_label(
+            session.until.saturating_duration_since(now),
+        ))
+    }
+
+    /// Everything the live home screen says, top to bottom, except the
+    /// password. For tests: the view shows the same texts.
+    #[cfg(test)]
+    pub(crate) fn live_texts(&self) -> Vec<String> {
+        let mut texts = Vec::new();
+        let (title, detail) = self.live_identity();
+        texts.push(title.to_owned());
+        texts.push(detail);
+        if let Some(error) = &self.error {
+            texts.push(error.clone());
+        }
+        if let Some(setup) = &self.setup {
+            let (title, detail, file) = self.setup_text(setup);
+            texts.extend([title.to_owned(), detail]);
+            texts.extend(file);
+        }
+        texts.extend(self.ended_text().map(str::to_owned));
+        texts.extend(self.session_left(Instant::now()));
+        if let PortalView::Open(open) = &self.portal {
+            texts.extend([open.username.clone(), open.proxy_address.clone()]);
+        }
+        texts.extend(self.assurance.clone());
+        texts
+    }
+}
+
+fn paired(info: SessionInfo) -> Paired {
+    Paired {
+        device_id: info.device_id,
+        until: Instant::now() + Duration::from_secs(u64::from(info.expires_in_secs)),
     }
 }
 
@@ -696,13 +1100,14 @@ fn remember(
 mod tests {
     use super::*;
     use crate::client::CallFuture;
+    use crate::fake_console;
     use sinete_agent::ipc::protocol::{
-        CertificateKind, CertificateSummary, ErrorCode, ErrorInfo, NoticeLevel, PickRequestId,
-        ProgramInfo, UserInfo,
+        CertificateKind, CertificateSummary, ErrorInfo, NoticeLevel, PickRequestId, ProgramInfo,
+        UserInfo,
     };
 
-    /// A "real" service that is never reached in these tests: update is
-    /// tested by feeding it replies directly.
+    /// An agent that is never reached in these tests: update is tested by
+    /// feeding it replies directly.
     struct Unreachable;
 
     impl AgentClient for Unreachable {
@@ -711,8 +1116,14 @@ mod tests {
         }
     }
 
+    /// The live mode, with replies fed by hand.
     fn app() -> App {
-        App::new(Arc::new(Unreachable), Lang::PtBr)
+        App::with_client(Mode::Live, Arc::new(Unreachable), Lang::PtBr)
+    }
+
+    /// The demonstration, with replies fed by hand.
+    fn demo() -> App {
+        App::with_client(Mode::Demo, Arc::new(Unreachable), Lang::PtBr)
     }
 
     fn status(
@@ -768,31 +1179,30 @@ mod tests {
         assert_eq!(app.connection, Connection::Connecting);
         assert_eq!(app.screen, Screen::Status);
         assert_eq!(app.lang, Lang::PtBr);
-        assert!(!app.using_fake());
+        assert!(app.is_live() && !app.is_demo());
     }
 
     #[test]
-    fn unreachable_service_switches_to_fake_and_shows_not_running() {
+    fn real_mode_never_falls_back_to_simulated_data() {
         let mut app = app();
         let _ = app.update(Message::Replied(
             Call::Status,
             Err(ClientError::Unreachable),
         ));
-        assert_eq!(app.connection, Connection::ServiceNotRunning);
-        assert!(app.using_fake());
-        // Replies from the fake keep the "not running" banner.
-        let _ = app.update(reply(
-            Call::Status,
-            Response::Status(status(false, None, None)),
-        ));
-        assert_eq!(app.connection, Connection::ServiceNotRunning);
-        assert!(app.status.is_some());
+        // Nothing stands in for the agent: no status, usage or notices,
+        // and no request goes to a fake.
+        assert!(app.status.is_none() && app.usage.is_none() && app.notices.is_empty());
+        assert_no_demo_data(&app);
+        let _ = app.update(Message::Tick);
+        let _ = app.update(Message::Navigate(Screen::Usage));
+        let _ = app.update(Message::Navigate(Screen::Notices));
+        assert!(app.status.is_none() && app.usage.is_none() && app.notices.is_empty());
+        assert_no_demo_data(&app);
     }
 
     #[test]
     fn demo_requires_its_service_and_recovers_when_it_replies() {
-        let mut app = app();
-        app.mode = Mode::Demo;
+        let mut app = demo();
         let _ = app.update(reply(
             Call::Status,
             Response::Status(status(false, None, None)),
@@ -804,7 +1214,6 @@ mod tests {
             Err(ClientError::Unreachable),
         ));
         assert_eq!(app.connection, Connection::ServiceNotRunning);
-        assert!(!app.using_fake());
         assert!(app.status.is_none());
 
         let _ = app.update(reply(
@@ -817,11 +1226,11 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     async fn windows_demo_uses_simulated_agent_without_socket_and_disables_login() {
-        let (mut app, _) = App::boot(true);
+        let (mut app, _) = App::boot(Launch::Demo);
         assert!(app.is_demo());
-        assert!(!app.using_fake());
 
-        let reply = app.client().call(Request::Status).await.unwrap();
+        let client = app.client.clone().unwrap();
+        let reply = client.call(Request::Status).await.unwrap();
         let Response::Status(status) = reply else {
             panic!("expected status from the demo agent");
         };
@@ -839,8 +1248,7 @@ mod tests {
 
     #[test]
     fn demo_ignores_login_and_device_code_actions() {
-        let mut app = app();
-        app.mode = Mode::Demo;
+        let mut app = demo();
         let unsolicited = reply(
             Call::Status,
             Response::LoginStarted(DeviceFlowInfo {
@@ -855,28 +1263,15 @@ mod tests {
             Message::StartLogin,
             Message::OpenBrowser,
             Message::CopyCode,
+            Message::OpenPortal,
+            Message::ConfirmIdentity,
+            Message::RetrySetup,
         ] {
             assert_eq!(app.update(message).units(), 0);
         }
         assert_eq!(app.login, Login::Idle);
         assert_eq!(app.screen, Screen::Status);
         assert!(!app.code_copied);
-    }
-
-    #[test]
-    fn successful_probe_switches_back_to_the_real_service() {
-        let mut app = app();
-        let _ = app.update(Message::Replied(
-            Call::Status,
-            Err(ClientError::Unreachable),
-        ));
-        let _ = app.update(Message::Probed(Err(ClientError::Unreachable)));
-        assert!(app.using_fake());
-        let _ = app.update(Message::Probed(Ok(Response::Status(status(
-            false, None, None,
-        )))));
-        assert!(!app.using_fake());
-        assert_eq!(app.connection, Connection::Connected);
     }
 
     #[test]
@@ -943,7 +1338,11 @@ mod tests {
             Response::Error(ErrorInfo::new(ErrorCode::Internal, "idp down")),
         ));
         assert_eq!(app.login, Login::Idle);
-        assert_eq!(app.error.as_deref(), Some("idp down"));
+        let error = app.error.clone().unwrap();
+        assert!(
+            error.starts_with(Lang::PtBr.strings().pair_failed) && error.ends_with("idp down"),
+            "{error}"
+        );
         let _ = app.update(Message::DismissError);
         assert!(app.error.is_none());
     }
@@ -1080,24 +1479,25 @@ mod tests {
     #[test]
     fn views_render_for_every_screen() {
         // Building the element tree must not panic in any state.
-        let mut app = app();
-        let _ = app.update(Message::Replied(
-            Call::Status,
-            Err(ClientError::Unreachable),
-        ));
-        let _ = app.update(reply(
-            Call::Status,
-            Response::Status(status(false, Some(pick(1)), None)),
-        ));
-        for screen in [
-            Screen::Status,
-            Screen::Login,
-            Screen::Picker,
-            Screen::Notices,
-            Screen::Usage,
-        ] {
-            app.screen = screen;
-            let _ = app.view();
+        for mut app in [app(), demo()] {
+            let _ = app.update(Message::Replied(
+                Call::Status,
+                Err(ClientError::Unreachable),
+            ));
+            let _ = app.update(reply(
+                Call::Status,
+                Response::Status(status(false, Some(pick(1)), None)),
+            ));
+            for screen in [
+                Screen::Status,
+                Screen::Login,
+                Screen::Picker,
+                Screen::Notices,
+                Screen::Usage,
+            ] {
+                app.screen = screen;
+                let _ = app.view();
+            }
         }
     }
 
@@ -1184,7 +1584,7 @@ mod tests {
 
     #[test]
     fn pause_is_for_fifteen_minutes_and_resumes_by_itself() {
-        let mut app = app();
+        let mut app = demo();
         let _ = app.update(reply(
             Call::Status,
             Response::Status(status(false, None, None)),
@@ -1211,7 +1611,7 @@ mod tests {
 
     #[test]
     fn resuming_by_hand_or_elsewhere_cancels_the_timer() {
-        let mut app = app();
+        let mut app = demo();
         let _ = app.update(reply(
             Call::Status,
             Response::Status(status(true, None, None)),
@@ -1313,5 +1713,450 @@ mod tests {
         ));
         assert_eq!(app.screen, Screen::Picker);
         assert!(app.selected.is_none());
+    }
+
+    // ----- live mode ------------------------------------------------------
+
+    /// Strings that only the simulated agents produce.
+    const DEMO_DATA: [&str; 6] = [
+        "Ana Souza",
+        "EXEMPLO",
+        "FAKE-CODE",
+        "WDJB-MJHT",
+        "Escritório Exemplo",
+        "JOAO DA SILVA",
+    ];
+
+    fn assert_no_demo_data(app: &App) {
+        let shown = format!(
+            "{:?} {app:?} {:?} {:?} {:?}",
+            app.live_texts(),
+            app.notices,
+            app.usage,
+            app.pick
+        );
+        for fake in DEMO_DATA {
+            assert!(!shown.contains(fake), "{fake} in {shown}");
+        }
+    }
+
+    const PASSWORD: &str = "Q7xk-p2Ze_9vLmNa";
+
+    fn credential() -> ProxyCredential {
+        ProxyCredential {
+            proxy_address: "127.0.0.1:49152".into(),
+            username: "sinete".into(),
+            password: SecretString::from(PASSWORD.to_owned()),
+        }
+    }
+
+    fn event(event: Event) -> Message {
+        Message::Agent(event)
+    }
+
+    fn ended(reason: SessionEndReason) -> Message {
+        event(Event::SessionEnded { reason })
+    }
+
+    fn login_completed(device_id: &str) -> Message {
+        event(Event::LoginCompleted(SessionInfo {
+            device_id: device_id.into(),
+            expires_in_secs: 3 * 3600,
+        }))
+    }
+
+    fn portal_opened() -> Message {
+        reply(Call::OpenPortal, Response::PortalOpened(credential()))
+    }
+
+    /// A live app paired as device `pc-1`, on the status screen.
+    fn paired_app() -> App {
+        let mut app = app();
+        let _ = app.update(login_completed("pc-1"));
+        app
+    }
+
+    #[test]
+    fn pairing_shows_the_code_then_the_session() {
+        let mut app = app();
+        let s = Lang::PtBr.strings();
+        assert_eq!(app.live_identity().0, s.not_paired);
+        let _ = app.update(Message::Navigate(Screen::Login));
+        let _ = app.update(Message::StartLogin);
+        assert_eq!(app.login, Login::Starting);
+        let info = DeviceFlowInfo {
+            verification_uri: "https://console.example.test/devices".into(),
+            user_code: "ABCDE-FGH23".into(),
+            expires_in_secs: 300,
+        };
+        let _ = app.update(reply(
+            Call::StartLogin,
+            Response::LoginStarted(info.clone()),
+        ));
+        assert_eq!(app.login, Login::Waiting(info));
+        assert!(app.login_deadline.is_some());
+        assert!(app.error.is_none(), "the safe page opens by itself");
+
+        let _ = app.update(login_completed("pc-1"));
+        assert_eq!(app.screen, Screen::Status);
+        assert_eq!(app.login, Login::Idle);
+        assert!(app.login_deadline.is_none());
+        let session = app.session.clone().unwrap();
+        assert_eq!(session.device_id, "pc-1");
+        let (title, detail) = app.live_identity();
+        assert_eq!(title, s.paired_title);
+        assert!(detail.contains("pc-1"));
+        let left = app.session_left(Instant::now()).unwrap();
+        assert!(
+            left.starts_with("2 h 5") || left.starts_with("3 h"),
+            "{left}"
+        );
+        assert_no_demo_data(&app);
+    }
+
+    #[test]
+    fn refused_or_expired_pairing_returns_to_the_start_with_a_message() {
+        let mut app = app();
+        let _ = app.update(Message::Navigate(Screen::Login));
+        let _ = app.update(Message::StartLogin);
+        let _ = app.update(reply(
+            Call::StartLogin,
+            Response::LoginStarted(DeviceFlowInfo {
+                verification_uri: "https://console.example.test/devices".into(),
+                user_code: "ABCDE-FGH23".into(),
+                expires_in_secs: 300,
+            }),
+        ));
+        let _ = app.update(ended(SessionEndReason::PairingFailed));
+        assert_eq!(app.login, Login::Idle);
+        assert!(app.session.is_none());
+        assert_eq!(app.ended_text(), Some(Lang::PtBr.strings().ended_pairing));
+        // Starting again clears the message.
+        let _ = app.update(Message::StartLogin);
+        assert_eq!(app.ended_text(), None);
+    }
+
+    #[test]
+    fn open_portal_shows_the_credential_until_the_browser_closes() {
+        let mut app = paired_app();
+        // Nothing to open without a session, and only one browser at a time.
+        assert_eq!(self::app().update(Message::OpenPortal).units(), 0);
+        let _ = app.update(Message::OpenPortal);
+        assert!(matches!(app.portal, PortalView::Opening));
+        assert_eq!(app.update(Message::OpenPortal).units(), 0);
+        let _ = app.update(portal_opened());
+        let PortalView::Open(open) = &app.portal else {
+            panic!("expected the open portal, got {:?}", app.portal);
+        };
+        assert_eq!(open.username, "sinete");
+        assert_eq!(open.proxy_address, "127.0.0.1:49152");
+        assert_eq!(open.password_groups(), ["Q7xk", "-p2Z", "e_9v", "LmNa"]);
+
+        // The browser closed: the credential is gone, the session stays and
+        // the portal can be opened again.
+        let _ = app.update(ended(SessionEndReason::BrowserClosed));
+        assert!(matches!(app.portal, PortalView::Closed));
+        assert!(app.session.is_some());
+        assert_eq!(app.screen, Screen::Status);
+        assert_eq!(app.ended_text(), Some(Lang::PtBr.strings().ended_browser));
+        let _ = app.update(Message::OpenPortal);
+        assert!(matches!(app.portal, PortalView::Opening));
+        assert_eq!(app.ended_text(), None);
+        let _ = app.update(portal_opened());
+        assert!(matches!(app.portal, PortalView::Open(_)));
+    }
+
+    #[test]
+    fn a_credential_that_arrives_after_the_browser_closed_is_dropped() {
+        let mut app = paired_app();
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(ended(SessionEndReason::BrowserClosed));
+        let _ = app.update(portal_opened());
+        assert!(matches!(app.portal, PortalView::Closed));
+        // Nor is an unsolicited one shown.
+        let mut app = paired_app();
+        let _ = app.update(portal_opened());
+        assert!(matches!(app.portal, PortalView::Closed));
+    }
+
+    #[test]
+    fn expired_and_invalid_sessions_go_back_to_pairing_with_their_message() {
+        let s = Lang::PtBr.strings();
+        for (reason, text) in [
+            (SessionEndReason::Expired, s.ended_expired),
+            (SessionEndReason::Invalid, s.ended_invalid),
+        ] {
+            let mut app = paired_app();
+            let _ = app.update(Message::OpenPortal);
+            let _ = app.update(portal_opened());
+            let _ = app.update(event(Event::AssuranceRequired {
+                confirmation_uri: "https://console.example.test/auth/reauth".into(),
+            }));
+            let _ = app.update(ended(reason));
+            assert!(app.session.is_none(), "{reason:?}");
+            assert!(matches!(app.portal, PortalView::Closed));
+            assert!(app.assurance.is_none());
+            assert_eq!(app.screen, Screen::Login);
+            assert_eq!(app.login, Login::Idle);
+            assert_eq!(app.ended_text(), Some(text));
+            assert_eq!(app.live_identity().0, s.not_paired);
+            let _ = app.view();
+            // Pairing again works and clears the message.
+            let _ = app.update(login_completed("pc-1"));
+            assert!(app.session.is_some());
+            assert_eq!(app.ended_text(), None);
+        }
+    }
+
+    #[test]
+    fn assurance_required_offers_the_confirmation_page() {
+        let mut app = paired_app();
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(portal_opened());
+        let uri = "https://console.example.test/auth/reauth";
+        let _ = app.update(event(Event::AssuranceRequired {
+            confirmation_uri: uri.into(),
+        }));
+        assert_eq!(app.assurance.as_deref(), Some(uri));
+        assert!(app.live_texts().iter().any(|text| text == uri));
+        assert!(
+            matches!(app.portal, PortalView::Open(_)),
+            "the browser stays"
+        );
+        assert!(app.update(Message::ConfirmIdentity).units() > 0);
+        assert!(app.error.is_none());
+        let _ = app.view();
+        // An unsafe address is refused.
+        let _ = app.update(event(Event::AssuranceRequired {
+            confirmation_uri: "file:///etc/passwd".into(),
+        }));
+        let _ = app.update(Message::ConfirmIdentity);
+        assert_eq!(app.error.as_deref(), Some(Lang::PtBr.strings().invalid_url));
+        // Closing the browser clears it.
+        let _ = app.update(ended(SessionEndReason::BrowserClosed));
+        assert!(app.assurance.is_none());
+    }
+
+    #[test]
+    fn open_portal_errors_are_shown_and_close_the_portal() {
+        let mut app = paired_app();
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(reply(
+            Call::OpenPortal,
+            Response::Error(ErrorInfo::new(
+                ErrorCode::Internal,
+                "cannot start the configured browser or its local proxy",
+            )),
+        ));
+        assert!(matches!(app.portal, PortalView::Closed));
+        assert!(app.session.is_some());
+        let error = app.error.clone().unwrap();
+        assert!(
+            error.starts_with(Lang::PtBr.strings().portal_failed),
+            "{error}"
+        );
+        // The agent no longer has a session: pair again.
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(reply(
+            Call::OpenPortal,
+            Response::Error(ErrorInfo::new(
+                ErrorCode::NotLoggedIn,
+                "pair this device first",
+            )),
+        ));
+        assert!(app.session.is_none());
+    }
+
+    #[test]
+    fn debug_output_never_contains_the_proxy_password() {
+        let message = portal_opened();
+        let mut app = paired_app();
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(message.clone());
+        assert!(matches!(app.portal, PortalView::Open(_)));
+        let shown = format!(
+            "{message:?} {message:#?} {app:?} {app:#?} {:?} {:?} {:?}",
+            app.portal,
+            app.live_texts(),
+            app.title()
+        );
+        assert!(!shown.contains(PASSWORD), "{shown}");
+        for group in ["Q7xk", "-p2Z", "e_9v", "LmNa"] {
+            assert!(!shown.contains(group), "{group} in {shown}");
+        }
+        // Only the screen gets it.
+        let PortalView::Open(open) = &app.portal else {
+            panic!("expected the open portal");
+        };
+        assert_eq!(open.password_groups().concat(), PASSWORD);
+        let _ = app.view();
+    }
+
+    #[test]
+    fn live_mode_has_no_pause_usage_or_notices() {
+        let mut app = paired_app();
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, None, None)),
+        ));
+        assert_eq!(app.update(Message::TogglePause).units(), 0);
+        assert!(app.pause_until.is_none());
+        for screen in [Screen::Status, Screen::Usage, Screen::Notices] {
+            let _ = app.update(Message::Navigate(screen));
+            let _ = app.view();
+        }
+        assert!(app.error.is_none());
+    }
+
+    #[test]
+    fn real_mode_with_missing_profile_shows_the_error_and_no_demo_data() {
+        let path = std::env::temp_dir()
+            .join(format!("sinete-ui-missing-{}", std::process::id()))
+            .join("agent.toml");
+        let mut app = App::live(Some(path.clone()), setup::start(&path), Lang::PtBr);
+        let s = Lang::PtBr.strings();
+        assert_eq!(app.setup, Some(SetupError::ProfileMissing(path.clone())));
+        let texts = app.live_texts();
+        assert!(
+            texts.iter().any(|text| text == s.setup_first_run),
+            "{texts:?}"
+        );
+        assert!(
+            texts.iter().any(|text| text == s.setup_profile_missing),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&setup::display(&path)), "{texts:?}");
+        assert_no_demo_data(&app);
+        // Nothing is asked of any agent.
+        assert_eq!(app.update(Message::Tick).units(), 0);
+        assert_eq!(app.update(Message::StartLogin).units(), 0);
+        assert_eq!(app.login, Login::Idle);
+        assert_eq!(app.update(Message::RetrySetup).units(), 0);
+        assert_eq!(app.setup, Some(SetupError::ProfileMissing(path)));
+        assert!(app.status.is_none());
+        let _ = app.view();
+        assert_no_demo_data(&app);
+
+        // Without any default location either.
+        let app = App::live(None, Err(SetupError::NoProfileLocation), Lang::PtBr);
+        assert!(
+            app.live_texts()
+                .iter()
+                .any(|text| text == s.setup_no_location)
+        );
+        assert_no_demo_data(&app);
+    }
+
+    #[test]
+    fn real_mode_shows_every_setup_error_with_the_profile() {
+        let profile = PathBuf::from("/home/ana/.config/sinete/agent.toml");
+        let shown = setup::display(&profile);
+        for error in [
+            SetupError::ProfileUnreadable(profile.clone()),
+            SetupError::ProfileInvalid(profile.clone()),
+            SetupError::Certificate(profile.clone()),
+            SetupError::BrowserPortalCa(profile.clone()),
+            SetupError::DeviceIdentity(profile.clone()),
+            SetupError::NoBrowser(profile.clone()),
+            SetupError::BrowserMissing {
+                profile: profile.clone(),
+                browser: PathBuf::from("/opt/chrome"),
+            },
+            SetupError::Engine {
+                profile: profile.clone(),
+                message: "cannot generate a secure random value".into(),
+            },
+        ] {
+            let app = App::live(Some(profile.clone()), Err(error.clone()), Lang::PtBr);
+            let texts = app.live_texts();
+            assert!(texts.contains(&shown), "{error:?}: {texts:?}");
+            assert!(
+                texts
+                    .iter()
+                    .any(|text| text == Lang::PtBr.strings().setup_failed)
+            );
+            assert_eq!(app.live_identity().0, Lang::PtBr.strings().setup_title);
+            let _ = app.view();
+        }
+        let app = App::live(
+            Some(profile.clone()),
+            Err(SetupError::BrowserMissing {
+                profile,
+                browser: PathBuf::from("/opt/chrome"),
+            }),
+            Lang::PtBr,
+        );
+        assert!(
+            app.live_texts()
+                .iter()
+                .any(|text| text.contains("/opt/chrome"))
+        );
+    }
+
+    #[tokio::test]
+    async fn real_mode_with_unreachable_console_shows_the_error_and_no_demo_data() {
+        let pki = fake_console::pki();
+        let origin = fake_console::closed_origin().await;
+        let profile = fake_console::profile(&pki, &origin);
+        let engine = setup::start_with(&profile.path, &[]);
+        let mut app = App::live(Some(profile.path.clone()), engine, Lang::PtBr);
+        assert!(app.setup.is_none(), "{:?}", app.setup);
+        let _ = app.update(Message::Navigate(Screen::Login));
+        let _ = app.update(Message::StartLogin);
+        let client = app.client.clone().unwrap();
+        let answer = client.call(Request::StartLogin).await;
+        assert!(matches!(&answer, Ok(Response::Error(_))), "{answer:?}");
+        let _ = app.update(Message::Replied(Call::StartLogin, answer));
+        let error = app.error.clone().unwrap();
+        assert!(
+            error.contains("cannot reach the Sinete pairing service"),
+            "{error}"
+        );
+        assert_eq!(app.login, Login::Idle);
+        assert!(app.session.is_none());
+        assert_no_demo_data(&app);
+        let _ = app.view();
+    }
+
+    #[tokio::test]
+    async fn in_process_agent_pairs_with_a_loopback_console_and_the_event_reaches_the_app() {
+        use iced::futures::StreamExt;
+
+        let pki = fake_console::pki();
+        let origin = fake_console::console(&pki).await;
+        let profile = fake_console::profile(&pki, &origin);
+        let engine = setup::start_with(&profile.path, &[]).unwrap();
+        // What the app's subscription runs.
+        let mut events = Box::pin(client::events(&engine.feed));
+        let mut app = App::live(Some(profile.path.clone()), Ok(engine), Lang::PtBr);
+        let _ = app.update(Message::Navigate(Screen::Login));
+        let _ = app.update(Message::StartLogin);
+
+        // What the StartLogin task runs: a direct call into the handler.
+        let client = app.client.clone().unwrap();
+        let answer = client.call(Request::StartLogin).await;
+        let _ = app.update(Message::Replied(Call::StartLogin, answer));
+        let Login::Waiting(code) = &app.login else {
+            panic!("expected the pairing code, got {:?}", app.login);
+        };
+        assert_eq!(code.user_code, fake_console::USER_CODE);
+        assert_eq!(code.verification_uri, format!("{origin}/devices"));
+
+        // The Console approves at the first poll; the engine's event is
+        // delivered to the app.
+        let event = tokio::time::timeout(Duration::from_secs(20), events.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, Event::LoginCompleted(_)), "{event:?}");
+        let _ = app.update(Message::Agent(event));
+        assert_eq!(app.screen, Screen::Status);
+        assert_eq!(app.session.unwrap().device_id, fake_console::DEVICE_ID);
+
+        let answer = client.call(Request::Status).await;
+        let Ok(Response::Status(status)) = answer else {
+            panic!("expected the status, got {answer:?}");
+        };
+        assert_eq!(status.session.unwrap().device_id, fake_console::DEVICE_ID);
     }
 }

@@ -135,8 +135,33 @@ pub(crate) fn day_month(lang: Lang, stamp: &Stamp) -> String {
     }
 }
 
+/// A remaining time for the screen, rounded down to the minute:
+/// `7 h 05 min`, `12 min`, or `< 1 min`.
+pub(crate) fn duration_label(left: Duration) -> String {
+    let minutes = left.as_secs() / 60;
+    match (minutes / 60, minutes % 60) {
+        (0, 0) => "< 1 min".to_owned(),
+        (0, minutes) => format!("{minutes} min"),
+        (hours, minutes) => format!("{hours} h {minutes:02} min"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duration_label_rounds_down_to_the_minute() {
+        use super::duration_label;
+        use std::time::Duration;
+        assert_eq!(duration_label(Duration::from_secs(59)), "< 1 min");
+        assert_eq!(duration_label(Duration::from_secs(60)), "1 min");
+        assert_eq!(duration_label(Duration::from_secs(3599)), "59 min");
+        assert_eq!(duration_label(Duration::from_hours(8)), "8 h 00 min");
+        assert_eq!(
+            duration_label(Duration::from_secs(7 * 3600 + 5 * 60 + 59)),
+            "7 h 05 min"
+        );
+    }
+
     use super::*;
 
     fn at(secs: u64) -> SystemTime {
