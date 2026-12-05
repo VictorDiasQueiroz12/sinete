@@ -12,8 +12,10 @@ The desktop launcher shows the simulated UI. Starting with alpha.3, both ZIPs
 also contain `sinete-agent portal` and its operator instructions. With the
 agent profile enabled on the server, members can pair their provisioned device
 in the Console and use an approved A1 on a configured TLS portal. See the
-[agent setup](../crates/sinete-agent/README.md). The desktop archives ship
-without publisher signing or macOS notarization.
+[agent setup](../crates/sinete-agent/README.md). Starting with alpha.5, the
+macOS launcher also opens the app on a real agent profile when started with
+`--real`; without it the launcher still shows the simulated UI. The desktop
+archives ship without publisher signing or macOS notarization.
 
 A pull request that touches a build input or a manual run of the **release**
 workflow validates and uploads the archives to that workflow run.
