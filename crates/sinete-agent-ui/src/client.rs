@@ -185,6 +185,7 @@ impl FakeAgent {
                 edge_connected: false,
                 paused: state.paused,
                 pending_pick: state.pending_pick.clone(),
+                session: None,
             }),
             Request::StartLogin => {
                 state.logged_in = true;
@@ -245,6 +246,10 @@ impl FakeAgent {
                 state.paused = paused;
                 Response::Ack
             }
+            Request::OpenPortal => Response::Error(ErrorInfo::new(
+                ErrorCode::Unsupported,
+                "the demonstration has no portal",
+            )),
         }
     }
 }

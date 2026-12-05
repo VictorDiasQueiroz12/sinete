@@ -566,7 +566,8 @@ impl App {
                 self.call(Call::Status, Request::Status)
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
-            (_, Response::Ack) => Task::none(),
+            // The app does not ask to open the portal yet.
+            (_, Response::Ack | Response::PortalOpened(_)) => Task::none(),
             (call, Response::Error(error)) => {
                 if call == Call::StartLogin {
                     self.login = Login::Idle;
@@ -726,6 +727,7 @@ mod tests {
             edge_connected: true,
             paused,
             pending_pick,
+            session: None,
         }
     }
 

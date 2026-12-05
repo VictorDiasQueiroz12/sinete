@@ -250,7 +250,7 @@ async fn unknown_field_gets_bad_request_and_disconnect() {
     let mut stream = UnixStream::connect(&running.socket).await.unwrap();
     write_frame(
         &mut stream,
-        br#"{"version":1,"id":3,"request":{"type":"status"},"x":1}"#,
+        br#"{"version":2,"id":3,"request":{"type":"status"},"x":1}"#,
     )
     .await
     .unwrap();

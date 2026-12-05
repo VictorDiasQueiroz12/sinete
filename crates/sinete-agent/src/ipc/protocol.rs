@@ -9,15 +9,27 @@
 //! protocol version or crafted by another program fails loudly instead of
 //! being half understood.
 //!
-//! Nothing in this module carries a secret: the login token and the device
-//! key never leave the service. The device-flow user code shown during
-//! login is meant to be read by the user and is not a credential on its own.
+//! The device session token and the device key never leave the service.
+//! The device-flow user code shown during login is meant to be read by the
+//! user and is not a credential on its own. The one secret that crosses the
+//! channel is the ephemeral password of the local portal proxy
+//! ([`ProxyCredential`]), because the user has to type it into the isolated
+//! browser: it is redacted from `Debug` and appears only in its own field of
+//! the serialized reply.
 
-use serde::{Deserialize, Serialize};
+use std::fmt;
+
+use secrecy::{ExposeSecret, SecretString};
+use serde::{Deserialize, Serialize, Serializer};
 
 /// Version of the protocol spoken by this build. Bumped on any
 /// incompatible change; both sides refuse frames with another version.
-pub const PROTOCOL_VERSION: u16 = 1;
+///
+/// Version 2 added [`Request::OpenPortal`], [`Response::PortalOpened`],
+/// [`Event::SessionEnded`], [`Event::AssuranceRequired`] and
+/// [`StatusInfo::session`], and made [`Event::LoginCompleted`] carry a
+/// [`SessionInfo`].
+pub const PROTOCOL_VERSION: u16 = 2;
 
 /// A frame sent by the desktop app to the service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +133,9 @@ pub enum Request {
         /// `true` to pause, `false` to resume.
         paused: bool,
     },
+    /// Open the configured portal in the isolated browser, behind the
+    /// local proxy. Needs a paired device session.
+    OpenPortal,
 }
 
 /// Responses from the service.
@@ -140,6 +155,9 @@ pub enum Response {
     Notices(NoticeList),
     /// Answer to [`Request::MyUsage`].
     Usage(UsageReport),
+    /// Answer to [`Request::OpenPortal`]: the isolated browser is starting
+    /// and its proxy prompt asks for these credentials.
+    PortalOpened(ProxyCredential),
     /// The request was accepted and has no other result.
     Ack,
     /// The request failed.
@@ -157,8 +175,8 @@ pub enum Response {
 pub enum Event {
     /// A program asked for a certificate and the user must choose one.
     PickCertificate(PickRequest),
-    /// The device-flow login finished.
-    LoginCompleted(UserInfo),
+    /// The device-flow login finished and a device session is open.
+    LoginCompleted(SessionInfo),
     /// A new notice arrived.
     Notice(Notice),
     /// The agent was paused or resumed.
@@ -166,7 +184,106 @@ pub enum Event {
         /// Whether the agent is now paused.
         paused: bool,
     },
+    /// A certificate rule asks for recent identity confirmation before the
+    /// portal can be used: the user opens this page in their usual browser,
+    /// then reloads the portal.
+    AssuranceRequired {
+        /// The Console's confirmation page.
+        confirmation_uri: String,
+    },
+    /// The login attempt, the device session or the isolated browser ended.
+    SessionEnded {
+        /// What ended and why.
+        reason: SessionEndReason,
+    },
 }
+
+/// Why [`Event::SessionEnded`] was sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEndReason {
+    /// The pairing expired or was refused before a session opened.
+    PairingFailed,
+    /// The device session reached its expiry; the user logs in again.
+    Expired,
+    /// The Edge no longer accepts the device session (revoked or invalid).
+    Invalid,
+    /// The isolated browser was closed; the device session stays open.
+    BrowserClosed,
+}
+
+/// The device session opened by the device-flow login.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionInfo {
+    /// Device identifier from the device certificate.
+    pub device_id: String,
+    /// Seconds until the session expires.
+    pub expires_in_secs: u32,
+}
+
+/// Credentials of the local portal proxy, sent once so the app can show
+/// them for the isolated browser's proxy prompt.
+///
+/// The password is ephemeral and only valid for that browser session. It
+/// is never shown by `Debug` and only serialized in its own `password`
+/// field; the app must not log or store it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProxyCredential {
+    /// Loopback address of the proxy (`127.0.0.1:<port>`).
+    pub proxy_address: String,
+    /// Proxy user name.
+    pub username: String,
+    /// Ephemeral proxy password, for display only.
+    pub password: SecretString,
+}
+
+impl Serialize for ProxyCredential {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+
+        let mut state = serializer.serialize_struct("ProxyCredential", 3)?;
+        state.serialize_field("proxy_address", &self.proxy_address)?;
+        state.serialize_field("username", &self.username)?;
+        state.serialize_field("password", self.password.expose_secret())?;
+        state.end()
+    }
+}
+
+impl fmt::Debug for ProxyCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ProxyCredential")
+            .field("proxy_address", &self.proxy_address)
+            .field("username", &self.username)
+            .field("password", &"[redacted]")
+            .finish()
+    }
+}
+
+impl Clone for ProxyCredential {
+    fn clone(&self) -> Self {
+        Self {
+            proxy_address: self.proxy_address.clone(),
+            username: self.username.clone(),
+            password: SecretString::from(self.password.expose_secret().to_owned()),
+        }
+    }
+}
+
+impl PartialEq for ProxyCredential {
+    fn eq(&self, other: &Self) -> bool {
+        self.proxy_address == other.proxy_address
+            && self.username == other.username
+            && aws_lc_rs::constant_time::verify_slices_are_equal(
+                self.password.expose_secret().as_bytes(),
+                other.password.expose_secret().as_bytes(),
+            )
+            .is_ok()
+    }
+}
+
+impl Eq for ProxyCredential {}
 
 /// Snapshot of the agent's state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +301,8 @@ pub struct StatusInfo {
     pub paused: bool,
     /// A certificate choice waiting for the user, if any.
     pub pending_pick: Option<PickRequest>,
+    /// The paired device session, if one is open.
+    pub session: Option<SessionInfo>,
 }
 
 /// Public information about the logged-in user.
