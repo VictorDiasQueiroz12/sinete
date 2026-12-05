@@ -47,6 +47,8 @@ impl Drop for Files {
 
 struct Pki {
     ca_pem: String,
+    /// The CA's `SubjectPublicKeyInfo` (DER), as rcgen encodes it.
+    ca_spki: Vec<u8>,
     server_cert: rustls::pki_types::CertificateDer<'static>,
     server_key: PrivateKeyDer<'static>,
     device_pem: String,
@@ -58,6 +60,7 @@ fn pki() -> Pki {
     let mut ca = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_cert = ca.self_signed(&ca_key).unwrap();
+    let ca_spki = rcgen::PublicKeyData::subject_public_key_info(&ca_key);
     let issuer = rcgen::Issuer::new(ca, ca_key);
     let server_key = rcgen::KeyPair::generate().unwrap();
     let server = rcgen::CertificateParams::new(vec!["127.0.0.1".into()])
@@ -73,6 +76,7 @@ fn pki() -> Pki {
     let device = device.signed_by(&device_key, &issuer).unwrap();
     Pki {
         ca_pem: ca_cert.pem(),
+        ca_spki,
         server_cert: server.der().clone(),
         server_key: PrivateKeyDer::Pkcs8(server_key.serialize_der().into()),
         device_pem: device.pem(),
@@ -81,7 +85,7 @@ fn pki() -> Pki {
 }
 
 /// Writes the PKI and an `agent.toml` for a Console at `origin` and an Edge
-/// at `edge`.
+/// at `edge`; the isolated browser accepts the test CA's key.
 fn files(pki: &Pki, origin: &str, edge: &str) -> (Files, PathBuf) {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let dir = std::env::temp_dir().join(format!(
@@ -110,7 +114,8 @@ fn files(pki: &Pki, origin: &str, edge: &str) -> (Files, PathBuf) {
              device_cert = {device:?}\n\
              device_key = {key:?}\n\
              portal_ca = {ca:?}\n\
-             portal_url = \"https://portal.example.test/\"\n",
+             portal_url = \"https://portal.example.test/\"\n\
+             browser_portal_ca = {ca:?}\n",
             ca = path(&ca),
             device = path(&device),
             key = path(&key),
@@ -287,14 +292,59 @@ async fn edge(
     address
 }
 
-/// An executable that stays up like a browser and ignores its arguments.
+/// An executable that stays up like a browser. It writes its arguments, one
+/// per line, to `argv` and its process id to `pid` next to itself. Like
+/// Chromium's helper processes, a child outlives it: once the browser
+/// process is gone it writes into the profile, then creates `late`.
 #[cfg(unix)]
 fn browser(dir: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     let path = dir.join("browser.sh");
-    std::fs::write(&path, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    let script = r#"#!/bin/sh
+dir=$(dirname "$0")
+printf '%s\n' "$@" > "$dir/argv"
+for argument in "$@"; do
+    case $argument in --user-data-dir=*) profile=${argument#--user-data-dir=} ;; esac
+done
+browser=$$
+(
+    while kill -0 "$browser" 2>/dev/null; do sleep 0.01; done
+    mkdir -p "$profile/Default" && echo '{}' > "$profile/Default/Preferences"
+    touch "$dir/late"
+) &
+echo $$ > "$dir/pid.tmp"
+mv "$dir/pid.tmp" "$dir/pid"
+exec sleep 60
+"#;
+    std::fs::write(&path, script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
+}
+
+/// Waits for the fake browser to start; returns its arguments and process id.
+async fn started_browser(dir: &Path) -> (Vec<String>, String) {
+    for _ in 0..200 {
+        if let Ok(pid) = std::fs::read_to_string(dir.join("pid")) {
+            let argv = std::fs::read_to_string(dir.join("argv")).unwrap();
+            return (
+                argv.lines().map(str::to_owned).collect(),
+                pid.trim().to_owned(),
+            );
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the browser did not start");
+}
+
+/// Whether process `pid` still exists.
+#[cfg(unix)]
+fn running(pid: &str) -> bool {
+    std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
 }
 
 /// What the isolated browser does: `CONNECT` to the portal through the
@@ -339,7 +389,7 @@ async fn status(handler: &PortalHandler) -> sinete_agent::ipc::protocol::StatusI
 
 #[cfg(unix)]
 #[tokio::test]
-async fn only_the_edge_invalid_session_marker_ends_the_session() {
+async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_browser() {
     let pki = pki();
     let (starts, _started) = mpsc::unbounded_channel();
     let origin = console(&pki, starts).await;
@@ -363,6 +413,28 @@ async fn only_the_edge_invalid_session_marker_ends_the_session() {
     let AgentResponse::PortalOpened(proxy) = handler.handle(AgentRequest::OpenPortal).await else {
         panic!("expected the proxy credentials");
     };
+    let (argv, pid) = started_browser(&files.0).await;
+    // The browser accepts the configured CA's key, in its own profile only.
+    let pin = format!(
+        "--ignore-certificate-errors-spki-list={}",
+        STANDARD.encode(aws_lc_rs::digest::digest(
+            &aws_lc_rs::digest::SHA256,
+            &pki.ca_spki
+        ))
+    );
+    assert_eq!(
+        argv.iter()
+            .filter(|argument| argument.starts_with("--ignore-certificate-errors"))
+            .collect::<Vec<_>>(),
+        [&pin],
+        "{argv:?}"
+    );
+    let profile = argv
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--user-data-dir="))
+        .map(PathBuf::from)
+        .unwrap();
+    assert!(profile.is_dir() && running(&pid));
 
     // An ordinary refusal, then the MFA challenge: the browser sees 403
     // both times and the session stays open. The challenge is the first
@@ -377,14 +449,38 @@ async fn only_the_edge_invalid_session_marker_ends_the_session() {
     );
     let open = status(&handler).await;
     assert!(open.session.is_some() && open.edge_connected);
+    assert!(
+        profile.is_dir() && running(&pid),
+        "a refusal keeps the browser"
+    );
 
-    // The marked refusal ends the session.
+    // The marked refusal ends the session: the browser is closed and its
+    // profile removed before the app hears of it, and it hears once.
     assert_eq!(connect_through(&proxy).await, "HTTP/1.1 403 Forbidden");
     assert_eq!(
         next(&mut received).await,
         Event::SessionEnded {
             reason: SessionEndReason::Invalid
         }
+    );
+    assert!(!running(&pid), "the browser is closed");
+    for _ in 0..100 {
+        if files.0.join("late").exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(files.0.join("late").exists(), "the helper wrote late");
+    assert!(
+        !profile.exists(),
+        "the temporary profile is removed, including what a helper wrote late"
+    );
+    assert!(
+        matches!(
+            received.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ),
+        "the end is reported once"
     );
     let ended = status(&handler).await;
     assert!(ended.session.is_none() && !ended.edge_connected);

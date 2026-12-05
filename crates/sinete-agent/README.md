@@ -24,6 +24,7 @@ device_cert = "device-chain.pem"
 device_key = "device-key.pem"
 portal_ca = "company-portal-ca.pem"
 portal_url = "https://portal.example.com/"
+# browser_portal_ca = "company-portal-ca.pem" # for --browser, see below
 ```
 
 The Edge connection uses device mTLS and ALPN `sinete-edge/1`. An installation
@@ -55,19 +56,51 @@ For interactive use, pass `--browser <path-to-Chromium-executable>` with
 Chrome or a compatible Chromium browser. The agent builds a temporary browser
 profile and a loopback proxy that accepts only the configured portal. Use the
 ephemeral proxy credentials printed to your terminal when the browser prompts.
-Trust the organization's portal CA in the browser through your usual
-administration process. For example, your operator can distribute the CA
-with managed browser settings. Use the displayed confirmation address in your
-usual browser when the certificate rule asks for MFA, then reload the portal
-in the isolated browser. Close the isolated browser or stop the agent to end
-the local proxy.
+Use the displayed confirmation address in your usual browser when the
+certificate rule asks for MFA, then reload the portal in the isolated
+browser. Close the isolated browser or stop the agent to end the local proxy.
+
+### Portal certificate in the isolated browser
+
+Inside the tunnel, the Edge presents the browser a certificate for the portal
+host that it issues from the organization's portal CA, followed by that CA
+certificate. Set `browser_portal_ca` to that CA's PEM file, usually the same
+file as `portal_ca`, so that the isolated browser accepts it. Every
+certificate in the file is accepted, which lets an operator list the old and
+the new CA during a rotation. The agent refuses to start with
+`cannot load browser_portal_ca` if the file is missing or holds no valid
+X.509 certificate.
+
+The agent then starts the browser with
+`--ignore-certificate-errors-spki-list=<base64 SHA-256 of each CA's
+SubjectPublicKeyInfo>`. Chromium skips certificate verification for any
+chain the server presents that contains a certificate with one of those
+keys: it does not check that the CA signed the portal certificate, nor the
+host name. The switch applies only to the browser process the agent starts,
+with the temporary profile it creates and removes; your usual browser and
+the operating system's trust store are not touched. The agent never passes
+the generic `--ignore-certificate-errors`. Chromium may warn that the
+command line uses an unsupported flag.
+
+This is acceptable here because the browser's TLS never leaves the tunnel:
+the loopback proxy only accepts `CONNECT` to the configured portal, with the
+ephemeral proxy credentials, and forwards it over the mTLS connection that
+the agent has already verified against `edge_ca`. The Edge terminates the
+browser's TLS itself, so the chain the browser checks always comes from the
+Edge. Everything the Edge enforces still applies: hosts outside the
+application's pack are refused, and each request is recorded before it goes
+to the portal. Without `browser_portal_ca` the browser verifies the chain
+against its usual trust store, and your operator must distribute the portal
+CA, for example with managed browser settings.
 
 The agent keeps its paired session in memory. You can revoke it from
 **Computadores** in the Sinete Console. Once the Edge no longer accepts the
 session (for example, the device was revoked or the user disabled), it marks
 its refusal with `X-Sinete-Auth-Result: session-invalid`, without the reason,
-and the agent asks you to pair the device again. An ordinary policy refusal
-carries no marker and leaves the session open. The desktop preview launcher
+and the agent asks you to pair the device again. In browser mode the agent
+also closes the isolated browser and removes its temporary profile, as it does
+when the session expires. An ordinary policy refusal carries no marker and
+leaves the session and the browser open. The desktop preview launcher
 opens the simulated UI. The `portal` CLI runs the live device flow.
 
 ## Local integration test

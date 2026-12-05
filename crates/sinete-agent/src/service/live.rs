@@ -38,9 +38,11 @@ const BROWSER_START: Duration = Duration::from_secs(15);
 ///   [`SessionEndReason::PairingFailed`].
 /// - [`Request::OpenPortal`] starts the configured browser behind the
 ///   loopback proxy and answers with the proxy credentials. When the Edge
-///   marks a refused tunnel as an invalid device session, the handler drops
-///   the session and emits [`Event::SessionEnded`] with
-///   [`SessionEndReason::Invalid`]; an ordinary refusal keeps it.
+///   marks a refused tunnel as an invalid device session, the browser is
+///   closed, its profile removed and the session dropped, then the handler
+///   emits [`Event::SessionEnded`] with [`SessionEndReason::Invalid`] once;
+///   an ordinary refusal keeps both open. When the session expires, the
+///   browser is closed too and [`SessionEndReason::Expired`] is reported.
 ///
 /// Long-running work runs in Tokio tasks on the runtime that awaits
 /// [`Handler::handle`]; dropping the handler stops them (the browser is
@@ -334,17 +336,26 @@ impl Shared {
         while let Ok(event) = received.try_recv() {
             shared.forward(event, &mut ready);
         }
+        // `browse` has closed the browser and removed its profile.
+        {
+            let mut state = shared.lock();
+            if state.browser.as_ref().map(|browser| browser.id) == Some(id) {
+                state.browser = None;
+            }
+        }
+        let started = ready.is_none();
+        match result {
+            // Reported once, after the browser is gone.
+            Err(portal::Error::SessionInvalid) => shared.invalidate(),
+            // The expiry task reports an expired session.
+            Err(portal::Error::Expired) => {}
+            _ if started => shared.emit(Event::SessionEnded {
+                reason: SessionEndReason::BrowserClosed,
+            }),
+            _ => {}
+        }
         if let Some(ready) = ready {
             let _ = ready.send(Err(result.err().unwrap_or(portal::Error::Browser)));
-        } else if !matches!(result, Err(portal::Error::Expired)) {
-            // The expiry task reports an expired session.
-            shared.emit(Event::SessionEnded {
-                reason: SessionEndReason::BrowserClosed,
-            });
-        }
-        let mut state = shared.lock();
-        if state.browser.as_ref().map(|browser| browser.id) == Some(id) {
-            state.browser = None;
         }
     }
 
@@ -360,9 +371,9 @@ impl Shared {
                     confirmation_uri: confirmation_uri.into(),
                 });
             }
-            // Only the Edge's explicit marker ends the session; an ordinary
-            // refusal (`PortalEvent::Denied`) leaves it open.
-            PortalEvent::SessionInvalid => self.invalidate(),
+            // Only the Edge's explicit marker ends the session, and `browse`
+            // returns it once the browser is closed (see `run_browser`); an
+            // ordinary refusal (`PortalEvent::Denied`) leaves it open.
             _ => {}
         }
     }

@@ -78,6 +78,10 @@ pub enum Error {
     /// A configured CA file cannot be loaded.
     #[error("cannot load a configured TLS CA")]
     Certificate,
+    /// `browser_portal_ca` cannot be read or is not a PEM file of valid
+    /// X.509 certificates.
+    #[error("cannot load browser_portal_ca: expected a PEM file of X.509 certificates")]
+    BrowserPortalCa,
     /// The device certificate, its key or its device-id SAN is invalid.
     #[error("cannot load the device identity or its device-id URI SAN")]
     DeviceIdentity,
@@ -148,6 +152,7 @@ pub struct Portal {
     site_tls: Arc<ClientConfig>,
     target: String,
     reauth: Url,
+    browser_pins: Option<String>,
 }
 
 impl fmt::Debug for Portal {
@@ -166,12 +171,14 @@ impl Portal {
     ///
     /// # Errors
     ///
-    /// [`Error::Config`], [`Error::Certificate`] or [`Error::DeviceIdentity`]
-    /// when the configuration or a file it names is not acceptable,
-    /// [`Error::PairService`] if the Console client cannot be built.
+    /// [`Error::Config`], [`Error::Certificate`], [`Error::BrowserPortalCa`]
+    /// or [`Error::DeviceIdentity`] when the configuration or a file it names
+    /// is not acceptable, [`Error::PairService`] if the Console client cannot
+    /// be built.
     pub fn new(config: &Config) -> Result<Self, Error> {
         let endpoints = config.endpoints()?;
         let device = config.identity()?;
+        let browser_pins = config::browser_spki_pins(config.browser_portal_ca.as_deref())?;
         let client = pair::client(config.console_ca.as_deref())?;
         let hostname = endpoints.portal.host_str().ok_or(Error::Config)?;
         let port = endpoints
@@ -194,6 +201,7 @@ impl Portal {
             site_tls: device.portal,
             target,
             reauth,
+            browser_pins,
         })
     }
 
@@ -287,19 +295,25 @@ impl Portal {
 
     /// Starts the Chromium-compatible `browser` with a temporary profile and
     /// a loopback proxy that only tunnels to the portal through the Edge.
+    /// With `browser_portal_ca` configured, the browser is told to accept
+    /// chains that contain that CA's key; only that browser process is.
     ///
     /// Emits [`PortalEvent::ProxyCredentials`] before the browser starts,
-    /// then [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`] or
-    /// [`PortalEvent::SessionInvalid`] for refused tunnels, and
-    /// [`PortalEvent::BrowserClosed`] or [`PortalEvent::SessionExpired`]
-    /// when it ends. Completing `shutdown` closes the browser and returns
-    /// its result. The proxy listens on loopback only and needs no terminal.
+    /// then [`PortalEvent::AssuranceRequired`] or [`PortalEvent::Denied`]
+    /// for refused tunnels, which leave the browser open. It ends, closing
+    /// the browser and removing its profile, when the browser exits
+    /// ([`PortalEvent::BrowserClosed`]), the session expires
+    /// ([`PortalEvent::SessionExpired`]), the Edge marks a refused tunnel as
+    /// an invalid device session ([`PortalEvent::SessionInvalid`], once,
+    /// however many tunnels it refuses) or `shutdown` completes.
+    /// The proxy listens on loopback only and needs no terminal.
     ///
     /// # Errors
     ///
     /// [`Error::Browser`] if the browser or the proxy cannot start or the
     /// browser exits with a failure, [`Error::Expired`] when the session
-    /// ends first, or the error `shutdown` returns.
+    /// ends first, [`Error::SessionInvalid`] when the Edge no longer accepts
+    /// it, or the error `shutdown` returns.
     pub async fn browse(
         &self,
         session: &Session,
@@ -309,9 +323,12 @@ impl Portal {
     ) -> Result<(), Error> {
         browser::serve(
             self.edge(session),
-            &self.site,
-            &self.reauth,
-            browser,
+            browser::Launch {
+                url: &self.site,
+                reauth: &self.reauth,
+                executable: browser,
+                spki_pins: self.browser_pins.as_deref(),
+            },
             events,
             shutdown,
         )
