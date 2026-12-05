@@ -76,6 +76,14 @@ pub(crate) struct Application {
     available: bool,
 }
 
+/// The catalog name of the application `id`, if the catalog lists it.
+pub(crate) fn application_name<'a>(applications: &'a [Application], id: &str) -> Option<&'a str> {
+    applications
+        .iter()
+        .find(|application| application.id == id)
+        .map(|application| application.name.as_str())
+}
+
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 enum ReleaseStatus {

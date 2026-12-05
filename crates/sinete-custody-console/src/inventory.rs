@@ -449,12 +449,17 @@ fn record_summary(kind: CertificateKind, label: &str, subtitle: &str) -> Markup 
     }
 }
 
-fn a1_record(record: &A1Record, editable: bool) -> Markup {
-    let fingerprint = &record.fingerprint;
-    let short = match (fingerprint.get(..12), fingerprint.get(56..)) {
+/// The abbreviated SHA-256 fingerprint shown as an A1 record's subtitle.
+pub(crate) fn short_fingerprint(fingerprint: &str) -> String {
+    match (fingerprint.get(..12), fingerprint.get(56..)) {
         (Some(start), Some(end)) if !end.is_empty() => format!("SHA-256 {start}…{end}"),
         _ => format!("SHA-256 {fingerprint}"),
-    };
+    }
+}
+
+fn a1_record(record: &A1Record, editable: bool) -> Markup {
+    let fingerprint = &record.fingerprint;
+    let short = short_fingerprint(fingerprint);
     html! {
         li class="inventory-record" {
             details class="inventory-entry" {

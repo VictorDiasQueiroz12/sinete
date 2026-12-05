@@ -858,6 +858,194 @@ mod protection_tests {
         assert_eq!(get("/downloads").await.unwrap().status(), StatusCode::OK);
     }
 
+    /// A certificate use event with the attributes the Vault records for a
+    /// portal TLS client authentication.
+    #[cfg(sinete_db_tests)]
+    fn vault_use(
+        kind: EventKind,
+        organization: Uuid,
+        user: Uuid,
+        [certificate, version]: [Uuid; 2],
+        [application, host, device]: [&str; 3],
+    ) -> AuditEvent {
+        AuditEvent::new(kind, ActorId::new(format!("user:{user}")))
+            .with("action", "tls_client_auth")
+            .with("organization_id", organization.to_string())
+            .with("session_id", Uuid::now_v7().to_string())
+            .with("certificate_id", certificate.to_string())
+            .with("version_id", version.to_string())
+            .with("usage_revision", "2")
+            .with("application_id", application.to_owned())
+            .with("host", host.to_owned())
+            .with("device", device.to_owned())
+    }
+
+    #[cfg(sinete_db_tests)]
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn history_names_the_certificate_version_portal_and_computer_of_own_uses(pool: PgPool) {
+        let origin = Origin::from_config(&Config {
+            origin: Some("https://console.example.test".to_owned()),
+            ..Config::default()
+        })
+        .unwrap();
+        let [organization, other, admin, outsider] = [(); 4].map(|()| Uuid::now_v7());
+        let [certificate, version, old_version, removed] = [(); 4].map(|()| Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO custody.console_organizations (id, name, origin)
+             VALUES ($1, 'Test', $2), ($3, 'Other', 'https://other.example.test')",
+        )
+        .bind(organization)
+        .bind(&origin.value)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
+             VALUES ($1, $2, 'admin', 'Admin', TRUE), ($3, $4, 'outsider', 'Outsider', TRUE)",
+        )
+        .bind(admin)
+        .bind(organization)
+        .bind(outsider)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.vault_a1_inventory
+                (id, organization_id, label, version_id, certificate_der, envelope, fingerprint)
+             VALUES ($1, $2, 'Fiscal <A1>', $3, decode('01', 'hex'), decode('02', 'hex'), repeat('ab', 32))",
+        )
+        .bind(certificate)
+        .bind(organization)
+        .bind(version)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let proof = new_proof().unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_sessions (proof_hash, id, user_id, expires_at)
+             VALUES ($1, $2, $3, clock_timestamp() + interval '5 minutes')",
+        )
+        .bind(proof_hash(proof.expose_secret()).unwrap())
+        .bind(Uuid::now_v7())
+        .bind(admin)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut tx = pool.begin().await.unwrap();
+        for event in [
+            vault_use(
+                EventKind::CertificateUsed,
+                organization,
+                admin,
+                [certificate, version],
+                ["br/ecac", "cav.receita.fazenda.gov.br", "pc-financeiro-01"],
+            ),
+            vault_use(
+                EventKind::PolicyDenied,
+                organization,
+                admin,
+                [removed, old_version],
+                [
+                    "br/unlisted<i>",
+                    "portal.example.test<script>alert(1)</script>",
+                    "<script>device()</script>",
+                ],
+            )
+            .with("reason", "certificate_version"),
+            vault_use(
+                EventKind::CertificateUsed,
+                other,
+                outsider,
+                [certificate, version],
+                [
+                    "br/ecac",
+                    "other-organization.example.test",
+                    "pc-other-organization",
+                ],
+            ),
+        ] {
+            sinete_db::custody_ledger::append(&mut tx, &event)
+                .await
+                .unwrap();
+        }
+        tx.commit().await.unwrap();
+
+        // Serve the page as the console's database role.
+        let options = pool.connect_options().as_ref().clone();
+        let console_pool = sqlx::postgres::PgPoolOptions::new()
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE sinete_console").execute(conn).await?;
+                    Ok(())
+                })
+            })
+            .connect_with(options)
+            .await
+            .unwrap();
+        let app = build_router(
+            console_pool.clone(),
+            origin,
+            false,
+            None,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let response = app
+            .oneshot(
+                Request::get("/history")
+                    .header(
+                        header::COOKIE,
+                        format!("__Host-sinete-session={}", proof.expose_secret()),
+                    )
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        console_pool.close().await;
+
+        let short = |id: Uuid| format!("{:08x}", id.as_u128() & 0xffff_ffff);
+        // The use names the inventory label, the A1 version, the portal and the computer.
+        assert!(html.contains("Certificado utilizado"));
+        assert!(html.contains("Fiscal &lt;A1&gt;"));
+        assert!(html.contains(&format!(
+            "<code title=\"{version}\">{}</code>",
+            short(version)
+        )));
+        assert!(html.contains("versão atual, SHA-256 abababababab…abababab"));
+        assert!(html.contains("e-CAC (Receita Federal) · cav.receita.fazenda.gov.br"));
+        assert!(html.contains("<code>pc-financeiro-01</code>"));
+        // A denial for a removed certificate keeps short identifiers and escapes event text.
+        assert!(html.contains("Solicitação de uso de certificado"));
+        assert!(html.contains(&format!(
+            "<code title=\"{removed}\">{}</code>",
+            short(removed)
+        )));
+        assert!(html.contains(&format!(
+            "<code title=\"{old_version}\">{}</code>",
+            short(old_version)
+        )));
+        assert!(html.contains("br/unlisted&lt;i&gt;"));
+        assert!(html.contains("portal.example.test&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(html.contains("&lt;script&gt;device()&lt;/script&gt;"));
+        assert!(
+            !html.contains("<script>alert")
+                && !html.contains("<script>device")
+                && !html.contains("<i>")
+        );
+        // Another organization's use stays out.
+        assert!(!html.contains("other-organization"));
+        assert_eq!(html.matches("Certificado utilizado").count(), 1);
+    }
+
     #[tokio::test]
     async fn oidc_callback_without_login_renders_browser_recovery() {
         let app = sso_router();

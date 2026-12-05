@@ -689,6 +689,10 @@ button:disabled { opacity: .65; cursor: default; }
 .history-event-title, .history-event-actor { display: block; }
 .history-event-title, .history-event-actor, .history-event-time { overflow-wrap: anywhere; }
 .history-event-actor, .history-event-time { color: var(--muted); font-size: .85rem; }
+.history-event-details { margin: .35rem 0 0; color: var(--muted); font-size: .85rem; }
+.history-event-details div { display: flex; flex-wrap: wrap; gap: 0 .4rem; }
+.history-event-details dt { font-weight: 600; }
+.history-event-details dd { margin: 0; overflow-wrap: anywhere; }
 .history-event-result { justify-self: start; }
 .history-event-result[data-outcome="denied"] { background: #fbeeed; color: #842d2c; }
 .history-pager { display: flex; flex-wrap: wrap; gap: .65rem; margin-top: 1rem; }
