@@ -1,7 +1,7 @@
 use std::{
     convert::Infallible,
     fs,
-    io::IsTerminal,
+    future::Future,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::Stdio,
@@ -28,20 +28,30 @@ use tokio::{
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{Edge, Error, confirmation_link, pair::random_secret, terminal};
+use super::{
+    Edge, Error,
+    event::{self, EventSender, PortalEvent, ProxyCredentials},
+    pair::random_secret,
+};
 
 const MAX_CLIENTS: usize = 32;
-const PROXY_USER: &str = "sinete";
+/// User name of the loopback proxy's Basic credentials.
+pub const PROXY_USER: &str = "sinete";
+
+/// What a proxy connection reports back to the caller.
+struct Notify {
+    reauth: Url,
+    events: EventSender,
+}
 
 pub(super) async fn serve(
     edge: Edge,
     url: &Url,
     reauth: &Url,
     browser: &Path,
+    events: &EventSender,
+    shutdown: impl Future<Output = Result<(), Error>>,
 ) -> Result<(), Error> {
-    if !std::io::stderr().is_terminal() {
-        return Err(Error::BrowserTerminal);
-    }
     let browser = fs::canonicalize(browser).map_err(|_| Error::Browser)?;
     if !browser.is_file() {
         return Err(Error::Browser);
@@ -53,24 +63,33 @@ pub(super) async fn serve(
         .await
         .map_err(|_| Error::Browser)?;
     let address = listener.local_addr().map_err(|_| Error::Browser)?;
-    terminal(format_args!(
-        "In the browser proxy prompt use username {PROXY_USER} and password {}.",
-        password.expose_secret()
-    ))?;
-    drop(password);
+    event::emit(
+        events,
+        PortalEvent::ProxyCredentials(ProxyCredentials { address, password }),
+    );
     let mut browser = launch(&browser, &profile, address, url)?;
     let until = edge.session.until;
     let edge = Arc::new(edge);
     let auth = Arc::new(auth);
+    let notify = Arc::new(Notify {
+        reauth: reauth.clone(),
+        events: events.clone(),
+    });
     let (cancel, cancelled) = watch::channel(());
     let result = tokio::select! {
-        result = browser.wait() => match result {
-            Ok(status) if status.success() => Ok(()),
-            _ => Err(Error::Browser),
-        },
-        () = sleep_until(until) => Err(Error::Expired),
-        result = tokio::signal::ctrl_c() => result.map_err(|_| Error::Browser),
-        result = relay(&listener, edge, auth, Arc::new(reauth.clone()), cancelled) => result,
+        result = browser.wait() => {
+            event::emit(events, PortalEvent::BrowserClosed);
+            match result {
+                Ok(status) if status.success() => Ok(()),
+                _ => Err(Error::Browser),
+            }
+        }
+        () = sleep_until(until) => {
+            event::emit(events, PortalEvent::SessionExpired);
+            Err(Error::Expired)
+        }
+        result = shutdown => result,
+        result = relay(&listener, edge, auth, notify, cancelled) => result,
     };
     drop(cancel);
     let _ = browser.kill().await;
@@ -159,7 +178,7 @@ async fn relay(
     listener: &TcpListener,
     edge: Arc<Edge>,
     auth: Arc<ProxyAuth>,
-    reauth: Arc<Url>,
+    notify: Arc<Notify>,
     cancelled: watch::Receiver<()>,
 ) -> Result<(), Error> {
     let limit = Arc::new(Semaphore::new(MAX_CLIENTS));
@@ -169,7 +188,7 @@ async fn relay(
             incoming = listener.accept() => {
                 let (stream, _) = incoming.map_err(|_| Error::Browser)?;
                 if let Ok(slot) = Arc::clone(&limit).try_acquire_owned() {
-                    clients.spawn(connection(stream, Arc::clone(&edge), Arc::clone(&auth), Arc::clone(&reauth), Arc::new(slot), cancelled.clone()));
+                    clients.spawn(connection(stream, Arc::clone(&edge), Arc::clone(&auth), Arc::clone(&notify), Arc::new(slot), cancelled.clone()));
                 }
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
@@ -181,7 +200,7 @@ async fn connection(
     stream: TcpStream,
     edge: Arc<Edge>,
     auth: Arc<ProxyAuth>,
-    reauth: Arc<Url>,
+    notify: Arc<Notify>,
     slot: Arc<OwnedSemaphorePermit>,
     cancelled: watch::Receiver<()>,
 ) {
@@ -191,7 +210,7 @@ async fn connection(
             request,
             Arc::clone(&edge),
             Arc::clone(&auth),
-            Arc::clone(&reauth),
+            Arc::clone(&notify),
             Arc::clone(&slot),
             cancelled.clone(),
         )
@@ -208,7 +227,7 @@ async fn handle(
     mut request: Request<Incoming>,
     edge: Arc<Edge>,
     auth: Arc<ProxyAuth>,
-    reauth: Arc<Url>,
+    notify: Arc<Notify>,
     slot: Arc<OwnedSemaphorePermit>,
     mut cancelled: watch::Receiver<()>,
 ) -> Result<Response<Empty<Bytes>>, Infallible> {
@@ -226,10 +245,16 @@ async fn handle(
     let mut remote = match edge.tunnel().await {
         Ok(remote) => remote,
         Err(Error::AssuranceRequired) => {
-            let _ = confirmation_link(&reauth);
+            event::emit(
+                &notify.events,
+                PortalEvent::AssuranceRequired {
+                    confirmation_uri: notify.reauth.clone(),
+                },
+            );
             return Ok(response(StatusCode::FORBIDDEN));
         }
         Err(Error::EdgeDenied(code)) => {
+            event::emit(&notify.events, PortalEvent::Denied { status: code });
             return Ok(response(
                 StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
             ));
@@ -270,6 +295,7 @@ fn response(status: StatusCode) -> Response<Empty<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::portal::Session;
 
     #[test]
     fn browser_proxy_accepts_only_connect_to_the_configured_portal() {
@@ -312,5 +338,60 @@ mod tests {
             http::HeaderValue::from_static("Basic invalid"),
         );
         assert!(!session.permits(&headers));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn browser_mode_hands_the_proxy_credentials_to_the_caller_without_a_terminal() {
+        // Any executable that exits at once stands in for the browser.
+        let browser = ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+            .unwrap();
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        let token = "sat1.never-sent-in-this-test";
+        let edge = Edge {
+            address: "127.0.0.1:9".into(),
+            name: rustls::pki_types::ServerName::try_from("edge.example.test").unwrap(),
+            tls: Arc::new(tls),
+            target: "portal.example.test:443".into(),
+            session: Session {
+                token: Arc::new(String::from(token).into()),
+                until: tokio::time::Instant::now() + Duration::from_secs(60),
+            },
+        };
+        let url = Url::parse("https://portal.example.test/").unwrap();
+        let reauth = Url::parse("https://console.example.test/auth/reauth").unwrap();
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let result = serve(
+            edge,
+            &url,
+            &reauth,
+            browser,
+            &events,
+            std::future::pending(),
+        )
+        .await;
+        assert!(result.is_ok(), "{result:?}");
+        let Some(PortalEvent::ProxyCredentials(credentials)) = received.recv().await else {
+            panic!("expected the proxy credentials first");
+        };
+        assert_eq!(credentials.username(), PROXY_USER);
+        assert!(credentials.address().ip().is_loopback());
+        let password = credentials.password().expose_secret();
+        assert_eq!(password.len(), 16);
+        let shown = format!("{credentials:?}");
+        assert!(!shown.contains(password) && !shown.contains(token));
+        assert!(matches!(
+            received.recv().await,
+            Some(PortalEvent::BrowserClosed)
+        ));
     }
 }

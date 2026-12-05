@@ -16,9 +16,13 @@ use x509_cert::{
 
 use super::Error;
 
+/// The agent's `agent.toml`: Console, Edge, portal and device identity.
+///
+/// Relative paths resolve from the process's working directory. See the
+/// crate README for the fields.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Config {
+pub struct Config {
     pub(super) console_origin: String,
     pub(super) console_ca: Option<PathBuf>,
     pub(super) edge_address: String,
@@ -43,7 +47,14 @@ pub(super) struct Identity {
 }
 
 impl Config {
-    pub(super) fn load(path: &Path) -> Result<Self, Error> {
+    /// Reads and parses the configuration file at `path`. Endpoints and
+    /// files are checked later, by [`super::Portal::new`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::ConfigRead`] if the file cannot be read, [`Error::Config`]
+    /// if it is not a valid configuration.
+    pub fn load(path: &Path) -> Result<Self, Error> {
         let raw = fs::read_to_string(path).map_err(|_| Error::ConfigRead)?;
         toml::from_str(&raw).map_err(|_| Error::Config)
     }
