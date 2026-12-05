@@ -11,8 +11,10 @@ The certificate must include a single URI SAN of the form
 `urn:sinete:device:<id>`. Keep the key in an OS-protected file readable by your
 account. Use the trust anchors and exact portal URL provided by the operator.
 
-Save an `agent.toml` file. Relative file paths resolve from the directory in
-which the command runs.
+Save an `agent.toml` file. For the `portal` command, relative file paths
+resolve from the directory in which the command runs. The desktop app reads
+the same file (see [its README](../sinete-agent-ui/README.md) for the default
+location) and resolves relative paths from the file's own directory.
 
 ```toml
 console_origin = "https://sinete.example.com"
@@ -25,7 +27,12 @@ device_key = "device-key.pem"
 portal_ca = "company-portal-ca.pem"
 portal_url = "https://portal.example.com/"
 # browser_portal_ca = "company-portal-ca.pem" # for --browser, see below
+# browser = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" # desktop app only
 ```
+
+`browser` names the Chromium-compatible executable the desktop app starts as
+the isolated browser; without it the app looks in a few standard install
+locations. The `portal` command ignores it and uses `--browser`.
 
 The Edge connection uses device mTLS and ALPN `sinete-edge/1`. An installation
 that uses a dedicated Edge address can configure it in `edge_address`. The
@@ -100,8 +107,11 @@ its refusal with `X-Sinete-Auth-Result: session-invalid`, without the reason,
 and the agent asks you to pair the device again. In browser mode the agent
 also closes the isolated browser and removes its temporary profile, as it does
 when the session expires. An ordinary policy refusal carries no marker and
-leaves the session and the browser open. The desktop preview launcher
-opens the simulated UI. The `portal` CLI runs the live device flow.
+leaves the session and the browser open. The `portal` CLI runs the live
+device flow in a terminal. The desktop app runs the same flow in its own
+process by default; the macOS preview launcher starts it with `--real` and
+opens the simulated UI otherwise (see the
+[desktop app README](../sinete-agent-ui/README.md)).
 
 ## Local integration test
 

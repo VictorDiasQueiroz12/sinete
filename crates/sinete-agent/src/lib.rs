@@ -6,10 +6,11 @@
 //! certificate signing key remains in the Vault. The `sinete-agent portal`
 //! command is a terminal front end for it.
 //!
-//! The desktop app talks to the agent through the local OS-authenticated
-//! channel ([`ipc`]), answered by a [`service::Handler`]: simulated data
-//! for the demo ([`service::FakeHandler`]) or the live device flow
-//! ([`service::PortalHandler`]).
+//! Requests from the desktop app are answered by a [`service::Handler`]:
+//! the live device flow ([`service::PortalHandler`]), which the app runs in
+//! its own process and calls directly, or simulated data for the demo
+//! ([`service::FakeHandler`]), served over the local OS-authenticated
+//! channel ([`ipc`]).
 
 pub mod ipc;
 pub mod portal;
