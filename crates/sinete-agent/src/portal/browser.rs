@@ -253,6 +253,10 @@ async fn handle(
             );
             return Ok(response(StatusCode::FORBIDDEN));
         }
+        Err(Error::SessionInvalid) => {
+            event::emit(&notify.events, PortalEvent::SessionInvalid);
+            return Ok(response(StatusCode::FORBIDDEN));
+        }
         Err(Error::EdgeDenied(code)) => {
             event::emit(&notify.events, PortalEvent::Denied { status: code });
             return Ok(response(

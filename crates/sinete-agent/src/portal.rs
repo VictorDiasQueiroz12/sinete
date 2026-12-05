@@ -63,6 +63,7 @@ const MAX_BODY: usize = 16 * 1024 * 1024;
 const EDGE_ALPN: &[u8] = b"sinete-edge/1";
 const AUTH_RESULT: &[u8] = b"x-sinete-auth-result";
 const ASSURANCE_REQUIRED: &[u8] = b"assurance-required";
+const SESSION_INVALID: &[u8] = b"session-invalid";
 
 /// Why a portal operation failed. Messages never contain secrets.
 #[derive(Debug, thiserror::Error)]
@@ -95,6 +96,11 @@ pub enum Error {
     /// The device session expired.
     #[error("the Sinete device session expired")]
     Expired,
+    /// The Edge no longer accepts the device session: pair the device
+    /// again. The Edge does not say why (for example, the device was
+    /// revoked in the Console).
+    #[error("the Sinete device session is no longer valid; pair this device again")]
+    SessionInvalid,
     /// No verified mTLS connection to the Edge could be opened.
     #[error("cannot open a verified mTLS connection to the Sinete Edge")]
     EdgeConnect,
@@ -235,13 +241,15 @@ impl Portal {
     /// portal's HTTP status. With `output`, a successful body is written to
     /// that new file (mode `0600` on Unix).
     ///
-    /// Emits [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`] or
-    /// [`PortalEvent::SessionExpired`] when the request ends for that reason.
+    /// Emits [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`],
+    /// [`PortalEvent::SessionInvalid`] or [`PortalEvent::SessionExpired`]
+    /// when the request ends for that reason.
     ///
     /// # Errors
     ///
-    /// [`Error::Expired`], [`Error::PortalTimeout`], an Edge or portal error,
-    /// or [`Error::Output`] if the file cannot be created.
+    /// [`Error::Expired`], [`Error::SessionInvalid`],
+    /// [`Error::PortalTimeout`], an Edge or portal error, or
+    /// [`Error::Output`] if the file cannot be created.
     pub async fn get(
         &self,
         session: &Session,
@@ -270,6 +278,7 @@ impl Portal {
             Err(Error::EdgeDenied(status)) => {
                 event::emit(events, PortalEvent::Denied { status: *status });
             }
+            Err(Error::SessionInvalid) => event::emit(events, PortalEvent::SessionInvalid),
             Err(Error::Expired) => event::emit(events, PortalEvent::SessionExpired),
             _ => {}
         }
@@ -280,11 +289,11 @@ impl Portal {
     /// a loopback proxy that only tunnels to the portal through the Edge.
     ///
     /// Emits [`PortalEvent::ProxyCredentials`] before the browser starts,
-    /// then [`PortalEvent::AssuranceRequired`] or [`PortalEvent::Denied`] for
-    /// refused tunnels, and [`PortalEvent::BrowserClosed`] or
-    /// [`PortalEvent::SessionExpired`] when it ends. Completing `shutdown`
-    /// closes the browser and returns its result. The proxy listens on
-    /// loopback only and needs no terminal.
+    /// then [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`] or
+    /// [`PortalEvent::SessionInvalid`] for refused tunnels, and
+    /// [`PortalEvent::BrowserClosed`] or [`PortalEvent::SessionExpired`]
+    /// when it ends. Completing `shutdown` closes the browser and returns
+    /// its result. The proxy listens on loopback only and needs no terminal.
     ///
     /// # Errors
     ///
@@ -398,6 +407,8 @@ fn edge_response_status(head: &[u8]) -> Result<(), Error> {
         return Ok(());
     }
     if status == StatusCode::FORBIDDEN {
+        // Only the Edge's own CONNECT answer is trusted for this marker, and
+        // only as a single exact value; anything else is an ordinary refusal.
         let mut values = lines.filter_map(|line| {
             let mut field = line.splitn(2, |byte| *byte == b':');
             let name = field.next()?;
@@ -405,8 +416,10 @@ fn edge_response_status(head: &[u8]) -> Result<(), Error> {
             name.eq_ignore_ascii_case(AUTH_RESULT)
                 .then(|| value.trim_ascii())
         });
-        if values.next() == Some(ASSURANCE_REQUIRED) && values.next().is_none() {
-            return Err(Error::AssuranceRequired);
+        match (values.next(), values.next()) {
+            (Some(ASSURANCE_REQUIRED), None) => return Err(Error::AssuranceRequired),
+            (Some(SESSION_INVALID), None) => return Err(Error::SessionInvalid),
+            _ => {}
         }
     }
     Err(Error::EdgeDenied(status.as_u16()))
@@ -553,5 +566,48 @@ mod tests {
             connect_response(&mut unavailable).await,
             Err(Error::EdgeDenied(503))
         ));
+    }
+
+    #[tokio::test]
+    async fn only_a_marked_connect_denial_ends_the_session() {
+        let mut ended =
+            &b"HTTP/1.1 403 Forbidden\r\nx-sinete-auth-result:  session-invalid \r\n\r\n"[..];
+        assert!(matches!(
+            connect_response(&mut ended).await,
+            Err(Error::SessionInvalid)
+        ));
+        for response in [
+            // An ordinary policy refusal stays a denial.
+            &b"HTTP/1.1 403 Forbidden\r\n\r\n"[..],
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: session-invalid, other\r\n\r\n"[..],
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: session-invalid\r\n\
+               X-Sinete-Auth-Result: session-invalid\r\n\r\n"[..],
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: session-invalid\r\n\
+               X-Sinete-Auth-Result: assurance-required\r\n\r\n"[..],
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Session: session-invalid\r\n\r\n"[..],
+        ] {
+            let mut input = response;
+            assert!(matches!(
+                connect_response(&mut input).await,
+                Err(Error::EdgeDenied(403))
+            ));
+        }
+        for (response, status) in [
+            (
+                &b"HTTP/1.1 407 Proxy Authentication Required\r\n\
+                   X-Sinete-Auth-Result: session-invalid\r\n\r\n"[..],
+                407,
+            ),
+            (
+                &b"HTTP/1.1 503 Unavailable\r\nX-Sinete-Auth-Result: session-invalid\r\n\r\n"[..],
+                503,
+            ),
+        ] {
+            let mut input = response;
+            assert!(matches!(
+                connect_response(&mut input).await,
+                Err(Error::EdgeDenied(code)) if code == status
+            ));
+        }
     }
 }

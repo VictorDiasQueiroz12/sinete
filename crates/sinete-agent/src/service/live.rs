@@ -37,7 +37,10 @@ const BROWSER_START: Duration = Duration::from_secs(15);
 ///   [`Event::LoginCompleted`], or [`Event::SessionEnded`] with
 ///   [`SessionEndReason::PairingFailed`].
 /// - [`Request::OpenPortal`] starts the configured browser behind the
-///   loopback proxy and answers with the proxy credentials.
+///   loopback proxy and answers with the proxy credentials. When the Edge
+///   marks a refused tunnel as an invalid device session, the handler drops
+///   the session and emits [`Event::SessionEnded`] with
+///   [`SessionEndReason::Invalid`]; an ordinary refusal keeps it.
 ///
 /// Long-running work runs in Tokio tasks on the runtime that awaits
 /// [`Handler::handle`]; dropping the handler stops them (the browser is
@@ -357,8 +360,9 @@ impl Shared {
                     confirmation_uri: confirmation_uri.into(),
                 });
             }
-            // The Edge answers these when the bearer session is not accepted.
-            PortalEvent::Denied { status: 401 | 407 } => self.invalidate(),
+            // Only the Edge's explicit marker ends the session; an ordinary
+            // refusal (`PortalEvent::Denied`) leaves it open.
+            PortalEvent::SessionInvalid => self.invalidate(),
             _ => {}
         }
     }

@@ -1,27 +1,36 @@
-//! The live handler against a fake Console on loopback.
-// Test helpers outside `#[test]` functions may unwrap too.
-#![allow(clippy::unwrap_used)]
+//! The live handler against a fake Console and a fake Edge on loopback.
+// Test helpers outside `#[test]` functions may unwrap and panic too.
+#![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::{
     convert::Infallible,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
 use hyper::{Request, Response, StatusCode, body::Incoming, service::service_fn};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::PrivateKeyDer;
+use secrecy::ExposeSecret;
 use sinete_agent::ipc::protocol::{
-    ErrorCode, Event, Request as AgentRequest, Response as AgentResponse,
+    ErrorCode, Event, ProxyCredential, Request as AgentRequest, Response as AgentResponse,
+    SessionEndReason,
 };
 use sinete_agent::portal::Portal;
 use sinete_agent::service::{Handler, PortalHandler};
 use tokio::{
-    net::TcpListener,
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
     sync::{broadcast, mpsc},
 };
 
@@ -71,9 +80,15 @@ fn pki() -> Pki {
     }
 }
 
-/// Writes the PKI and an `agent.toml` for a Console at `origin`.
-fn files(pki: &Pki, origin: &str) -> (Files, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("sinete-agent-handler-{}", std::process::id()));
+/// Writes the PKI and an `agent.toml` for a Console at `origin` and an Edge
+/// at `edge`.
+fn files(pki: &Pki, origin: &str, edge: &str) -> (Files, PathBuf) {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "sinete-agent-handler-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir(&dir).unwrap();
     let write = |name: &str, contents: &str| {
@@ -90,7 +105,7 @@ fn files(pki: &Pki, origin: &str) -> (Files, PathBuf) {
         &format!(
             "console_origin = {origin:?}\n\
              console_ca = {ca:?}\n\
-             edge_address = \"127.0.0.1:9\"\n\
+             edge_address = {edge:?}\n\
              edge_ca = {ca:?}\n\
              device_cert = {device:?}\n\
              device_key = {key:?}\n\
@@ -179,7 +194,7 @@ async fn start_login_returns_the_console_code_and_reports_completion() {
     let pki = pki();
     let (starts, mut started) = mpsc::unbounded_channel();
     let origin = console(&pki, starts).await;
-    let (_files, config) = files(&pki, &origin);
+    let (_files, config) = files(&pki, &origin, "127.0.0.1:9");
     let (events, _) = broadcast::channel(8);
     let mut received = events.subscribe();
     let handler = PortalHandler::new(Portal::load(&config).unwrap(), None, events);
@@ -226,4 +241,165 @@ async fn start_login_returns_the_console_code_and_reports_completion() {
     // The session token never reaches the app.
     let shown = format!("{:?}", handler.handle(AgentRequest::Status).await);
     assert!(!shown.contains("sat1."), "{shown}");
+}
+
+/// Edge answers to successive `CONNECT`s: an ordinary refusal, the MFA
+/// challenge, then the invalid-session marker.
+const EDGE_ANSWERS: [&[u8]; 3] = [
+    b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
+    b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: assurance-required\r\n\r\n",
+    b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: session-invalid\r\n\r\n",
+];
+
+/// A fake Edge (TLS with the Edge ALPN) that answers each `CONNECT` with the
+/// next of `answers` and reports the request heads.
+async fn edge(
+    pki: &Pki,
+    answers: &'static [&'static [u8]],
+    heads: mpsc::UnboundedSender<String>,
+) -> String {
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(vec![pki.server_cert.clone()], pki.server_key.clone_key())
+    .unwrap();
+    config.alpn_protocols = vec![b"sinete-edge/1".to_vec()];
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        for answer in answers {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut tls = acceptor.accept(tcp).await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(tls.read_u8().await.unwrap());
+            }
+            heads.send(String::from_utf8(head).unwrap()).unwrap();
+            tls.write_all(answer).await.unwrap();
+            // The agent may already have dropped a refused tunnel.
+            let _ = tls.shutdown().await;
+        }
+    });
+    address
+}
+
+/// An executable that stays up like a browser and ignores its arguments.
+#[cfg(unix)]
+fn browser(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("browser.sh");
+    std::fs::write(&path, "#!/bin/sh\nexec sleep 60\n").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+/// What the isolated browser does: `CONNECT` to the portal through the
+/// loopback proxy with its credentials. Returns the status line.
+async fn connect_through(proxy: &ProxyCredential) -> String {
+    let mut tcp = TcpStream::connect(&proxy.proxy_address).await.unwrap();
+    let basic = STANDARD.encode(format!(
+        "{}:{}",
+        proxy.username,
+        proxy.password.expose_secret()
+    ));
+    tcp.write_all(
+        format!(
+            "CONNECT portal.example.test:443 HTTP/1.1\r\nHost: portal.example.test:443\r\n\
+             Proxy-Authorization: Basic {basic}\r\n\r\n"
+        )
+        .as_bytes(),
+    )
+    .await
+    .unwrap();
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        head.push(tcp.read_u8().await.unwrap());
+    }
+    let head = String::from_utf8(head).unwrap();
+    head.lines().next().unwrap().to_owned()
+}
+
+async fn next(received: &mut broadcast::Receiver<Event>) -> Event {
+    tokio::time::timeout(Duration::from_secs(20), received.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+async fn status(handler: &PortalHandler) -> sinete_agent::ipc::protocol::StatusInfo {
+    let AgentResponse::Status(status) = handler.handle(AgentRequest::Status).await else {
+        panic!("expected a status reply");
+    };
+    status
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn only_the_edge_invalid_session_marker_ends_the_session() {
+    let pki = pki();
+    let (starts, _started) = mpsc::unbounded_channel();
+    let origin = console(&pki, starts).await;
+    let (heads, mut connects) = mpsc::unbounded_channel();
+    let edge = edge(&pki, &EDGE_ANSWERS, heads).await;
+    let (files, config) = files(&pki, &origin, &edge);
+    let (events, _) = broadcast::channel(16);
+    let mut received = events.subscribe();
+    let handler = PortalHandler::new(
+        Portal::load(&config).unwrap(),
+        Some(browser(&files.0)),
+        events,
+    );
+
+    assert!(matches!(
+        handler.handle(AgentRequest::StartLogin).await,
+        AgentResponse::LoginStarted(_)
+    ));
+    let event = next(&mut received).await;
+    assert!(matches!(event, Event::LoginCompleted(_)), "{event:?}");
+    let AgentResponse::PortalOpened(proxy) = handler.handle(AgentRequest::OpenPortal).await else {
+        panic!("expected the proxy credentials");
+    };
+
+    // An ordinary refusal, then the MFA challenge: the browser sees 403
+    // both times and the session stays open. The challenge is the first
+    // event, so the refusal before it emitted none.
+    for _ in 0..2 {
+        assert_eq!(connect_through(&proxy).await, "HTTP/1.1 403 Forbidden");
+    }
+    let event = next(&mut received).await;
+    assert!(
+        matches!(event, Event::AssuranceRequired { .. }),
+        "{event:?}"
+    );
+    let open = status(&handler).await;
+    assert!(open.session.is_some() && open.edge_connected);
+
+    // The marked refusal ends the session.
+    assert_eq!(connect_through(&proxy).await, "HTTP/1.1 403 Forbidden");
+    assert_eq!(
+        next(&mut received).await,
+        Event::SessionEnded {
+            reason: SessionEndReason::Invalid
+        }
+    );
+    let ended = status(&handler).await;
+    assert!(ended.session.is_none() && !ended.edge_connected);
+    assert!(matches!(
+        handler.handle(AgentRequest::OpenPortal).await,
+        AgentResponse::Error(error) if error.code == ErrorCode::NotLoggedIn
+    ));
+
+    // Each tunnel went to the configured portal with the paired session.
+    for _ in EDGE_ANSWERS {
+        let head = connects.recv().await.unwrap();
+        assert!(
+            head.starts_with("CONNECT portal.example.test:443 HTTP/1.1\r\n"),
+            "{head}"
+        );
+        assert!(head.contains("Proxy-Authorization: Bearer sat1."));
+    }
 }

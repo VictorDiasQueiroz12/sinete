@@ -32,6 +32,10 @@ pub enum PortalEvent {
     },
     /// The device session reached its expiry.
     SessionExpired,
+    /// The Edge marked a refused tunnel as an invalid device session: it no
+    /// longer accepts this session (the Edge does not say why). The user
+    /// pairs the device again; retrying with the same session fails.
+    SessionInvalid,
     /// A certificate rule asks for recent identity confirmation: the user
     /// opens this page in their usual browser, then retries the portal.
     AssuranceRequired {
@@ -156,6 +160,7 @@ mod tests {
                 expires_in: session.expires_in(),
             },
             PortalEvent::SessionExpired,
+            PortalEvent::SessionInvalid,
             PortalEvent::AssuranceRequired {
                 confirmation_uri: uri,
             },
@@ -171,7 +176,7 @@ mod tests {
         let shown = format!("{session:?}");
         assert!(!shown.contains(token), "{shown}");
         // The password is still there for the one place that shows it.
-        let PortalEvent::ProxyCredentials(credentials) = &events[6] else {
+        let PortalEvent::ProxyCredentials(credentials) = &events[7] else {
             panic!("expected the credentials");
         };
         assert_eq!(credentials.password().expose_secret(), password);

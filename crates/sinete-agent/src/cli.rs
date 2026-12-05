@@ -89,6 +89,9 @@ fn show(event: &PortalEvent) -> Result<(), Error> {
         PortalEvent::AssuranceRequired { confirmation_uri } => terminal(format_args!(
             "Confirm your identity with SSO at {confirmation_uri}, then retry the portal."
         )),
+        PortalEvent::SessionInvalid => terminal(format_args!(
+            "Sinete no longer accepts this device session. Pair this device again."
+        )),
         PortalEvent::ProxyCredentials(credentials) => terminal(format_args!(
             "In the browser proxy prompt use username {} and password {}.",
             credentials.username(),
