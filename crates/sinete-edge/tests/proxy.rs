@@ -289,6 +289,9 @@ struct FakeVault {
     summaries: Vec<CertificateSummary>,
     deny: Option<String>,
     down: AtomicBool,
+    /// Refuse the listing by policy, as the custody vault does for a portal
+    /// outside its pack.
+    deny_list: AtomicBool,
     lists: AtomicUsize,
     signs: Mutex<Vec<SignLog>>,
 }
@@ -315,6 +318,9 @@ impl Vault for FakeVault {
         self.lists.fetch_add(1, Ordering::SeqCst);
         let ctx = request.into_inner().context.unwrap();
         self.check(&ctx.session_token)?;
+        if self.deny_list.load(Ordering::SeqCst) {
+            return Err(tonic::Status::permission_denied("portal not allowed"));
+        }
         Ok(tonic::Response::new(ListAllowedCertificatesResponse {
             certificates: self.summaries.clone(),
         }))
@@ -534,6 +540,7 @@ async fn harness(opts: Opts) -> Harness {
         summaries,
         deny: opts.deny.map(str::to_owned),
         down: AtomicBool::new(false),
+        deny_list: AtomicBool::new(false),
         lists: AtomicUsize::new(0),
         signs: Mutex::default(),
     });
@@ -832,6 +839,14 @@ fn assert_block_page(head: &str, body: &str) {
     assert!(body.contains("Nenhuma assinatura foi feita e nada foi enviado ao portal"));
 }
 
+/// The `x-sinete-auth-result` values of a lowercased response head.
+fn auth_results(head: &str) -> Vec<&str> {
+    head.lines()
+        .filter_map(|line| line.strip_prefix("x-sinete-auth-result:"))
+        .map(str::trim)
+        .collect()
+}
+
 fn contains(haystack: &[u8], needle: &str) -> bool {
     haystack
         .windows(needle.len())
@@ -1000,13 +1015,44 @@ async fn connect_needs_a_valid_session_token() {
     assert_eq!(code, 403);
     assert_block_page(&head, &body);
     assert!(body.contains("Sessão expirada"));
+    // The agent learns only that the session ended, never why.
+    assert_eq!(auth_results(&head), ["session-invalid"], "{head}");
+    assert!(!head.contains("invalid session"), "{head}");
 
     h.vault.down.store(true, Ordering::SeqCst);
-    let (code, _, body, _) = connect(&h, "portal.test:443", Some(TOKEN)).await;
+    let (code, head, body, _) = connect(&h, "portal.test:443", Some(TOKEN)).await;
     assert_eq!(code, 503);
     assert!(body.contains("Sinete indisponível"));
+    assert!(auth_results(&head).is_empty(), "{head}");
     // Bounded retries of the idempotent call: 3 lists (1 + 2 attempts).
     assert_eq!(h.vault.lists.load(Ordering::SeqCst), 3);
+
+    assert!(h.portal.lock().unwrap().client_certs.is_empty());
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+    assert!(h.store.entries().is_empty(), "no tunnel was opened");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_policy_refusal_on_connect_is_not_an_invalid_session() {
+    let h = harness(Opts::default()).await;
+    h.vault.deny_list.store(true, Ordering::SeqCst);
+    let (code, head, body, _) = connect(&h, "portal.test:443", Some(TOKEN)).await;
+    assert_eq!(code, 403);
+    assert_block_page(&head, &body);
+    assert!(auth_results(&head).is_empty(), "{head}");
+    assert!(!head.contains("portal not allowed"), "{head}");
+    // Unknown hosts and ports are refused before the vault, also unmarked.
+    for target in ["evil.test:443", "portal.test:8443"] {
+        let (code, head, _, _) = connect(&h, target, Some(TOKEN)).await;
+        assert_eq!(code, 403, "{target}");
+        assert!(auth_results(&head).is_empty(), "{head}");
+    }
+
+    // A token the vault does not accept is marked, on the same edge.
+    h.vault.deny_list.store(false, Ordering::SeqCst);
+    let (code, head, _, _) = connect(&h, "portal.test:443", Some("revoked-session")).await;
+    assert_eq!(code, 403);
+    assert_eq!(auth_results(&head), ["session-invalid"], "{head}");
 
     assert!(h.portal.lock().unwrap().client_certs.is_empty());
     assert!(h.vault.signs.lock().unwrap().is_empty());

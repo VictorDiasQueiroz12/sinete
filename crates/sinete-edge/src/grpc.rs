@@ -85,6 +85,9 @@ pub const MAX_DENIAL_FIELD: usize = 512;
 
 pub(crate) const AUTH_RESULT: &str = "x-sinete-auth-result";
 pub(crate) const ASSURANCE_REQUIRED: &str = "assurance-required";
+/// [`AUTH_RESULT`] of a `CONNECT` refused because the device session is no
+/// longer accepted. It never says why.
+pub(crate) const SESSION_INVALID: &str = "session-invalid";
 
 const OID_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const OID_EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
@@ -542,9 +545,9 @@ where
                     allowed: Some(allowed),
                 }),
                 Err(SignError::AssuranceRequired) => Err(SessionError::AssuranceRequired),
-                Err(SignError::SessionRejected | SignError::Denied(_)) => {
-                    Err(SessionError::Invalid)
-                }
+                Err(SignError::SessionRejected) => Err(SessionError::Invalid),
+                // A policy refusal is not an ended session.
+                Err(SignError::Denied(_)) => Err(SessionError::Refused),
                 Err(e) => Err(SessionError::Unavailable(e.to_string())),
             }
         })

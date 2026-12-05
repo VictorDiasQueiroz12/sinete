@@ -542,13 +542,33 @@ fn refuse(reason: BlockReason, site: String, code: StatusCode) -> Response<Proxy
     .response(code)
 }
 
-fn refuse_for_assurance(site: String) -> Response<ProxyBody> {
-    let mut response = refuse(BlockReason::AssuranceRequired, site, StatusCode::FORBIDDEN);
-    response.headers_mut().insert(
-        crate::grpc::AUTH_RESULT,
-        HeaderValue::from_static(crate::grpc::ASSURANCE_REQUIRED),
-    );
+/// A refused `CONNECT` marked for the agent with one `x-sinete-auth-result`
+/// value. Only the edge's own `CONNECT` answer carries it: inside a tunnel
+/// the portal's headers pass through, so the agent cannot trust them there.
+fn refuse_marked(reason: BlockReason, site: String, result: &'static str) -> Response<ProxyBody> {
+    let mut response = refuse(reason, site, StatusCode::FORBIDDEN);
     response
+        .headers_mut()
+        .insert(crate::grpc::AUTH_RESULT, HeaderValue::from_static(result));
+    response
+}
+
+fn refuse_for_assurance(site: String) -> Response<ProxyBody> {
+    refuse_marked(
+        BlockReason::AssuranceRequired,
+        site,
+        crate::grpc::ASSURANCE_REQUIRED,
+    )
+}
+
+/// The device session is no longer accepted (unknown, expired, revoked, or
+/// its user disabled): the marker says only that, never which.
+fn refuse_invalid_session(site: String) -> Response<ProxyBody> {
+    refuse_marked(
+        BlockReason::SessionInvalid,
+        site,
+        crate::grpc::SESSION_INVALID,
+    )
 }
 
 #[allow(clippy::too_many_lines)]
@@ -622,7 +642,9 @@ async fn handle_connect(
     };
     let verified = match state.deps.sessions.verify(&token, query).await {
         Ok(v) => v,
-        Err(SessionError::Invalid) => {
+        Err(SessionError::Invalid) => return refuse_invalid_session(site),
+        // Same page as before, but unmarked: the session itself may be fine.
+        Err(SessionError::Refused) => {
             return refuse(BlockReason::SessionInvalid, site, StatusCode::FORBIDDEN);
         }
         Err(SessionError::AssuranceRequired) => return refuse_for_assurance(site),
@@ -1231,13 +1253,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_connect_assurance_refusal_sets_the_marker() {
-        let challenge = refuse_for_assurance("portal.example".into());
-        assert_eq!(challenge.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            challenge.headers()[crate::grpc::AUTH_RESULT],
-            crate::grpc::ASSURANCE_REQUIRED
-        );
+    fn only_the_marked_connect_refusals_set_the_marker() {
+        for (marked, value) in [
+            (
+                refuse_for_assurance("portal.example".into()),
+                crate::grpc::ASSURANCE_REQUIRED,
+            ),
+            (
+                refuse_invalid_session("portal.example".into()),
+                crate::grpc::SESSION_INVALID,
+            ),
+        ] {
+            assert_eq!(marked.status(), StatusCode::FORBIDDEN);
+            let values: Vec<_> = marked
+                .headers()
+                .get_all(crate::grpc::AUTH_RESULT)
+                .iter()
+                .collect();
+            assert_eq!(values, [value]);
+        }
         for reason in [
             BlockReason::SessionInvalid,
             BlockReason::NoCertificate,
