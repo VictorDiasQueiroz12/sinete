@@ -63,8 +63,12 @@ in the isolated browser. Close the isolated browser or stop the agent to end
 the local proxy.
 
 The agent keeps its paired session in memory. You can revoke it from
-**Computadores** in the Sinete Console. The desktop preview launcher opens the
-simulated UI. The `portal` CLI runs the live device flow.
+**Computadores** in the Sinete Console. Once the Edge no longer accepts the
+session (for example, the device was revoked or the user disabled), it marks
+its refusal with `X-Sinete-Auth-Result: session-invalid`, without the reason,
+and the agent asks you to pair the device again. An ordinary policy refusal
+carries no marker and leaves the session open. The desktop preview launcher
+opens the simulated UI. The `portal` CLI runs the live device flow.
 
 ## Local integration test
 
@@ -98,4 +102,8 @@ runtime roles. It uses an ephemeral CA and encrypted PFX created at run
 time. The script verifies that an unpublished or withdrawn rule blocks
 use, the normal SSO session can use a published A1, recent MFA is required
 only under the matching rule, and replacing the A1 does not carry forward
-an old permission.
+an old permission until a rule for the new version is published. Each
+certificate-use event in the ledger must name the user, certificate, A1
+version, portal, device and rule revision. Revoking the device in
+**Computadores** makes the agent report an invalid session, and no new use
+is recorded.
