@@ -829,6 +829,16 @@ portal_url = "https://${portalHost}/"
     assert.equal(use.actor,'user:'+memberId,'Use '+(index+1)+' names the user');
   }
   out('PASS four signed portal sessions naming user, certificate, A1 version, portal, device and rule revision, and verified audit chain');
+
+  phase = 'history page';
+  assertSuccess(await admin.authenticate('admin-mfa',{reauth:true,stepUp:true}),200,'Administrator confirms MFA before reading the history');
+  const history = await admin.send('/history');
+  assertSuccess(history,200,'Administrator opens Histórico');
+  valid(history.body.includes('Certificado utilizado'),'The history lists the certificate use');
+  valid(history.body.includes(portalHost),'The history names the synthetic portal host');
+  valid(history.body.includes('title="' + replacement.version_id + '"'),'The history names the A1 version of the latest use');
+  valid(history.body.includes('<code>' + deviceId + '</code>'),'The history names the computer');
+  out('PASS administrator history names the portal host, A1 version and computer of the latest use');
 } catch (error) {
   const message = error instanceof assert.AssertionError ? error.message.split('\n')[0] : error.code ?? error.message.split('\n')[0];
   console.error('Agent smoke failed at ' + phase + ': ' + message);
