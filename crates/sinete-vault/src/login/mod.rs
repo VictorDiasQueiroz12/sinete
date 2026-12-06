@@ -12,10 +12,14 @@
 //! - [`fetch`]: the guard on every outbound request to an identity provider.
 //! - [`session`]: cookies and the session facts the console reads.
 //! - [`pages`]: the pages the login routes render.
+//! - [`admin`]: disabling a user, and the operator's policy commands.
+//! - [`prune`]: deleting expired sessions and pending logins.
 
+pub mod admin;
 pub(crate) mod fetch;
 pub(crate) mod oidc;
 pub(crate) mod pages;
+pub(crate) mod prune;
 pub(crate) mod session;
 pub(crate) mod store;
 
