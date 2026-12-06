@@ -25,17 +25,33 @@ pub struct CustodyGatewayConfig {
     pub cert_path: PathBuf,
     /// PEM private key matching the client certificate.
     pub key_path: PathBuf,
+    /// Private HTTPS destination ending in `/internal/login/v1/session`, read when
+    /// `console.session_source = "vault"`. The readiness probe is the sibling path
+    /// `/internal/login/v1/ready` on the same authority.
+    #[serde(default)]
+    pub session_url: Option<String>,
 }
 
 pub(crate) struct CustodyGateway {
     http: Client,
     delete_url: Url,
+    session_url: Option<Url>,
     origin: HeaderValue,
 }
+
+/// Path of the Vault's internal session lookup (contract `internal-session-v1`).
+pub(crate) const SESSION_PATH: &str = "/internal/login/v1/session";
+/// Path of the Vault's internal login readiness probe.
+pub(crate) const READY_PATH: &str = "/internal/login/v1/ready";
 
 impl CustodyGateway {
     pub(crate) fn new(config: &CustodyGatewayConfig, origin: &Origin) -> Result<Self, AuthError> {
         let delete_url = delete_url(&config.delete_url, origin)?;
+        let session_url = config
+            .session_url
+            .as_deref()
+            .map(|value| session_url(value, origin))
+            .transpose()?;
         let origin = HeaderValue::from_str(&origin.value).map_err(|_| AuthError::Origin)?;
         let invalid = |_| AuthError::CustodyGateway;
 
@@ -75,8 +91,14 @@ impl CustodyGateway {
         Ok(Self {
             http,
             delete_url,
+            session_url,
             origin,
         })
+    }
+
+    /// The mutual TLS client and the session lookup URL, when `session_url` is configured.
+    pub(crate) fn session_transport(&self) -> Option<(Client, Url)> {
+        self.session_url.clone().map(|url| (self.http.clone(), url))
     }
 
     fn delete_request(&self, grant: &SecretString) -> Result<Request, AuthError> {
@@ -108,13 +130,21 @@ impl CustodyGateway {
 }
 
 fn delete_url(value: &str, origin: &Origin) -> Result<Url, AuthError> {
+    private_url(value, "/a1/delete", origin)
+}
+
+fn session_url(value: &str, origin: &Origin) -> Result<Url, AuthError> {
+    private_url(value, SESSION_PATH, origin)
+}
+
+fn private_url(value: &str, path: &str, origin: &Origin) -> Result<Url, AuthError> {
     let url = Url::parse(value).map_err(|_| AuthError::CustodyGateway)?;
     if url.scheme() != "https"
         || url.host_str().is_none()
         || url.port() == Some(0)
         || !url.username().is_empty()
         || url.password().is_some()
-        || url.path() != "/a1/delete"
+        || url.path() != path
         || url.query().is_some()
         || url.fragment().is_some()
         || url.origin().ascii_serialization() == origin.value
@@ -180,6 +210,7 @@ cert_path = "/mounted/console.pem"
         let gateway = CustodyGateway {
             http: Client::new(),
             delete_url: delete_url("https://vault.internal/a1/delete", &origin).unwrap(),
+            session_url: None,
             origin: HeaderValue::from_str(&origin.value).unwrap(),
         };
         let proof = SecretString::from("a".repeat(64));
@@ -194,6 +225,54 @@ cert_path = "/mounted/console.pem"
         assert_eq!(
             authorization.as_bytes().strip_prefix(b"Bearer "),
             Some(proof.expose_secret().as_bytes())
+        );
+    }
+
+    #[test]
+    fn session_url_requires_the_internal_session_path_on_a_distinct_https_origin() {
+        let origin = console_origin();
+        assert!(
+            session_url(
+                "https://vault.internal:7445/internal/login/v1/session",
+                &origin
+            )
+            .is_ok()
+        );
+        for value in [
+            "http://vault.internal/internal/login/v1/session",
+            "https://vault.internal/internal/login/v1/ready",
+            "https://vault.internal/internal/login/v1/session/",
+            "https://vault.internal/internal/login/v1/session?x=y",
+            "https://vault.internal/internal/login/v1/session#x",
+            "https://user@vault.internal/internal/login/v1/session",
+            "https://vault.internal:0/internal/login/v1/session",
+            "https://console.example.test/internal/login/v1/session",
+            "https://vault.internal/a1/delete",
+        ] {
+            assert!(session_url(value, &origin).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn session_url_is_optional_in_the_gateway_configuration() {
+        let config = r#"
+origin = "https://console.example.test"
+
+[custody_gateway]
+delete_url = "https://vault.internal/a1/delete"
+ca_path = "/mounted/ca.pem"
+cert_path = "/mounted/console.pem"
+key_path = "/mounted/console.key"
+"#;
+        let without = toml::from_str::<Config>(config).unwrap();
+        assert!(without.custody_gateway.unwrap().session_url.is_none());
+        let with = toml::from_str::<Config>(&format!(
+            "{config}session_url = \"https://vault.internal/internal/login/v1/session\"\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            with.custody_gateway.unwrap().session_url.as_deref(),
+            Some("https://vault.internal/internal/login/v1/session")
         );
     }
 }

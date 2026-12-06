@@ -49,7 +49,7 @@ pub(crate) async fn index(
         .ok_or(AuthError::Unauthorized)?;
     if !session.can_read_history() {
         tx.rollback().await?;
-        if can_step_up(&state, &session, false).await? {
+        if can_step_up(&state, &headers, &session, false).await? {
             return Err(AuthError::AssuranceRequired);
         }
         return Err(AuthError::Forbidden);

@@ -34,11 +34,16 @@ use crate::{
     device_pair, downloads,
     oidc::{self, OidcClient},
     oidc_routes, review,
+    session_source::SessionSource,
     store::{self, Session, audit, user_event},
     ui,
 };
 
-struct Publication {
+pub(crate) use crate::session_source::{
+    can_step_up, read_session, read_session_in_tx, require_admin,
+};
+
+pub(crate) struct Publication {
     vault: Option<Arc<dyn crate::vault::VaultClient>>,
     quorum: Option<u8>,
     applications: Vec<crate::usage::Application>,
@@ -52,6 +57,7 @@ pub(crate) struct Console {
     pub(crate) sso_only: bool,
     pub(crate) vault_origin: Option<String>,
     pub(crate) custody_gateway: Option<CustodyGateway>,
+    pub(crate) sessions: SessionSource,
     pub(crate) release_cache: Option<PathBuf>,
     pub(crate) approval_vault: Option<Arc<dyn crate::vault::VaultClient>>,
     pub(crate) usage_approval_quorum: Option<u8>,
@@ -117,16 +123,19 @@ pub(crate) async fn router(
         .as_deref()
         .map(|gateway| CustodyGateway::new(gateway, &origin))
         .transpose()?;
+    let sessions =
+        SessionSource::configured(config.session_source, custody_gateway.as_ref(), &origin)?;
     let mut client = crate::configured_client(config).await?;
     let registration = crate::policy_revision::binding(&pool, &client).await?;
     client.bind_registration(registration);
-    build_router(
+    Ok(console_router(new_console(
         pool,
         origin,
         true,
         Some(client),
         vault_origin,
         custody_gateway,
+        sessions,
         downloads::configured_cache(None),
         Some(Publication {
             quorum: config.usage_approval_quorum,
@@ -136,9 +145,10 @@ pub(crate) async fn router(
                 config.application_ids.as_deref(),
             )?,
         }),
-    )
+    )?))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_router(
     pool: PgPool,
@@ -150,7 +160,31 @@ fn build_router(
     release_cache: Option<PathBuf>,
     publication: Option<Publication>,
 ) -> Result<Router, AuthError> {
-    let strict_transport = origin.is_secure();
+    Ok(console_router(new_console(
+        pool,
+        origin,
+        sso_only,
+        oidc,
+        vault_origin,
+        custody_gateway,
+        SessionSource::Database,
+        release_cache,
+        publication,
+    )?))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn new_console(
+    pool: PgPool,
+    origin: Origin,
+    sso_only: bool,
+    oidc: Option<OidcClient>,
+    vault_origin: Option<String>,
+    custody_gateway: Option<CustodyGateway>,
+    sessions: SessionSource,
+    release_cache: Option<PathBuf>,
+    publication: Option<Publication>,
+) -> Result<Arc<Console>, AuthError> {
     let vault_content_policy = vault_origin
         .as_ref()
         .filter(|_| custody_gateway.is_none())
@@ -170,7 +204,6 @@ fn build_router(
             applications: crate::usage::applications(None, None)?,
         },
     };
-    let oidc_enabled = oidc.is_some();
     let state = Arc::new(Console {
         pool,
         passkeys: Passki::new(&origin.rp_id, &[&origin.value], "Sinete"),
@@ -179,6 +212,7 @@ fn build_router(
         sso_only,
         vault_origin,
         custody_gateway,
+        sessions,
         release_cache,
         usage_approval_quorum: publication.quorum,
         approval_vault: publication.vault,
@@ -190,6 +224,13 @@ fn build_router(
         pair_token_budget: Mutex::new(AuthBudget::new()),
         pair_browser_budget: Mutex::new(AuthBudget::new()),
     });
+    Ok(state)
+}
+
+pub(crate) fn console_router(state: Arc<Console>) -> Router {
+    let strict_transport = state.origin.is_secure();
+    let sso_only = state.sso_only;
+    let oidc_enabled = state.oidc.is_some();
     let auth = Router::new()
         .route("/", get(home))
         .route("/login", get(home))
@@ -228,12 +269,12 @@ fn build_router(
         .layer(DefaultBodyLimit::max(32 * 1024))
         .layer(middleware::from_fn_with_state(Arc::clone(&state), protect));
 
-    Ok(hardened(
+    hardened(
         auth.route("/livez", get(|| async { StatusCode::OK }))
             .route("/readyz", get(readyz))
             .with_state(state),
         strict_transport,
-    ))
+    )
 }
 
 /// Two years, with subdomains: the value the retired workspace console sends.
@@ -1257,7 +1298,7 @@ async fn readyz(State(state): ConsoleState) -> StatusCode {
     .bind(state.oidc.as_ref().map(OidcClient::registration))
     .fetch_one(&state.pool)
     .await;
-    if matches!(ready, Ok(true)) {
+    if matches!(ready, Ok(true)) && state.sessions.ready().await {
         StatusCode::OK
     } else {
         StatusCode::SERVICE_UNAVAILABLE
@@ -1306,7 +1347,10 @@ fn workspace_context(session: &Session) -> String {
     format!("{}:{}", session.organization_id, session.user_id)
 }
 
-fn check_workspace_context(headers: &HeaderMap, session: &Session) -> Result<(), AuthError> {
+pub(crate) fn check_workspace_context(
+    headers: &HeaderMap,
+    session: &Session,
+) -> Result<(), AuthError> {
     // A page left open in another tab can outlive its original login cookie.
     // Compare its context with the authenticated request before accepting edits.
     if let Some(context) = headers.get("x-sinete-workspace")
@@ -1321,9 +1365,10 @@ async fn session_status(
     State(state): ConsoleState,
     headers: HeaderMap,
 ) -> Result<Json<SessionStatus>, AuthError> {
-    let (session, local) = read_session(&state, &headers)
+    let lookup = crate::session_source::lookup(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
+    let (session, local) = (&lookup.session, lookup.local);
     let role = match (session.is_admin, session.is_auditor) {
         (true, _) => "admin",
         (false, true) => "auditor",
@@ -1336,10 +1381,10 @@ async fn session_status(
         expires_at: session.expires_at,
         privileged_until: session.oidc_privileged_until,
         role,
-        context: workspace_context(&session),
+        context: workspace_context(session),
         can_reauth: state.sso_only && !local,
-        can_review_approvals: review::can_read(&state, &session).await?,
-        may_elevate: can_step_up(&state, &session, false).await?,
+        can_review_approvals: review::can_read(&state, session).await?,
+        may_elevate: crate::session_source::may_elevate(&state, &lookup).await?,
         server_now: i64::try_from(now.as_secs()).map_err(|_| AuthError::Data)?,
     }))
 }
@@ -1699,147 +1744,6 @@ async fn admin_revoke(
     store::revoke_invite(&mut tx, &admin, id).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-pub(crate) async fn read_session(
-    state: &Console,
-    headers: &HeaderMap,
-) -> Result<Option<(Session, bool)>, AuthError> {
-    if state
-        .origin
-        .cookie_hash(headers, CookieKind::Session)
-        .is_none()
-    {
-        return Ok(None);
-    }
-    let mut tx = state.pool.begin().await?;
-    let session = read_session_in_tx(state, headers, &mut tx).await?;
-    tx.commit().await?;
-    Ok(session)
-}
-
-async fn lock_registration(
-    state: &Console,
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<(), AuthError> {
-    if let Some(client) = &state.oidc {
-        crate::policy_revision::require_current(tx, client.registration()).await?;
-    }
-    Ok(())
-}
-
-pub(crate) async fn read_session_in_tx(
-    state: &Console,
-    headers: &HeaderMap,
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<Option<(Session, bool)>, AuthError> {
-    let Some(proof) = state.origin.cookie_hash(headers, CookieKind::Session) else {
-        return Ok(None);
-    };
-    lock_registration(state, tx).await?;
-    let Some(session) = store::session(&mut **tx, &state.origin, proof, false).await? else {
-        return Ok(None);
-    };
-    session_access(state, &mut **tx, session).await
-}
-
-pub(crate) async fn can_step_up(
-    state: &Console,
-    session: &Session,
-    admin_only: bool,
-) -> Result<bool, AuthError> {
-    eligible_role(state, &state.pool, session, admin_only).await
-}
-
-async fn eligible_role<'e>(
-    state: &Console,
-    db: impl sqlx::PgExecutor<'e>,
-    session: &Session,
-    admin_only: bool,
-) -> Result<bool, AuthError> {
-    let Some(client) = &state.oidc else {
-        return Ok(false);
-    };
-    if !state.sso_only
-        || !client.privileged_requires_mfa()
-        || session.oidc_registration.as_deref() != Some(client.registration())
-    {
-        return Ok(false);
-    }
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM custody.console_sessions s
-            JOIN custody.console_users u ON u.id = s.user_id
-            JOIN custody.console_oidc_links l ON l.user_id = s.user_id
-            WHERE s.id = $1 AND s.oidc_registration = $2 AND l.issuer = $3
-              AND u.disabled_at IS NULL AND s.expires_at > clock_timestamp()
-              AND l.last_oidc_admitted AND (l.last_oidc_admin OR (NOT $4 AND l.last_oidc_auditor))
-        )",
-    )
-    .bind(session.id)
-    .bind(client.registration())
-    .bind(client.issuer())
-    .bind(admin_only)
-    .fetch_one(db)
-    .await?)
-}
-
-async fn session_access<'e>(
-    state: &Console,
-    db: impl sqlx::PgExecutor<'e>,
-    mut session: Session,
-) -> Result<Option<(Session, bool)>, AuthError> {
-    let Some(registration) = session.oidc_registration.as_deref() else {
-        return Ok((!state.sso_only).then_some((session, true)));
-    };
-    let Some(client) = &state.oidc else {
-        return Ok(None);
-    };
-    if registration != client.registration() {
-        return Ok(None);
-    }
-    session.is_admin = false;
-    let lease = session
-        .oidc_admin_issued_at
-        .map(|issued_at| (issued_at, true))
-        .or_else(|| {
-            session
-                .oidc_auditor_issued_at
-                .map(|issued_at| (issued_at, false))
-        });
-    if let Some((issued_at, is_admin)) = lease.filter(|_| state.sso_only) {
-        let current =
-            store::oidc_role_is_current(db, &session, client.issuer(), issued_at, is_admin).await?;
-        if !current {
-            session.oidc_privileged_until = None;
-        }
-        session.is_admin = current && is_admin;
-        session.is_auditor = current && !is_admin;
-    }
-    Ok(Some((session, false)))
-}
-
-pub(crate) async fn require_admin(
-    state: &Console,
-    headers: &HeaderMap,
-    tx: &mut Transaction<'_, Postgres>,
-) -> Result<Session, AuthError> {
-    let proof = required_cookie(&state.origin, headers, CookieKind::Session)?;
-    lock_registration(state, tx).await?;
-    let session = store::session(&mut **tx, &state.origin, proof, true)
-        .await?
-        .ok_or(AuthError::Unauthorized)?;
-    check_workspace_context(headers, &session)?;
-    let (session, _) = session_access(state, &mut **tx, session)
-        .await?
-        .ok_or(AuthError::Unauthorized)?;
-    if session.is_admin {
-        Ok(session)
-    } else if eligible_role(state, &mut **tx, &session, true).await? {
-        Err(AuthError::AssuranceRequired)
-    } else {
-        Err(AuthError::Forbidden)
-    }
 }
 
 pub(crate) fn required_cookie(
