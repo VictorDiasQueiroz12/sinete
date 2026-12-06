@@ -57,6 +57,23 @@ pub struct CustodyConfig {
     pub application_pack: Option<PathBuf>,
     /// Pack applications exposed by the Edge. Defaults to every confirmed or active application.
     pub application_ids: Option<Vec<String>>,
+    /// Let the Vault's requests to the identity provider reach loopback and
+    /// private addresses (10/8, 172.16/12, 192.168/16, CGNAT, IPv6 unique-local).
+    /// Off by default and meant for the lab, whose provider runs on a local host.
+    /// Link-local addresses (the metadata service) and the other refused ranges
+    /// stay refused. This is a setting of the process, never of the policy file,
+    /// the database or a tenant.
+    #[serde(default)]
+    pub allow_private_addresses: bool,
+}
+
+impl CustodyConfig {
+    /// The outbound-fetch policy the login code applies to identity-provider
+    /// requests, from [`allow_private_addresses`](Self::allow_private_addresses).
+    #[must_use]
+    pub fn fetch_guard(&self) -> crate::login::fetch::FetchGuard {
+        crate::login::fetch::FetchGuard::new(self.allow_private_addresses)
+    }
 }
 
 struct Custody {

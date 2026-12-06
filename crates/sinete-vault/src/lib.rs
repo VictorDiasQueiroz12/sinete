@@ -23,6 +23,7 @@ pub mod changes;
 pub mod client;
 mod config;
 mod custody;
+pub mod login;
 pub mod pg;
 pub mod policy;
 pub mod server;
