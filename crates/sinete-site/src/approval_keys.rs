@@ -5,15 +5,20 @@ use std::sync::Arc;
 
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, Path, State},
     http::{HeaderMap, StatusCode, header},
     response::IntoResponse,
     routing::{get, post},
 };
 use maud::{Markup, html};
 use serde::{Deserialize, Serialize};
-use sinete_core::audit::EventKind;
+use sinete_core::{
+    audit::EventKind,
+    change::{PasskeyChange, challenge_of},
+};
+use sinete_db::console_store::{ConsoleStore, NewProposal};
 use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
 
 use crate::{
     auth::AuthError,
@@ -27,12 +32,14 @@ pub(crate) const PATH: &str = "/account";
 pub(crate) const START_PATH: &str = "/account/passkeys/start";
 pub(crate) const FINISH_PATH: &str = "/account/passkeys";
 pub(crate) const SCRIPT_PATH: &str = "/assets/custody-passkeys.js";
+pub(crate) const PROPOSAL_PATH: &str = "/account/passkeys/{id}/proposals";
 
 pub(crate) fn routes() -> Router<Arc<Console>> {
     Router::new()
         .route(PATH, get(account))
         .route(START_PATH, post(start))
         .route(FINISH_PATH, post(finish))
+        .route(PROPOSAL_PATH, post(propose))
         .route(SCRIPT_PATH, get(script))
         .layer(DefaultBodyLimit::max(32 * 1024))
 }
@@ -107,17 +114,46 @@ pub(crate) async fn credential_ids(
     Ok(credentials.iter().map(|id| b64(id)).collect())
 }
 
+/// The passkeys that can sign an approval: those that count toward the quorum.
+pub(crate) async fn approving_credential_ids(
+    tx: &mut Transaction<'_, Postgres>,
+    approver: &Approver,
+) -> Result<Vec<String>, AuthError> {
+    let credentials: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT credential_id FROM public.console_webauthn_credentials
+         WHERE user_id = $1 AND counts ORDER BY created_at, credential_id LIMIT 40",
+    )
+    .bind(&approver.primary_id)
+    .fetch_all(&mut **tx)
+    .await?;
+    Ok(credentials.iter().map(|id| b64(id)).collect())
+}
+
+#[derive(sqlx::FromRow)]
+struct Listed {
+    credential_id: Vec<u8>,
+    label: String,
+    counts: bool,
+    requested: bool,
+}
+
 async fn account(State(state): ConsoleState, headers: HeaderMap) -> Result<Markup, AuthError> {
     let mut tx = state.pool.begin().await?;
     let (session, actor) = scope(&state, &headers, &mut tx).await?;
-    let labels: Vec<String> = sqlx::query_scalar(
-        "SELECT label FROM public.console_webauthn_credentials
-         WHERE user_id = $1 ORDER BY created_at, credential_id LIMIT 40",
+    let listed: Vec<Listed> = sqlx::query_as(
+        "SELECT c.credential_id, c.label, c.counts,
+                EXISTS (SELECT 1 FROM custody.passkey_proposals AS bridge
+                        JOIN public.console_proposals AS p ON p.id = bridge.proposal_id
+                        WHERE bridge.credential_id = c.credential_id
+                          AND p.status IN ('pending', 'quorum')) AS requested
+         FROM public.console_webauthn_credentials AS c
+         WHERE c.user_id = $1 ORDER BY c.created_at, c.credential_id LIMIT 40",
     )
     .bind(&actor.primary_id)
     .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
+    let can_propose = state.usage_approval_quorum.is_some();
     Ok(ui::workspace(
         &session,
         WorkspacePage::Account,
@@ -125,12 +161,33 @@ async fn account(State(state): ConsoleState, headers: HeaderMap) -> Result<Marku
             section class="console-card" {
                 h2 { "Passkeys de aprovação" }
                 p { "Use uma passkey para assinar propostas do cofre. Sua conta corporativa continua sendo a entrada do Sinete." }
-                @if labels.is_empty() {
+                @if listed.is_empty() {
                     p { "Nenhuma passkey de aprovação cadastrada." }
                 } @else {
+                    p { "Uma passkey cadastrada nesta sessão só vale como aprovação depois que o quórum atual a aceitar. O operador do Sinete confirma a primeira." }
                     ul {
-                        @for label in &labels {
-                            li { (label) }
+                        @for passkey in &listed {
+                            li {
+                                (passkey.label) " · "
+                                @if passkey.counts { "vale para o quórum" } @else { "ainda não vale para o quórum" }
+                                " "
+                                @if !can_propose {
+                                } @else if passkey.requested {
+                                    "(pedido em análise)"
+                                } @else if passkey.counts {
+                                    button type="button" class="secondary-action"
+                                        data-passkey-propose="remove"
+                                        data-passkey-credential=(b64(&passkey.credential_id)) {
+                                        "Pedir a retirada"
+                                    }
+                                } @else {
+                                    button type="button" class="secondary-action"
+                                        data-passkey-propose="enrol"
+                                        data-passkey-credential=(b64(&passkey.credential_id)) {
+                                        "Pedir aprovação do quórum"
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -245,6 +302,134 @@ async fn finish(
             session.organization_id,
         )
         .with("action", "console.approval_passkey.registered"),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PasskeyProposal {
+    action: String,
+}
+
+/// Opens a proposal that the existing quorum let one of the signed-in
+/// administrator's passkeys count (`enrol`) or stop counting (`remove`). The
+/// Vault applies it only with a quorum that does not include the proposer.
+async fn propose(
+    State(state): ConsoleState,
+    headers: HeaderMap,
+    Path(credential): Path<String>,
+    Json(form): Json<PasskeyProposal>,
+) -> Result<StatusCode, AuthError> {
+    let enrol = match form.action.as_str() {
+        "enrol" => true,
+        "remove" => false,
+        _ => return Err(AuthError::Input),
+    };
+    let credential_id = decode_field(&credential, 1023)?;
+    let quorum = state.usage_approval_quorum.ok_or(AuthError::Forbidden)?;
+    let mut tx = state.pool.begin().await?;
+    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    let (key, counts): (Vec<u8>, bool) = sqlx::query_as(
+        "SELECT public_key_sec1, counts FROM public.console_webauthn_credentials
+         WHERE credential_id = $1 AND user_id = $2 FOR SHARE",
+    )
+    .bind(&credential_id)
+    .bind(&actor.primary_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or(AuthError::Forbidden)?;
+    // Nothing to ask for when the passkey is already in the wanted state, or
+    // when a request for it is still open.
+    let open: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM custody.passkey_proposals AS bridge
+                        JOIN public.console_proposals AS p ON p.id = bridge.proposal_id
+                        WHERE bridge.credential_id = $1 AND p.status IN ('pending', 'quorum'))",
+    )
+    .bind(&credential_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    if counts == enrol || open {
+        return Err(AuthError::Conflict);
+    }
+    let passkey = PasskeyChange {
+        organization_id: session.organization_id,
+        user_id: session.user_id,
+        credential_id: credential_id.clone(),
+        public_key_sha256: challenge_of(&key),
+    };
+    let proposal = Uuid::now_v7();
+    let id = proposal.to_string();
+    let change = if enrol {
+        passkey.enrol(&id, &actor.primary_id)
+    } else {
+        passkey.remove(&id, &actor.primary_id)
+    }
+    .canonical_bytes();
+    let hash = challenge_of(&change);
+    let digest_hex: String = passkey
+        .public_key_sha256
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    let diff = format!(
+        " Organização: {}\n Usuário: {}\n Passkey: {}\n Impressão digital da chave: {}\n",
+        passkey.organization_id,
+        passkey.user_id,
+        b64(&passkey.credential_id),
+        digest_hex,
+    );
+    let row = NewProposal {
+        id: proposal,
+        kind: "rule-change",
+        applies_in: "vault",
+        title: if enrol {
+            "Passkey de aprovação passa a valer para o quórum"
+        } else {
+            "Passkey de aprovação deixa de valer para o quórum"
+        },
+        target: Some("passkey"),
+        subject: None,
+        diff: &diff,
+        impact: "[]",
+        proposed_by: &actor.primary_id,
+        required: i16::from(quorum),
+        change_plain: Some(change.as_slice()),
+        change_sealed: None,
+        change_sha256: &hash,
+        grant_user: None,
+        grant_target: None,
+    };
+    ConsoleStore::insert_proposal_in(&mut tx, &row)
+        .await
+        .map_err(|_| AuthError::Storage)?;
+    sqlx::query(
+        "INSERT INTO custody.passkey_proposals (proposal_id, credential_id, enrol)
+         VALUES ($1, $2, $3)",
+    )
+    .bind(proposal)
+    .bind(&credential_id)
+    .bind(enrol)
+    .execute(&mut *tx)
+    .await?;
+    audit(
+        &mut tx,
+        &user_event(
+            EventKind::RuleChanged,
+            session.user_id,
+            session.organization_id,
+        )
+        .with(
+            "action",
+            if enrol {
+                "console.passkey.enrolment_requested"
+            } else {
+                "console.passkey.removal_requested"
+            },
+        )
+        .with("proposal_id", id),
     )
     .await?;
     tx.commit().await?;

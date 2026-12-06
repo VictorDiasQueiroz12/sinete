@@ -325,8 +325,14 @@ database login only the `sinete_edge` role and database `CONNECT`.
 Set `SINETE_CUSTODY_APPROVAL_QUORUM` to the number of other administrators
 required for publication. It defaults to two. An operator enrolls eligible
 administrators through `sinete quorum-member` using their exact OIDC issuer
-and subject. They register approval passkeys at `/account` and review or
-apply signed proposals at `/approvals`. Users pair their device at
+and subject. They register approval passkeys at `/account`, which do not
+count toward a quorum yet: the operator runs `sinete quorum-member` again for
+each administrator once the first passkey is registered (it marks the
+passkeys the account holds), and later passkeys of current members count when
+the existing quorum approves them at `/approvals`. With one required approval
+and a single administrator the quorum cannot enrol that person's second
+passkey; the operator command is the way. Administrators review or apply
+signed proposals at `/approvals`. Users pair their device at
 `/devices` through the corporate login.
 
 ```sh

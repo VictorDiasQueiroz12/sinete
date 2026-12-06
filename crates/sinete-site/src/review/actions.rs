@@ -10,7 +10,7 @@ use axum::{
 use serde::Deserialize;
 use sinete_core::{
     audit::EventKind,
-    change::{ApprovedChange, ChangeKind, challenge_of},
+    change::{A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange, challenge_of},
 };
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -71,9 +71,11 @@ async fn open_proposal(
     sqlx::query_as(
         "SELECT p.proposed_by, p.required, p.change_plain, p.change_sha256
          FROM public.console_proposals AS p
-         JOIN custody.a1_usage_proposals AS mapped ON mapped.proposal_id = p.id
+         LEFT JOIN custody.a1_usage_proposals AS a1 ON a1.proposal_id = p.id
+         LEFT JOIN custody.passkey_proposals AS pk ON pk.proposal_id = p.id
          JOIN public.console_users AS proposer ON proposer.id = p.proposed_by
          WHERE p.id = $1 AND proposer.org_id = $2 AND p.status = 'pending'
+           AND (a1.proposal_id IS NOT NULL OR pk.proposal_id IS NOT NULL)
            AND p.kind = 'rule-change' AND p.applies_in = 'vault' AND p.change_plain IS NOT NULL
          FOR UPDATE OF p",
     )
@@ -84,22 +86,67 @@ async fn open_proposal(
     .ok_or(AuthError::Conflict)
 }
 
+/// What a stored proposal asks the quorum to approve, checked against the
+/// bytes the approvals sign.
+pub(super) enum Reviewed {
+    /// Publish or withdraw an A1 usage grant.
+    Usage(A1UsageChange),
+    /// Let one passkey count toward the quorum, or stop it counting.
+    Passkey {
+        /// True to enrol, false to remove.
+        enrol: bool,
+        /// The exact passkey.
+        change: PasskeyChange,
+    },
+}
+
+/// The change in `canonical`, if it is exactly what proposal `proposal` by
+/// `proposed_by` was stored with (same hash) and belongs to `organization`.
+pub(super) fn reviewed(
+    canonical: &[u8],
+    digest: &[u8],
+    proposed_by: &str,
+    proposal: Uuid,
+    organization: Uuid,
+) -> Option<Reviewed> {
+    let approved = ApprovedChange::parse(canonical).ok()?;
+    if approved.proposal_id != proposal.to_string()
+        || approved.proposed_by != proposed_by
+        || challenge_of(canonical).as_slice() != digest
+    {
+        return None;
+    }
+    match approved.kind {
+        ChangeKind::CustodyA1Usage(usage) if usage.organization_id == organization => {
+            Some(Reviewed::Usage(usage))
+        }
+        ChangeKind::PasskeyEnrol(change) if change.organization_id == organization => {
+            Some(Reviewed::Passkey {
+                enrol: true,
+                change,
+            })
+        }
+        ChangeKind::PasskeyRemove(change) if change.organization_id == organization => {
+            Some(Reviewed::Passkey {
+                enrol: false,
+                change,
+            })
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn scope_matches(
     canonical: &[u8],
     digest: &[u8],
     proposed_by: &str,
     proposal: Uuid,
     organization: Uuid,
-) -> Option<sinete_core::change::A1UsageChange> {
-    let approved = ApprovedChange::parse(canonical).ok()?;
-    let ChangeKind::CustodyA1Usage(usage) = approved.kind else {
-        return None;
-    };
-    (approved.proposal_id == proposal.to_string()
-        && approved.proposed_by == proposed_by
-        && usage.organization_id == organization
-        && challenge_of(canonical).as_slice() == digest)
-        .then_some(usage)
+) -> Option<A1UsageChange> {
+    match reviewed(canonical, digest, proposed_by, proposal, organization)? {
+        Reviewed::Usage(usage) => Some(usage),
+        Reviewed::Passkey { .. } => None,
+    }
 }
 
 async fn advance_credential(
@@ -118,7 +165,7 @@ async fn advance_credential(
     }
     let (key, old_counter): (Vec<u8>, i64) = sqlx::query_as(
         "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
-         WHERE credential_id = $1 AND user_id = $2 FOR UPDATE",
+         WHERE credential_id = $1 AND user_id = $2 AND counts FOR UPDATE",
     )
     .bind(&assertion.credential_id)
     .bind(&approver.primary_id)
@@ -205,7 +252,7 @@ pub(super) async fn approve(
     if candidate.proposed_by == actor.primary_id {
         return Err(AuthError::Forbidden);
     }
-    if scope_matches(
+    if reviewed(
         &candidate.change_plain,
         &candidate.change_sha256,
         &candidate.proposed_by,

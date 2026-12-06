@@ -339,8 +339,13 @@ Use the role identities issued by Sinete's internal PKI for the gRPC
 certificate set. `agent.approvalQuorum` sets the number of other administrators
 needed to approve a proposal. An authorized operator enrolls each admitted
 SSO administrator using `sinete quorum-member` and the issuer and subject from
-the verified identity. Administrators enroll their approval passkeys in
-`/account` and review or apply signed proposals in `/approvals`.
+the verified identity. Administrators register their approval passkeys in
+`/account`; a registered passkey counts toward the quorum only after the
+operator runs `sinete quorum-member` again for that administrator (first
+passkey, recovery) or the existing quorum approves it in `/approvals` (later
+passkeys). With one required approval and a single administrator the quorum
+cannot enrol that person's second passkey; the operator command is the way.
+Administrators review or apply signed proposals in `/approvals`.
 
 The device must pair through SSO at `/devices` and use an active rule for
 its user, certificate version and portal. An ordinary rule accepts a live

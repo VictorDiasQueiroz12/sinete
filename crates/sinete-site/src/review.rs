@@ -1,4 +1,5 @@
-//! Review Workspace proposals and sign Custody A1 proposals at the same origin.
+//! Review Workspace proposals and sign Custody A1 and passkey proposals at the
+//! same origin.
 
 use std::sync::Arc;
 
@@ -10,7 +11,10 @@ use axum::{
     routing::{get, post},
 };
 use maud::{Markup, html};
-use sinete_core::{audit::EventKind, change::A1UsageConfirmation};
+use sinete_core::{
+    audit::EventKind,
+    change::{A1UsageConfirmation, PasskeyChange},
+};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -72,7 +76,7 @@ pub(crate) async fn index(
     let mut tx = state.pool.begin().await?;
     let (session, actor) = approval_keys::scope(&state, &headers, &mut tx).await?;
     let proposals = open_proposals(&mut tx, &actor.org_id, &actor.primary_id).await?;
-    let credentials = approval_keys::credential_ids(&mut tx, &actor).await?;
+    let credentials = approval_keys::approving_credential_ids(&mut tx, &actor).await?;
     let credentials_json = serde_json::to_string(&credentials).map_err(|_| AuthError::Data)?;
     audit(
         &mut tx,
@@ -120,7 +124,8 @@ async fn open_proposals(
 ) -> Result<Vec<Proposal>, sqlx::Error> {
     sqlx::query_as(
         "SELECT p.id, p.title, p.kind, p.status, p.proposed_by, p.required, p.change_sha256,
-                CASE WHEN mapped.proposal_id IS NOT NULL THEN p.change_plain END AS change_plain,
+                CASE WHEN mapped.proposal_id IS NOT NULL OR passkey.proposal_id IS NOT NULL
+                     THEN p.change_plain END AS change_plain,
                 EXISTS (SELECT 1 FROM public.console_proposal_approvals signed
                         WHERE signed.proposal_id = p.id AND signed.approver = $3) AS signed,
                 (SELECT count(*) FROM public.console_proposal_approvals a
@@ -128,6 +133,7 @@ async fn open_proposals(
          FROM public.console_proposals p
          JOIN public.console_users proposer ON p.proposed_by = proposer.id
          LEFT JOIN custody.a1_usage_proposals mapped ON mapped.proposal_id = p.id
+         LEFT JOIN custody.passkey_proposals passkey ON passkey.proposal_id = p.id
          WHERE proposer.org_id = $1 AND p.status IN ('pending', 'quorum')
          ORDER BY p.proposed_at DESC, p.id DESC LIMIT $2",
     )
@@ -195,8 +201,8 @@ fn proposal_actions(
     rp_id: &str,
     credentials_json: &str,
 ) -> Markup {
-    let usage = proposal.change_plain.as_deref().and_then(|canonical| {
-        actions::scope_matches(
+    let reviewed = proposal.change_plain.as_deref().and_then(|canonical| {
+        actions::reviewed(
             canonical,
             &proposal.change_sha256,
             &proposal.proposed_by,
@@ -205,26 +211,36 @@ fn proposal_actions(
         )
     });
     html! {
-        @if let Some(usage) = usage {
+        @if let Some(reviewed) = reviewed {
             details {
-                summary { "Ver regra de uso" }
-                dl {
-                    dt { "Operação" }
-                    dd { @if usage.active { "Liberar uso" } @else { "Revogar uso" } }
-                    dt { "Portal" }
-                    dd { (usage.application_id) }
-                    dt { "Usuário" }
-                    dd { (usage.user_id) }
-                    dt { "Certificado e versão" }
-                    dd { (usage.certificate_id) " · " (usage.version_id) }
-                    dt { "Confirmação para uso" }
-                    dd {
-                        @if usage.confirmation == A1UsageConfirmation::VerifiedMfa {
-                            "MFA recente"
-                        } @else {
-                            "Sessão da empresa"
+                summary {
+                    @match &reviewed {
+                        actions::Reviewed::Usage(_) => { "Ver regra de uso" }
+                        actions::Reviewed::Passkey { .. } => { "Ver passkey" }
+                    }
+                }
+                @match &reviewed {
+                    actions::Reviewed::Usage(usage) => {
+                        dl {
+                            dt { "Operação" }
+                            dd { @if usage.active { "Liberar uso" } @else { "Revogar uso" } }
+                            dt { "Portal" }
+                            dd { (usage.application_id) }
+                            dt { "Usuário" }
+                            dd { (usage.user_id) }
+                            dt { "Certificado e versão" }
+                            dd { (usage.certificate_id) " · " (usage.version_id) }
+                            dt { "Confirmação para uso" }
+                            dd {
+                                @if usage.confirmation == A1UsageConfirmation::VerifiedMfa {
+                                    "MFA recente"
+                                } @else {
+                                    "Sessão da empresa"
+                                }
+                            }
                         }
                     }
+                    actions::Reviewed::Passkey { enrol, change } => { (passkey_details(*enrol, change)) }
                 }
                 @if proposal.status == "quorum" {
                     button type="button" class="secondary-action" data-approval-apply=(proposal.id) {
@@ -244,6 +260,31 @@ fn proposal_actions(
                         data-approval-credentials=(credentials_json) { "Aprovar com passkey" }
                 }
             }
+        }
+    }
+}
+
+/// What a passkey proposal changes, as the approvers see it before signing:
+/// the person, the passkey and the fingerprint of its key.
+fn passkey_details(enrol: bool, change: &PasskeyChange) -> Markup {
+    let fingerprint: String = change
+        .public_key_sha256
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    html! {
+        dl {
+            dt { "Operação" }
+            dd {
+                @if enrol { "A passkey passa a valer para o quórum" }
+                @else { "A passkey deixa de valer para o quórum" }
+            }
+            dt { "Usuário" }
+            dd { (change.user_id) }
+            dt { "Passkey" }
+            dd { (b64(&change.credential_id)) }
+            dt { "Impressão digital da chave" }
+            dd { (fingerprint) }
         }
     }
 }

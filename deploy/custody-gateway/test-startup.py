@@ -145,11 +145,13 @@ def wait_for_console(port, context):
 
 def verify_http_routes(port, context):
     proposal = str(uuid4())
+    passkey = "A" * 22
     allowed = [
         ("GET", "/devices"), ("HEAD", "/devices"), ("POST", "/devices"),
         ("GET", "/approvals"), ("POST", f"/approvals/{proposal}/approve"),
         ("POST", f"/approvals/{proposal}/apply"), ("GET", "/account"),
         ("POST", "/account/passkeys/start"), ("POST", "/account/passkeys"),
+        ("POST", f"/account/passkeys/{passkey}/proposals"),
         ("GET", "/assets/custody-passkeys.js"),
         ("POST", "/agent/pair/start"), ("POST", "/agent/pair/token"),
     ]
@@ -165,6 +167,11 @@ def verify_http_routes(port, context):
         ("GET", f"/approvals/{proposal}/apply"), ("POST", f"/approvals/{proposal}/Approve"),
         ("POST", f"/approvals/{proposal}%2Fapprove"), ("POST", "/agent/pair/unknown"),
         ("GET", "/agent/pair/token"), ("GET", "/readyz"),
+        ("GET", f"/account/passkeys/{passkey}/proposals"),
+        ("POST", f"/account/passkeys/{passkey}/proposals?x=1"),
+        ("POST", "/account/passkeys/short/proposals"),
+        ("POST", f"/account/passkeys/{passkey}%2Fx/proposals"),
+        ("POST", f"/account/passkeys/{passkey}/proposals/extra"),
     ]
     for method, path in denied:
         status, _ = http_request(port, context, method, path)
