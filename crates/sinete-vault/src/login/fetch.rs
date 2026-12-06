@@ -43,18 +43,18 @@ use zeroize::Zeroizing;
 type BoxError = Box<dyn StdError + Send + Sync>;
 
 /// Result of a [`Lookup`]: the addresses a name resolves to.
-pub type LookupFuture = Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>>;
+pub(crate) type LookupFuture = Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send>>;
 
 /// Name resolution behind the guard. The system resolver is the production
 /// implementation; tests supply their own to script the answers.
-pub trait Lookup: Send + Sync {
+pub(crate) trait Lookup: Send + Sync {
     /// Resolves `host` to its addresses.
     fn lookup(&self, host: String) -> LookupFuture;
 }
 
 /// Resolves through the operating system.
 #[derive(Clone, Copy, Debug, Default)]
-pub struct SystemLookup;
+pub(crate) struct SystemLookup;
 
 /// Time the system lookup may take, inside the 3 s connect budget.
 const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -79,7 +79,7 @@ impl Lookup for SystemLookup {
 
 /// The kind of range an address falls in when the guard refuses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AddressClass {
+pub(crate) enum AddressClass {
     /// `127.0.0.0/8` and `::1`.
     Loopback,
     /// `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, CGNAT `100.64.0.0/10`
@@ -107,7 +107,7 @@ pub enum AddressClass {
 /// address. An IPv4-mapped IPv6 address (`::ffff:0:0/96`) is judged as the
 /// IPv4 address it carries.
 #[must_use]
-pub fn refused_class(address: IpAddr) -> Option<AddressClass> {
+pub(crate) fn refused_class(address: IpAddr) -> Option<AddressClass> {
     match address {
         IpAddr::V4(address) => classify_v4(address),
         IpAddr::V6(address) => classify_v6(address),
@@ -118,7 +118,7 @@ pub fn refused_class(address: IpAddr) -> Option<AddressClass> {
 /// `allow_private` the loopback and private classes pass; every other refused
 /// class stays refused.
 #[must_use]
-pub fn address_allowed(address: IpAddr, allow_private: bool) -> bool {
+pub(crate) fn address_allowed(address: IpAddr, allow_private: bool) -> bool {
     match refused_class(address) {
         None => true,
         Some(AddressClass::Loopback | AddressClass::Private) => allow_private,
@@ -194,7 +194,7 @@ fn classify_v6(address: Ipv6Addr) -> Option<AddressClass> {
 
 /// How one fetch ended, as written to the log.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
+pub(crate) enum Outcome {
     /// The response was read within its limits.
     Allowed,
     /// The URL was not `https`.
@@ -216,7 +216,7 @@ pub enum Outcome {
 impl Outcome {
     /// The fixed label written to the log.
     #[must_use]
-    pub fn as_str(self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Allowed => "allowed",
             Self::RefusedScheme => "refused_scheme",
@@ -232,7 +232,7 @@ impl Outcome {
 
 /// Why a fetch failed. Messages are fixed and carry no response data.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum FetchError {
+pub(crate) enum FetchError {
     /// The URL was not `https`.
     #[error("only https is allowed")]
     Scheme,
@@ -265,7 +265,7 @@ pub enum FetchError {
 impl FetchError {
     /// The log label for this failure.
     #[must_use]
-    pub fn outcome(&self) -> Outcome {
+    pub(crate) fn outcome(&self) -> Outcome {
         match self {
             Self::Scheme => Outcome::RefusedScheme,
             Self::Literal => Outcome::RefusedLiteral,
@@ -349,7 +349,7 @@ async fn allowed_answers(
 
 /// The operator's outbound-fetch policy and the lookup it applies to.
 #[derive(Clone)]
-pub struct FetchGuard {
+pub(crate) struct FetchGuard {
     lookup: Arc<dyn Lookup>,
     allow_private: bool,
 }
@@ -366,13 +366,13 @@ impl fmt::Debug for FetchGuard {
 impl FetchGuard {
     /// A guard that resolves through the operating system.
     #[must_use]
-    pub fn new(allow_private_addresses: bool) -> Self {
+    pub(crate) fn new(allow_private_addresses: bool) -> Self {
         Self::with_lookup(Arc::new(SystemLookup), allow_private_addresses)
     }
 
     /// A guard over another lookup (tests script the answers).
     #[must_use]
-    pub fn with_lookup(lookup: Arc<dyn Lookup>, allow_private_addresses: bool) -> Self {
+    pub(crate) fn with_lookup(lookup: Arc<dyn Lookup>, allow_private_addresses: bool) -> Self {
         Self {
             lookup,
             allow_private: allow_private_addresses,
@@ -380,8 +380,9 @@ impl FetchGuard {
     }
 
     /// Whether loopback and private addresses pass.
+    #[cfg(test)]
     #[must_use]
-    pub fn allow_private_addresses(&self) -> bool {
+    pub(crate) fn allow_private_addresses(&self) -> bool {
         self.allow_private
     }
 
@@ -392,7 +393,7 @@ impl FetchGuard {
     ///
     /// [`FetchError::InvalidCa`] if the bundle is unparsable or empty,
     /// [`FetchError::Client`] if the client cannot be built.
-    pub fn client(&self, ca_pem: Option<&[u8]>) -> Result<GuardedClient, FetchError> {
+    pub(crate) fn client(&self, ca_pem: Option<&[u8]>) -> Result<GuardedClient, FetchError> {
         let mut http = Client::builder()
             .tls_backend_rustls()
             .https_only(true)
@@ -426,24 +427,24 @@ impl FetchGuard {
 }
 
 /// Time allowed to establish a connection.
-pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// Time allowed for a whole request, body included.
-pub const TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const TOTAL_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// An HTTP client that only sends requests through the guard.
 #[derive(Clone)]
-pub struct GuardedClient {
+pub(crate) struct GuardedClient {
     client: Client,
 }
 
 impl GuardedClient {
     /// Starts a `GET` request.
-    pub fn get(&self, url: impl IntoUrl) -> RequestBuilder {
+    pub(crate) fn get(&self, url: impl IntoUrl) -> RequestBuilder {
         self.client.get(url)
     }
 
     /// Starts a `POST` request.
-    pub fn post(&self, url: impl IntoUrl) -> RequestBuilder {
+    pub(crate) fn post(&self, url: impl IntoUrl) -> RequestBuilder {
         self.client.post(url)
     }
 
@@ -454,7 +455,7 @@ impl GuardedClient {
     /// # Errors
     ///
     /// A [`FetchError`] naming the first rule the request or response broke.
-    pub async fn fetch(
+    pub(crate) async fn fetch(
         &self,
         request: RequestBuilder,
         limit: usize,

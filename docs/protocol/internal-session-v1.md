@@ -39,13 +39,13 @@ Response `200`, a session exists and is acceptable under the active registration
   "server_now": 0 }
 ```
 
-- `session` carries the fields of the site's `store::Session` after `session_access` has run in the Vault: `is_admin` and `is_auditor` are the effective values (lease checked against the link's last observed role), and `oidc_privileged_until` is null when the lease is not current. `oidc_registration` is null only for a local (non-SSO) session.
-- `local` is the boolean `session_access` returns (a session with no registration, accepted only when SSO-only is off).
+- `session` carries the fields of the site's `store::Session` after `session_access` has run in the Vault: `is_admin` and `is_auditor` are the effective values (lease checked against the link's last observed role), and `oidc_privileged_until` is null when the lease is not current. `oidc_registration` is null only for a local (non-SSO) session, which the Vault never returns (see `local`).
+- `local` is the boolean `session_access` returns. It is always `false` from the Vault, which serves SSO sessions only: a session with no registration gives `{ "status": "none" }`.
 - `may_elevate` is `eligible_role(admin_only = false)`, `may_elevate_admin` is `eligible_role(admin_only = true)`.
 - `server_now` is the Vault's clock in Unix seconds.
 - For `kind = "admin"` the answer has the same shape. The site decides: `is_admin` gives the session; otherwise `may_elevate_admin` gives `AssuranceRequired`; otherwise `Forbidden`.
 
-Response `200` with no session (unknown or expired proof, another origin, disabled user, registration not the active one):
+Response `200` with no session (unknown or expired proof, another origin, disabled user, a session that belongs to another registration than the Vault's, or a session without a registration):
 
 ```json
 { "status": "none" }
@@ -58,7 +58,7 @@ Errors:
 | Status | Body | Meaning for the site |
 |---|---|---|
 | 400 | `{"error":"invalid_request"}` | bug; the site answers 500 |
-| 503 | `{"error":"unavailable"}` | database or policy not available; the site answers 503, never "signed out" |
+| 503 | `{"error":"unavailable"}` | database or policy not available, including "the policy file of this Vault is not the active revision" (whatever the proof); the site answers 503, never "signed out" |
 | timeout, connection or TLS failure | none | same as 503 |
 
 The Vault performs the lookup, the registration check (`require_current`) and the access derivation in one transaction of its own. The site's later writes are not covered by that transaction (decision D6).

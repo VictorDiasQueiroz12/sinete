@@ -219,6 +219,12 @@ impl Config {
         if !(-720..=840).contains(&self.utc_offset_minutes) {
             return Err(ConfigError::Invalid("utc_offset_minutes"));
         }
+        if self.custody.as_ref().is_some_and(|custody| {
+            !(1..=crate::custody::MAX_DATABASE_MAX_CONNECTIONS)
+                .contains(&custody.database_max_connections)
+        }) {
+            return Err(ConfigError::Invalid("custody.database_max_connections"));
+        }
         if let Some(custody) = self.custody.as_ref().filter(|_| self.grpc_is_configured()) {
             let listen = custody
                 .listen
@@ -319,6 +325,38 @@ mod tests {
         ));
         config.custody.as_mut().unwrap().listen = Some("127.0.0.1:7445".parse().unwrap());
         assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn the_custody_pool_size_must_be_between_one_and_one_hundred() {
+        let mut config: Config = toml::from_str(
+            r#"
+            [custody]
+            database_url_file = "/test/database-url"
+            kek_path = "/test/wrapping-key"
+            kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
+            cert_path = "/test/custody.pem"
+            key_path = "/test/custody.key"
+            console_origin = "https://console.example.test"
+            public_origin = "https://vault.example.test"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.custody.as_ref().unwrap().database_max_connections,
+            10
+        );
+        for size in [0, 101, u32::MAX] {
+            config.custody.as_mut().unwrap().database_max_connections = size;
+            assert!(matches!(
+                config.validate(),
+                Err(ConfigError::Invalid("custody.database_max_connections"))
+            ));
+        }
+        for size in [1, 10, 100] {
+            config.custody.as_mut().unwrap().database_max_connections = size;
+            assert!(config.validate().is_ok());
+        }
     }
 
     #[test]
