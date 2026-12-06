@@ -86,7 +86,7 @@ Temporary exceptions, each removed by a later step and listed in the boundary te
 
 ### 3.4 Forbidden edges
 
-1. Any Apache-2.0 crate -> any AGPL crate (core, proto, packs, agent, agent-ui, ksp, pkcs11 must not name `sinete-keys`, `-db`, `-vault`, `-portal`, `-site`, `-tasks`, `-rc2-ffi`).
+1. Any Apache-2.0 crate -> any AGPL crate (core, proto, agent, agent-ui, ksp, pkcs11 must not name `sinete-packs`, `sinete-keys`, `-db`, `-vault`, `-portal`, `-site`, `-tasks`, `-rc2-ffi`). `sinete-packs` is AGPL-3.0-only for now (C14).
 2. Any crate except `sinete-vault` and `sinete` -> `sinete-keys`. `sinete-db` must not depend on `sinete-keys` (see S4: `certificates.rs` has to be split).
 3. `sinete-portal` -> `sinete-keys`, `-vault`, `-site`, `-tasks`. The exposed part holds no certificate private key and no KEK (B1). It still holds short-lived leaf keys and today's audit content key (section 7).
 4. `sinete-site` -> `sinete-vault`, `-portal`, `-keys`, `-tasks`. The site is a client with no power of its own.
