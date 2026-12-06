@@ -141,8 +141,10 @@ try {
     $stderrFile = Join-Path $work 'portal.stderr.txt'
     $portal = Start-Process -FilePath $agent -ArgumentList 'portal', '--config', "`"$missing`"" `
         -Wait -PassThru -NoNewWindow -RedirectStandardError $stderrFile -RedirectStandardOutput (Join-Path $work 'portal.stdout.txt')
-    $stderr = (Get-Content -Raw -LiteralPath $stderrFile).Trim()
-    Write-Host "sinete-agent.exe portal --config <missing>: exit $($portal.ExitCode), stderr '$stderr'"
+    # The agent logs its error line through tracing, which writes to stdout.
+    $stdoutFile = Join-Path $work 'portal.stdout.txt'
+    $stderr = "$(Get-Content -Raw -LiteralPath $stdoutFile)$(Get-Content -Raw -LiteralPath $stderrFile)".Trim()
+    Write-Host "sinete-agent.exe portal --config <missing>: exit $($portal.ExitCode), output '$stderr'"
     if ($portal.ExitCode -eq 0) {
         throw 'The portal command succeeded without a profile.'
     }
