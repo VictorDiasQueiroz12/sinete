@@ -56,11 +56,23 @@ pub trait Lookup: Send + Sync {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SystemLookup;
 
+/// Time the system lookup may take, inside the 3 s connect budget.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// How many answers of a lookup the guard considers; the rest are ignored.
+const MAX_ANSWERS: usize = 16;
+
 impl Lookup for SystemLookup {
     fn lookup(&self, host: String) -> LookupFuture {
         Box::pin(async move {
-            let answers = tokio::net::lookup_host((host.as_str(), 0)).await?;
-            Ok(answers.map(|address| address.ip()).collect())
+            let answers =
+                tokio::time::timeout(LOOKUP_TIMEOUT, tokio::net::lookup_host((host.as_str(), 0)))
+                    .await
+                    .map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+            Ok(answers
+                .map(|address| address.ip())
+                .take(MAX_ANSWERS)
+                .collect())
         })
     }
 }
@@ -79,11 +91,15 @@ pub enum AddressClass {
     Unspecified,
     /// `224.0.0.0/4` and `ff00::/8`.
     Multicast,
-    /// NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) and 6to4 (`2002::/16`), which
-    /// carry an IPv4 address the guard cannot vouch for.
+    /// NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`), 6to4 (`2002::/16`), SIIT
+    /// (`::ffff:0:0:0/96`) and Teredo (`2001::/32`), which carry an IPv4
+    /// address the guard cannot vouch for.
     Transition,
-    /// `240.0.0.0/4` (includes broadcast), IPv6 site-local `fec0::/10` and the
-    /// deprecated IPv4-compatible `::/96`.
+    /// `240.0.0.0/4` (includes broadcast), the IPv4 special-purpose ranges
+    /// `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `198.18.0.0/15`,
+    /// `198.51.100.0/24` and `203.0.113.0/24`, IPv6 site-local `fec0::/10`,
+    /// documentation `2001:db8::/32`, discard `100::/64` and the deprecated
+    /// IPv4-compatible `::/96`.
     Reserved,
 }
 
@@ -111,14 +127,21 @@ pub fn address_allowed(address: IpAddr, allow_private: bool) -> bool {
 }
 
 fn classify_v4(address: Ipv4Addr) -> Option<AddressClass> {
-    let [first, second, ..] = address.octets();
-    match (first, second) {
-        (0, _) => Some(AddressClass::Unspecified),
-        (127, _) => Some(AddressClass::Loopback),
-        (10, _) | (172, 16..=31) | (192, 168) | (100, 64..=127) => Some(AddressClass::Private),
-        (169, 254) => Some(AddressClass::LinkLocal),
-        (224..=239, _) => Some(AddressClass::Multicast),
-        (240..=255, _) => Some(AddressClass::Reserved),
+    let [first, second, third, _] = address.octets();
+    match (first, second, third) {
+        (0, _, _) => Some(AddressClass::Unspecified),
+        (127, _, _) => Some(AddressClass::Loopback),
+        (10, _, _) | (172, 16..=31, _) | (192, 168, _) | (100, 64..=127, _) => {
+            Some(AddressClass::Private)
+        }
+        (169, 254, _) => Some(AddressClass::LinkLocal),
+        (224..=239, _, _) => Some(AddressClass::Multicast),
+        (240..=255, _, _)
+        | (192, 0, 0 | 2)
+        | (192, 88, 99)
+        | (198, 18 | 19, _)
+        | (198, 51, 100)
+        | (203, 0, 113) => Some(AddressClass::Reserved),
         _ => None,
     }
 }
@@ -129,6 +152,13 @@ fn classify_v6(address: Ipv6Addr) -> Option<AddressClass> {
     }
     let segments = address.segments();
     let first = segments[0];
+    // SIIT, `::ffff:0:a.b.c.d`: an IPv4 address translated into IPv6.
+    if segments[..4].iter().all(|segment| *segment == 0)
+        && segments[4] == 0xffff
+        && segments[5] == 0
+    {
+        return Some(AddressClass::Transition);
+    }
     if segments[..6].iter().all(|segment| *segment == 0) {
         return Some(if address == Ipv6Addr::UNSPECIFIED {
             AddressClass::Unspecified
@@ -143,6 +173,14 @@ fn classify_v6(address: Ipv6Addr) -> Option<AddressClass> {
         && (segments[2..6].iter().all(|segment| *segment == 0) || segments[2] == 1)
     {
         return Some(AddressClass::Transition);
+    }
+    if first == 0x2001 && segments[1] == 0 {
+        return Some(AddressClass::Transition);
+    }
+    if (first == 0x2001 && segments[1] == 0x0db8)
+        || (first == 0x0100 && segments[1..4].iter().all(|segment| *segment == 0))
+    {
+        return Some(AddressClass::Reserved);
     }
     match first {
         0x2002 => Some(AddressClass::Transition),
@@ -171,6 +209,8 @@ pub enum Outcome {
     RefusedSize,
     /// Anything else: lookup, connection, TLS, timeout, status, encoding.
     Error,
+    /// The caller dropped the fetch before it finished.
+    Cancelled,
 }
 
 impl Outcome {
@@ -185,6 +225,7 @@ impl Outcome {
             Self::RefusedRedirect => "refused_redirect",
             Self::RefusedSize => "refused_size",
             Self::Error => "error",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -297,6 +338,7 @@ async fn allowed_answers(
         .map_err(|_| Box::new(LookupFailed) as BoxError)?;
     let allowed: Vec<IpAddr> = answers
         .into_iter()
+        .take(MAX_ANSWERS)
         .filter(|address| address_allowed(*address, allow_private))
         .collect();
     if allowed.is_empty() {
@@ -421,12 +463,14 @@ impl GuardedClient {
             tracing::info!(host = "", outcome = %Outcome::Error.as_str(), "oidc fetch");
             return Err(FetchError::Transport);
         };
-        let host = request.url().host_str().unwrap_or_default().to_owned();
+        let mut line = FetchLine {
+            host: request.url().host_str().unwrap_or_default().to_owned(),
+            outcome: Outcome::Cancelled,
+        };
         let result = self.send(request, limit).await;
-        let outcome = result
+        line.outcome = result
             .as_ref()
             .map_or_else(FetchError::outcome, |_| Outcome::Allowed);
-        tracing::info!(host = %host, outcome = %outcome.as_str(), "oidc fetch");
         result
     }
 
@@ -467,6 +511,20 @@ impl GuardedClient {
             body.extend_from_slice(&chunk);
         }
         Ok(body)
+    }
+}
+
+/// The log line of one fetch. It is written when the value is dropped, so a
+/// fetch whose future the caller drops still leaves exactly one line, with the
+/// outcome `cancelled`.
+struct FetchLine {
+    host: String,
+    outcome: Outcome,
+}
+
+impl Drop for FetchLine {
+    fn drop(&mut self) {
+        tracing::info!(host = %self.host, outcome = %self.outcome.as_str(), "oidc fetch");
     }
 }
 
@@ -570,6 +628,7 @@ mod tests {
             ("0.255.255.255", Unspecified),
             ("::", Unspecified),
             ("::ffff:0.1.2.3", Unspecified),
+            ("::ffff:192.0.2.1", Reserved),
             ("169.254.169.254", LinkLocal),
             ("169.254.0.1", LinkLocal),
             ("::ffff:169.254.169.254", LinkLocal),
@@ -599,6 +658,23 @@ mod tests {
             ("64:ff9b:1:ffff::1", Transition),
             ("2002:c0a8:0101::1", Transition),
             ("2002:808:808::1", Transition),
+            ("::ffff:0:127.0.0.1", Transition),
+            ("::ffff:0:10.0.0.1", Transition),
+            ("2001::1", Transition),
+            ("2001:0:4136:e378:8000:63bf:3fff:fdd2", Transition),
+            ("2001:0:ffff:ffff:ffff:ffff:ffff:ffff", Transition),
+            ("192.0.0.1", Reserved),
+            ("192.0.0.255", Reserved),
+            ("192.0.2.1", Reserved),
+            ("192.88.99.1", Reserved),
+            ("198.18.0.1", Reserved),
+            ("198.19.255.255", Reserved),
+            ("198.51.100.1", Reserved),
+            ("203.0.113.1", Reserved),
+            ("2001:db8::1", Reserved),
+            ("2001:db8:ffff::1", Reserved),
+            ("100::1", Reserved),
+            ("100::ffff:1", Reserved),
             ("240.0.0.1", Reserved),
             ("255.255.255.255", Reserved),
             ("fec0::1", Reserved),
@@ -638,7 +714,23 @@ mod tests {
             "64:ff9c::1",
             "64:ff9b:2::1",
             "2003::1",
-            "2001::1",
+            "2001:1::1",
+            "2001:4860::1",
+            "2001:db7::1",
+            "2001:db9::1",
+            "::fffe:0:808:808",
+            "100:0:0:1::1",
+            "101::1",
+            "192.0.1.1",
+            "192.0.3.1",
+            "192.88.98.1",
+            "192.88.100.1",
+            "198.17.255.255",
+            "198.20.0.1",
+            "198.51.99.1",
+            "198.51.101.1",
+            "203.0.112.1",
+            "203.0.114.1",
             "fbff::1",
             "fe00::1",
         ] {
@@ -694,6 +786,54 @@ mod tests {
         let second = resolver.resolve(second).await.err().unwrap();
         assert!(second.downcast_ref::<RefusedAddress>().is_some());
         assert_eq!(lookup.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn only_the_first_answers_of_a_lookup_are_considered() {
+        let many: Vec<String> = (0..20).map(|n| format!("93.184.216.{n}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let resolver = GuardedResolver {
+            lookup: Scripted::new(&[many.as_slice()]),
+            allow_private: false,
+        };
+        let name: Name = HOST.parse().ok().unwrap();
+        let kept: Vec<SocketAddr> = resolver.resolve(name).await.unwrap().collect();
+        assert_eq!(kept.len(), MAX_ANSWERS);
+
+        // A public address past the cap does not rescue a refused answer.
+        let mut hidden = vec![LOOPBACK; MAX_ANSWERS];
+        hidden.push(PUBLIC);
+        let resolver = GuardedResolver {
+            lookup: Scripted::new(&[hidden.as_slice()]),
+            allow_private: false,
+        };
+        let name: Name = HOST.parse().ok().unwrap();
+        let error = resolver.resolve(name).await.err().unwrap();
+        assert!(error.downcast_ref::<RefusedAddress>().is_some());
+    }
+
+    /// A lookup that never answers.
+    struct Hang;
+
+    impl Lookup for Hang {
+        fn lookup(&self, _host: String) -> LookupFuture {
+            Box::pin(std::future::pending::<io::Result<Vec<IpAddr>>>())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_dropped_fetch_still_writes_one_line_marked_cancelled() {
+        let (capture, _guard) = capture_logs();
+        let client = FetchGuard::with_lookup(Arc::new(Hang), false)
+            .client(None)
+            .unwrap();
+        let pending = client.fetch(client.get("https://idp.example.test/jwks"), LIMIT);
+        let elapsed = tokio::time::timeout(Duration::from_millis(100), pending).await;
+        assert!(elapsed.is_err());
+        let lines = capture.fetch_lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains(&format!("host={HOST}")), "{}", lines[0]);
+        assert!(lines[0].contains("outcome=cancelled"), "{}", lines[0]);
     }
 
     /// Everything a fetch test needs from the fake identity provider.
@@ -1031,7 +1171,7 @@ mod tests {
     }
 
     #[test]
-    fn the_operator_setting_comes_only_from_the_process_configuration() {
+    fn custody_config_defaults_private_addresses_off_and_reads_the_toml_key() {
         let table = |extra: &str| {
             format!(
                 "database_url_file = \"/run/db\"\nkek_path = \"/run/kek\"\n\
