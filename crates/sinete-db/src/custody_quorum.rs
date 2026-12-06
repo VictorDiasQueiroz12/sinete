@@ -2,6 +2,7 @@
 
 use sinete_core::{
     audit::{AuditEvent, EventKind},
+    change::hex_lower,
     id::ActorId,
 };
 use sqlx::PgPool;
@@ -21,6 +22,9 @@ pub enum Error {
     /// The operator's expected local approval group is inconsistent.
     #[error("the existing local approval group belongs to another policy")]
     Group,
+    /// A passkey named for marking is not held by this account.
+    #[error("a named passkey is not held by this account")]
+    Passkey,
     /// The owner connection could not read or modify the approved identity.
     #[error("the custody approval member database operation failed")]
     Storage,
@@ -35,30 +39,59 @@ impl From<sqlx::Error> for Error {
     }
 }
 
-/// Enables or removes a Custody identity's local approval group membership.
+/// Which of the account's passkeys a membership run marks as counting toward
+/// a quorum. Marking is the operator's explicit decision: a passkey registered
+/// through a session does not count by itself.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Passkeys {
+    /// Change the membership only; mark nothing.
+    #[default]
+    None,
+    /// Mark exactly these credential ids (each must be held by the account).
+    Only(Vec<Vec<u8>>),
+    /// Mark every passkey the account holds.
+    All,
+}
+
+/// One passkey of the account, as shown to the operator. Nothing secret.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasskeyInfo {
+    /// Credential id.
+    pub credential_id: Vec<u8>,
+    /// SHA-256 of the public key (uncompressed SEC1 point): the fingerprint an
+    /// enrolment change carries.
+    pub key_sha256: Vec<u8>,
+    /// Registration time, as the database prints it.
+    pub created_at: String,
+    /// Authenticator model id.
+    pub aaguid: Vec<u8>,
+    /// Whether it counts toward a quorum after this run.
+    pub counts: bool,
+    /// This run marked it as counting.
+    pub marked: bool,
+    /// This run cleared its mark.
+    pub unmarked: bool,
+}
+
+/// What a membership run did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MembershipReport {
+    /// True when the membership or a passkey mark changed (and a ledger event
+    /// was written); false when everything was already as requested.
+    pub changed: bool,
+    /// Every passkey the account holds, oldest first.
+    pub passkeys: Vec<PasskeyInfo>,
+}
+
+/// Enables or removes a Custody identity's local approval group membership
+/// and marks no passkey. See [`set_membership_with_passkeys`].
 ///
-/// The operator authenticates with the same owner credentials as migration.
-/// Callers must use the exact registered OIDC issuer and subject. The account
-/// must already have signed in to Custody. Adding membership also requires the
-/// identity to currently be observed as an admitted, enabled SSO administrator.
-/// The account enrolls its own passkey through Workspace `/account`; a passkey
-/// registered through a session does not count toward a quorum
-/// (`console_webauthn_credentials.counts`). This command is the owner path that
-/// makes it count: granting membership marks every passkey the account holds
-/// in the same transaction, and running it again for a current member marks
-/// the passkeys registered since (first member, recovery). Revoking membership
-/// clears the mark. Passkeys of members who are already in the quorum are
-/// enrolled by an approved `custody.passkey.enrol` change instead.
-/// Returns true for an applied change (membership or passkeys) and false when
-/// already in the desired state.
+/// Returns true for an applied change and false when already in the desired
+/// state.
 ///
 /// # Errors
 ///
 /// Invalid identity, ineligible account, database or audit failure.
-#[allow(
-    clippy::too_many_lines,
-    reason = "one linear sequence of checks and writes, clearer unsplit"
-)]
 pub async fn set_membership(
     pool: &PgPool,
     issuer: &str,
@@ -66,6 +99,46 @@ pub async fn set_membership(
     enabled: bool,
     operator: &ActorId,
 ) -> Result<bool, Error> {
+    Ok(
+        set_membership_with_passkeys(pool, issuer, subject, enabled, operator, &Passkeys::None)
+            .await?
+            .changed,
+    )
+}
+
+/// Enables or removes a Custody identity's local approval group membership.
+///
+/// The operator authenticates with the same owner credentials as migration.
+/// Callers must use the exact registered OIDC issuer and subject. The account
+/// must already have signed in to Custody. Adding membership also requires the
+/// identity to currently be observed as an admitted, enabled SSO administrator.
+///
+/// The account enrolls its own passkey through Workspace `/account`; a passkey
+/// registered through a session does not count toward a quorum
+/// (`console_webauthn_credentials.counts`). `passkeys` is the owner path that
+/// makes chosen ones count, in the same transaction as the membership:
+/// [`Passkeys::Only`] names credential ids the operator read from an earlier
+/// report, [`Passkeys::All`] marks everything the account holds. Revoking
+/// membership clears the mark on all of the account's passkeys. The ledger
+/// event lists the ids and key hashes marked or cleared. The report lists every
+/// passkey of the account, so the operator can see what exists.
+///
+/// # Errors
+///
+/// Invalid identity, ineligible account, a named passkey the account does not
+/// hold, database or audit failure.
+#[expect(
+    clippy::too_many_lines,
+    reason = "one linear transaction, clearer unsplit"
+)]
+pub async fn set_membership_with_passkeys(
+    pool: &PgPool,
+    issuer: &str,
+    subject: &str,
+    enabled: bool,
+    operator: &ActorId,
+    passkeys: &Passkeys,
+) -> Result<MembershipReport, Error> {
     if !issuer.starts_with("https://")
         || issuer.len() > 1024
         || subject.is_empty()
@@ -148,21 +221,101 @@ pub async fn set_membership(
         .execute(&mut *tx)
         .await?
     };
-    // Same transaction as the membership: this is the owner's decision that
-    // the account's passkeys count (or, on revoke, no longer count).
-    let marked = sqlx::query(
-        "UPDATE public.console_webauthn_credentials SET counts = $2
-         WHERE user_id = $1 AND counts <> $2",
+    // Same transaction as the membership: the owner's explicit decision about
+    // which passkeys count (or, on revoke, that none of them does).
+    let mut changed_ids: Vec<Vec<u8>> = Vec::new();
+    if !enabled {
+        changed_ids = sqlx::query_scalar(
+            "UPDATE public.console_webauthn_credentials SET counts = FALSE
+             WHERE user_id = $1 AND counts RETURNING credential_id",
+        )
+        .bind(&workspace_user)
+        .fetch_all(&mut *tx)
+        .await?;
+    } else {
+        match passkeys {
+            Passkeys::None => {}
+            Passkeys::All => {
+                changed_ids = sqlx::query_scalar(
+                    "UPDATE public.console_webauthn_credentials SET counts = TRUE
+                     WHERE user_id = $1 AND NOT counts RETURNING credential_id",
+                )
+                .bind(&workspace_user)
+                .fetch_all(&mut *tx)
+                .await?;
+            }
+            Passkeys::Only(ids) => {
+                for id in ids {
+                    let held: Option<bool> = sqlx::query_scalar(
+                        "SELECT counts FROM public.console_webauthn_credentials
+                         WHERE credential_id = $1 AND user_id = $2 FOR UPDATE",
+                    )
+                    .bind(id)
+                    .bind(&workspace_user)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+                    match held {
+                        None => return Err(Error::Passkey),
+                        Some(true) => {}
+                        Some(false) => {
+                            sqlx::query(
+                                "UPDATE public.console_webauthn_credentials SET counts = TRUE
+                                 WHERE credential_id = $1",
+                            )
+                            .bind(id)
+                            .execute(&mut *tx)
+                            .await?;
+                            changed_ids.push(id.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let rows: Vec<(Vec<u8>, Vec<u8>, String, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT credential_id, sha256(public_key_sec1), created_at::text, aaguid, counts
+         FROM public.console_webauthn_credentials WHERE user_id = $1
+         ORDER BY created_at, credential_id",
     )
     .bind(&workspace_user)
-    .bind(enabled)
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if membership.rows_affected() == 0 && marked == 0 {
+    .fetch_all(&mut *tx)
+    .await?;
+    let listed: Vec<PasskeyInfo> = rows
+        .into_iter()
+        .map(|(credential_id, key_sha256, created_at, aaguid, counts)| {
+            let touched = changed_ids.contains(&credential_id);
+            PasskeyInfo {
+                credential_id,
+                key_sha256,
+                created_at,
+                aaguid,
+                counts,
+                marked: touched && enabled,
+                unmarked: touched && !enabled,
+            }
+        })
+        .collect();
+    if membership.rows_affected() == 0 && changed_ids.is_empty() {
         tx.rollback().await?;
-        return Ok(false);
+        return Ok(MembershipReport {
+            changed: false,
+            passkeys: listed,
+        });
     }
+    let describe = |marked: bool| {
+        listed
+            .iter()
+            .filter(|p| if marked { p.marked } else { p.unmarked })
+            .map(|p| {
+                format!(
+                    "{}:{}",
+                    hex_lower(&p.credential_id),
+                    hex_lower(&p.key_sha256)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",")
+    };
     let action = if enabled {
         "console.custody_quorum.granted"
     } else {
@@ -172,10 +325,14 @@ pub async fn set_membership(
         .with("action", action)
         .with("organization_id", browser_org.to_string())
         .with("user_id", browser_user.to_string())
-        .with("passkeys_marked", marked.to_string());
+        .with("passkeys_marked", describe(true))
+        .with("passkeys_unmarked", describe(false));
     custody_ledger::append(&mut tx, &event)
         .await
         .map_err(|_| Error::Audit)?;
     tx.commit().await?;
-    Ok(true)
+    Ok(MembershipReport {
+        changed: true,
+        passkeys: listed,
+    })
 }

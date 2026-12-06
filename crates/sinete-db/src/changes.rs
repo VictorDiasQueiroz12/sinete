@@ -221,6 +221,9 @@ pub fn compose(rules: &[RuleVersion]) -> String {
 /// replay check, inside the transaction).
 /// See the [module docs](self).
 ///
+/// A passkey removal is checked against one required approval; use
+/// [`apply_change_with_quorum`] to pass the configured number.
+///
 /// # Errors
 ///
 /// See [`ChangeApplyError`]; on error the transaction is rolled back.
@@ -232,6 +235,27 @@ pub async fn apply_change(
     change: &ApprovedChange,
     hash: &[u8; 32],
     approvals: &[VerifiedApproval],
+) -> Result<AppliedChange, ChangeApplyError> {
+    apply_change_with_quorum(db, ledger, sealer, org, change, hash, approvals, 1).await
+}
+
+/// As [`apply_change`], with the number of approvals the organization
+/// requires (`required`, at least 1). A passkey removal is refused when it
+/// would leave fewer distinct members with a counting passkey than that.
+///
+/// # Errors
+///
+/// See [`ChangeApplyError`]; on error the transaction is rolled back.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_change_with_quorum(
+    db: &Db,
+    ledger: &LedgerStore,
+    sealer: &dyn ImportSealer,
+    org: &str,
+    change: &ApprovedChange,
+    hash: &[u8; 32],
+    approvals: &[VerifiedApproval],
+    required: usize,
 ) -> Result<AppliedChange, ChangeApplyError> {
     if matches!(change.kind, ChangeKind::ContentAccess { .. }) {
         return Err(ChangeApplyError::NotForVault);
@@ -258,7 +282,7 @@ pub async fn apply_change(
         .with("proposed_by", change.proposed_by.as_str())
         .with("approved_by", approvers(approvals).join(","));
     let (event, mut applied) = apply_effect(
-        &mut tx, ledger, sealer, org, change, &actor, hash, approvals, event,
+        &mut tx, ledger, sealer, org, change, &actor, hash, approvals, required, event,
     )
     .await?;
 
@@ -297,7 +321,7 @@ pub async fn apply_change(
 /// Step 2 of [`apply_change`]: the change's effect, inside `tx`. Returns the
 /// change event with the effect's attributes added.
 #[allow(clippy::too_many_arguments)]
-#[allow(
+#[expect(
     clippy::too_many_lines,
     reason = "one linear sequence of checks and writes, clearer unsplit"
 )]
@@ -310,6 +334,7 @@ async fn apply_effect(
     actor: &ActorId,
     hash: &[u8; 32],
     approvals: &[VerifiedApproval],
+    required: usize,
     mut event: AuditEvent,
 ) -> Result<(AuditEvent, AppliedChange), ChangeApplyError> {
     let mut applied = AppliedChange {
@@ -408,7 +433,7 @@ async fn apply_effect(
         }
         ChangeKind::PasskeyEnrol(passkey) | ChangeKind::PasskeyRemove(passkey) => {
             let enrol = matches!(change.kind, ChangeKind::PasskeyEnrol(_));
-            apply_passkey_change(tx, org, passkey, enrol, change, approvals).await?;
+            apply_passkey_change(tx, org, passkey, enrol, change, approvals, required).await?;
             event = passkey_event(event, passkey, enrol);
         }
     }
@@ -441,19 +466,23 @@ async fn apply_passkey_change(
     enrol: bool,
     change: &ApprovedChange,
     approvals: &[VerifiedApproval],
+    required: usize,
 ) -> Result<(), ChangeApplyError> {
-    let applied: Option<bool> =
-        sqlx::query_scalar("SELECT custody.apply_passkey_change($1, $2, $3, $4, $5, $6, $7, $8)")
-            .bind(workspace_org)
-            .bind(passkey.organization_id)
-            .bind(passkey.user_id)
-            .bind(&passkey.credential_id)
-            .bind(passkey.public_key_sha256.as_slice())
-            .bind(enrol)
-            .bind(&change.proposed_by)
-            .bind(approvers(approvals))
-            .fetch_one(&mut **tx)
-            .await?;
+    let required = i32::try_from(required).map_err(|_| ChangeApplyError::StalePasskey)?;
+    let applied: Option<bool> = sqlx::query_scalar(
+        "SELECT custody.apply_passkey_change($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(workspace_org)
+    .bind(passkey.organization_id)
+    .bind(passkey.user_id)
+    .bind(&passkey.credential_id)
+    .bind(passkey.public_key_sha256.as_slice())
+    .bind(enrol)
+    .bind(&change.proposed_by)
+    .bind(approvers(approvals))
+    .bind(required)
+    .fetch_one(&mut **tx)
+    .await?;
     if applied == Some(true) {
         Ok(())
     } else {
