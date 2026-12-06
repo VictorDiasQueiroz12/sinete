@@ -6,6 +6,7 @@ vault:
 secrets:
   postgresCa: test-postgres-ca
   consoleOidcCa: test-oidc-ca
+  consoleOidcClientSecret: test-oidc-client-secret
 postgres:
   cidrs: ["192.0.2.10/32"]
 networkPolicy:

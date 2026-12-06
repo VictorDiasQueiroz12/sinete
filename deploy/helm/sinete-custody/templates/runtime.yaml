@@ -22,7 +22,15 @@
   (dict "name" $s.vaultClientCa "items" (dict "ca.crt" "clients/ca.crt"))
   (dict "name" $s.vaultDatabase "items" (dict "url" "db/url"))
   (dict "name" $s.vaultKek "items" (dict "key" "kek/key"))
+  (dict "name" $s.consoleOidc "items" (dict "oidc.toml" "oidc/config.toml"))
 }}
+{{- /* The Vault serves the login, so it reads the same policy file, client secret and CA as the Console (same Secrets, same paths). */ -}}
+{{- with $s.consoleOidcClientSecret }}
+{{- $vaultSecrets = append $vaultSecrets (dict "name" . "items" (dict "client-secret" "oidc/client-secret")) }}
+{{- end }}
+{{- with $s.consoleOidcCa }}
+{{- $vaultSecrets = append $vaultSecrets (dict "name" . "items" (dict "ca.crt" "oidc/ca.crt")) }}
+{{- end }}
 {{- $edgeSecrets := list }}
 {{- if .Values.agent.enabled }}
 {{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultGrpcTls "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key")) }}
@@ -166,6 +174,7 @@ spec:
             {{- end }}
           readinessProbe:
             {{- if eq $component "console" }}
+            {{- /* With session_source = "vault" the Console's /readyz also asks the Vault's /internal/login/v1/ready, so a Console never goes ready against a Vault Pod without the login endpoints. */}}
             httpGet: {scheme: HTTPS, path: /readyz, port: https}
             {{- else if has $component (list "edge" "vault") }}
             httpGet: {scheme: HTTP, path: /readyz, port: health}

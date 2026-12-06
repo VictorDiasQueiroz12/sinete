@@ -78,6 +78,12 @@ securityContext:
 {{- end -}}
 {{- end -}}
 {{- if eq .Values.stage "runtime" -}}
+{{- if not (has .Values.console.sessionSource (list "database" "vault")) -}}
+{{- fail "console.sessionSource must be vault or database" -}}
+{{- end -}}
+{{- if not (regexMatch "^([1-9][0-9]?|100)$" (.Values.vault.databaseMaxConnections | toString)) -}}
+{{- fail "vault.databaseMaxConnections must be an integer between 1 and 100" -}}
+{{- end -}}
 {{- if not (regexMatch "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" .Values.vault.kekId) -}}
 {{- fail "vault.kekId must be the wrapping key UUID" -}}
 {{- end -}}

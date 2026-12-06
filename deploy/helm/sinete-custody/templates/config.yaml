@@ -2,6 +2,7 @@
 [console]
 listen = "0.0.0.0:7403"
 {{ include "sinete-custody.consoleOriginConfig" . }}
+session_source = {{ .Values.console.sessionSource | toJson }}
 {{- if .Values.agent.enabled }}
 approval_vault_endpoint = {{ printf "https://%s:7411" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
 usage_approval_quorum = {{ int .Values.agent.approvalQuorum }}
@@ -20,6 +21,7 @@ key_path = "/run/secrets/sinete/server/tls.key"
 
 [console.custody_gateway]
 delete_url = {{ printf "https://%s:7445/a1/delete" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
+session_url = {{ printf "https://%s:7445/internal/login/v1/session" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
 ca_path = "/run/secrets/sinete/vault/ca.crt"
 cert_path = "/run/secrets/sinete/vault/tls.crt"
 key_path = "/run/secrets/sinete/vault/tls.key"
@@ -76,6 +78,11 @@ database_ca_cert = "/run/secrets/sinete/db/ca.crt"
 {{- end }}
 kek_path = "/run/secrets/sinete/kek/key"
 kek_id = {{ .Values.vault.kekId | toJson }}
+database_max_connections = {{ int .Values.vault.databaseMaxConnections }}
+oidc_config_file = "/run/secrets/sinete/oidc/config.toml"
+{{- if .Values.secrets.consoleOidcCa }}
+oidc_ca_file = "/run/secrets/sinete/oidc/ca.crt"
+{{- end }}
 cert_path = "/run/secrets/sinete/server/tls.crt"
 key_path = "/run/secrets/sinete/server/tls.key"
 gateway_client_ca = "/run/secrets/sinete/clients/ca.crt"
