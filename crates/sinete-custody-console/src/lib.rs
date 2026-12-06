@@ -100,9 +100,12 @@ impl Default for Config {
 
 /// Health routes for the process when no console UI is configured.
 pub fn router() -> Router {
-    Router::new()
-        .route("/livez", get(|| async { StatusCode::OK }))
-        .route("/readyz", get(|| async { StatusCode::OK }))
+    http::hardened(
+        Router::new()
+            .route("/livez", get(|| async { StatusCode::OK }))
+            .route("/readyz", get(|| async { StatusCode::OK })),
+        false,
+    )
 }
 
 /// Builds the OIDC authentication and admin UI with an existing database pool.
