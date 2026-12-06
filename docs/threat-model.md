@@ -81,7 +81,7 @@ from disk on rotation.
 | S | A pod or host on the network poses as the edge or the console | Client certificate from the internal CA with exactly one Sinete identity; per-RPC allow list in the vault (`sinete_vault::server::authorize`) | Whoever holds the internal CA key can mint any identity, including `operator` |
 | T | Traffic altered between processes | TLS 1.3, both sides authenticated | — |
 | R | A process denies a call | Calls that matter are ledger events | — |
-| I | Eavesdropping inside the cluster | TLS 1.3 | Console HTTP behind the ingress is plain on the pod network (chart README) |
+| I | Eavesdropping inside the cluster | TLS 1.3 | The custody console can serve native TLS (`console.tls`); behind a proxy it listens on loopback or the pod network in plain HTTP (custody chart README) |
 | D | Expired leaf stops the system | 24 h leaves, rotation without restart | Rotation tooling (`sinete init`, renewal job) is not built yet; a missed renewal stops traffic within a day |
 | E | The edge calls `VaultAdmin` | `VaultAdmin` paths allowed only for `operator` | An `operator` leaf is as powerful as the CA key that issued it; its lifetime and storage are operational controls |
 
@@ -130,21 +130,29 @@ from a session that it created before revocation.
 | D | Floods of tunnels or large bodies | Body limits (413), vault timeouts, `Sign` never retried; HPA | No per-user rate limit on the edge yet |
 | E | A PC reaches portals outside the policy | Only listed hosts are tunneled with a certificate; observation mode records unlisted hosts without one | Observation mode tunnels unlisted hosts of the observed domains (no certificate) |
 
-### Console: login, OIDC, passkeys and quorum (`sinete_console`)
+### Console: browser security, OIDC and quorum (`sinete_custody_console`)
 
-Server-side sessions (`__Host-` cookie, CSRF synchronizer token, strict CSP),
-OIDC with PKCE and MFA verified from the signed identity token. Sensitive
-changes need a quorum of administrators' passkey assertions over the
-canonical change bytes; the vault verifies them again (`ApplySignedChange`).
+Server-side sessions (`__Host-` cookie, strict CSP), exact `Origin` and
+`Sec-Fetch-Site` checks on browser writes, OIDC with PKCE and MFA verified
+from the signed identity token (policy in the next section). Approval of A1
+usage proposals needs a quorum of administrators' passkey assertions over the
+canonical change bytes; the vault verifies them again.
+
+The workspace console (`sinete_console`) was removed (ADR 0015). Its CSRF
+synchronizer token, idle session timeout, password and TOTP login with the
+per-account rate limit, generic quorum approval of rule, certificate and
+content-access changes, group management and content access are **no longer
+present**. The vault still verifies quorum for those change kinds, but no
+console submits them.
 
 | | Threat | Mitigation | Residual |
 |---|---|---|---|
-| S | Phished password; rogue IdP | Require MFA from the configured issuer. Bind approval passkeys to the console origin | — |
+| S | Phished credentials; rogue IdP | No password login. Require MFA from the configured issuer. Bind approval passkeys to the console origin | The custody console has no login rate limit of its own; it relies on the IdP |
 | T | A change altered between approval and application | Approvals sign SHA-256 of the canonical bytes; the vault re-verifies the quorum and the base version | — |
 | R | An admin denies approving | Each approval is a WebAuthn signature stored and recorded | — |
-| I | Session theft, XSS | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script | — |
-| D | Login brute force locks users out | Per-account window shared by replicas | An attacker can keep a known account rate-limited |
-| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the passkeys and manages local admin groups that the vault reads** (`20261128000030_vault_reads_console_admins.sql`). A console compromise with its database role can add a passkey to an admin account or add an account to an admin group, and so manufacture approvals. The ledger records registrations and grants, but nothing requires a quorum for them yet |
+| I | Session theft, XSS, cross-site writes | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script, exact `Origin` and `Sec-Fetch-Site` checks (`crates/sinete-custody-console/src/http.rs`, `auth.rs`) | No CSRF synchronizer token and no idle session timeout: a session lives until its absolute expiry |
+| D | Login brute force locks users out | Sign-in is delegated to the OIDC provider | The old per-account window is gone |
+| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the approval passkeys that the vault reads.** A console compromise with its database role can add a passkey to an admin account and so manufacture approvals. The ledger records registrations, but nothing requires a quorum for them yet. Local admin groups (`20261128000030_vault_reads_console_admins.sql`) are still read by the vault, but only the removed console managed them |
 
 ### Custody Console: OIDC policy (`sinete_custody_console`)
 
@@ -198,11 +206,14 @@ never masked.
 | D | Collector down | Cursor waits; outbox pruned only when all destinations acknowledged | The outbox grows in Postgres while a destination is down |
 | E | — | — | — |
 
-### Kubernetes deployment (`deploy/helm/sinete`)
+### Kubernetes deployment (`deploy/helm/sinete-custody`)
 
-Pod Security `restricted`, no service account tokens, default-deny
-NetworkPolicies with explicit flows, secrets as files from existing
-Secrets, digest-pinned images, synchronous Postgres standby.
+Non-root pods with a runtime-default seccomp profile, no service account
+tokens, NetworkPolicies with explicit flows, secrets as files from existing
+Secrets. The workspace chart (`deploy/helm/sinete`), with its CloudNativePG
+cluster and synchronous standby, was removed (ADR 0015) and those
+mitigations are no longer present: the custody chart expects an
+operator-provided PostgreSQL.
 
 Residual: a namespace administrator can read every mounted Secret and exec
 into pods; node-level compromise of a vault node reads the unsealed KEK;
@@ -212,8 +223,8 @@ yet).
 
 ## Residual risks to resolve before 1.0
 
-1. **Console-managed admin identities.** Passkey registration and admin
-   group membership need the same quorum as rule changes, or a vault-side
+1. **Console-managed admin identities.** Passkey registration (and admin
+   group membership, which only the removed console managed) need the same quorum as rule changes, or a vault-side
    registry of admin keys, so a console compromise cannot manufacture
    approvals.
 2. **Checkpoint key in console memory.** Move the signer to the vault or an

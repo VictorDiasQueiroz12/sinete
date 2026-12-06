@@ -15,9 +15,6 @@ extend-exclude = [
     "*.min.js",
     # User-facing copy in Portuguese and Spanish, and design mockups.
     "**/strings.rs",
-    "crates/sinete-console/src/text.rs",
-    "crates/sinete-console/src/demo.rs",
-    "crates/sinete-console/tests/pages.rs",
     "docs/design/",
 ]
 

@@ -21,7 +21,7 @@ services:
       CARGO_TARGET_DIR: /target
       DATABASE_URL: postgres://sinete:sinete-dev-only@postgres:5432/sinete
     ports:
-      - "127.0.0.1:7401-7403:7401-7403"
+      - "127.0.0.1:7401-7402:7401-7402"
 
   postgres:
     image: postgres:18

@@ -12,7 +12,6 @@ default-members = [
     "crates/sinete-portal",
     "crates/sinete-packs",
     "crates/sinete-keys",
-    "crates/sinete-console",
     "crates/sinete-custody-console",
     "crates/sinete-tasks",
 ]
@@ -34,7 +33,6 @@ sinete-vault = { path = "crates/sinete-vault" }
 sinete-portal = { path = "crates/sinete-portal" }
 sinete-packs = { path = "crates/sinete-packs" }
 sinete-keys = { path = "crates/sinete-keys" }
-sinete-console = { path = "crates/sinete-console" }
 sinete-custody-console = { path = "crates/sinete-custody-console" }
 sinete-tasks = { path = "crates/sinete-tasks" }
 sinete-agent = { path = "crates/sinete-agent" }
@@ -81,7 +79,6 @@ cms = { version = "=0.3.0-rc.2", default-features = false }
 aws-lc-rs = "1.19.0"
 zeroize = { version = "1.9.2", features = ["derive"] }
 secrecy = "0.10.3"
-argon2 = { version = "0.6.0", default-features = false }
 
 # Policy, auth
 cedar-policy = "4.15.0"
@@ -90,7 +87,7 @@ passki = { version = "=0.4.0", default-features = false }
 webauthn-rs = "0.6.2"
 # Passkeys: CBOR of WebAuthn attestation objects and COSE keys (the console
 # verifies the WebAuthn subset it needs with aws-lc-rs, see
-# sinete-console/src/auth/webauthn.rs; webauthn-rs pulls in openssl).
+# sinete-custody-console/src/webauthn.rs; webauthn-rs pulls in openssl).
 ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 
