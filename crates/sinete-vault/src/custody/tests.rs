@@ -37,6 +37,108 @@ fn custody_gateway_requires_an_exact_canonical_https_origin() {
     }
 }
 
+fn custody_config(extra: &str) -> CustodyConfig {
+    toml::from_str(&format!(
+        r#"
+        database_url_file = "/test/database-url"
+        kek_path = "/test/wrapping-key"
+        kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
+        cert_path = "/test/custody.pem"
+        key_path = "/test/custody.key"
+        console_origin = "https://console.example.test"
+        public_origin = "https://console.example.test"
+        {extra}
+        "#
+    ))
+    .unwrap()
+}
+
+#[test]
+fn the_database_pool_defaults_to_ten_connections_and_follows_the_setting() {
+    let default = custody_config("");
+    assert_eq!(default.database_max_connections, 10);
+    assert_eq!(pool_options(&default).get_max_connections(), 10);
+    let configured = custody_config("database_max_connections = 25");
+    assert_eq!(pool_options(&configured).get_max_connections(), 25);
+}
+
+#[test]
+fn browser_login_routes_get_half_the_pool_and_at_least_one_connection() {
+    for (pool, permits) in [(1, 1), (2, 1), (3, 1), (10, 5), (11, 5), (100, 50)] {
+        assert_eq!(browser_permits(pool), permits, "{pool}");
+    }
+}
+
+#[test]
+fn oidc_inputs_come_from_the_settings_or_the_vaults_own_variables() {
+    let paths = |files: Option<OidcFiles>| files.map(|files| (files.policy, files.ca));
+    let unset = custody_config("");
+    assert!(oidc_files_from(&unset, None, None).is_none());
+    assert!(oidc_files_from(&unset, Some(OsString::new()), None).is_none());
+    // Without a policy there is nothing to enable, whatever the CA says.
+    assert!(oidc_files_from(&unset, None, Some("/env/ca.pem".into())).is_none());
+
+    let from_env = oidc_files_from(
+        &unset,
+        Some("/env/policy.toml".into()),
+        Some("/env/ca.pem".into()),
+    );
+    assert_eq!(
+        paths(from_env),
+        Some((
+            PathBuf::from("/env/policy.toml"),
+            Some(PathBuf::from("/env/ca.pem"))
+        ))
+    );
+    let empty_ca = oidc_files_from(
+        &unset,
+        Some("/env/policy.toml".into()),
+        Some(OsString::new()),
+    );
+    assert_eq!(
+        paths(empty_ca),
+        Some((PathBuf::from("/env/policy.toml"), None))
+    );
+
+    let set =
+        custody_config("oidc_config_file = \"/etc/policy.toml\"\noidc_ca_file = \"/etc/ca.pem\"");
+    let from_file = oidc_files_from(
+        &set,
+        Some("/env/policy.toml".into()),
+        Some("/env/ca.pem".into()),
+    );
+    assert_eq!(
+        paths(from_file),
+        Some((
+            PathBuf::from("/etc/policy.toml"),
+            Some(PathBuf::from("/etc/ca.pem"))
+        ))
+    );
+}
+
+#[test]
+fn the_login_code_reads_no_environment_variable() {
+    // The Vault must not read the console's OIDC variables, or any other: the
+    // inputs reach the login code as paths from `CustodyConfig`.
+    for (file, source) in [
+        ("login/oidc.rs", include_str!("../login/oidc.rs")),
+        (
+            "login/oidc/settings.rs",
+            include_str!("../login/oidc/settings.rs"),
+        ),
+        ("login/fetch.rs", include_str!("../login/fetch.rs")),
+        ("login/session.rs", include_str!("../login/session.rs")),
+        ("login/store.rs", include_str!("../login/store.rs")),
+        ("custody/login_http.rs", include_str!("login_http.rs")),
+    ] {
+        assert!(!source.contains(concat!("env", "::var")), "{file}");
+        assert!(
+            !source.contains(concat!("SINETE_CONSOLE", "_OIDC")),
+            "{file}"
+        );
+    }
+}
+
 pub(super) struct TestMount(pub(super) PathBuf);
 
 impl TestMount {
@@ -135,6 +237,8 @@ fn test_state(path: &Path, gateway_mode: bool, db: sqlx::PgPool) -> Arc<Custody>
         gateway_mode,
         agent_mode: false,
         in_flight: Arc::new(Semaphore::new(2)),
+        login: None,
+        login_permits: Arc::new(Semaphore::new(1)),
     })
 }
 

@@ -19,6 +19,7 @@
 use std::{
     collections::BTreeMap,
     fmt,
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -32,6 +33,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sinete_keys::a1::LoginPendingKey;
 use url::{Host, form_urlencoded::byte_serialize};
+use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use super::fetch::{FetchError, FetchGuard, GuardedClient};
@@ -41,11 +43,11 @@ mod settings;
 use settings::AssurancePolicy;
 
 /// Lifetime of a started login, in seconds.
-pub const LOGIN_TTL: u32 = 300;
+pub(crate) const LOGIN_TTL: u32 = 300;
 const AUTH_CLOCK_SKEW: u64 = 5;
 const PRIVILEGED_TTL: u64 = 300;
 /// Path of the callback route, appended to the origin to form the redirect URI.
-pub const CALLBACK_PATH: &str = "/auth/oidc/callback";
+pub(crate) const CALLBACK_PATH: &str = "/auth/oidc/callback";
 const MAX_QUERY_BYTES: usize = 16 * 1024;
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
@@ -59,7 +61,7 @@ const SECRET_ENCODED_LEN: usize = 43;
 /// `https://vault.example.test`. The redirect URI registered with the identity
 /// provider is this origin followed by [`CALLBACK_PATH`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Origin {
+pub(crate) struct Origin {
     value: String,
 }
 
@@ -74,7 +76,7 @@ impl Origin {
     /// # Errors
     ///
     /// Returns [`OidcError::InvalidConfig`] for anything else.
-    pub fn parse(value: &str) -> Result<Self, OidcError> {
+    pub(crate) fn parse(value: &str) -> Result<Self, OidcError> {
         let url = Url::parse(value).map_err(|_| OidcError::InvalidConfig)?;
         let Some(Host::Domain(host)) = url.host() else {
             return Err(OidcError::InvalidConfig);
@@ -93,7 +95,7 @@ impl Origin {
 
     /// The origin as written, without a trailing slash.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.value
     }
 }
@@ -127,12 +129,12 @@ struct ProviderConfig {
 }
 
 /// Mapping from the provider's role claim to the privileges of one installation.
-pub struct AdminPolicy {
+pub(crate) struct AdminPolicy {
     role_claim: String,
     admin_roles: Vec<String>,
     auditor_roles: Vec<String>,
     /// The local organization label used at setup.
-    pub organization: String,
+    pub(crate) organization: String,
 }
 
 impl AdminPolicy {
@@ -185,28 +187,39 @@ enum ClientAuthentication {
     ClientSecretBasic { client_secret: SecretString },
 }
 
+/// Where the operator's OIDC inputs are: the policy file and, optionally, a CA
+/// bundle for the identity provider. They come from the Vault's own settings
+/// (see [`crate::CustodyConfig`]), never from the console's variables.
+#[derive(Clone, Debug)]
+pub(crate) struct OidcFiles {
+    /// The policy file (legacy provider or policy version 1).
+    pub(crate) policy: PathBuf,
+    /// PEM bundle that is the only trust for the provider's TLS certificate.
+    pub(crate) ca: Option<PathBuf>,
+}
+
 /// Loads the operator's OIDC registration and discovers endpoints for v1.
 ///
-/// The policy file and the CA bundle are named by `SINETE_CONSOLE_OIDC_CONFIG`
-/// and `SINETE_CONSOLE_OIDC_CA_FILE`, as for the console. The client seals
-/// pending logins with `pending_key` and sends every request through `fetch`,
-/// whose address rules the policy file cannot change.
+/// The policy file and the CA bundle are the ones named by `files`. The client
+/// seals pending logins with `pending_key` and sends every request through
+/// `fetch`, whose address rules the policy file cannot change.
 ///
 /// # Errors
 ///
 /// Returns an error for an unreadable or invalid file, a discovery document
 /// that cannot be trusted, or a failed fetch.
-pub async fn configured(
+pub(crate) async fn configured(
+    files: &OidcFiles,
     origin: &Origin,
     sso_only: bool,
     pending_key: LoginPendingKey,
     fetch: &FetchGuard,
 ) -> Result<Option<OidcClient>, OidcError> {
-    settings::configured(origin, sso_only, pending_key, fetch).await
+    settings::configured(files, origin, sso_only, pending_key, fetch).await
 }
 
 /// A reusable client for one administrator-configured provider registration.
-pub struct OidcClient {
+pub(crate) struct OidcClient {
     config: ProviderConfig,
     authorization_endpoint: Url,
     token_endpoint: Url,
@@ -216,19 +229,81 @@ pub struct OidcClient {
     http: GuardedClient,
 }
 
+/// What a pending login was started for. It is part of the associated data of
+/// the sealed state, so a state sealed for one flow does not open for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flow {
+    /// A person signs in.
+    Login,
+    /// A signed-in person confirms their identity again, in the session with
+    /// this id. The id is bound into the sealed state.
+    Reauth(Uuid),
+    /// A signed-in person links an external account. The Vault does not serve
+    /// it (the console's link route is dead in custody); the tag exists so the
+    /// layout is the one the plan fixes.
+    Link,
+}
+
+impl Flow {
+    fn tag(self) -> &'static [u8] {
+        match self {
+            Self::Login => b"login",
+            Self::Reauth(_) => b"reauth",
+            Self::Link => b"link",
+        }
+    }
+
+    /// The session a confirmation is for: the fifth part of the associated data.
+    fn session(self) -> Option<Uuid> {
+        match self {
+            Self::Reauth(session) => Some(session),
+            Self::Login | Self::Link => None,
+        }
+    }
+}
+
+/// Fixed tag at the start of the associated data of a sealed pending login.
+const PENDING_AAD_TAG: &[u8] = b"sinete login pending aad v1";
+
+/// The associated data of a sealed pending login: the concatenation, each part
+/// preceded by its length as eight big-endian bytes, of the fixed
+/// [`PENDING_AAD_TAG`], the OAuth `state`, the SHA-256 hash of the
+/// browser-binding cookie, the [`Flow`] tag and, for a confirmation, the 16
+/// bytes of the session it is for (an empty part for the other flows). A row
+/// whose browser hash, flow or confirmed session was rewritten does not open.
+/// Not bound: the pending row's `link_session_id`, because the Vault serves no
+/// link flow and refuses a row that has one.
+fn pending_aad(state: &str, browser_hash: &[u8], flow: Flow) -> Vec<u8> {
+    let session = flow.session();
+    let session: &[u8] = session.as_ref().map_or(&[], |id| id.as_bytes().as_slice());
+    let parts: [&[u8]; 5] = [
+        PENDING_AAD_TAG,
+        state.as_bytes(),
+        browser_hash,
+        flow.tag(),
+        session,
+    ];
+    let mut aad = Vec::with_capacity(parts.iter().map(|part| 8 + part.len()).sum());
+    for part in parts {
+        aad.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        aad.extend_from_slice(part);
+    }
+    aad
+}
+
 /// A prepared browser redirect and its associated server-side transaction.
-pub struct AuthorizationRequest {
+pub(crate) struct AuthorizationRequest {
     /// Redirect location containing state and nonce. Forward it without logging.
-    pub location: SecretString,
+    pub(crate) location: SecretString,
     /// Transaction to store against the initiating browser session and state.
-    pub pending: PendingLogin,
+    pub(crate) pending: PendingLogin,
 }
 
 /// A short-lived login transaction. Its serialized form contains secrets and
 /// belongs only in trusted server-side session storage, never in a cookie.
 /// Deserialization is for restoring trusted storage immediately after an atomic take.
 #[derive(Deserialize, Serialize, ZeroizeOnDrop)]
-pub struct PendingLogin {
+pub(crate) struct PendingLogin {
     state: String,
     nonce: String,
     verifier: String,
@@ -240,25 +315,25 @@ pub struct PendingLogin {
 impl PendingLogin {
     /// Opaque state to index within the initiating browser session.
     #[must_use]
-    pub fn state(&self) -> &str {
+    pub(crate) fn state(&self) -> &str {
         &self.state
     }
 
     /// Exclusive expiration time in seconds since the Unix epoch.
     #[must_use]
-    pub fn expires_at(&self) -> u64 {
+    pub(crate) fn expires_at(&self) -> u64 {
         self.expires_at
     }
 
     /// The time when the browser-bound authorization request was created.
     #[must_use]
-    pub fn requested_at(&self) -> u64 {
+    pub(crate) fn requested_at(&self) -> u64 {
         self.expires_at.saturating_sub(u64::from(LOGIN_TTL))
     }
 }
 
 /// Parsed authorization query. It carries an untrusted code and state.
-pub struct Callback {
+pub(crate) struct Callback {
     state: SecretString,
     code: Option<SecretString>,
     issuer: Option<String>,
@@ -271,7 +346,7 @@ impl Callback {
     ///
     /// Returns [`OidcError::InvalidCallback`] for oversized, duplicate or
     /// malformed protocol parameters.
-    pub fn parse(query: &str) -> Result<Self, OidcError> {
+    pub(crate) fn parse(query: &str) -> Result<Self, OidcError> {
         if query.len() > MAX_QUERY_BYTES
             || query
                 .bytes()
@@ -324,14 +399,14 @@ impl Callback {
 
     /// State used for the session-scoped atomic take of the pending login.
     #[must_use]
-    pub fn state(&self) -> &str {
+    pub(crate) fn state(&self) -> &str {
         self.state.expose_secret()
     }
 }
 
 /// The delegated role in a verified federated identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FederatedRole {
+pub(crate) enum FederatedRole {
     /// Admitted, without a delegated role.
     Member,
     /// May read the audit trail.
@@ -342,7 +417,7 @@ pub enum FederatedRole {
 
 /// Lifetime of an admitted identity's administrator or auditor access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrivilegedLease {
+pub(crate) enum PrivilegedLease {
     /// Access lasts through the locally authenticated session.
     ProviderSession,
     /// Access ends when fresh MFA evidence expires, within the local session.
@@ -350,28 +425,28 @@ pub enum PrivilegedLease {
 }
 
 /// Verified federated identity and its optional confirmation leases.
-pub struct FederatedIdentity {
+pub(crate) struct FederatedIdentity {
     /// Exact, verified issuer identifier.
-    pub issuer: String,
+    pub(crate) issuer: String,
     /// Verified case-sensitive subject within the issuer.
-    pub subject: String,
+    pub(crate) subject: String,
     /// A display name from the token, if it passes the local name rules.
-    pub display_name: Option<String>,
+    pub(crate) display_name: Option<String>,
     /// The ID token's issuance time, in seconds since the Unix epoch.
-    pub issued_at: i64,
+    pub(crate) issued_at: i64,
     /// The role the token's claims map to.
-    pub role: FederatedRole,
+    pub(crate) role: FederatedRole,
     /// Assurance verified for this identity's administrator or auditor role.
-    pub privilege: Option<PrivilegedLease>,
+    pub(crate) privilege: Option<PrivilegedLease>,
     /// V1 confirmation for certificate use, available independently of role.
-    pub use_confirmed_until: Option<i64>,
+    pub(crate) use_confirmed_until: Option<i64>,
 }
 
 impl FederatedIdentity {
     /// Returns a role observation only when the verified token is recent enough
     /// for this browser-bound request.
     #[must_use]
-    pub fn recent_observation(&self, requested_at: u64) -> Option<VerifiedObservation> {
+    pub(crate) fn recent_observation(&self, requested_at: u64) -> Option<VerifiedObservation> {
         let issued_at = u64::try_from(self.issued_at).ok()?;
         if !recent_issuance(issued_at, requested_at) {
             return None;
@@ -385,13 +460,13 @@ impl FederatedIdentity {
 }
 
 /// Evidence of a recently verified token for one exact federated identity.
-pub struct VerifiedObservation {
+pub(crate) struct VerifiedObservation {
     /// The verified OIDC issuer.
-    pub issuer: String,
+    pub(crate) issuer: String,
     /// The verified stable subject.
-    pub subject: String,
+    pub(crate) subject: String,
     /// The signed ID token's issuance timestamp.
-    pub issued_at: i64,
+    pub(crate) issued_at: i64,
 }
 
 impl fmt::Debug for VerifiedObservation {
@@ -424,7 +499,7 @@ fn recent_issuance(issued_at: u64, requested_at: u64) -> bool {
 /// Sanitized OIDC error categories. Provider text, response data and underlying
 /// errors are deliberately omitted from their display and debug formatting.
 #[derive(Debug, thiserror::Error)]
-pub enum OidcError {
+pub(crate) enum OidcError {
     /// The local provider registration is invalid.
     #[error("invalid OIDC registration")]
     InvalidConfig,
@@ -524,7 +599,7 @@ impl OidcClient {
     /// # Errors
     ///
     /// Returns an error if randomness or the clock is unavailable.
-    pub fn begin(
+    pub(crate) fn begin(
         &self,
         linking: bool,
         require_fresh_auth: bool,
@@ -579,36 +654,40 @@ impl OidcClient {
 
     /// The registration fingerprint pending logins and sessions are bound to.
     #[must_use]
-    pub fn registration(&self) -> &[u8] {
+    pub(crate) fn registration(&self) -> &[u8] {
         &self.registration
     }
 
     /// Binds pending requests and issued sessions to the active database revision.
-    pub fn bind_registration(&mut self, effective: [u8; 32]) {
+    pub(crate) fn bind_registration(&mut self, effective: [u8; 32]) {
         self.registration = effective;
     }
 
     /// Whether this client uses an explicitly versioned policy.
     #[must_use]
-    pub fn is_versioned(&self) -> bool {
+    pub(crate) fn is_versioned(&self) -> bool {
         matches!(self.config.policy, AssurancePolicy::V1 { .. })
     }
 
     /// Whether administrative or audit access requires fresh MFA.
     #[must_use]
-    pub fn privileged_requires_mfa(&self) -> bool {
+    pub(crate) fn privileged_requires_mfa(&self) -> bool {
         self.config.policy.privileged_requires_mfa()
     }
 
     /// Whether any MFA evidence is configured for this provider.
     #[must_use]
-    pub fn has_accepted_acr(&self) -> bool {
+    pub(crate) fn has_accepted_acr(&self) -> bool {
         !self.config.policy.accepted_acr().is_empty()
     }
 
     /// Returns non-secret operator settings for the Console.
     #[must_use]
-    pub fn policy_summary(&self) -> PolicySummary<'_> {
+    #[allow(
+        dead_code,
+        reason = "the policy commands that move into the Vault in slice L7 report it"
+    )]
+    pub(crate) fn policy_summary(&self) -> PolicySummary<'_> {
         let admission = self.config.policy.admission();
         let admin = self.config.admin.as_ref();
         PolicySummary {
@@ -629,42 +708,59 @@ impl OidcClient {
 
     /// The exact issuer identifier.
     #[must_use]
-    pub fn issuer(&self) -> &str {
+    pub(crate) fn issuer(&self) -> &str {
         &self.config.issuer
     }
 
     /// The mapping from the provider's role claim to local privileges.
     #[must_use]
-    pub fn admin_policy(&self) -> Option<&AdminPolicy> {
+    pub(crate) fn admin_policy(&self) -> Option<&AdminPolicy> {
         self.config.admin.as_ref()
     }
 
     /// Protects the transaction before it is stored. The key derives from the
     /// mounted wrapping key, so any replica that holds the same key can resume
-    /// the transaction; the state is the associated data.
+    /// the transaction. The associated data binds the state, the hash of the
+    /// browser-binding cookie, the kind of flow and, for a confirmation, the
+    /// session it is for (see [`pending_aad`]), so a row whose browser hash or
+    /// session columns were rewritten no longer opens.
     ///
     /// # Errors
     ///
     /// Returns [`OidcError::Seal`] if serialization or encryption fails.
-    pub fn seal_pending(&self, pending: &PendingLogin) -> Result<Vec<u8>, OidcError> {
+    pub(crate) fn seal_pending(
+        &self,
+        pending: &PendingLogin,
+        browser_hash: &[u8],
+        flow: Flow,
+    ) -> Result<Vec<u8>, OidcError> {
         let plaintext = Zeroizing::new(serde_json::to_vec(pending).map_err(|_| OidcError::Seal)?);
         self.pending_key
-            .seal(pending.state().as_bytes(), &plaintext)
+            .seal(
+                &pending_aad(pending.state(), browser_hash, flow),
+                &plaintext,
+            )
             .map_err(|_| OidcError::Seal)
     }
 
     /// Opens a transaction sealed by [`seal_pending`](Self::seal_pending) under
-    /// the same key and the same `state`.
+    /// the same key, the same `state`, the same browser hash and the same flow.
     ///
     /// # Errors
     ///
     /// Returns [`OidcError::InvalidTransaction`] for another key, another state,
-    /// or modified or truncated bytes.
-    pub fn open_pending(&self, state: &str, bytes: Vec<u8>) -> Result<PendingLogin, OidcError> {
+    /// browser or flow, or modified or truncated bytes.
+    pub(crate) fn open_pending(
+        &self,
+        state: &str,
+        browser_hash: &[u8],
+        flow: Flow,
+        bytes: Vec<u8>,
+    ) -> Result<PendingLogin, OidcError> {
         let bytes = Zeroizing::new(bytes);
         let opened = self
             .pending_key
-            .open(state.as_bytes(), &bytes)
+            .open(&pending_aad(state, browser_hash, flow), &bytes)
             .map_err(|_| OidcError::InvalidTransaction)?;
         serde_json::from_slice(&opened).map_err(|_| OidcError::InvalidTransaction)
     }
@@ -678,7 +774,7 @@ impl OidcClient {
     /// # Errors
     ///
     /// Returns an error for invalid transactions, provider failures or invalid tokens.
-    pub async fn complete(
+    pub(crate) async fn complete(
         &self,
         callback_uri: &str,
         pending: PendingLogin,
@@ -972,31 +1068,32 @@ fn verify_id_token(
 }
 
 /// A read-only view of the OIDC settings the operator can display.
-pub struct PolicySummary<'a> {
+#[allow(dead_code, reason = "built by `policy_summary`, which slice L7 uses")]
+pub(crate) struct PolicySummary<'a> {
     /// Exact OIDC issuer.
-    pub issuer: &'a str,
+    pub(crate) issuer: &'a str,
     /// Configured OAuth client identifier.
-    pub client_id: &'a str,
+    pub(crate) client_id: &'a str,
     /// The local organization label used at setup.
-    pub organization: Option<&'a str>,
+    pub(crate) organization: Option<&'a str>,
     /// The ID token claim required for admission.
-    pub admission_claim: Option<&'a str>,
+    pub(crate) admission_claim: Option<&'a str>,
     /// A token needs at least one of these values in the admission claim.
-    pub admission_values: &'a [String],
+    pub(crate) admission_values: &'a [String],
     /// The ID token claim which maps to local roles.
-    pub role_claim: Option<&'a str>,
+    pub(crate) role_claim: Option<&'a str>,
     /// Claim values granting the administrator role.
-    pub admin_roles: &'a [String],
+    pub(crate) admin_roles: &'a [String],
     /// Claim values granting the auditor role.
-    pub auditor_roles: &'a [String],
+    pub(crate) auditor_roles: &'a [String],
     /// Whether a normal Console login requires the configured MFA evidence.
-    pub login_requires_mfa: bool,
+    pub(crate) login_requires_mfa: bool,
     /// Whether administrative or audit access requires fresh MFA.
-    pub privileged_requires_mfa: bool,
+    pub(crate) privileged_requires_mfa: bool,
     /// Authentication context classes accepted from the configured issuer.
-    pub accepted_acr: &'a [String],
+    pub(crate) accepted_acr: &'a [String],
     /// Maximum age of fresh MFA in seconds.
-    pub max_age_seconds: u64,
+    pub(crate) max_age_seconds: u64,
 }
 
 fn confirmation_lease(
@@ -1259,7 +1356,6 @@ fn valid_code(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     use aws_lc_rs::{
         aead::NONCE_LEN,
@@ -1269,8 +1365,6 @@ mod tests {
     use serde_json::{Value, json};
     use sinete_keys::a1::LocalA1Vault;
     use url::form_urlencoded::{Serializer, parse};
-    use uuid::Uuid;
-
     const ISSUER: &str = "https://idp.example.test";
     const REDIRECT: &str = "https://console.example.test/oidc/example";
     const CLIENT_ID: &str = "console";
@@ -1314,6 +1408,13 @@ mod tests {
         LocalA1Vault::from_mounted_kek(kek.id, &kek.path)
             .unwrap()
             .login_pending_key()
+    }
+
+    /// The hash of a browser-binding cookie nobody else holds.
+    fn browser_hash() -> Vec<u8> {
+        digest::digest(&digest::SHA256, random_value().unwrap().as_bytes())
+            .as_ref()
+            .to_vec()
     }
 
     fn config() -> ProviderConfig {
@@ -1408,8 +1509,19 @@ mod tests {
             "urn:example:strong urn:example:stronger"
         );
         assert_eq!(params["max_age"], "0");
-        let sealed = client.seal_pending(&reauth.pending).unwrap();
-        let restored = client.open_pending(reauth.pending.state(), sealed).unwrap();
+        let browser = browser_hash();
+        let session = Uuid::now_v7();
+        let sealed = client
+            .seal_pending(&reauth.pending, &browser, Flow::Reauth(session))
+            .unwrap();
+        let restored = client
+            .open_pending(
+                reauth.pending.state(),
+                &browser,
+                Flow::Reauth(session),
+                sealed,
+            )
+            .unwrap();
         assert!(restored.require_fresh_auth);
 
         let strict = new_client(versioned_config(settings::LoginAssurance::VerifiedMfa));
@@ -1430,17 +1542,26 @@ mod tests {
         let client = new_client(config());
         let login = client.begin(false, false).unwrap();
         let state = login.pending.state();
-        let encoded = client.seal_pending(&login.pending).unwrap();
-        let restored = client.open_pending(state, encoded.clone()).unwrap();
+        let browser = browser_hash();
+        let encoded = client
+            .seal_pending(&login.pending, &browser, Flow::Login)
+            .unwrap();
+        let restored = client
+            .open_pending(state, &browser, Flow::Login, encoded.clone())
+            .unwrap();
         assert!(verify_slices_are_equal(restored.state().as_bytes(), state.as_bytes()).is_ok());
         assert!(
             client
-                .open_pending("another-state", encoded.clone())
+                .open_pending("another-state", &browser, Flow::Login, encoded.clone())
                 .is_err()
         );
         let mut tampered = encoded;
         tampered[NONCE_LEN] ^= 1;
-        assert!(client.open_pending(state, tampered).is_err());
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Login, tampered)
+                .is_err()
+        );
     }
 
     #[test]
@@ -2043,9 +2164,15 @@ mod tests {
         let second = OidcClient::new(config(), pending_key(&kek), &FetchGuard::new(false)).unwrap();
         let login = first.begin(false, true).unwrap();
         let state = login.pending.state();
-        let sealed = first.seal_pending(&login.pending).unwrap();
+        let browser = browser_hash();
+        let session = Uuid::now_v7();
+        let sealed = first
+            .seal_pending(&login.pending, &browser, Flow::Reauth(session))
+            .unwrap();
 
-        let restored = second.open_pending(state, sealed).unwrap();
+        let restored = second
+            .open_pending(state, &browser, Flow::Reauth(session), sealed)
+            .unwrap();
         assert!(verify_slices_are_equal(restored.state().as_bytes(), state.as_bytes()).is_ok());
         assert!(restored.require_fresh_auth);
         assert_eq!(restored.registration, second.registration);
@@ -2058,7 +2185,10 @@ mod tests {
         let client = OidcClient::new(config(), pending_key(&kek), &FetchGuard::new(false)).unwrap();
         let login = client.begin(false, false).unwrap();
         let state = login.pending.state();
-        let sealed = client.seal_pending(&login.pending).unwrap();
+        let browser = browser_hash();
+        let sealed = client
+            .seal_pending(&login.pending, &browser, Flow::Login)
+            .unwrap();
         let refused = |result: Result<PendingLogin, OidcError>| {
             matches!(result, Err(OidcError::InvalidTransaction))
         };
@@ -2070,31 +2200,167 @@ mod tests {
             &FetchGuard::new(false),
         )
         .unwrap();
-        assert!(refused(other.open_pending(state, sealed.clone())));
+        assert!(refused(other.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            sealed.clone()
+        )));
 
         // Another state is another associated value.
         let different = client.begin(false, false).unwrap().pending;
-        assert!(refused(
-            client.open_pending(different.state(), sealed.clone())
-        ));
-        assert!(refused(
-            client.open_pending("another-state", sealed.clone())
-        ));
+        assert!(refused(client.open_pending(
+            different.state(),
+            &browser,
+            Flow::Login,
+            sealed.clone()
+        )));
+        assert!(refused(client.open_pending(
+            "another-state",
+            &browser,
+            Flow::Login,
+            sealed.clone()
+        )));
 
         // Any modified byte, a truncation or an empty input.
         for index in [0, NONCE_LEN - 1, NONCE_LEN, sealed.len() - 1] {
             let mut tampered = sealed.clone();
             tampered[index] ^= 1;
-            assert!(refused(client.open_pending(state, tampered)), "{index}");
+            assert!(
+                refused(client.open_pending(state, &browser, Flow::Login, tampered)),
+                "{index}"
+            );
         }
-        assert!(refused(
-            client.open_pending(state, sealed[..NONCE_LEN].to_vec())
+        assert!(refused(client.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            sealed[..NONCE_LEN].to_vec()
+        )));
+        assert!(refused(client.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            sealed[..sealed.len() - 1].to_vec()
+        )));
+        assert!(refused(client.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            Vec::new()
+        )));
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Login, sealed)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn pending_state_is_bound_to_its_browser_and_its_flow() {
+        let client = new_client(config());
+        let login = client.begin(false, false).unwrap();
+        let state = login.pending.state();
+        let browser = browser_hash();
+        let sealed = client
+            .seal_pending(&login.pending, &browser, Flow::Login)
+            .unwrap();
+        let refused = |result: Result<PendingLogin, OidcError>| {
+            matches!(result, Err(OidcError::InvalidTransaction))
+        };
+
+        // A row whose browser column was rewritten to another browser's hash.
+        assert!(refused(client.open_pending(
+            state,
+            &browser_hash(),
+            Flow::Login,
+            sealed.clone()
+        )));
+        // A row whose flow columns were rewritten: login as reauth or link.
+        for flow in [Flow::Reauth(Uuid::now_v7()), Flow::Link] {
+            assert!(refused(client.open_pending(
+                state,
+                &browser,
+                flow,
+                sealed.clone()
+            )));
+        }
+        // The same holds for every sealed flow against the others.
+        let session = Uuid::now_v7();
+        for (sealed_for, opened_as) in [
+            (Flow::Reauth(session), Flow::Login),
+            (Flow::Reauth(session), Flow::Link),
+            (Flow::Link, Flow::Login),
+            (Flow::Link, Flow::Reauth(session)),
+        ] {
+            let sealed = client
+                .seal_pending(&login.pending, &browser, sealed_for)
+                .unwrap();
+            assert!(refused(
+                client.open_pending(state, &browser, opened_as, sealed)
+            ));
+        }
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Login, sealed)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_confirmation_state_does_not_open_for_another_session() {
+        let client = new_client(config());
+        let login = client.begin(false, true).unwrap();
+        let state = login.pending.state();
+        let browser = browser_hash();
+        let session = Uuid::now_v7();
+        let sealed = client
+            .seal_pending(&login.pending, &browser, Flow::Reauth(session))
+            .unwrap();
+        assert!(matches!(
+            client.open_pending(
+                state,
+                &browser,
+                Flow::Reauth(Uuid::now_v7()),
+                sealed.clone()
+            ),
+            Err(OidcError::InvalidTransaction)
         ));
-        assert!(refused(
-            client.open_pending(state, sealed[..sealed.len() - 1].to_vec())
-        ));
-        assert!(refused(client.open_pending(state, Vec::new())));
-        assert!(client.open_pending(state, sealed).is_ok());
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Reauth(session), sealed)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn pending_aad_prefixes_every_part_with_its_length() {
+        let browser = [1_u8, 2, 3];
+        let session = Uuid::now_v7();
+        let aad = pending_aad("state", &browser, Flow::Reauth(session));
+        let mut expected = Vec::new();
+        for part in [
+            PENDING_AAD_TAG,
+            b"state".as_slice(),
+            browser.as_slice(),
+            b"reauth".as_slice(),
+            session.as_bytes().as_slice(),
+        ] {
+            expected.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            expected.extend_from_slice(part);
+        }
+        assert_eq!(aad, expected);
+        // The other flows carry an empty fifth part.
+        assert!(pending_aad("state", &browser, Flow::Login).ends_with(&[0; 8]));
+        // Moving a byte between neighbouring parts changes the layout.
+        assert_ne!(
+            pending_aad("state", &[1, 2, 3], Flow::Login),
+            pending_aad("statf", &[1, 2, 3], Flow::Login)
+        );
+        assert_ne!(
+            pending_aad("stat", &[b'e', 1, 2, 3], Flow::Login),
+            pending_aad("state", &[1, 2, 3], Flow::Login)
+        );
     }
 
     #[test]

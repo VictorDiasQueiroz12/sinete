@@ -1,15 +1,22 @@
-//! Login inside the Vault (plan 0003). Nothing here is routed yet.
+//! Login inside the Vault (plan 0003). The custody listener serves it; the
+//! gateway does not route to it yet (slice L6).
 //!
 //! The Vault owns the tables behind browser sessions, OIDC links, pending
-//! logins and users, and talks to the identity provider itself.
+//! logins and users, and talks to the identity provider itself. This module
+//! receives a `LoginPendingKey` and a [`fetch::FetchGuard`] and never names the
+//! key slot or the key provider.
 //!
 //! - [`store`]: the SQL the console runs today, ported so the Vault runs it
 //!   under its own database role.
 //! - [`oidc`]: the `OpenID` Connect client, policy settings and ID-token checks.
 //! - [`fetch`]: the guard on every outbound request to an identity provider.
+//! - [`session`]: cookies and the session facts the console reads.
+//! - [`pages`]: the pages the login routes render.
 
-pub mod fetch;
-pub mod oidc;
+pub(crate) mod fetch;
+pub(crate) mod oidc;
+pub(crate) mod pages;
+pub(crate) mod session;
 pub(crate) mod store;
 
 use aws_lc_rs::{
@@ -37,9 +44,9 @@ pub(crate) enum LoginError {
     /// The system random generator failed.
     #[error("could not generate a login token")]
     Random,
-    /// A token or input has the wrong shape.
-    #[error("invalid login input")]
-    Input,
+    /// A value could not be encoded into a header.
+    #[error("could not encode a login cookie")]
+    Encoding,
     /// No live session, pending login or account matches.
     #[error("unauthorized")]
     Unauthorized,
@@ -55,6 +62,9 @@ pub(crate) enum LoginError {
     /// The first login of an installation lacks fresh assurance.
     #[error("bootstrap requires fresh login assurance")]
     LoginAssuranceRequired,
+    /// The signed identity is linked to another account than the session's.
+    #[error("identity linked to another account")]
+    AccountMismatch,
     /// The SSO registration is no longer the active one.
     #[error("inactive custody SSO registration")]
     InactivePolicy,
@@ -64,46 +74,6 @@ impl From<sqlx::Error> for LoginError {
     fn from(_: sqlx::Error) -> Self {
         Self::Storage
     }
-}
-
-/// The delegated role in a verified federated identity.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Role {
-    /// No privileged access.
-    Member,
-    /// Read access to the history.
-    Auditor,
-    /// Administrator access.
-    Administrator,
-}
-
-/// Lifetime of an admitted identity's administrator or auditor access.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Lease {
-    /// Access lasts through the locally authenticated session.
-    ProviderSession,
-    /// Access ends when this Unix time passes, within the local session.
-    VerifiedUntil(i64),
-}
-
-/// A verified federated identity and its optional confirmation leases.
-///
-/// Holds no secret: the issuer and subject are public identifiers.
-pub(crate) struct Identity {
-    /// Issuer URL of the identity provider.
-    pub(crate) issuer: String,
-    /// Subject identifier at that issuer.
-    pub(crate) subject: String,
-    /// Name to show for a newly provisioned account.
-    pub(crate) display_name: Option<String>,
-    /// Issue time of the ID token, Unix seconds.
-    pub(crate) issued_at: i64,
-    /// Role delegated by the token.
-    pub(crate) role: Role,
-    /// Lifetime of the privileged role, when there is one.
-    pub(crate) privilege: Option<Lease>,
-    /// End of the confirmation to use certificates, Unix seconds.
-    pub(crate) use_confirmed_until: Option<i64>,
 }
 
 /// Generates a 256-bit token as 64 lowercase hex characters.

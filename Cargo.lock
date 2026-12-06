@@ -5510,6 +5510,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jsonwebtoken",
+ "maud",
  "rcgen",
  "reqwest",
  "rustls",
