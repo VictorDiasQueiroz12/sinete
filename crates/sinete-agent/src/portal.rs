@@ -53,14 +53,15 @@ pub use self::{
     browser::PROXY_USER,
     config::Config,
     event::{EventSender, PairingCode, PortalEvent, ProxyCredentials},
-    pair::{Pairing, Session},
+    pair::{Pairing, Session, TOKEN_PREFIX},
 };
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HEADERS: usize = 8192;
 const MAX_BODY: usize = 16 * 1024 * 1024;
-const EDGE_ALPN: &[u8] = b"sinete-edge/1";
+/// The ALPN protocol the Edge must negotiate on the agent's mTLS connection.
+pub const EDGE_ALPN: &[u8] = b"sinete-edge/1";
 const AUTH_RESULT: &[u8] = b"x-sinete-auth-result";
 const ASSURANCE_REQUIRED: &[u8] = b"assurance-required";
 const SESSION_INVALID: &[u8] = b"session-invalid";

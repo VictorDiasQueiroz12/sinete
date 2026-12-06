@@ -29,11 +29,10 @@ tracing-subscriber.workspace = true
 tray-icon = { workspace = true, optional = true }
 
 [dev-dependencies]
-# A Console on loopback for the in-process agent's end-to-end test.
-rcgen.workspace = true
-rustls.workspace = true
+# A Console, an Edge and a portal on loopback for the in-process agent's
+# end-to-end test.
+sinete-agent-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
-tokio-rustls.workspace = true
 
 # On Linux the tray uses the KSNI backend (StatusNotifierItem over D-Bus),
 # which needs neither GTK nor libappindicator.

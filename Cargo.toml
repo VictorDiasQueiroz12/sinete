@@ -36,6 +36,7 @@ sinete-keys = { path = "crates/sinete-keys" }
 sinete-site = { path = "crates/sinete-site" }
 sinete-tasks = { path = "crates/sinete-tasks" }
 sinete-agent = { path = "crates/sinete-agent" }
+sinete-agent-testkit = { path = "crates/sinete-agent-testkit" }
 sinete-rc2-ffi = { path = "crates/sinete-rc2-ffi" }
 aws-lc-sys = { version = "0.47.0", default-features = false }
 ribergshamra-core = { version = "0.11.0", default-features = false }
