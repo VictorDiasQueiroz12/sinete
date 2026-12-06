@@ -78,6 +78,9 @@ securityContext:
 {{- end -}}
 {{- end -}}
 {{- if eq .Values.stage "runtime" -}}
+{{- if not (kindIs "bool" .Values.vault.oidcAllowPrivateAddresses) -}}
+{{- fail "vault.oidcAllowPrivateAddresses must be true or false" -}}
+{{- end -}}
 {{- if not (has .Values.console.sessionSource (list "database" "vault")) -}}
 {{- fail "console.sessionSource must be vault or database" -}}
 {{- end -}}

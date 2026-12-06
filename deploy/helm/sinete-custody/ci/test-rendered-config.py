@@ -110,7 +110,7 @@ def projected_sources(pod):
     }
 
 
-def check_login_wiring(data, session_source, max_connections, optional, oidc):
+def check_login_wiring(data, session_source, max_connections, optional, oidc, private=False):
     """The Vault carries the login inputs, the Console keeps its own, and the source is wired.
 
     `optional` is "with" when the CA and client-secret Secrets are set, "without" when not.
@@ -149,7 +149,9 @@ def check_login_wiring(data, session_source, max_connections, optional, oidc):
     assert custody["database_max_connections"] == max_connections
     assert custody["oidc_config_file"] == f"{config_paths}/config.toml"
     assert custody.get("oidc_ca_file") == (f"{config_paths}/ca.crt" if with_optional else None)
-    assert "allow_private_addresses" not in custody
+    # allow_private_addresses is on the Vault only, and only when the value is on.
+    assert custody.get("allow_private_addresses") is (True if private else None)
+    assert "allow_private_addresses" not in json.dumps(console)
     vault_container = pod_of(resources, "vault")["containers"][0]
     assert not any(var["name"].startswith("SINETE_CONSOLE_OIDC") for var in vault_container.get("env", []))
 
@@ -209,6 +211,7 @@ def check_compose(data):
 if __name__ == "__main__":
     if sys.argv[1] == "login":
         source, connections, optional, oidc = sys.argv[2:6]
-        check_login_wiring(json.load(sys.stdin), source, int(connections), optional, oidc)
+        private = sys.argv[6:] == ["private"]
+        check_login_wiring(json.load(sys.stdin), source, int(connections), optional, oidc, private)
     else:
         {"helm": check_helm, "compose": check_compose}[sys.argv[1]](json.load(sys.stdin))

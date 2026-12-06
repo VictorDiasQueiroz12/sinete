@@ -51,6 +51,14 @@ vault:
   # Size of the Vault's custody database pool ([vault.custody]
   # database_max_connections), 1 to 100. Every Console page costs one lookup.
   databaseMaxConnections: 10
+  # Installation operator setting for an identity provider inside the cluster
+  # or on a private network. When true the Vault's provider requests may reach
+  # loopback and private ranges (10/8, 172.16/12, 192.168/16, CGNAT, IPv6
+  # unique-local); link-local (cloud metadata) and the other refused ranges stay
+  # refused. Never a tenant setting. With it on, networkPolicy.oidcEgress is
+  # what bounds where the Vault connects: name the provider narrowly (the
+  # selector form or a /32), not a wide CIDR.
+  oidcAllowPrivateAddresses: false
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}

@@ -80,6 +80,9 @@ kek_path = "/run/secrets/sinete/kek/key"
 kek_id = {{ .Values.vault.kekId | toJson }}
 database_max_connections = {{ int .Values.vault.databaseMaxConnections }}
 oidc_config_file = "/run/secrets/sinete/oidc/config.toml"
+{{- if .Values.vault.oidcAllowPrivateAddresses }}
+allow_private_addresses = true
+{{- end }}
 {{- if .Values.secrets.consoleOidcCa }}
 oidc_ca_file = "/run/secrets/sinete/oidc/ca.crt"
 {{- end }}

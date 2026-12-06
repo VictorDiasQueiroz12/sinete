@@ -105,9 +105,15 @@ discovery, token and JWKS endpoints. Discovered endpoints must share the
 origin of the configured HTTPS issuer. For a private CA use
 `secrets.consoleOidcCa`.
 
-The Vault does not accept private provider addresses (the chart has no value
-for the lab-only `allow_private_addresses`), so the provider must resolve to a
-public address.
+By default the Vault refuses provider addresses that are loopback or private.
+For an identity provider inside the cluster or on a private network, set
+`vault.oidcAllowPrivateAddresses: true`. This is an installation operator
+setting, never a tenant setting. It lets the Vault's provider requests reach
+loopback and private ranges (10/8, 172.16/12, 192.168/16, CGNAT, IPv6
+unique-local); link-local addresses (cloud metadata) and the other refused
+ranges stay refused. With it on, `networkPolicy.oidcEgress` is what bounds
+where the Vault can connect, so name the provider narrowly (the selector form
+or a /32), not a wide CIDR. The Console config never gets this key.
 
 For a confidential v1 client, set `secrets.consoleOidcClientSecret` and
 configure `[oidc.authentication]` with `method = "client_secret_basic"`

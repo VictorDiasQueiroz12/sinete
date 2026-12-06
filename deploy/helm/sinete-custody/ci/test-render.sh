@@ -40,9 +40,10 @@ check_login "$agent" vault 10 with cidr
 check_login "$(render --values "$here/values.yaml" --set console.sessionSource=database)" database 10 with cidr
 check_login "$(render --values "$here/values.yaml" --set vault.databaseMaxConnections=25)" vault 25 with cidr
 check_login "$(render --values "$here/values.yaml" --set-string secrets.consoleOidcCa= --set-string secrets.consoleOidcClientSecret=)" vault 10 without cidr
-check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" vault 10 with selector
+check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" vault 10 with selector private
+check_login "$(render --values "$here/values.yaml" --set vault.oidcAllowPrivateAddresses=true)" vault 10 with cidr private
 
-for bad in console.sessionSource=file vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
+for bad in vault.oidcAllowPrivateAddresses=yes vault.oidcAllowPrivateAddresses=true console.sessionSource=file vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
     if render --values "$here/values.yaml" --set-string "$bad" >/dev/null 2>&1; then
         printf 'Rendered with the invalid value %s.\n' "$bad" >&2
         exit 1
