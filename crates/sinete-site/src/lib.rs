@@ -71,10 +71,10 @@ pub struct Config {
     pub vault_origin: Option<String>,
     /// Enables a shared public origin and configures the private A1 deletion client.
     pub custody_gateway: Option<Box<CustodyGatewayConfig>>,
-    /// Where browser sessions are read from. `database` keeps today's direct
-    /// queries; `vault` asks the Vault over the custody gateway's mutual TLS
-    /// client and needs `custody_gateway.session_url`. Removed once the login
-    /// code leaves the console.
+    /// Where browser sessions are read from. `vault` (the default) asks the
+    /// Vault over the custody gateway's mutual TLS client and needs
+    /// `custody_gateway.session_url`; `database` keeps the direct queries and
+    /// is the rollback. Removed once the login code leaves the console.
     pub session_source: SessionSourceKind,
     /// Required Workspace approvals when submitting an A1 usage proposal.
     /// Set to the Vault's quorum to enable submission in Custody.
@@ -97,7 +97,7 @@ impl Default for Config {
             sso_only: true,
             vault_origin: None,
             custody_gateway: None,
-            session_source: SessionSourceKind::Database,
+            session_source: SessionSourceKind::Vault,
             usage_approval_quorum: None,
             approval_vault_endpoint: None,
             application_pack: None,

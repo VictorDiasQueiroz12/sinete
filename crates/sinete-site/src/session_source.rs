@@ -57,10 +57,10 @@ const MAX_ANSWER: usize = 16 * 1024;
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum SessionSourceKind {
-    /// Query the session tables directly.
-    #[default]
+    /// Query the session tables directly. The rollback for `Vault`.
     Database,
     /// Ask the Vault's internal session endpoint.
+    #[default]
     Vault,
 }
 
@@ -1096,18 +1096,18 @@ mod tests {
     }
 
     #[test]
-    fn the_session_source_defaults_to_the_database_and_rejects_unknown_values() {
+    fn the_session_source_defaults_to_the_vault_and_rejects_unknown_values() {
         let config =
             toml::from_str::<Config>(r#"origin = "https://console.example.test""#).unwrap();
-        assert_eq!(config.session_source, SessionSourceKind::Database);
+        assert_eq!(config.session_source, SessionSourceKind::Vault);
         let config = toml::from_str::<Config>(
             r#"
 origin = "https://console.example.test"
-session_source = "vault"
+session_source = "database"
 "#,
         )
         .unwrap();
-        assert_eq!(config.session_source, SessionSourceKind::Vault);
+        assert_eq!(config.session_source, SessionSourceKind::Database);
         assert!(toml::from_str::<Config>("session_source = \"file\"").is_err());
     }
 

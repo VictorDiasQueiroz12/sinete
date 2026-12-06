@@ -352,6 +352,8 @@ listen = "127.0.0.1:${consolePort}"
 origin = "${origin}"
 vault_origin = "${intakeOrigin}"
 sso_only = true
+# This fixture has no Vault session endpoint yet. Goes away in a later slice.
+session_source = "database"
 application_pack = "${pack}"
 [console.tls]
 cert_path = "${certificate('server.pem')}"
