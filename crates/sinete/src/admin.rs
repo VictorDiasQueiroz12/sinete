@@ -177,16 +177,56 @@ pub(super) fn custody(config: Option<&sinete_site::Config>) -> Result<&sinete_si
     config.context("the console is not configured")
 }
 
+/// The origin and the policy inputs the two policy commands share. The
+/// origin is the console's, as before; the policy file and the provider
+/// settings come from `[vault.custody]`, then the environment.
+fn policy_target<'a>(
+    console: Option<&'a sinete_site::Config>,
+    vault: &sinete_vault::Config,
+) -> Result<(&'a str, sinete_vault::login::admin::PolicyInputs)> {
+    let console = custody(console)?;
+    if !console.sso_only {
+        bail!("console.sso_only must be true: custody login is SSO only");
+    }
+    let origin = console
+        .origin
+        .as_deref()
+        .context("console.origin is required")?;
+    let settings = vault.custody.as_ref();
+    let inputs = sinete_vault::login::admin::PolicyInputs {
+        policy: settings.and_then(|custody| custody.oidc_config_file.clone()),
+        ca: settings.and_then(|custody| custody.oidc_ca_file.clone()),
+        allow_private_addresses: settings.is_some_and(|custody| custody.allow_private_addresses),
+    };
+    Ok((origin, inputs))
+}
+
+pub(super) async fn check_policy(
+    console: Option<&sinete_site::Config>,
+    vault: &sinete_vault::Config,
+) -> Result<()> {
+    let (origin, inputs) = policy_target(console, vault)?;
+    sinete_vault::login::admin::check_policy(&inputs, origin).await?;
+    Ok(())
+}
+
 pub(super) async fn activate_policy(
-    config: Option<&sinete_site::Config>,
+    console: Option<&sinete_site::Config>,
+    vault: &sinete_vault::Config,
     args: &DatabaseArgs,
     expected_revision: i64,
     operator: &str,
 ) -> Result<()> {
-    let config = custody(config)?;
+    let (origin, inputs) = policy_target(console, vault)?;
     let db = args.connect(Process::Migrate).await?;
-    let revision =
-        sinete_site::activate_sso_policy(config, db.pool(), expected_revision, operator).await?;
+    let revision = sinete_vault::login::admin::activate_policy(
+        &inputs,
+        origin,
+        db.pool(),
+        expected_revision,
+        operator,
+    )
+    .await?;
     tracing::info!(revision, "custody SSO policy activated");
     Ok(())
 }

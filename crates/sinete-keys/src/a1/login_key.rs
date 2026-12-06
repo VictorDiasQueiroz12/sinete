@@ -72,6 +72,20 @@ impl LoginPendingKey {
         Ok(Self { key: Arc::new(key) })
     }
 
+    /// A key from fresh random bytes that is never stored or shared.
+    ///
+    /// For operator commands that build an OIDC client to read its registration
+    /// but never seal a login: nothing sealed under it can be opened later.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`A1Error::Crypto`] if the system random generator fails.
+    pub fn ephemeral() -> Result<Self, A1Error> {
+        let mut bytes = Zeroizing::new([0_u8; OUTPUT_LEN]);
+        aws_lc_rs::rand::fill(bytes.as_mut()).map_err(|_| A1Error::Crypto)?;
+        Self::from_bytes(bytes.as_ref())
+    }
+
     /// Seals `plaintext`, authenticating `aad` without storing it. The result is
     /// the 12-byte nonce followed by the ciphertext and tag.
     ///

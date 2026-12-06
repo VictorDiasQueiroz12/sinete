@@ -109,7 +109,7 @@ impl AuthBudget {
 
 /// The built OIDC client and what the handlers need around it.
 pub(super) struct LoginState {
-    client: OidcClient,
+    pub(super) client: OidcClient,
     origin: Origin,
     /// The registration the policy file computes, before it is bound to the
     /// active revision. `ready` compares the database's answer for it.
@@ -138,7 +138,7 @@ impl LoginState {
 /// Holds the login state once it exists.
 pub(super) type LoginSlot = OnceLock<LoginState>;
 
-fn login_state(state: &Custody) -> Option<&LoginState> {
+pub(super) fn login_state(state: &Custody) -> Option<&LoginState> {
     state.login.as_ref().and_then(|slot| slot.get())
 }
 
@@ -261,6 +261,7 @@ pub(super) fn browser_routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
         .route(CALLBACK_PATH, get(callback))
         .route(REAUTH_PATH, post(reauth_start))
         .route(LOGOUT_PATH, post(logout))
+        .merge(super::login_admin_http::routes())
         .route_layer(from_fn_with_state(Arc::clone(state), guard))
 }
 
@@ -275,7 +276,7 @@ pub(super) fn internal_routes() -> Router<Arc<Custody>> {
 /// What a login route answers when it cannot do what was asked. The texts and
 /// the pages are the console's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Failure {
+pub(super) enum Failure {
     /// The request is not allowed (origin, fetch site, or a signed-in browser
     /// starting a sign-in). `403`.
     Forbidden,
