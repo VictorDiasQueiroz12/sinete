@@ -228,6 +228,47 @@ pub(crate) struct OidcClient {
     http: GuardedClient,
 }
 
+/// What a pending login was started for. It is part of the associated data of
+/// the sealed state, so a state sealed for one flow does not open for another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Flow {
+    /// A person signs in.
+    Login,
+    /// A signed-in person confirms their identity again.
+    Reauth,
+    /// A signed-in person links an external account. The Vault does not serve
+    /// it (the console's link route is dead in custody); the tag exists so the
+    /// layout is the one the plan fixes.
+    Link,
+}
+
+impl Flow {
+    fn tag(self) -> &'static [u8] {
+        match self {
+            Self::Login => b"login",
+            Self::Reauth => b"reauth",
+            Self::Link => b"link",
+        }
+    }
+}
+
+/// Fixed tag at the start of the associated data of a sealed pending login.
+const PENDING_AAD_TAG: &[u8] = b"sinete login pending aad v1";
+
+/// The associated data of a sealed pending login: the concatenation, each part
+/// preceded by its length as eight big-endian bytes, of the fixed
+/// [`PENDING_AAD_TAG`], the OAuth `state`, the SHA-256 hash of the
+/// browser-binding cookie, and the [`Flow`] tag.
+fn pending_aad(state: &str, browser_hash: &[u8], flow: Flow) -> Vec<u8> {
+    let parts: [&[u8]; 4] = [PENDING_AAD_TAG, state.as_bytes(), browser_hash, flow.tag()];
+    let mut aad = Vec::with_capacity(parts.iter().map(|part| 8 + part.len()).sum());
+    for part in parts {
+        aad.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        aad.extend_from_slice(part);
+    }
+    aad
+}
+
 /// A prepared browser redirect and its associated server-side transaction.
 pub(crate) struct AuthorizationRequest {
     /// Redirect location containing state and nonce. Forward it without logging.
@@ -653,30 +694,46 @@ impl OidcClient {
 
     /// Protects the transaction before it is stored. The key derives from the
     /// mounted wrapping key, so any replica that holds the same key can resume
-    /// the transaction; the state is the associated data.
+    /// the transaction. The associated data binds the state, the hash of the
+    /// browser-binding cookie and the kind of flow (see [`pending_aad`]), so a
+    /// row whose unsealed columns were rewritten no longer opens.
     ///
     /// # Errors
     ///
     /// Returns [`OidcError::Seal`] if serialization or encryption fails.
-    pub fn seal_pending(&self, pending: &PendingLogin) -> Result<Vec<u8>, OidcError> {
+    pub(crate) fn seal_pending(
+        &self,
+        pending: &PendingLogin,
+        browser_hash: &[u8],
+        flow: Flow,
+    ) -> Result<Vec<u8>, OidcError> {
         let plaintext = Zeroizing::new(serde_json::to_vec(pending).map_err(|_| OidcError::Seal)?);
         self.pending_key
-            .seal(pending.state().as_bytes(), &plaintext)
+            .seal(
+                &pending_aad(pending.state(), browser_hash, flow),
+                &plaintext,
+            )
             .map_err(|_| OidcError::Seal)
     }
 
     /// Opens a transaction sealed by [`seal_pending`](Self::seal_pending) under
-    /// the same key and the same `state`.
+    /// the same key, the same `state`, the same browser hash and the same flow.
     ///
     /// # Errors
     ///
     /// Returns [`OidcError::InvalidTransaction`] for another key, another state,
-    /// or modified or truncated bytes.
-    pub fn open_pending(&self, state: &str, bytes: Vec<u8>) -> Result<PendingLogin, OidcError> {
+    /// browser or flow, or modified or truncated bytes.
+    pub(crate) fn open_pending(
+        &self,
+        state: &str,
+        browser_hash: &[u8],
+        flow: Flow,
+        bytes: Vec<u8>,
+    ) -> Result<PendingLogin, OidcError> {
         let bytes = Zeroizing::new(bytes);
         let opened = self
             .pending_key
-            .open(state.as_bytes(), &bytes)
+            .open(&pending_aad(state, browser_hash, flow), &bytes)
             .map_err(|_| OidcError::InvalidTransaction)?;
         serde_json::from_slice(&opened).map_err(|_| OidcError::InvalidTransaction)
     }
@@ -1327,6 +1384,13 @@ mod tests {
             .login_pending_key()
     }
 
+    /// The hash of a browser-binding cookie nobody else holds.
+    fn browser_hash() -> Vec<u8> {
+        digest::digest(&digest::SHA256, random_value().unwrap().as_bytes())
+            .as_ref()
+            .to_vec()
+    }
+
     fn config() -> ProviderConfig {
         ProviderConfig {
             issuer: ISSUER.into(),
@@ -1419,8 +1483,13 @@ mod tests {
             "urn:example:strong urn:example:stronger"
         );
         assert_eq!(params["max_age"], "0");
-        let sealed = client.seal_pending(&reauth.pending).unwrap();
-        let restored = client.open_pending(reauth.pending.state(), sealed).unwrap();
+        let browser = browser_hash();
+        let sealed = client
+            .seal_pending(&reauth.pending, &browser, Flow::Reauth)
+            .unwrap();
+        let restored = client
+            .open_pending(reauth.pending.state(), &browser, Flow::Reauth, sealed)
+            .unwrap();
         assert!(restored.require_fresh_auth);
 
         let strict = new_client(versioned_config(settings::LoginAssurance::VerifiedMfa));
@@ -1441,17 +1510,26 @@ mod tests {
         let client = new_client(config());
         let login = client.begin(false, false).unwrap();
         let state = login.pending.state();
-        let encoded = client.seal_pending(&login.pending).unwrap();
-        let restored = client.open_pending(state, encoded.clone()).unwrap();
+        let browser = browser_hash();
+        let encoded = client
+            .seal_pending(&login.pending, &browser, Flow::Login)
+            .unwrap();
+        let restored = client
+            .open_pending(state, &browser, Flow::Login, encoded.clone())
+            .unwrap();
         assert!(verify_slices_are_equal(restored.state().as_bytes(), state.as_bytes()).is_ok());
         assert!(
             client
-                .open_pending("another-state", encoded.clone())
+                .open_pending("another-state", &browser, Flow::Login, encoded.clone())
                 .is_err()
         );
         let mut tampered = encoded;
         tampered[NONCE_LEN] ^= 1;
-        assert!(client.open_pending(state, tampered).is_err());
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Login, tampered)
+                .is_err()
+        );
     }
 
     #[test]
@@ -2054,9 +2132,14 @@ mod tests {
         let second = OidcClient::new(config(), pending_key(&kek), &FetchGuard::new(false)).unwrap();
         let login = first.begin(false, true).unwrap();
         let state = login.pending.state();
-        let sealed = first.seal_pending(&login.pending).unwrap();
+        let browser = browser_hash();
+        let sealed = first
+            .seal_pending(&login.pending, &browser, Flow::Reauth)
+            .unwrap();
 
-        let restored = second.open_pending(state, sealed).unwrap();
+        let restored = second
+            .open_pending(state, &browser, Flow::Reauth, sealed)
+            .unwrap();
         assert!(verify_slices_are_equal(restored.state().as_bytes(), state.as_bytes()).is_ok());
         assert!(restored.require_fresh_auth);
         assert_eq!(restored.registration, second.registration);
@@ -2069,7 +2152,10 @@ mod tests {
         let client = OidcClient::new(config(), pending_key(&kek), &FetchGuard::new(false)).unwrap();
         let login = client.begin(false, false).unwrap();
         let state = login.pending.state();
-        let sealed = client.seal_pending(&login.pending).unwrap();
+        let browser = browser_hash();
+        let sealed = client
+            .seal_pending(&login.pending, &browser, Flow::Login)
+            .unwrap();
         let refused = |result: Result<PendingLogin, OidcError>| {
             matches!(result, Err(OidcError::InvalidTransaction))
         };
@@ -2081,31 +2167,136 @@ mod tests {
             &FetchGuard::new(false),
         )
         .unwrap();
-        assert!(refused(other.open_pending(state, sealed.clone())));
+        assert!(refused(other.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            sealed.clone()
+        )));
 
         // Another state is another associated value.
         let different = client.begin(false, false).unwrap().pending;
-        assert!(refused(
-            client.open_pending(different.state(), sealed.clone())
-        ));
-        assert!(refused(
-            client.open_pending("another-state", sealed.clone())
-        ));
+        assert!(refused(client.open_pending(
+            different.state(),
+            &browser,
+            Flow::Login,
+            sealed.clone()
+        )));
+        assert!(refused(client.open_pending(
+            "another-state",
+            &browser,
+            Flow::Login,
+            sealed.clone()
+        )));
 
         // Any modified byte, a truncation or an empty input.
         for index in [0, NONCE_LEN - 1, NONCE_LEN, sealed.len() - 1] {
             let mut tampered = sealed.clone();
             tampered[index] ^= 1;
-            assert!(refused(client.open_pending(state, tampered)), "{index}");
+            assert!(
+                refused(client.open_pending(state, &browser, Flow::Login, tampered)),
+                "{index}"
+            );
         }
-        assert!(refused(
-            client.open_pending(state, sealed[..NONCE_LEN].to_vec())
-        ));
-        assert!(refused(
-            client.open_pending(state, sealed[..sealed.len() - 1].to_vec())
-        ));
-        assert!(refused(client.open_pending(state, Vec::new())));
-        assert!(client.open_pending(state, sealed).is_ok());
+        assert!(refused(client.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            sealed[..NONCE_LEN].to_vec()
+        )));
+        assert!(refused(client.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            sealed[..sealed.len() - 1].to_vec()
+        )));
+        assert!(refused(client.open_pending(
+            state,
+            &browser,
+            Flow::Login,
+            Vec::new()
+        )));
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Login, sealed)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn pending_state_is_bound_to_its_browser_and_its_flow() {
+        let client = new_client(config());
+        let login = client.begin(false, false).unwrap();
+        let state = login.pending.state();
+        let browser = browser_hash();
+        let sealed = client
+            .seal_pending(&login.pending, &browser, Flow::Login)
+            .unwrap();
+        let refused = |result: Result<PendingLogin, OidcError>| {
+            matches!(result, Err(OidcError::InvalidTransaction))
+        };
+
+        // A row whose browser column was rewritten to another browser's hash.
+        assert!(refused(client.open_pending(
+            state,
+            &browser_hash(),
+            Flow::Login,
+            sealed.clone()
+        )));
+        // A row whose flow columns were rewritten: login as reauth or link.
+        for flow in [Flow::Reauth, Flow::Link] {
+            assert!(refused(client.open_pending(
+                state,
+                &browser,
+                flow,
+                sealed.clone()
+            )));
+        }
+        // The same holds for every sealed flow against the others.
+        for (sealed_for, opened_as) in [
+            (Flow::Reauth, Flow::Login),
+            (Flow::Reauth, Flow::Link),
+            (Flow::Link, Flow::Login),
+            (Flow::Link, Flow::Reauth),
+        ] {
+            let sealed = client
+                .seal_pending(&login.pending, &browser, sealed_for)
+                .unwrap();
+            assert!(refused(
+                client.open_pending(state, &browser, opened_as, sealed)
+            ));
+        }
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Login, sealed)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn pending_aad_prefixes_every_part_with_its_length() {
+        let browser = [1_u8, 2, 3];
+        let aad = pending_aad("state", &browser, Flow::Reauth);
+        let mut expected = Vec::new();
+        for part in [
+            PENDING_AAD_TAG,
+            b"state".as_slice(),
+            browser.as_slice(),
+            b"reauth".as_slice(),
+        ] {
+            expected.extend_from_slice(&(part.len() as u64).to_be_bytes());
+            expected.extend_from_slice(part);
+        }
+        assert_eq!(aad, expected);
+        // Moving a byte between neighbouring parts changes the layout.
+        assert_ne!(
+            pending_aad("state", &[1, 2, 3], Flow::Login),
+            pending_aad("statf", &[1, 2, 3], Flow::Login)
+        );
+        assert_ne!(
+            pending_aad("stat", &[b'e', 1, 2, 3], Flow::Login),
+            pending_aad("state", &[1, 2, 3], Flow::Login)
+        );
     }
 
     #[test]
