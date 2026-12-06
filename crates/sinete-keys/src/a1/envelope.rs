@@ -69,7 +69,12 @@ impl LocalA1Vault {
     }
 
     /// Authenticates an existing envelope's wrapped DEK without decrypting its private key.
-    pub(crate) fn authenticate_envelope(
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a malformed envelope or one that does not authenticate
+    /// under this KEK and the supplied context and certificate.
+    pub fn authenticate_envelope(
         &self,
         context: CertificateContext,
         certificate_der: &[u8],
@@ -81,14 +86,22 @@ impl LocalA1Vault {
     }
 
     /// Creates an authenticated empty payload for this mounted KEK and ID.
-    pub(crate) fn create_witness(&self) -> Result<Vec<u8>, A1Error> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the cryptographic operation fails.
+    pub fn create_witness(&self) -> Result<Vec<u8>, A1Error> {
         let mut witness = Vec::with_capacity(WITNESS_LEN);
         seal_part(&self.kek, &[], &self.witness_aad(), &mut witness)?;
         Ok(witness)
     }
 
     /// Checks possession of the enrolled KEK without retaining its raw bytes.
-    pub(crate) fn verify_witness(&self, witness: &[u8]) -> Result<(), A1Error> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the witness does not authenticate under this KEK and ID.
+    pub fn verify_witness(&self, witness: &[u8]) -> Result<(), A1Error> {
         let mut tag = [0; TAG_LEN];
         open_part(&self.kek, witness, &self.witness_aad(), &mut tag).map(|_| ())
     }

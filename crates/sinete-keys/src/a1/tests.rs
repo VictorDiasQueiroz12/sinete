@@ -1,3 +1,17 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::wildcard_imports,
+    reason = "test code; also compiled for the `test-support` fixture, where clippy does not see a test"
+)]
+#![cfg_attr(
+    not(test),
+    allow(
+        dead_code,
+        unused_imports,
+        reason = "compiled outside tests only to expose the `test-support` fixture"
+    )
+)]
+
 use std::sync::OnceLock;
 
 use aws_lc_rs::signature::{
@@ -59,9 +73,9 @@ fn bundle() -> &'static Zeroizing<Vec<u8>> {
     })
 }
 
-#[cfg(sinete_db_tests)]
 /// The synthetic A1 bundle and its test password.
-pub(crate) fn synthetic_pkcs12() -> (&'static [u8], &'static str) {
+#[must_use]
+pub fn synthetic_pkcs12() -> (&'static [u8], &'static str) {
     (bundle().as_slice(), PASSWORD)
 }
 

@@ -14,8 +14,25 @@ workspace = true
 
 [dependencies]
 sinete-core.workspace = true
-aws-lc-rs.workspace = true
+sinete-rc2-ffi.workspace = true
+aws-lc-rs = { workspace = true, features = ["legacy-des"] }
+der.workspace = true
+p12-keystore = { workspace = true, optional = true }
+rcgen = { workspace = true, optional = true }
+ribergshamra-core.workspace = true
+ribergshamra-pkcs12 = { workspace = true, features = ["aws-lc"] }
+riptering = { workspace = true, features = ["aws-lc"] }
+secrecy.workspace = true
 thiserror.workspace = true
+uuid.workspace = true
+x509-cert.workspace = true
+zeroize.workspace = true
+
+[features]
+# Exposes the synthetic PKCS#12 fixture to the tests of other crates. Never
+# enabled outside `[dev-dependencies]`.
+test-support = ["dep:p12-keystore", "dep:rcgen"]
 
 [dev-dependencies]
-secrecy.workspace = true
+p12-keystore.workspace = true
+rcgen.workspace = true

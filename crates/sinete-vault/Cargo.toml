@@ -19,8 +19,7 @@ sinete-proto.workspace = true
 sinete-db.workspace = true
 sinete-packs.workspace = true
 sinete-keys.workspace = true
-sinete-rc2-ffi.workspace = true
-aws-lc-rs = { workspace = true, features = ["legacy-des"] }
+aws-lc-rs.workspace = true
 axum = { workspace = true, features = ["http1", "tokio"] }
 axum-server = { workspace = true, features = ["tls-rustls"] }
 der.workspace = true
@@ -28,9 +27,6 @@ http-body-util.workspace = true
 http.workspace = true
 hyper = { workspace = true, features = ["http2", "server", "client"] }
 hyper-util = { workspace = true, features = ["tokio", "server", "http2", "server-graceful"] }
-ribergshamra-core.workspace = true
-ribergshamra-pkcs12 = { workspace = true, features = ["aws-lc"] }
-riptering = { workspace = true, features = ["aws-lc"] }
 rustls.workspace = true
 rustls-pki-types = { workspace = true, features = ["std"] }
 serde.workspace = true
@@ -50,6 +46,6 @@ x509-cert.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-p12-keystore.workspace = true
+sinete-keys = { workspace = true, features = ["test-support"] }
 rcgen.workspace = true
 tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "sync", "time", "io-util"] }
