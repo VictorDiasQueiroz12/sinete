@@ -161,20 +161,13 @@ pub(super) fn login_state(state: &Custody) -> Option<&LoginState> {
 /// nothing of the policy file, the provider's answer or a secret.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SetupError {
-    /// The configured console origin is not a canonical HTTPS origin.
-    #[error("the console origin is not a valid login origin")]
+    /// `public_origin` is not a canonical HTTPS origin.
+    #[error("public_origin is not a valid login origin")]
     Origin,
     /// The policy file or the provider's discovery was refused. The message is
     /// the OIDC client's own fixed category.
     #[error("{0}")]
     Oidc(#[from] OidcError),
-    /// A legacy policy file that turns login off.
-    #[error("the policy file does not enable login")]
-    Disabled,
-    /// The policy maps no administrator role, so no installation could be
-    /// bootstrapped.
-    #[error("the policy file maps no administrator role")]
-    NoAdministrator,
     /// The policy file's fingerprint is not the active revision's.
     #[error("the policy file does not match the active revision")]
     Inactive,
@@ -235,23 +228,14 @@ pub(super) async fn build(
     db: &PgPool,
 ) -> Result<LoginState, SetupError> {
     let origin = Origin::parse(&setup.origin).map_err(|_| SetupError::Origin)?;
-    let mut client = configured(
-        files,
-        &origin,
-        true,
-        setup.pending_key.clone(),
-        &setup.fetch,
-    )
-    .await?
-    .ok_or(SetupError::Disabled)?;
-    if client.admin_policy().is_none() {
-        return Err(SetupError::NoAdministrator);
-    }
+    let mut client = configured(files, &origin, setup.pending_key.clone(), &setup.fetch).await?;
     let fingerprint: [u8; 32] = client
         .registration()
         .try_into()
         .map_err(|_| SetupError::Database)?;
-    let registration = custody_sso::binding(db, &fingerprint, client.is_versioned())
+    // The policy format has no legacy variant: the registration must be the
+    // activated one, even at revision zero.
+    let registration = custody_sso::binding(db, &fingerprint, true)
         .await
         .map_err(|error| match error {
             custody_sso::Error::Inactive => SetupError::Inactive,
@@ -449,7 +433,7 @@ pub(super) async fn guard(
 ) -> Response {
     if request.method() == axum::http::Method::POST {
         let headers = request.headers();
-        if !fetch_site_allows(headers) || !origin_accepts(headers, &state.console_origin) {
+        if !fetch_site_allows(headers) || !origin_accepts(headers, &state.origin) {
             return Failure::Forbidden.into_response();
         }
         let too_large = headers
@@ -736,7 +720,6 @@ async fn finish(
             result => result?,
         };
         let (status, outcome) = reauth_outcome(
-            client.is_versioned(),
             client.has_accepted_acr(),
             identity,
             role_reduced,
@@ -761,7 +744,7 @@ async fn sign_in(
     identity: &FederatedIdentity,
 ) -> Result<Response, Failure> {
     let client = &login.client;
-    let admin = client.admin_policy().ok_or(Failure::Internal)?;
+    let admin = client.admin_policy();
     let (user, organization) =
         store::provision_sso_account(tx, login.origin.as_str(), &admin.organization, identity)
             .await?;
@@ -783,7 +766,6 @@ async fn sign_in(
     reason = "one flat decision table over independent facts; a struct would only rename them"
 )]
 fn reauth_outcome(
-    versioned: bool,
     has_accepted_acr: bool,
     identity: &FederatedIdentity,
     role_reduced: bool,
@@ -797,7 +779,6 @@ fn reauth_outcome(
         (true, _, _) => (StatusCode::OK, ConfirmationOutcome::Privileged),
         (false, true, true) => (StatusCode::OK, ConfirmationOutcome::UseAfterDemotion),
         (false, true, false) => (StatusCode::OK, ConfirmationOutcome::Use),
-        (false, false, _) if !versioned => (StatusCode::OK, ConfirmationOutcome::Session),
         (false, false, true) => (StatusCode::FORBIDDEN, ConfirmationOutcome::Demoted),
         (false, false, false) if !has_accepted_acr => {
             (StatusCode::FORBIDDEN, ConfirmationOutcome::UseUnavailable)
@@ -858,10 +839,7 @@ async fn persist_returned_demotion(
 ) -> Result<bool, Failure> {
     // A different callback may replace the starting session while the provider
     // responds. Commit any restriction for its verified owner before rotation.
-    if !login.client.is_versioned()
-        || identity.role == FederatedRole::Administrator
-        || confirming_user.is_none()
-    {
+    if identity.role == FederatedRole::Administrator || confirming_user.is_none() {
         return Ok(false);
     }
     let Some(observation) = identity.recent_observation(requested_at) else {
@@ -918,10 +896,7 @@ async fn end_session(state: &Custody, headers: &HeaderMap) -> Result<(), Failure
     let Some(token) = cookie_token(headers, CookieKind::Session) else {
         return Ok(());
     };
-    let origin = state
-        .console_origin
-        .to_str()
-        .map_err(|_| Failure::Internal)?;
+    let origin = state.origin.to_str().map_err(|_| Failure::Internal)?;
     let mut tx = state.db.begin().await?;
     if let Some(session) = store::session(&mut *tx, origin, &token, true).await? {
         store::end_session(&mut tx, &session).await?;
@@ -1186,7 +1161,7 @@ async fn is_ready(state: &Custody) -> bool {
     };
     // Resolve the fingerprint again, not to rebind the process but to notice
     // that the active revision is no longer the one this process serves.
-    custody_sso::binding(&state.db, &login.fingerprint, login.client.is_versioned())
+    custody_sso::binding(&state.db, &login.fingerprint, true)
         .await
         .is_ok_and(|registration| registration.as_slice() == login.client.registration())
 }
@@ -1474,38 +1449,33 @@ mod tests {
         let verified = Some(PrivilegedLease::VerifiedUntil(2));
         let session_only = Some(PrivilegedLease::ProviderSession);
         let (ok, no) = (StatusCode::OK, StatusCode::FORBIDDEN);
-        // versioned, accepted acr, role, privilege, use confirmed, role
-        // reduced, session held a privileged role; then the answer.
+        // accepted acr, role, privilege, use confirmed, role reduced, session
+        // held a privileged role; then the answer.
         let table = [
             // The token proved the privileged lease: nothing else matters.
-            (true, true, Adm, verified, false, false, false, ok, O::Privileged),
-            (true, false, Aud, verified, true, true, true, ok, O::Privileged),
-            (false, true, Adm, verified, false, false, true, ok, O::Privileged),
+            (true, Adm, verified, false, false, false, ok, O::Privileged),
+            (false, Aud, verified, true, true, true, ok, O::Privileged),
+            (true, Adm, verified, false, false, true, ok, O::Privileged),
             // Use confirmed, role lost: the demotion is told with the use.
-            (true, true, Mem, None, true, true, false, ok, O::UseAfterDemotion),
-            (true, true, Mem, None, true, false, true, ok, O::UseAfterDemotion),
-            (true, true, Aud, None, true, true, true, ok, O::UseAfterDemotion),
+            (true, Mem, None, true, true, false, ok, O::UseAfterDemotion),
+            (true, Mem, None, true, false, true, ok, O::UseAfterDemotion),
+            (true, Aud, None, true, true, true, ok, O::UseAfterDemotion),
             // Use confirmed, role kept.
-            (true, true, Mem, None, true, false, false, ok, O::Use),
-            (true, true, Adm, session_only, true, false, true, ok, O::Use),
-            // Nothing proved, legacy policy: the session is simply confirmed,
-            // demoted or not.
-            (false, true, Mem, None, false, false, false, ok, O::Session),
-            (false, true, Mem, None, false, true, true, ok, O::Session),
-            (false, false, Adm, session_only, false, false, false, ok, O::Session),
-            // Nothing proved, versioned policy, role changed.
-            (true, true, Mem, None, false, true, false, no, O::Demoted),
-            (true, true, Mem, None, false, false, true, no, O::Demoted),
-            (true, false, Aud, None, false, true, true, no, O::Demoted),
+            (true, Mem, None, true, false, false, ok, O::Use),
+            (true, Adm, session_only, true, false, true, ok, O::Use),
+            // Nothing proved, role changed.
+            (true, Mem, None, false, true, false, no, O::Demoted),
+            (true, Mem, None, false, false, true, no, O::Demoted),
+            (false, Aud, None, false, true, true, no, O::Demoted),
             // Nothing proved, no demotion: the acr list decides what to say.
-            (true, false, Mem, None, false, false, false, no, O::UseUnavailable),
-            (true, false, Adm, session_only, false, false, true, no, O::UseUnavailable),
-            (true, true, Mem, None, false, false, false, no, O::NeedsProof),
-            (true, true, Adm, session_only, false, false, true, no, O::NeedsProof),
-            (true, true, Aud, None, false, false, false, no, O::NeedsProof),
+            (false, Mem, None, false, false, false, no, O::UseUnavailable),
+            (false, Adm, session_only, false, false, true, no, O::UseUnavailable),
+            (true, Mem, None, false, false, false, no, O::NeedsProof),
+            (true, Adm, session_only, false, false, true, no, O::NeedsProof),
+            (true, Aud, None, false, false, false, no, O::NeedsProof),
         ];
         for (index, row) in table.into_iter().enumerate() {
-            let (versioned, acr, role, privilege, used, reduced, held, status, outcome) = row;
+            let (acr, role, privilege, used, reduced, held, status, outcome) = row;
             let identity = FederatedIdentity {
                 issuer: "https://idp.example.test".to_owned(),
                 subject: "sample".to_owned(),
@@ -1516,7 +1486,7 @@ mod tests {
                 use_confirmed_until: used.then_some(2),
             };
             assert_eq!(
-                reauth_outcome(versioned, acr, &identity, reduced, held),
+                reauth_outcome(acr, &identity, reduced, held),
                 (status, outcome),
                 "row {index}"
             );

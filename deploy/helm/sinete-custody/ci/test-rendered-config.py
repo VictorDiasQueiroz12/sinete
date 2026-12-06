@@ -5,12 +5,57 @@ import re
 import shlex
 import sys
 import tomllib
+from urllib.parse import urlsplit
+
+# Keys that earlier releases had. No rendered file may carry one.
+REMOVED_KEYS = {
+    "database": {"disable_tls_for_local_dev"},
+    "console": {"origin", "vault_origin", "allow_insecure_loopback", "sso_only", "session_source"},
+    "console_services": {"kek_file"},
+}
+REMOVED_VAULT_KEYS = {
+    "database": {"disable_tls_for_local_dev"},
+    "approvals": {"rp_id", "origins"},
+    "custody": {
+        "console_origin", "public_origin", "disable_database_tls_for_local_dev",
+        "allow_private_addresses", "oidc_config_file", "oidc_ca_file",
+    },
+}
+
+
+def check_no_removed_keys(config):
+    """A rendered file has none of the keys that were removed or moved to the top level."""
+    for table, keys in REMOVED_KEYS.items():
+        assert not keys & config.get(table, {}).keys(), (table, keys & config.get(table, {}).keys())
+    vault = config.get("vault", {})
+    for table, keys in REMOVED_VAULT_KEYS.items():
+        assert not keys & vault.get(table, {}).keys(), (table, keys & vault.get(table, {}).keys())
+    assert "legacy_tls" not in json.dumps(config)
+
+
+def origin_parts(origin):
+    """The host and the authority of a public origin: what the gateway's PUBLIC_HOST and PUBLIC_AUTHORITY must be."""
+    parts = urlsplit(origin)
+    assert parts.scheme == "https" and parts.path == "" and not parts.query and not parts.fragment, origin
+    return parts.hostname, parts.netloc
+
+
+def check_origin_agreement(origins, gateway_env):
+    """Every process file writes the same public_origin, and the gateway derives PUBLIC_HOST and PUBLIC_AUTHORITY from it."""
+    assert len(set(origins)) == 1, origins
+    host, authority = origin_parts(origins[0])
+    assert gateway_env["PUBLIC_HOST"] == host, (gateway_env["PUBLIC_HOST"], host)
+    assert gateway_env["PUBLIC_AUTHORITY"] == authority, (gateway_env["PUBLIC_AUTHORITY"], authority)
 
 
 def check_agent(contents, storage, console_address, vault_host):
     console, vault, edge = (tomllib.loads(contents[name]) for name in ("console", "vault", "edge"))
     internal_vault = f"https://{vault_host}:7411"
 
+    for config in (console, vault, edge):
+        check_no_removed_keys(config)
+        assert "unsafe" not in config, "no unsafe switch is on in a deployment profile"
+    assert vault["public_origin"] == console["public_origin"]
     assert vault["vault"]["custody_rpc_only"] is True
     assert vault["vault"]["listen"] == "127.0.0.1:7412"
     assert vault["vault"]["grpc_listen"] == "0.0.0.0:7411"
@@ -19,12 +64,8 @@ def check_agent(contents, storage, console_address, vault_host):
     assert custody["listen"] == "0.0.0.0:7445"
     assert rpc_db["url_file"] == custody["database_url_file"] == storage["url"]
     assert rpc_db["ca_cert"] == custody["database_ca_cert"] == storage["ca"]
-    assert not rpc_db.get("disable_tls_for_local_dev", False)
-    assert not custody.get("disable_database_tls_for_local_dev", False)
 
     assert console["console"]["listen"] == console_address
-    # The keys removed from the Console configuration are absent.
-    assert "sso_only" not in console["console"] and "session_source" not in console["console"]
     assert console["console"]["approval_vault_endpoint"] == internal_vault
     assert console["console"]["usage_approval_quorum"] == vault["vault"]["approvals"]["required"] == 2
     assert console["database"]["console_url_file"] == storage["url"]
@@ -44,13 +85,14 @@ def check_agent(contents, storage, console_address, vault_host):
         assert identity["certificate_file"] == grpc_paths["cert"]
         assert identity["private_key_file"] == grpc_paths["key"]
     assert edge["edge_services"]["identity"]["kek_file"]
+    assert "kek_file" not in console["console_services"]
 
     pack = "/etc/sinete/packs/pack.toml"
     assert custody["application_pack"] == console["console"]["application_pack"] == edge["edge"]["application_pack"] == pack
     applications = ["br/ecac"]
     assert custody["application_ids"] == console["console"]["application_ids"] == applications
     assert proxy["packs"] == [{"path": pack, "applications": applications}]
-    return custody
+    return custody, console, vault
 
 
 def check_helm(data):
@@ -59,11 +101,16 @@ def check_helm(data):
         name: resources["ConfigMap", f"sinete-custody-{name}"]["data"]["sinete.toml"]
         for name in ("console", "vault", "edge")
     }
-    custody = check_agent(
+    custody, console, vault = check_agent(
         configs,
         {"url": "/run/secrets/sinete/db/url", "ca": "/run/secrets/sinete/db/ca.crt"},
         "0.0.0.0:7403",
         "sinete-custody-vault.custody.svc.cluster.local",
+    )
+    gateway = pod_of(resources, "gateway")["containers"][0]
+    check_origin_agreement(
+        [console["public_origin"], vault["public_origin"]],
+        {var["name"]: var.get("value") for var in gateway["env"]},
     )
     pod = resources["Deployment", "sinete-custody-vault"]["spec"]["template"]["spec"]
     container = pod["containers"][0]
@@ -136,7 +183,8 @@ def check_login_wiring(data, max_connections, optional, oidc, private=False, rep
 
     # Console configuration: the source and the session endpoint on the custody listener.
     console = tomllib.loads(resources["ConfigMap", "sinete-custody-console"]["data"]["sinete.toml"])
-    assert "session_source" not in console["console"] and "sso_only" not in console["console"]
+    check_no_removed_keys(console)
+    assert "unsafe" not in console and "login" not in console
     gateway = console["console"]["custody_gateway"]
     assert gateway["session_url"] == f"https://{vault_host}:7445/internal/login/v1/session"
     assert gateway["delete_url"] == f"https://{vault_host}:7445/a1/delete"
@@ -150,17 +198,26 @@ def check_login_wiring(data, max_connections, optional, oidc, private=False, rep
     assert console_container["readinessProbe"]["httpGet"] == {"scheme": "HTTPS", "path": "/readyz", "port": "https"}
     assert console_container["startupProbe"]["httpGet"]["path"] == "/livez"
 
-    # Vault configuration: its own OIDC inputs and pool, the Console's variable names unused.
+    # The release cache is a key of the Console's table, never an environment variable.
+    cache_volume = any(volume["name"] == "release-cache" for volume in pod_of(resources, "console")["volumes"])
+    assert console["console"].get("release_cache_dir") == ("/var/lib/sinete/releases" if cache_volume else None)
+
+    # Vault configuration: the top-level [login] table and the pool; no environment variable carries a path.
     vault = tomllib.loads(resources["ConfigMap", "sinete-custody-vault"]["data"]["sinete.toml"])
+    check_no_removed_keys(vault)
     custody = vault["vault"]["custody"]
     assert custody["database_max_connections"] == max_connections
-    assert custody["oidc_config_file"] == f"{config_paths}/config.toml"
-    assert custody.get("oidc_ca_file") == (f"{config_paths}/ca.crt" if with_optional else None)
-    # allow_private_addresses is on the Vault only, and only when the value is on.
-    assert custody.get("allow_private_addresses") is (True if private else None)
-    assert "allow_private_addresses" not in json.dumps(console)
-    vault_container = pod_of(resources, "vault")["containers"][0]
-    assert not any("OIDC" in var["name"] for var in vault_container.get("env", []))
+    assert vault["login"]["policy_file"] == f"{config_paths}/config.toml"
+    assert vault["login"].get("ca_file") == (f"{config_paths}/ca.crt" if with_optional else None)
+    assert set(vault["login"]) <= {"policy_file", "ca_file"}
+    # The private-address switch is the Vault's [unsafe] table, and only when the value is on.
+    assert vault.get("unsafe", {}).get("private_idp_addresses") is (True if private else None)
+    assert set(vault.get("unsafe", {})) <= {"private_idp_addresses"}
+    assert "private_idp_addresses" not in json.dumps(console)
+    assert vault["public_origin"] == console["public_origin"] == "https://custody.example.test"
+    for component in ("console", "vault"):
+        env = pod_of(resources, component)["containers"][0].get("env", [])
+        assert not any(var["name"].startswith("SINETE_") for var in env), env
 
     # Mounts: read-only, mode 0440, no environment secrets.
     for component in ("console", "vault"):
@@ -230,7 +287,7 @@ def check_gateway(data, chart_template, compose_template):
 
 def policy_file(config):
     """The policy file a service's rendered TOML names (the one place that knows the key)."""
-    return tomllib.loads(config)["vault"]["custody"]["oidc_config_file"]
+    return tomllib.loads(config)["login"]["policy_file"]
 
 
 def readme_policy_commands(readme, services):
@@ -285,28 +342,52 @@ def check_compose(data, readme):
         assert not service.get("ports")
         configured = next(mount for mount in service["configs"] if mount["target"] == target)
         configs[name] = data["configs"][configured["source"]]["content"]
-    check_agent(
+    _, console, vault = check_agent(
         configs,
         {"url": "/run/sinete/db-url", "ca": "/run/sinete/postgres-ca.crt"},
         "0.0.0.0:7443",
         "vault",
     )
     assert [str(port["published"]) for port in data["services"]["gateway"]["ports"]] == ["443"]
-    # The Compose Vault carries the login endpoints: it reads the Console's OIDC
-    # file and the Console reads sessions through it. The gateway sends the login
-    # routes to the Vault; no other value of the variable routes them.
-    console = tomllib.loads(configs["console"])
-    assert "session_source" not in console["console"]
+    # The gateway derives PUBLIC_HOST and PUBLIC_AUTHORITY from the origin both files write.
+    gateway_env = data["services"]["gateway"]["environment"]
+    check_origin_agreement([console["public_origin"], vault["public_origin"]], gateway_env)
+    assert console["public_origin"] == "https://custody.example.test"
+    # The Compose Vault carries the login endpoints: its [login] table names the
+    # policy file and the Console reads sessions through it. The gateway sends the
+    # login routes to the Vault; no other value of the variable routes them.
     assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/v1/session"
-    assert tomllib.loads(configs["vault"])["vault"]["custody"]["oidc_config_file"] == "/run/sinete-oidc/config.toml"
-    assert "LOGIN_UPSTREAM" not in data["services"]["gateway"]["environment"]
+    assert vault["login"]["policy_file"] == "/run/sinete-oidc/config.toml"
+    # Compose provisions no release cache; the operator adds console.release_cache_dir with a mount.
+    assert "release_cache_dir" not in console["console"]
+    assert "LOGIN_UPSTREAM" not in gateway_env
+    for name, service in data["services"].items():
+        assert not any(key.startswith("SINETE_") for key in service.get("environment", {})), name
     vault_mounts = {mount["target"]: mount["source"] for mount in data["services"]["vault"]["volumes"]}
     assert vault_mounts["/run/sinete-oidc/config.toml"] == "/run/test-custody/console/oidc.toml"
     check_policy_commands(data, configs, readme)
 
 
+def check_policy_job(data, with_ca, private):
+    """The policy Job reads the same three top-level settings as the Vault, from its ConfigMap and no variable."""
+    resources = {(r["kind"], r["metadata"]["name"]): r for r in data if r}
+    config = tomllib.loads(resources["ConfigMap", "sinete-custody-policy"]["data"]["sinete.toml"])
+    check_no_removed_keys(config)
+    assert set(config) <= {"public_origin", "login", "unsafe"}, config.keys()
+    assert config["public_origin"] == "https://custody.example.test"
+    assert config["login"]["policy_file"] == "/run/secrets/sinete/oidc/config.toml"
+    assert config["login"].get("ca_file") == ("/run/secrets/sinete/oidc/ca.crt" if with_ca else None)
+    assert config.get("unsafe", {}) == ({"private_idp_addresses": True} if private else {})
+    job = next(resource for (kind, _), resource in resources.items() if kind == "Job")
+    container = job["spec"]["template"]["spec"]["containers"][0]
+    assert "env" not in container, container.get("env")
+    assert container["args"][:3] == ["--config", "/etc/sinete/config/sinete.toml", "activate-policy"]
+
+
 if __name__ == "__main__":
-    if sys.argv[1] == "login":
+    if sys.argv[1] == "policy":
+        check_policy_job(json.load(sys.stdin), "with-ca" in sys.argv[2:], "private" in sys.argv[2:])
+    elif sys.argv[1] == "login":
         connections, optional, oidc = sys.argv[2:5]
         extra = sys.argv[5:]
         private = "private" in extra

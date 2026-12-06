@@ -91,6 +91,18 @@ impl Default for Config {
     }
 }
 
+impl Config {
+    /// The addresses this process binds, by configuration key.
+    #[must_use]
+    pub fn listeners(&self) -> Vec<(&'static str, SocketAddr)> {
+        let mut listeners = vec![("edge.listen", self.listen)];
+        if let Some(proxy) = &self.proxy {
+            listeners.push(("edge.proxy.listen", proxy.listen));
+        }
+        listeners
+    }
+}
+
 /// Vault client settings (`[edge.vault]`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -241,6 +253,29 @@ mod tests {
     }
 
     #[test]
+    fn listeners_name_the_addresses_the_process_binds() {
+        let mut config = Config::default();
+        assert_eq!(
+            config.listeners(),
+            [("edge.listen", Config::default().listen)]
+        );
+        let text = format!(
+            r#"
+            ca = {{ cert = "ca.pem", key = "ca.key" }}
+            {MTLS}
+            listen = "127.0.0.1:7499"
+        "#
+        );
+        config.proxy = Some(toml::from_str(&text).unwrap());
+        let names: Vec<_> = config
+            .listeners()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(names, ["edge.listen", "edge.proxy.listen"]);
+    }
+
+    #[test]
     fn parses_a_proxy_table() {
         let text = format!(
             r#"
@@ -253,10 +288,9 @@ mod tests {
             id = "br/ecac"
 
             [[proxy.apps]]
-            host = "legacy.example"
-            id = "br/legacy"
+            host = "second.example"
+            id = "br/second"
             certificate = "cert-2"
-            legacy_tls = true
             port = 8443
 
             [[proxy.packs]]
@@ -283,11 +317,31 @@ mod tests {
         assert_eq!(proxy.apps.len(), 2);
         assert_eq!(proxy.apps[0].port, 443);
         assert!(proxy.apps[0].certificate.is_none());
-        assert!(!proxy.apps[0].legacy_tls);
         assert!(!proxy.apps[0].observation);
-        assert!(proxy.apps[1].legacy_tls);
         assert_eq!(proxy.apps[1].port, 8443);
         assert!(!proxy.packs[0].include_draft);
+    }
+
+    #[test]
+    fn legacy_tls_is_not_a_key_of_an_application() {
+        let text = format!(
+            r#"
+            ca = {{ cert = "ca.pem", key = "ca.key" }}
+            {MTLS}
+
+            [[apps]]
+            host = "portal.example"
+            id = "br/example"
+            legacy_tls = false
+        "#
+        );
+        let error = toml::from_str::<ProxyConfig>(&text)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown field") && error.contains("legacy_tls"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -41,7 +41,8 @@ impl PortalHosts {
     /// # Errors
     ///
     /// Fails on a malformed pack, a bad id or host, a duplicate, or a
-    /// selected id the pack does not have.
+    /// selected id the pack does not have. The last two say so: the message
+    /// names `application_ids`.
     pub fn parse(input: &str, application_ids: Option<&[String]>) -> io::Result<Self> {
         let invalid = || {
             io::Error::new(
@@ -59,7 +60,10 @@ impl PortalHosts {
                 .iter()
                 .any(|id| !selected.insert(id.as_str()))
         {
-            return Err(invalid());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "application_ids lists an application twice",
+            ));
         }
         let mut hosts = HashMap::new();
         let mut known_hosts = HashSet::new();
@@ -108,7 +112,10 @@ impl PortalHosts {
             }
         }
         if selected.is_some_and(|remaining| !remaining.is_empty()) {
-            return Err(invalid());
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "application_ids names an application that the pack does not have",
+            ));
         }
         Ok(Self(hosts))
     }
@@ -123,5 +130,54 @@ impl PortalHosts {
     #[must_use]
     pub fn allows(&self, app: &str, host: &str) -> bool {
         self.0.get(host).is_some_and(|id| id == app)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PACK: &str = r#"
+        [[application]]
+        id = "br/ecac"
+        name = "e-CAC"
+        hosts = ["cav.receita.fazenda.gov.br"]
+        status = "confirmed"
+
+        [[application]]
+        id = "br/sefaz"
+        name = "SEFAZ"
+        hosts = ["www.sefaz.example.gov.br"]
+        status = "confirmed"
+    "#;
+
+    fn ids(values: &[&str]) -> Vec<String> {
+        values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn application_ids_must_be_a_subset_of_the_pack() {
+        let all = PortalHosts::parse(PACK, None).unwrap();
+        assert!(all.allows("br/ecac", "cav.receita.fazenda.gov.br"));
+        assert!(all.allows("br/sefaz", "www.sefaz.example.gov.br"));
+
+        let some = PortalHosts::parse(PACK, Some(&ids(&["br/ecac"]))).unwrap();
+        assert!(some.exposes_application("br/ecac"));
+        assert!(!some.exposes_application("br/sefaz"));
+
+        let unknown = PortalHosts::parse(PACK, Some(&ids(&["br/ecac", "br/missing"])))
+            .err()
+            .unwrap();
+        assert_eq!(
+            unknown.to_string(),
+            "application_ids names an application that the pack does not have"
+        );
+        let twice = PortalHosts::parse(PACK, Some(&ids(&["br/ecac", "br/ecac"])))
+            .err()
+            .unwrap();
+        assert_eq!(
+            twice.to_string(),
+            "application_ids lists an application twice"
+        );
     }
 }

@@ -92,8 +92,6 @@ pub struct Application {
     pub connect_to: Option<String>,
     /// Restricts the application to this vault certificate, if set.
     pub certificate: Option<CertificateId>,
-    /// The portal needs TLS 1.2 renegotiation (legacy connector).
-    pub legacy_tls: bool,
     /// Observation mode (see the [module docs](self)).
     pub observation: bool,
     /// False for an unlisted host tunneled in observation mode: such a
@@ -166,7 +164,6 @@ impl AppRegistry {
                 port: app.port,
                 connect_to: app.connect_to,
                 certificate: app.certificate.map(CertificateId::new),
-                legacy_tls: app.legacy_tls,
                 observation: app.observation,
                 listed: true,
             });
@@ -236,7 +233,6 @@ impl AppRegistry {
             port,
             connect_to: None,
             certificate: None,
-            legacy_tls: false,
             observation: true,
             listed: false,
         }))
@@ -281,7 +277,6 @@ mod tests {
             port: 443,
             connect_to: None,
             certificate: None,
-            legacy_tls: false,
             observation: false,
             observe_domains: Vec::new(),
         }

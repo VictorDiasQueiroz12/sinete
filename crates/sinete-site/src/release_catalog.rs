@@ -1,7 +1,6 @@
 //! Client downloads from the trusted GitHub Releases synchronization cache.
 
 use std::{
-    env,
     fs::{self, File},
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -204,15 +203,6 @@ impl Catalog {
     }
 }
 
-/// An explicitly configured or environment-selected absolute cache directory.
-#[must_use]
-pub fn configured_cache(directory: Option<&Path>) -> Option<PathBuf> {
-    directory
-        .map(Path::to_path_buf)
-        .or_else(|| env::var_os("SINETE_RELEASE_CACHE_DIR").map(PathBuf::from))
-        .filter(|directory| directory.is_absolute())
-}
-
 fn open_regular_file(path: &Path) -> Option<File> {
     if !fs::symlink_metadata(path).ok()?.is_file() {
         return None;
@@ -325,7 +315,7 @@ pub(crate) mod tests {
 
     impl SampleCache {
         pub(crate) fn new() -> Self {
-            let path = env::temp_dir().join(format!("sinete-releases-{}", Uuid::now_v7()));
+            let path = std::env::temp_dir().join(format!("sinete-releases-{}", Uuid::now_v7()));
             fs::create_dir(&path).unwrap();
             Self(path)
         }

@@ -1,7 +1,9 @@
 # Sinete Custody on Kubernetes
 
-The chart runs the single-origin Custody profile. Use a Sinete
-`0.1.0-alpha.3` image for the v1 OIDC policy and activation Job.
+The chart runs the single-origin Custody profile. Use a Sinete image built
+from the same revision as the chart: the chart and the image are released
+together, and a value or a configuration key an old image does not know is
+refused.
 The chart reuses the NGINX configuration
 from [the Compose gateway](../../custody-gateway/).
 The [Workspace chart](../sinete/) is a separate installation profile.
@@ -75,7 +77,7 @@ names the chart projects.
 | `consoleVaultClient` | `ca.crt` CA bundle for the Vault server, `tls.crt` client chain and `tls.key` client key. The leaf has exact DNS SAN `sinete-custody-console` and clientAuth EKU. |
 | `consoleDatabase` | `url` with the Console runtime database URL. |
 | `oidcPolicy` | `oidc.toml` with the Custody OIDC configuration. |
-| `oidcClientSecret` | Optional `client-secret` for a confidential OIDC v1 client. |
+| `oidcClientSecret` | Optional `client-secret` for a confidential OIDC client. |
 | `oidcCa` | Optional `ca.crt` for a private OIDC CA. |
 | `vaultTls` | `tls.crt`, `tls.key` for the Vault HTTPS server, with serverAuth EKU. |
 | `vaultClientCa` | `ca.crt` for the dedicated CA issuing both client leaves. Keep the CA key outside the cluster. |
@@ -98,22 +100,24 @@ UUID stable when replacing pods or restoring the database.
 ## Configure OIDC
 
 Register a single client with `https://<publicHost>/auth/oidc/callback`
-and Authorization Code with PKCE S256. Copy the [shared v1 TOML
-sample](files/oidc-v1.toml), replace the example settings, and store it as
-the `oidc.toml` key of `secrets.oidcPolicy`. The chart projects the file
-and sets `SINETE_VAULT_OIDC_CONFIG` (and `SINETE_VAULT_OIDC_CA_FILE` when
-`secrets.oidcCa` is set) for the policy Job. The Vault Pod mounts the same
-file, client secret and CA and reads them through
-`[vault.custody] oidc_config_file` and `oidc_ca_file`. The Console mounts none
-of them and has no egress to the provider. Set
-`networkPolicy.oidcEgress` so the Vault and the policy Job can reach the provider's HTTPS
-discovery, token and JWKS endpoints. Discovered endpoints must share the
-origin of the configured HTTPS issuer. For a private CA use
-`secrets.oidcCa`.
+and Authorization Code with PKCE S256. Copy the [TOML
+sample](files/oidc.toml), replace the example settings, and store it as
+the `oidc.toml` key of `secrets.oidcPolicy`. The policy file has one format and
+no `version` key: a key that is not in the sample is refused. The chart writes
+the top-level `[login]` table of the Vault's and the policy Job's configuration
+(`policy_file`, and `ca_file` when `secrets.oidcCa` is set); no environment
+variable carries a path. The Vault Pod mounts the policy file, the client
+secret and the CA. The Console mounts none of them and has no egress to the
+provider. Set `networkPolicy.oidcEgress` so the Vault and the policy Job can
+reach the provider's HTTPS discovery, token and JWKS endpoints. Discovered
+endpoints must share the origin of the configured HTTPS issuer. For a private
+CA use `secrets.oidcCa`.
 
 By default the Vault refuses provider addresses that are loopback or private.
 For an identity provider inside the cluster or on a private network, set
-`vault.oidcAllowPrivateAddresses: true`. This is an installation operator
+`unsafe.privateIdpAddresses: true`. The chart writes it as the `[unsafe]`
+switch `private_idp_addresses` of the Vault and the policy Job, and the Vault
+logs a warning at start while it is on. This is an installation operator
 setting, never a tenant setting. It lets the Vault's provider requests reach
 loopback and private ranges (10/8, 172.16/12, 192.168/16, CGNAT, IPv6
 unique-local); link-local addresses (cloud metadata) and the other refused
@@ -121,40 +125,56 @@ ranges stay refused. With it on, `networkPolicy.oidcEgress` is what bounds
 where the Vault can connect, so name the provider narrowly (the selector form
 or a /32), not a wide CIDR. The Console config never gets this key.
 
-For a confidential v1 client, set `secrets.oidcClientSecret` and
+For a confidential client, set `secrets.oidcClientSecret` and
 configure `[oidc.authentication]` with `method = "client_secret_basic"`
-and `client_secret_file = "/run/secrets/sinete/oidc/client-secret"`.
+and `client_secret_file = "/run/secrets/sinete/oidc/client-secret"`. The Vault
+refuses to start when that file is missing or unreadable.
 
 The sample uses the public client default and the `provider_session`
 ordinary login mode. Configure the provider to include both admission and
 role arrays in the signed ID token. The sample requires verified MFA
-for bootstrap and protected roles. On alpha.4 and later, an operator can
-explicitly set `privileged = "provider_session"` to trust the admitted
-provider session and signed roles for these actions.
+for bootstrap and protected roles. An operator can explicitly set
+`privileged = "provider_session"` to trust the admitted provider session and
+signed roles for these actions.
 See the claim mappings and assurance options in the [Compose gateway
 guide](../../custody-gateway/README.md#configure-oidc).
 
 On upgrade, keep the exact existing organization name, public Console
-origin, issuer, subject identifiers, and wrapping key and UUID. An alpha.2
-`[provider]` file can be carried forward unchanged at database policy
-revision zero, including its static endpoints and client authentication.
-For a legacy confidential client, the existing `[provider.authentication]`
-uses `method = "client_secret_basic"` and `client_secret` in the OIDC
-Secret. Keep the legacy `require_response_issuer` setting aligned with the
-provider's support for the authorization response `iss` parameter. Skip
-the policy stage until switching to v1. [Legacy provider file](../../local-sso/oidc.toml)
+origin, issuer, subject identifiers, and wrapping key and UUID. A policy
+file activated before the `version` key was removed gives the same
+registration fingerprint once the key is deleted from it, so the active
+registration stays valid and needs no new activation.
 
 ## Serve client downloads
 
 Set `console.releaseCacheClaim` to an existing PVC in the runtime
-namespace. The Console mounts it read-only and uses
-`SINETE_RELEASE_CACHE_DIR=/var/lib/sinete/releases`. Provision the claim
+namespace. The Console mounts it read-only at `/var/lib/sinete/releases` and
+the chart writes `release_cache_dir` with that path in the `[console]` table;
+the Console refuses to start when the path is not an existing directory.
+Provision the claim
 and refresh its catalog and installer files outside the chart. The
 [release sync tool](../../local-sso/release_sync.py) can populate the
 cache from GitHub Releases. Use a storage access mode that allows the
 publisher to update the cache alongside the reader, and make the
 catalog and installer files readable by UID 65532. An unset claim leaves
 the download page without a local catalog.
+
+## One origin, one value
+
+`publicHost` is the only place the origin is written. The chart renders
+`public_origin = "https://<publicHost>"` at the top of the Console's, the
+Vault's and the policy Job's configuration, and the gateway's `PUBLIC_HOST`
+and `PUBLIC_AUTHORITY` environment variables are derived from the same string,
+so they cannot differ. The WebAuthn relying party id is the host of that origin;
+passkeys registered before this release keep working because it is the host
+they were already registered for. `ci/test-render.sh` asserts the agreement.
+
+## Values the chart refuses
+
+`values.schema.json` refuses every value the chart does not list, at every
+level, so a misspelled or removed value fails the render and names it. The
+only maps that list no keys are those whose keys you choose: annotations and
+label selectors.
 
 ## Install or upgrade
 
@@ -170,13 +190,13 @@ database and OIDC destinations. Replace the example values before use.
 The release choices below produce the DNS SANs shown above. To distribute
 a standalone chart, run `helm package deploy/helm/sinete-custody` and
 use the resulting archive as the chart path in the commands. Helm
-includes the shared NGINX files and the v1 TOML sample in the archive.
+includes the shared NGINX files, the values schema and the TOML sample in the archive.
 
 Run the migration stage first and proceed only if the Job succeeds.
 The migration uses the same image and the `sinete database migrate`
 CLI. Run one migration release at a time for the database. For upgrades,
 take a protected backup, rehearse on an isolated restore, drain in-flight
-uploads and stop old writers before migrating and activating v1.
+uploads and stop old writers before migrating and activating the policy.
 
 ```sh
 helm upgrade --install sinete-schema deploy/helm/sinete-custody \
@@ -185,10 +205,10 @@ helm upgrade --install sinete-schema deploy/helm/sinete-custody \
   --wait --wait-for-jobs --timeout 22m
 ```
 
-For a v1 rollout, run the explicit policy stage after migration and wait
+Run the explicit policy stage after migration and wait
 for it to succeed before installing the runtime. This stage runs
-`sinete --config … activate-policy` with the same public origin and OIDC
-files as the Vault. It uses a dedicated release and the schema-owner Secret.
+`sinete --config … activate-policy` with the same `public_origin`, `[login]` and
+`[unsafe]` settings as the Vault. It uses a dedicated release and the schema-owner Secret.
 The runtime stage never runs activation. `doctor` has a narrower scope: it
 checks that the Console's configuration builds a console, connects to the
 database as the Console and verifies the ledger, read-only. It does not read the
@@ -228,8 +248,6 @@ To return to a known-good policy, restore the corresponding OIDC file,
 run the policy stage again using the current revision, and roll Console by
 changing `console.secretRevision`. This creates a higher revision even if
 the file matches a formerly active policy. Users must sign in again.
-An alpha.3 image can explicitly activate a legacy static file as a new
-revision. Keep alpha.3 or later after activation.
 
 ## Verify the rendering and rollout
 
@@ -287,7 +305,7 @@ login, for instance when the mounted policy is not the active revision.
 ## Enable certificate use from the agent
 
 Install the base profile and initialize the organization with an admitted
-SSO administrator first. Activate a v1 SSO policy for pairing. Use the
+SSO administrator first. Activate the SSO policy for pairing. Use the
 same installation origin and database when upgrading to the agent profile.
 
 The agent connects on public TCP 443 with the `sinete-edge/1` TLS ALPN.
@@ -371,29 +389,51 @@ own identity through SSO. Roll certificate and key consumers with their
 `secretRevision` settings after coordinating trust changes. Preserve the
 Vault wrapping key and the separate Edge audit key.
 
-## Upgrading from the previous release
+## Upgrading
 
-Removed or renamed, with what to do:
+Every value, key and variable removed or renamed, from this release and from
+the one before it. A key that remains in a configuration file stops the
+process at start and the failure names the key that replaces it; a value that
+remains in your values fails the render and names the value.
 
 | Was | Now |
 |---|---|
-| `console.sso_only` in `sinete.toml` | removed; delete it (the chart no longer writes it) |
-| `console.session_source` in `sinete.toml` | removed; delete it (the chart no longer writes it) |
-| chart value `console.sessionSource` | removed; rendering fails while it is set |
-| chart value `gateway.loginUpstream` | removed; the gateway always sends the login routes to the Vault; rendering fails while it is set |
+| chart value `vault.oidcAllowPrivateAddresses` | `unsafe.privateIdpAddresses` |
+| `[vault.custody] allow_private_addresses` | `[unsafe] private_idp_addresses` (top level; the chart writes it) |
+| `[database] disable_tls_for_local_dev`, `[vault.database] disable_tls_for_local_dev`, `[vault.custody] disable_database_tls_for_local_dev` | `[unsafe] database_tls_disabled` (the chart never sets it) |
+| env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
+| `[console] allow_insecure_loopback` | removed; the console serves only HTTPS |
+| `[console] origin`, `[vault.custody] console_origin`, `[vault.custody] public_origin` | top-level `public_origin` (the chart writes it from `publicHost`) |
+| `[console] vault_origin` and the two-hostname mode | removed; the Vault is served on `public_origin` |
+| `[vault.approvals] rp_id`, `[vault.approvals] origins` | removed; the relying party id is the host of `public_origin` |
+| `[vault.custody] oidc_config_file`, `[vault.custody] oidc_ca_file` | `[login] policy_file`, `[login] ca_file` |
+| env `SINETE_VAULT_OIDC_CONFIG`, env `SINETE_VAULT_OIDC_CA_FILE` (policy Job) | `[login]` in the policy Job's configuration (the chart writes it) |
+| env `SINETE_RELEASE_CACHE_DIR` | `[console] release_cache_dir` (the chart writes it with `console.releaseCacheClaim`) |
+| `--database-url-file` fallback env `SINETE_DATABASE_URL_FILE` | removed; pass `--database-url-file` |
+| `[console_services] kek_file` | removed; the console has no audit key |
+| `[edge.proxy.apps] legacy_tls` | removed; no connector exists for TLS renegotiation |
+| OIDC policy file `version = 1` | removed; delete the line, the fingerprint is unchanged |
+| OIDC `[provider]` file (static endpoints, inline `client_secret`) | removed; use `[oidc]`, `[admission]`, `[roles]` and `[assurance]` and `client_secret_file` |
+| sample `files/oidc-v1.toml` | `files/oidc.toml` |
+| `console.sso_only` in `sinete.toml` | removed |
+| `console.session_source` in `sinete.toml` | removed |
+| chart value `console.sessionSource` | removed |
+| chart value `gateway.loginUpstream` | removed; the gateway always sends the login routes to the Vault |
 | gateway variable `LOGIN_UPSTREAM` | removed |
 | `secrets.consoleOidc` | `secrets.oidcPolicy` (the Secret itself is unchanged) |
 | `secrets.consoleOidcCa` | `secrets.oidcCa` |
 | `secrets.consoleOidcClientSecret` | `secrets.oidcClientSecret` |
-| `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` in the policy Job | `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` (the chart sets them) |
+| env `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` of the Vault's configuration |
+| `SINETE_LOG_FORMAT` other than `text` or `json` | refused at start |
+| `--config` or `SINETE_CONFIG` naming a missing file | refused at start (it used to mean defaults) |
 
 Also:
 
-- `console.sso_only` and `console.session_source` in `sinete.toml` are removed
-  keys. A configuration file that still has either one stops the Console at
-  startup as an unknown key. Delete both lines.
 - `[console.custody_gateway] session_url` is required: the Console reads every
   session from the Vault.
+- `[vault.custody] gateway_client_ca` is required: the custody listener serves
+  the one public origin behind the gateway and requires mTLS on every
+  connection.
 - The Console no longer mounts the OIDC policy file, client secret or CA and has
   no network path to the identity provider. Only the Vault (and the policy Job)
   reach it.

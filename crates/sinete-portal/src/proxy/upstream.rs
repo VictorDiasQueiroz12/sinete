@@ -2,18 +2,10 @@
 //!
 //! [`UpstreamConnector`] is the extension point for how the edge reaches a
 //! portal. [`RustlsConnector`] covers TLS 1.2 and 1.3 portals that request a
-//! client certificate in the initial handshake.
-//!
-//! # Legacy portals (TLS 1.2 renegotiation)
-//!
-//! Some portals only ask for the client certificate after the first request,
-//! through a TLS 1.2 renegotiation. rustls does not renegotiate, so those
-//! applications are marked `legacy_tls = true` and need a second connector,
-//! installed with [`super::ProxyBuilder::legacy_connector`]. The plan
-//! (ADR 0001) is a BoringSSL-based connector that takes the same
-//! [`ResolvesClientCert`] and signs the renegotiation handshake through it.
-//! Until one is installed, the proxy refuses `CONNECT` to legacy
-//! applications rather than downgrading anything.
+//! client certificate in the initial handshake. Portals that only ask for the
+//! certificate after the first request, through a TLS 1.2 renegotiation, are
+//! not supported: rustls does not renegotiate, and there is no connector or
+//! configuration switch for them.
 
 use std::fmt;
 use std::sync::Arc;
@@ -60,10 +52,6 @@ pub enum UpstreamError {
     /// The vault refused or could not describe the certificate.
     #[error("client certificate: {0}")]
     Sign(#[from] SignError),
-    /// The application needs TLS renegotiation and no legacy connector is
-    /// installed.
-    #[error("legacy TLS (renegotiation) is not supported yet")]
-    LegacyTlsUnsupported,
     /// HTTP/1.1 over the connection failed.
     #[error("HTTP: {0}")]
     Http(#[from] hyper::Error),

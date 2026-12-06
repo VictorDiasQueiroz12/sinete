@@ -171,7 +171,6 @@ pub struct ProxyBuilder {
     max_recorded_response_body: usize,
     sign_timeout: Duration,
     connect_timeout: Duration,
-    legacy: Option<Arc<dyn UpstreamConnector>>,
     connect_overrides: HashMap<String, String>,
 }
 
@@ -227,14 +226,6 @@ impl ProxyBuilder {
         self
     }
 
-    /// Connector for applications with `legacy_tls = true` (TLS 1.2
-    /// renegotiation). See [`upstream`] for the plan.
-    #[must_use]
-    pub fn legacy_connector(mut self, connector: Arc<dyn UpstreamConnector>) -> Self {
-        self.legacy = Some(connector);
-        self
-    }
-
     /// Dials `addr` for `host` when the host has no `connect_to` of its own
     /// (unlisted hosts in observation mode). For tests and split-horizon
     /// DNS; the portal certificate is still verified against `host`.
@@ -264,7 +255,6 @@ impl ProxyBuilder {
                 choices: ChoiceStore::new(),
                 provider,
                 connector,
-                legacy: self.legacy,
                 max_request_body: self.max_request_body,
                 max_recorded_response_body: self.max_recorded_response_body,
                 sign_timeout: self.sign_timeout,
@@ -311,7 +301,6 @@ struct State {
     choices: ChoiceStore,
     provider: Arc<CryptoProvider>,
     connector: Arc<dyn UpstreamConnector>,
-    legacy: Option<Arc<dyn UpstreamConnector>>,
     max_request_body: usize,
     max_recorded_response_body: usize,
     sign_timeout: Duration,
@@ -373,7 +362,6 @@ impl Proxy {
             max_recorded_response_body: crate::config::DEFAULT_MAX_RECORDED_RESPONSE_BODY,
             sign_timeout: DEFAULT_SIGN_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
-            legacy: None,
             connect_overrides: HashMap::new(),
         }
     }
@@ -620,14 +608,6 @@ async fn handle_connect(
         }
     };
     let state = proxy.state;
-    if app.legacy_tls && state.legacy.is_none() {
-        tracing::warn!(app = %app.id, "CONNECT refused: legacy TLS connector not installed");
-        return refuse(
-            BlockReason::LegacyNotSupported,
-            app.host.clone(),
-            StatusCode::NOT_IMPLEMENTED,
-        );
-    }
     let app = match (&app.connect_to, state.connect_overrides.get(&app.host)) {
         (None, Some(addr)) => Arc::new(Application {
             connect_to: Some(addr.clone()),
@@ -790,7 +770,7 @@ impl Tunnel {
         used: Option<&CertificateId>,
     ) -> Response<ProxyBody> {
         let certificate = match &reason {
-            BlockReason::Denied(_) | BlockReason::LegacyNotSupported => used
+            BlockReason::Denied(_) => used
                 .or(self.app.certificate.as_ref())
                 .map(|c| c.as_str().to_owned()),
             _ => None,
@@ -1149,13 +1129,6 @@ async fn handle_request(
             tracing::info!(app = %app.id, %code, "request refused by the vault");
             return tunnel.block_for(reason, sequence, code, certificate.as_ref());
         }
-        Err(UpstreamError::LegacyTlsUnsupported) => {
-            return tunnel.block(
-                BlockReason::LegacyNotSupported,
-                sequence,
-                StatusCode::NOT_IMPLEMENTED,
-            );
-        }
         Err(e) => {
             tracing::warn!(app = %app.id, error = %e, "upstream request failed");
             return status(StatusCode::BAD_GATEWAY);
@@ -1211,14 +1184,7 @@ async fn connect_upstream(
     certificate: Option<&CertificateId>,
 ) -> Result<SendRequest<Full<Bytes>>, UpstreamError> {
     let app = &tunnel.app;
-    let connector = if app.legacy_tls {
-        state
-            .legacy
-            .as_ref()
-            .ok_or(UpstreamError::LegacyTlsUnsupported)?
-    } else {
-        &state.connector
-    };
+    let connector = &state.connector;
     let remote = match certificate {
         Some(id) => Some(Arc::new(
             RemoteClientCert::fetch(
@@ -1295,7 +1261,6 @@ mod tests {
             port: 443,
             connect_to: None,
             certificate: None,
-            legacy_tls: false,
             observation: false,
             listed: true,
         }

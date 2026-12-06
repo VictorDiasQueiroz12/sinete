@@ -43,13 +43,6 @@ spec:
             - --database-ca-file
             - /run/secrets/sinete/db/ca.crt
             {{- end }}
-          {{- if $policy }}
-          env:
-            - {name: SINETE_VAULT_OIDC_CONFIG, value: /run/secrets/sinete/oidc/config.toml}
-            {{- if .Values.secrets.oidcCa }}
-            - {name: SINETE_VAULT_OIDC_CA_FILE, value: /run/secrets/sinete/oidc/ca.crt}
-            {{- end }}
-          {{- end }}
           {{- include "sinete-custody.containerSecurity" . | nindent 10 }}
           resources:
             requests: {cpu: 50m, memory: 32Mi}

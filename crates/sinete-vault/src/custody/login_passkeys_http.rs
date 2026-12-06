@@ -132,7 +132,7 @@ async fn admin_session(
 
 fn relying_party(state: &Custody) -> Result<RelyingParty, Failure> {
     state
-        .console_origin
+        .origin
         .to_str()
         .ok()
         .and_then(RelyingParty::from_origin)
@@ -406,7 +406,7 @@ async fn approve(
     };
     let login = login_state(state).ok_or(ApprovalAnswer::Unavailable)?;
     let origin = state
-        .console_origin
+        .origin
         .to_str()
         .map_err(|_| ApprovalAnswer::Unavailable)?;
     // The approval is for the console's own origin and nobody else's.

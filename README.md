@@ -49,6 +49,62 @@ portal. The optional browser mode uses an isolated Chromium profile.
 See [docs/architecture.md](docs/architecture.md) and the decisions in
 [docs/adr](docs/adr).
 
+## Configuration
+
+One file, `sinete.toml`, named by `--config` or `SINETE_CONFIG` (a named file
+must exist; without either, `sinete.toml` in the working directory is read if it
+exists). The keys that more than one process reads are at the top level, once:
+
+- `public_origin`, the installation's one public HTTPS origin. The WebAuthn
+  relying party id is its host.
+- `[login]`, the OIDC policy file (`policy_file`) and the identity provider's CA
+  bundle (`ca_file`).
+- `[unsafe]`, every switch that weakens a security property:
+  `database_tls_disabled` and `private_idp_addresses`.
+  All are off, and each one that is on is logged as a warning at start.
+
+`[vault]`, `[edge]` and `[console]` hold only what their process reads. A key
+that is not listed is refused, and so is a key that an earlier release had: the
+failure names the key that replaces it. The binary reads three environment
+variables, `SINETE_CONFIG`, `SINETE_LOG_FORMAT` (`text` or `json`) and
+`RUST_LOG`; none carries a path or switches a behaviour. The doc comments of
+the configuration types and of
+[`crates/sinete-vault/src/config.rs`](crates/sinete-vault/src/config.rs) are the
+reference.
+
+## Upgrading
+
+Every key, variable and chart value removed or renamed, from this release and
+from the one before it:
+
+| Was | Now |
+|---|---|
+| `console.origin`, `vault.custody.console_origin`, `vault.custody.public_origin` | top-level `public_origin` |
+| `console.vault_origin` and the two-hostname mode | removed; the Vault is served on `public_origin` |
+| `vault.approvals.rp_id`, `vault.approvals.origins` | removed; the relying party id is the host of `public_origin`, its only origin is `public_origin` |
+| `vault.custody.oidc_config_file`, `vault.custody.oidc_ca_file` | top-level `[login]` `policy_file`, `ca_file` |
+| env `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` | removed; use `[login]` |
+| `vault.custody.allow_private_addresses` | `[unsafe] private_idp_addresses` |
+| `database.disable_tls_for_local_dev`, `vault.database.disable_tls_for_local_dev`, `vault.custody.disable_database_tls_for_local_dev` | `[unsafe] database_tls_disabled` (the `--disable-tls-for-local-dev` option of the owner commands stays) |
+| env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
+| `console.allow_insecure_loopback` | removed; the console serves only HTTPS |
+| env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` (an absolute path to an existing directory) |
+| env `SINETE_DATABASE_URL_FILE` | removed; pass `--database-url-file` |
+| `vault.custody.gateway_client_ca` (optional) | required: the custody listener serves the one origin behind the gateway and requires mTLS |
+| `console_services.kek_file` | removed; the console has no audit key |
+| `edge.proxy.apps[].legacy_tls` | removed; no connector exists for TLS renegotiation |
+| the hidden `sinete init` command | removed |
+| OIDC policy file `version = 1` | removed; delete the line (the registration fingerprint of the same policy is unchanged, so an active registration stays valid) |
+| OIDC `[provider]` file (static endpoints, `trusted_acr`, inline `client_secret`) | removed; use `[oidc]`, `[admission]`, `[roles]` and `[assurance]`, with `client_secret_file` for a confidential client |
+| sample `oidc-v1.toml` | `oidc.toml` |
+| `SINETE_LOG_FORMAT` other than `text` or `json` | refused at start |
+| `--config` or `SINETE_CONFIG` naming a missing file | refused at start (it used to mean defaults) |
+| chart value `vault.oidcAllowPrivateAddresses` | `unsafe.privateIdpAddresses` |
+| `console.sso_only`, `console.session_source` | removed (earlier release) |
+| chart value `console.sessionSource`, chart value `gateway.loginUpstream`, gateway variable `LOGIN_UPSTREAM`, Compose variable `SINETE_CUSTODY_LOGIN_UPSTREAM` | removed (earlier release) |
+| chart `secrets.consoleOidc`, `secrets.consoleOidcCa`, `secrets.consoleOidcClientSecret` | `secrets.oidcPolicy`, `secrets.oidcCa`, `secrets.oidcClientSecret` (earlier release) |
+| env `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` (earlier release) |
+
 ## Development
 
 Everything runs in Docker; nothing else is needed on the host.

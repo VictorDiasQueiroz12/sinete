@@ -1,4 +1,4 @@
-//! The legacy static provider and the versioned policy share one entry point.
+//! The OIDC policy file: one format, no version key.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -9,7 +9,7 @@ use std::{
 
 use reqwest::Url;
 use secrecy::SecretString;
-use serde::Deserialize;
+use serde::{Deserialize, de::IgnoredAny};
 use serde_json::Value;
 use sinete_keys::a1::LoginPendingKey;
 use zeroize::Zeroizing;
@@ -23,66 +23,35 @@ use super::{
 const MAX_CONFIG_FILE_BYTES: usize = 32 * 1024;
 const MAX_POLICY_VALUES: usize = 64;
 
-enum Settings {
-    Versioned(VersionedSettings),
-    Legacy(LegacySettings),
-}
-
-impl Settings {
-    fn parse(input: &str) -> Result<Self, OidcError> {
-        // Select the format without buffering legacy inline credentials in a
-        // generic TOML value or an untagged Serde enum.
-        #[derive(Deserialize)]
-        struct Version {
-            version: Option<u32>,
-        }
-
-        let version: Version = toml::from_str(input).map_err(|_| OidcError::InvalidConfig)?;
-        match version.version {
-            Some(1) => toml::from_str(input)
-                .map(Self::Versioned)
-                .map_err(|_| OidcError::InvalidConfig),
-            Some(_) => Err(OidcError::InvalidConfig),
-            None => toml::from_str(input)
-                .map(Self::Legacy)
-                .map_err(|_| OidcError::InvalidConfig),
-        }
-    }
+/// The keys of formats this file no longer has. They are probed without being
+/// stored, so an inline secret of the removed format is never held.
+#[derive(Deserialize)]
+struct RemovedKeys {
+    version: Option<IgnoredAny>,
+    enabled: Option<IgnoredAny>,
+    provider: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct LegacySettings {
-    #[serde(default)]
-    enabled: bool,
-    provider: Option<StaticProvider>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StaticProvider {
-    issuer: String,
-    authorization_endpoint: String,
-    token_endpoint: String,
-    jwks_uri: String,
-    client_id: String,
-    authentication: ClientAuthentication,
-    trusted_acr: String,
-    require_response_issuer: bool,
-    role_claim: Option<String>,
-    admin_role: Option<String>,
-    auditor_role: Option<String>,
-    organization: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VersionedSettings {
-    version: u32,
+struct Settings {
     oidc: DiscoveryProvider,
     admission: AdmissionPolicy,
     roles: RoleSettings,
     assurance: AssuranceSettings,
+}
+
+impl Settings {
+    fn parse(input: &str) -> Result<Self, OidcError> {
+        let removed: RemovedKeys = toml::from_str(input).map_err(|_| OidcError::InvalidConfig)?;
+        if removed.version.is_some() {
+            return Err(OidcError::PolicyVersionKey);
+        }
+        if removed.enabled.is_some() || removed.provider.is_some() {
+            return Err(OidcError::PolicyLegacyFormat);
+        }
+        toml::from_str(input).map_err(|_| OidcError::InvalidConfig)
+    }
 }
 
 #[derive(Deserialize)]
@@ -110,7 +79,10 @@ impl DiscoveryAuthentication {
         match self {
             Self::Public => Ok(ClientAuthentication::Public),
             Self::ClientSecretBasic { client_secret_file } => {
-                let bytes = Zeroizing::new(read_file(client_secret_file, MAX_CONFIG_BYTES + 2)?);
+                let bytes = Zeroizing::new(
+                    read_file(client_secret_file, MAX_CONFIG_BYTES + 2)
+                        .map_err(|_| OidcError::ClientSecretFile)?,
+                );
                 let contents = std::str::from_utf8(&bytes).map_err(|_| OidcError::InvalidConfig)?;
                 let secret = contents
                     .strip_suffix("\r\n")
@@ -182,83 +154,57 @@ pub(super) enum PrivilegedAssurance {
     VerifiedMfa,
 }
 
-pub(super) enum AssurancePolicy {
-    Legacy(String),
-    V1 {
-        admission: AdmissionPolicy,
-        login: LoginAssurance,
-        privileged: PrivilegedAssurance,
-        accepted_acr: Vec<String>,
-        max_age_seconds: u64,
-    },
+pub(super) struct AssurancePolicy {
+    pub(super) admission: AdmissionPolicy,
+    pub(super) login: LoginAssurance,
+    pub(super) privileged: PrivilegedAssurance,
+    pub(super) accepted_acr: Vec<String>,
+    pub(super) max_age_seconds: u64,
 }
 
 impl AssurancePolicy {
     pub(super) fn accepted_acr(&self) -> &[String] {
-        match self {
-            Self::Legacy(acr) => std::slice::from_ref(acr),
-            Self::V1 { accepted_acr, .. } => accepted_acr,
-        }
+        &self.accepted_acr
     }
 
     pub(super) fn login_requires_mfa(&self) -> bool {
-        match self {
-            Self::Legacy(_) => true,
-            Self::V1 { login, .. } => *login == LoginAssurance::VerifiedMfa,
-        }
+        self.login == LoginAssurance::VerifiedMfa
     }
 
     pub(super) fn privileged_requires_mfa(&self) -> bool {
-        match self {
-            Self::Legacy(_) => true,
-            Self::V1 { privileged, .. } => *privileged == PrivilegedAssurance::VerifiedMfa,
-        }
+        self.privileged == PrivilegedAssurance::VerifiedMfa
     }
 
     pub(super) fn max_age(&self) -> u64 {
-        match self {
-            Self::Legacy(_) => PRIVILEGED_TTL,
-            Self::V1 {
-                max_age_seconds, ..
-            } => *max_age_seconds,
-        }
+        self.max_age_seconds
     }
 
-    pub(super) fn admission(&self) -> Option<&AdmissionPolicy> {
-        match self {
-            Self::Legacy(_) => None,
-            Self::V1 { admission, .. } => Some(admission),
-        }
+    pub(super) fn admission(&self) -> &AdmissionPolicy {
+        &self.admission
     }
 
-    pub(super) fn validate(&self, admin: Option<&AdminPolicy>) -> Result<(), OidcError> {
-        match self {
-            Self::Legacy(acr) if valid_acr(acr) => Ok(()),
-            Self::Legacy(_) => Err(OidcError::InvalidConfig),
-            Self::V1 {
-                admission,
-                accepted_acr,
-                max_age_seconds,
-                ..
-            } => {
-                let admin = admin.ok_or(OidcError::InvalidConfig)?;
-                if !valid_claim_name(&admission.claim)
-                    || !valid_claim_values(&admission.any_of)
-                    || !(1..=PRIVILEGED_TTL).contains(max_age_seconds)
-                    || (accepted_acr.is_empty()
-                        && (self.login_requires_mfa() || self.privileged_requires_mfa()))
-                    || !distinct_values(accepted_acr)
-                    || !accepted_acr.iter().all(|acr| valid_acr(acr))
-                    || (admin.role_claim == admission.claim
-                        && admission.any_of.iter().any(|value| {
-                            admin.admin_roles.contains(value) || admin.auditor_roles.contains(value)
-                        }))
-                {
-                    return Err(OidcError::InvalidConfig);
-                }
-                Ok(())
-            }
+    pub(super) fn validate(&self, admin: &AdminPolicy) -> Result<(), OidcError> {
+        let Self {
+            admission,
+            accepted_acr,
+            max_age_seconds,
+            ..
+        } = self;
+        if !valid_claim_name(&admission.claim)
+            || !valid_claim_values(&admission.any_of)
+            || !(1..=PRIVILEGED_TTL).contains(max_age_seconds)
+            || (accepted_acr.is_empty()
+                && (self.login_requires_mfa() || self.privileged_requires_mfa()))
+            || !distinct_values(accepted_acr)
+            || !accepted_acr.iter().all(|acr| valid_acr(acr))
+            || (admin.role_claim == admission.claim
+                && admission.any_of.iter().any(|value| {
+                    admin.admin_roles.contains(value) || admin.auditor_roles.contains(value)
+                }))
+        {
+            return Err(OidcError::InvalidConfig);
         }
+        Ok(())
     }
 }
 
@@ -350,37 +296,6 @@ fn read_file(path: impl AsRef<Path>, limit: usize) -> Result<Vec<u8>, OidcError>
     Ok(std::mem::take(&mut *bytes))
 }
 
-fn legacy_config(
-    provider: StaticProvider,
-    redirect_uri: String,
-    sso_only: bool,
-    ca_pem: Option<Vec<u8>>,
-) -> Result<ProviderConfig, OidcError> {
-    let admin = if sso_only {
-        Some(AdminPolicy {
-            role_claim: provider.role_claim.ok_or(OidcError::InvalidConfig)?,
-            admin_roles: vec![provider.admin_role.ok_or(OidcError::InvalidConfig)?],
-            auditor_roles: provider.auditor_role.into_iter().collect(),
-            organization: provider.organization.ok_or(OidcError::InvalidConfig)?,
-        })
-    } else {
-        None
-    };
-    Ok(ProviderConfig {
-        issuer: provider.issuer,
-        authorization_endpoint: provider.authorization_endpoint,
-        token_endpoint: provider.token_endpoint,
-        jwks_uri: provider.jwks_uri,
-        client_id: provider.client_id,
-        policy: AssurancePolicy::Legacy(provider.trusted_acr),
-        redirect_uri,
-        authentication: provider.authentication,
-        require_response_issuer: provider.require_response_issuer,
-        admin,
-        ca_pem,
-    })
-}
-
 async fn discover(http: &GuardedClient, issuer: &str) -> Result<DiscoveryDocument, OidcError> {
     if issuer.len() > MAX_ISSUER_BYTES {
         return Err(OidcError::InvalidConfig);
@@ -396,95 +311,130 @@ async fn discover(http: &GuardedClient, issuer: &str) -> Result<DiscoveryDocumen
     Ok(discovery)
 }
 
-async fn versioned_client(
-    settings: VersionedSettings,
+/// The part of the policy that needs no network and no other file.
+struct Local {
+    issuer: String,
+    client_id: String,
+    admin: AdminPolicy,
+    policy: AssurancePolicy,
+}
+
+impl Local {
+    /// The registration the provider's discovery completes.
+    fn into_config(
+        self,
+        authentication: ClientAuthentication,
+        discovery: DiscoveryDocument,
+        redirect_uri: String,
+        ca_pem: Option<Vec<u8>>,
+    ) -> ProviderConfig {
+        ProviderConfig {
+            issuer: self.issuer,
+            authorization_endpoint: discovery.authorization_endpoint,
+            token_endpoint: discovery.token_endpoint,
+            jwks_uri: discovery.jwks_uri,
+            client_id: self.client_id,
+            policy: self.policy,
+            redirect_uri,
+            authentication,
+            require_response_issuer: discovery.authorization_response_iss_parameter_supported,
+            admin: self.admin,
+            ca_pem,
+        }
+    }
+}
+
+/// Validates what the policy says about itself, before any file or network.
+fn local(settings: Settings) -> Result<(Local, DiscoveryAuthentication), OidcError> {
+    let Settings {
+        oidc,
+        admission,
+        roles,
+        assurance,
+    } = settings;
+    if !valid_code(&oidc.client_id) {
+        return Err(OidcError::InvalidConfig);
+    }
+    let admin = AdminPolicy {
+        role_claim: roles.claim,
+        admin_roles: roles.admin,
+        auditor_roles: roles.auditor,
+        organization: oidc.organization.unwrap_or_else(|| "Sinete".into()),
+    };
+    let policy = AssurancePolicy {
+        admission,
+        login: assurance.login,
+        privileged: assurance.privileged,
+        accepted_acr: assurance.accepted_acr,
+        max_age_seconds: assurance.max_age_seconds,
+    };
+    admin.validate()?;
+    policy.validate(&admin)?;
+    Ok((
+        Local {
+            issuer: oidc.issuer,
+            client_id: oidc.client_id,
+            admin,
+            policy,
+        },
+        oidc.authentication,
+    ))
+}
+
+async fn client(
+    settings: Settings,
     redirect_uri: String,
     ca_pem: Option<Vec<u8>>,
     pending_key: LoginPendingKey,
     fetch: &FetchGuard,
 ) -> Result<OidcClient, OidcError> {
-    if settings.version != 1 || !valid_code(&settings.oidc.client_id) {
-        return Err(OidcError::InvalidConfig);
-    }
-    let admin = AdminPolicy {
-        role_claim: settings.roles.claim,
-        admin_roles: settings.roles.admin,
-        auditor_roles: settings.roles.auditor,
-        organization: settings
-            .oidc
-            .organization
-            .unwrap_or_else(|| "Sinete".into()),
-    };
-    let policy = AssurancePolicy::V1 {
-        admission: settings.admission,
-        login: settings.assurance.login,
-        privileged: settings.assurance.privileged,
-        accepted_acr: settings.assurance.accepted_acr,
-        max_age_seconds: settings.assurance.max_age_seconds,
-    };
-    admin.validate()?;
-    policy.validate(Some(&admin))?;
-    let authentication = settings.oidc.authentication.load()?;
-    let discovery = discover(
-        &guarded_client(fetch, ca_pem.as_deref())?,
-        &settings.oidc.issuer,
-    )
-    .await?;
+    let (local, authentication) = local(settings)?;
+    let authentication = authentication.load()?;
+    let discovery = discover(&guarded_client(fetch, ca_pem.as_deref())?, &local.issuer).await?;
     OidcClient::new(
-        ProviderConfig {
-            issuer: settings.oidc.issuer,
-            authorization_endpoint: discovery.authorization_endpoint,
-            token_endpoint: discovery.token_endpoint,
-            jwks_uri: discovery.jwks_uri,
-            client_id: settings.oidc.client_id,
-            policy,
-            redirect_uri,
-            authentication,
-            require_response_issuer: discovery.authorization_response_iss_parameter_supported,
-            admin: Some(admin),
-            ca_pem,
-        },
+        local.into_config(authentication, discovery, redirect_uri, ca_pem),
         pending_key,
         fetch,
     )
 }
 
+fn read_policy(files: &OidcFiles) -> Result<Settings, OidcError> {
+    let bytes = Zeroizing::new(
+        read_file(&files.policy, MAX_CONFIG_FILE_BYTES).map_err(|_| OidcError::PolicyFile)?,
+    );
+    let input = std::str::from_utf8(&bytes).map_err(|_| OidcError::InvalidConfig)?;
+    Settings::parse(input)
+}
+
+fn read_ca(files: &OidcFiles) -> Result<Option<Vec<u8>>, OidcError> {
+    files
+        .ca
+        .as_ref()
+        .map(|path| read_file(path, MAX_JWKS_BYTES).map_err(|_| OidcError::CaFile))
+        .transpose()
+}
+
+/// Checks everything about the inputs that needs no network: the policy file
+/// parses and is valid, the client-secret file it names (if any) and the CA
+/// bundle can be read. The Vault runs this at start so a permanent mistake
+/// stops it instead of being retried.
+pub(super) fn preflight(files: &OidcFiles) -> Result<(), OidcError> {
+    let (_, authentication) = local(read_policy(files)?)?;
+    authentication.load()?;
+    read_ca(files)?;
+    Ok(())
+}
+
 pub(super) async fn configured(
     files: &OidcFiles,
     origin: &Origin,
-    sso_only: bool,
     pending_key: LoginPendingKey,
     fetch: &FetchGuard,
-) -> Result<Option<OidcClient>, OidcError> {
-    let bytes = Zeroizing::new(read_file(&files.policy, MAX_CONFIG_FILE_BYTES)?);
-    let input = std::str::from_utf8(&bytes).map_err(|_| OidcError::InvalidConfig)?;
-    let settings = Settings::parse(input)?;
-    if matches!(&settings, Settings::Legacy(legacy) if !legacy.enabled) {
-        return Ok(None);
-    }
-    let ca_pem = files
-        .ca
-        .as_ref()
-        .map(|path| read_file(path, MAX_JWKS_BYTES))
-        .transpose()?;
+) -> Result<OidcClient, OidcError> {
+    let settings = read_policy(files)?;
+    let ca_pem = read_ca(files)?;
     let redirect_uri = format!("{}{CALLBACK_PATH}", origin.as_str());
-    match settings {
-        Settings::Legacy(legacy) => {
-            let provider = legacy.provider.ok_or(OidcError::InvalidConfig)?;
-            OidcClient::new(
-                legacy_config(provider, redirect_uri, sso_only, ca_pem)?,
-                pending_key,
-                fetch,
-            )
-        }
-        Settings::Versioned(versioned) => {
-            if !sso_only {
-                return Err(OidcError::InvalidConfig);
-            }
-            versioned_client(versioned, redirect_uri, ca_pem, pending_key, fetch).await
-        }
-    }
-    .map(Some)
+    client(settings, redirect_uri, ca_pem, pending_key, fetch).await
 }
 
 #[cfg(test)]
@@ -498,7 +448,6 @@ mod tests {
     };
 
     const POLICY: &str = r#"
-        version = 1
         [oidc]
         issuer = "https://login.example.test/realms/work"
         client_id = "sinete"
@@ -518,11 +467,8 @@ mod tests {
     "#;
 
     #[test]
-    fn parses_versioned_policy_and_rejects_mixed_or_unknown_fields() {
-        let parsed = Settings::parse(POLICY).unwrap();
-        let Settings::Versioned(settings) = parsed else {
-            panic!("expected versioned settings");
-        };
+    fn parses_the_policy_and_rejects_unknown_fields() {
+        let settings = Settings::parse(POLICY).unwrap();
         assert_eq!(settings.oidc.organization.as_deref(), Some("Test Office"));
         assert_eq!(settings.admission.any_of.len(), 2);
         assert!(matches!(
@@ -531,7 +477,7 @@ mod tests {
         ));
         assert_eq!(settings.assurance.max_age_seconds, PRIVILEGED_TTL);
         for invalid in [
-            POLICY.replace("version = 1", "version = 1\nenabled = true"),
+            POLICY.replace("[oidc]", "extra = true\n[oidc]"),
             POLICY.replace("privileged = \"verified_mfa\"", "privileged = \"unknown\""),
             POLICY.replace(
                 "max_age_seconds = 300",
@@ -543,15 +489,43 @@ mod tests {
         ] {
             assert!(Settings::parse(&invalid).is_err());
         }
-        assert!(matches!(
-            Settings::parse("enabled = false").unwrap(),
-            Settings::Legacy(config) if !config.enabled
-        ));
+    }
+
+    #[test]
+    fn the_version_key_and_the_removed_provider_format_fail_with_a_clear_error() {
+        // The key of the format this file had until now.
+        let error = Settings::parse(&format!("version = 1\n{POLICY}")).err();
+        assert!(matches!(error, Some(OidcError::PolicyVersionKey)));
+        let message = OidcError::PolicyVersionKey.to_string();
+        assert!(message.contains("`version`"), "{message}");
+        // Any version value is refused the same way, not only `1`.
+        for version in ["version = 2", "version = \"1\""] {
+            assert!(matches!(
+                Settings::parse(&format!("{version}\n{POLICY}")).err(),
+                Some(OidcError::PolicyVersionKey)
+            ));
+        }
+        // The removed format: a `[provider]` table, with or without `enabled`.
+        for legacy in [
+            "enabled = false",
+            "enabled = true\n[provider]\nissuer = \"https://login.example.test\"",
+            "[provider]\nissuer = \"https://login.example.test\"",
+        ] {
+            assert!(
+                matches!(
+                    Settings::parse(legacy).err(),
+                    Some(OidcError::PolicyLegacyFormat)
+                ),
+                "{legacy}"
+            );
+        }
+        let message = OidcError::PolicyLegacyFormat.to_string();
+        assert!(message.contains("[provider]"), "{message}");
     }
 
     #[test]
     fn empty_acr_requires_provider_session_for_both_modes() {
-        let Settings::Versioned(settings) = Settings::parse(
+        let settings = Settings::parse(
             &POLICY
                 .replace(
                     "privileged = \"verified_mfa\"",
@@ -562,9 +536,7 @@ mod tests {
                     "accepted_acr = []",
                 ),
         )
-        .unwrap() else {
-            panic!("expected versioned settings");
-        };
+        .unwrap();
 
         let admin = AdminPolicy {
             role_claim: settings.roles.claim,
@@ -573,7 +545,7 @@ mod tests {
             organization: "Test Office".into(),
         };
         let validate = |login, privileged| {
-            AssurancePolicy::V1 {
+            AssurancePolicy {
                 admission: AdmissionPolicy {
                     claim: settings.admission.claim.clone(),
                     any_of: settings.admission.any_of.clone(),
@@ -583,7 +555,7 @@ mod tests {
                 accepted_acr: vec![],
                 max_age_seconds: settings.assurance.max_age_seconds,
             }
-            .validate(Some(&admin))
+            .validate(&admin)
         };
         assert!(validate(settings.assurance.login, settings.assurance.privileged).is_ok());
         assert!(validate(LoginAssurance::VerifiedMfa, settings.assurance.privileged).is_err());
@@ -593,7 +565,6 @@ mod tests {
     #[tokio::test]
     async fn rejects_local_policy_errors_before_discovery() {
         for invalid in [
-            POLICY.replace("version = 1", "version = 2"),
             POLICY.replace("max_age_seconds = 300", "max_age_seconds = 301"),
             POLICY.replace("max_age_seconds = 300", "max_age_seconds = 0"),
             POLICY.replace("admin = [\"sinete-admin\"]", "admin = [\"sinete-access\"]"),
@@ -607,9 +578,9 @@ mod tests {
                 "accepted_acr = [\"2\", \"2\"]",
             ),
         ] {
-            let settings = toml::from_str::<VersionedSettings>(&invalid).unwrap();
+            let settings = toml::from_str::<Settings>(&invalid).unwrap();
             assert!(matches!(
-                versioned_client(
+                client(
                     settings,
                     "https://sinete.example.test/auth/oidc/callback".into(),
                     None,
@@ -693,7 +664,8 @@ mod tests {
     fn a_policy_file_cannot_carry_the_private_address_setting() {
         // The operator's `sinete.toml` is the only home of that setting.
         for invalid in [
-            POLICY.replace("version = 1", "version = 1\nallow_private_addresses = true"),
+            POLICY.replace("[oidc]", "allow_private_addresses = true\n[oidc]"),
+            POLICY.replace("[oidc]", "private_idp_addresses = true\n[oidc]"),
             POLICY.replace(
                 "client_id = \"sinete\"",
                 "client_id = \"sinete\"\nallow_private_addresses = true",
@@ -702,10 +674,143 @@ mod tests {
                 "max_age_seconds = 300",
                 "max_age_seconds = 300\nallow_private_addresses = true",
             ),
-            "enabled = false\nallow_private_addresses = true".to_owned(),
         ] {
             assert!(Settings::parse(&invalid).is_err());
         }
         assert!(Settings::parse(POLICY).is_ok());
+    }
+
+    /// A unique path in the system temporary directory, removed when dropped.
+    struct TempFile(PathBuf);
+
+    impl TempFile {
+        fn new(contents: &[u8]) -> Self {
+            let path = std::env::temp_dir().join(format!("sinete-policy-{}", uuid::Uuid::now_v7()));
+            std::fs::write(&path, contents).unwrap();
+            Self(path)
+        }
+
+        fn missing() -> Self {
+            Self(std::env::temp_dir().join(format!("sinete-policy-{}", uuid::Uuid::now_v7())))
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn secret_policy(secret_file: &Path) -> String {
+        format!(
+            "{POLICY}\n[oidc.authentication]\nmethod = \"client_secret_basic\"\nclient_secret_file = {:?}\n",
+            secret_file.display().to_string()
+        )
+    }
+
+    #[test]
+    fn the_client_secret_file_the_policy_names_must_exist_and_be_readable() {
+        let missing = TempFile::missing();
+        let policy = TempFile::new(secret_policy(&missing.0).as_bytes());
+        let files = OidcFiles {
+            policy: policy.0.clone(),
+            ca: None,
+        };
+        let error = preflight(&files).unwrap_err();
+        assert!(matches!(error, OidcError::ClientSecretFile));
+        assert!(
+            error
+                .to_string()
+                .contains("oidc.authentication.client_secret_file"),
+            "{error}"
+        );
+
+        // With a file in place the same policy passes, whatever the secret is.
+        let secret = TempFile::new(crate::login::oidc::random_value().unwrap().as_bytes());
+        let policy = TempFile::new(secret_policy(&secret.0).as_bytes());
+        let files = OidcFiles {
+            policy: policy.0.clone(),
+            ca: None,
+        };
+        assert!(preflight(&files).is_ok());
+    }
+
+    #[test]
+    fn the_policy_and_ca_files_must_exist_and_the_policy_must_be_the_current_format() {
+        let missing = TempFile::missing();
+        let files = OidcFiles {
+            policy: missing.0.clone(),
+            ca: None,
+        };
+        assert!(matches!(preflight(&files), Err(OidcError::PolicyFile)));
+        let message = OidcError::PolicyFile.to_string();
+        assert!(message.contains("login.policy_file"), "{message}");
+
+        let policy = TempFile::new(POLICY.as_bytes());
+        let files = OidcFiles {
+            policy: policy.0.clone(),
+            ca: Some(missing.0.clone()),
+        };
+        assert!(matches!(preflight(&files), Err(OidcError::CaFile)));
+        let message = OidcError::CaFile.to_string();
+        assert!(message.contains("login.ca_file"), "{message}");
+
+        let versioned = TempFile::new(format!("version = 1\n{POLICY}").as_bytes());
+        let files = OidcFiles {
+            policy: versioned.0.clone(),
+            ca: None,
+        };
+        assert!(matches!(
+            preflight(&files),
+            Err(OidcError::PolicyVersionKey)
+        ));
+    }
+
+    /// The fingerprint of an installation's active registration must survive
+    /// the removal of the `version` key. This is the policy the golden vector
+    /// of `preserves_legacy_registration_and_binds_versioned_policy` (in
+    /// `oidc.rs`) was computed from, written without the key: the registration
+    /// must be the same bytes.
+    #[test]
+    fn a_policy_without_the_version_key_registers_as_the_activated_installation_did() {
+        const ISSUER: &str = "https://idp.example.test";
+        let text = r#"
+            [oidc]
+            issuer = "https://idp.example.test"
+            client_id = "console"
+            organization = "Sample Org"
+            [admission]
+            claim = "sinete_roles"
+            any_of = ["sinete-access"]
+            [roles]
+            claim = "sinete_roles"
+            admin = ["sinete-admin"]
+            auditor = ["sinete-auditor"]
+            [assurance]
+            login = "provider_session"
+            privileged = "verified_mfa"
+            accepted_acr = ["urn:example:strong", "urn:example:stronger"]
+            max_age_seconds = 120
+        "#;
+        let (local, authentication) = local(Settings::parse(text).unwrap()).unwrap();
+        let discovery = DiscoveryDocument {
+            issuer: ISSUER.into(),
+            authorization_endpoint: format!("{ISSUER}/authorize"),
+            token_endpoint: format!("{ISSUER}/token"),
+            jwks_uri: format!("{ISSUER}/jwks"),
+            authorization_response_iss_parameter_supported: true,
+            id_token_signing_alg_values_supported: None,
+            code_challenge_methods_supported: None,
+        };
+        let config = local.into_config(
+            authentication.load().unwrap(),
+            discovery,
+            "https://console.example.test/oidc/example".into(),
+            None,
+        );
+        assert_eq!(
+            crate::login::oidc::registration(&config),
+            crate::login::oidc::tests::GOLDEN_REGISTRATION
+        );
     }
 }

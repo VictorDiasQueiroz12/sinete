@@ -13,7 +13,7 @@ use crate::{
     ui,
 };
 
-pub(crate) use crate::release_catalog::{ASSET_ROUTE, configured_cache};
+pub(crate) use crate::release_catalog::ASSET_ROUTE;
 
 pub(crate) async fn index(
     State(state): ConsoleState,

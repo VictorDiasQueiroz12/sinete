@@ -87,8 +87,6 @@ pub enum BlockReason {
     UnknownHost,
     /// The host is configured, but on another port.
     PortNotAllowed,
-    /// The portal needs TLS renegotiation, which this edge cannot do yet.
-    LegacyNotSupported,
     /// The vault refused by policy.
     Denied(Denial),
     /// The connection did not come with a valid device certificate.
@@ -126,7 +124,6 @@ impl BlockPage {
         match &self.reason {
             BlockReason::UnknownHost => "Site não liberado",
             BlockReason::PortNotAllowed => "Porta não liberada",
-            BlockReason::LegacyNotSupported => "Portal ainda não suportado",
             BlockReason::Denied(d) => d.title.as_deref().unwrap_or("Uso bloqueado pela regra"),
             BlockReason::DeviceMissing => "Computador não reconhecido",
             BlockReason::SessionMissing => "Entre no Sinete",
@@ -147,10 +144,6 @@ impl BlockPage {
             BlockReason::PortNotAllowed => {
                 "Este portal está liberado, mas não nesta porta. Confira o endereço ou fale \
                  com o administrador."
-            }
-            BlockReason::LegacyNotSupported => {
-                "Este portal exige uma versão antiga do protocolo de segurança (renegociação \
-                 TLS) que o Sinete ainda não suporta."
             }
             BlockReason::Denied(d) => d.detail.as_deref().unwrap_or(
                 "Uma regra da sua organização não permite usar este certificado neste site \
