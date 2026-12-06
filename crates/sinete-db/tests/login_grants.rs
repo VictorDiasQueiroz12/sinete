@@ -18,7 +18,7 @@ const ORIGIN: &str = "https://sinete.example.invalid";
 const ORGANIZATION: &str = "Login grants test";
 const ISSUER: &str = "https://idp.example.invalid";
 
-/// Table-level privileges (`S`elect, `I`nsert, `U`pdate, `D`elete) of the Vault
+/// Table-level privileges (S for select, I insert, U update, D delete) of the Vault
 /// and the console after all migrations. Column-level grants do not appear.
 const TABLES: [(&str, &str, &str); 11] = [
     ("custody.sso_policy", "S", "S"),
