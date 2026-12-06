@@ -3,7 +3,7 @@
 Status: proposed
 
 This record lists the decisions that ADRs 0011 to 0014, the protocol draft
-(`docs/protocol/v1.md`), the plans in this directory and
+(`docs/protocol/protocol.md`), the plans in this directory and
 `docs/threat-model-v2.md` refer to as P<n>, A<n>, B<n> and C<n>. Later parts
 override earlier ones where they differ. Nothing here is implemented or
 measured.
@@ -11,13 +11,15 @@ measured.
 ## Parts P and A
 
 Product direction, decided by the owner on 2026-12-05/06:
-P1. The Vault is the product and the centre. It exposes a public, versioned, secure protocol. External SSO (OpenID Connect) is mandatory and enforced by the Vault itself.
+P1. The Vault is the product and the centre. It exposes a public, secure protocol (one protocol, no version, P8). External SSO (OpenID Connect) is mandatory and enforced by the Vault itself.
 P2. The site (admin UI) is a replaceable client with no power of its own. Ryro ships one; anyone may write another that follows the protocol.
 P3. The desktop agent (macOS, Linux, Windows) talks 100% to the Vault. It holds several "Sinetes" (one per Vault URL / tenant) and the person switches between them. Each has its own device key, session and isolated browser profile.
 P4. The Vault is multi-tenant: Ryro sells it as SaaS; the same code stays open source for self-hosting (self-hosted = one tenant).
 P5. Licensing follows Grafana's model and is already merged: server AGPL-3.0-only; proto, core and PC-side crates Apache-2.0; CLA; trademark policy (ADR 0010).
 P6. Setup must be simple on Kubernetes, Docker Compose and a plain VPS, and HA-capable. On the PC the app asks only for the URL.
 P7. The architecture must support many certificate types for platform access worldwide. Right now only Brazil, A1 and A3.
+P8. One protocol, no version (owner, 2026-12-06: "nao quero version nas configs files e nem protocol"). There is no version in a path, a name, a package, an ALPN identifier, a token prefix or a configuration file, and no negotiation. Clients must be current; a client that is not current is refused with a fixed "update required" answer (`426` `update_required`) and is never served an older shape. Reason, in the owner's words: "isso da falha de seguranca, sempre tem que usar up to date". Several versions leave old shapes reachable; everyone must be on the current one. Constants that are inputs to hashes or signatures already stored by an installation (`sinete.change.v1`, `sinete.checkpoint.v1`, `sinete.custody.sso-registration.v1` with its inner `sinete:oidc:registration:v1` and `privileged-session:v2` labels) are fixed constants, not versions, and are not renamed: renaming them breaks verification of existing data.
+P9. Nothing is kept for compatibility (owner, 2026-12-06). No old parameter, key, variable, endpoint or format is accepted in any form: no fallback, no alias, no "legacy" path, no hint that names a removed input. An old file or client is refused by the ordinary "unknown" error. The upgrading tables of the READMEs are the only place that names removed inputs.
 
 Architecture decisions, delegated by the owner and taken on 2026-12-06 (reversible until implemented):
 A1. The portal connection is always opened by the Vault's exposed part; the signature comes from a key provider. "The agent connects to the portal itself" is out of v1.
@@ -30,7 +32,7 @@ A7. Master key (KEK): one provider per tenant: file or Secret, cloud KMS, or the
 A8. Tenancy: the tenant is resolved by hostname/URL before anything else; Postgres row-level security; KEK, ledger chain, SSO policy, admins and quorum per tenant; tokens are not valid across tenants; a service-operator role can create and suspend tenants but cannot read tenant data or approve for them, and its actions appear in the tenant's ledger; per-tenant limits. Multi-tenancy is in the open-source code. Tenant configuration (SSO, admins, rules, packs) lives in the database through the API, not in config files.
 A9. Emergency access without SSO: a quorum of custody passkeys, a short time box, loudly recorded. A new tenant starts in a "setup" state: it accepts no certificate until SSO works and the quorum has passkeys; in SaaS, domain proof by DNS.
 A10. Certificates have three independent axes. Pack (country / trust framework: trust anchors, certificate profile, portal catalogue): Brazil ICP-Brasil now; es-fnmt, eu-eidas, mx-sat and pt exist as data only. Key provider (where the private key lives): imported (A1, envelope-encrypted, exists today), remote signing (A3 in the cloud through the ICP-Brasil PSC API, DOC-ICP-17.01; later the Cloud Signature Consortium API for eIDAS), device (A3 on a token or smartcard, signed by the agent through PKCS#11), pkcs11 (HSM or token on the server). Portal connector (how the portal asks for the certificate): TLS client authentication in the initial handshake now; TLS 1.2 renegotiation and document signing later. Brazil order: A1 imported, A3 cloud, A3 token via the agent, A3 HSM. A provider declares its signature schemes and whether it needs the holder's authorization; the connector picks the TLS version accordingly (TLS 1.3 needs RSA-PSS).
-A11. Modules: sinete-core (types, policy, ledger; gains the pack and key-provider interfaces), sinete-proto (public protocol v1), sinete-packs (new, from sinete-edge packs.rs and apps.rs), sinete-keys (new; the only crate that touches private keys: key providers and KEK providers; from sinete-vault a1.rs and kek.rs), sinete-portal (from sinete-edge: connectors, tunnel, recording; the exposed part), sinete-vault (decides: login, rules, quorum, tenants, ledger; receives OIDC, passkeys and device pairing from sinete-custody-console), sinete-db, sinete-tasks (run by the Vault), sinete-site (from the sinete-custody-console UI; protocol only, no database), sinete-agent and sinete-agent-ui, sinete-ksp and sinete-pkcs11 out of v1. Lower modules never know upper ones. Apache-2.0 crates never depend on AGPL crates.
+A11. Modules: sinete-core (types, policy, ledger; gains the pack and key-provider interfaces), sinete-proto (public the protocol), sinete-packs (new, from sinete-edge packs.rs and apps.rs), sinete-keys (new; the only crate that touches private keys: key providers and KEK providers; from sinete-vault a1.rs and kek.rs), sinete-portal (from sinete-edge: connectors, tunnel, recording; the exposed part), sinete-vault (decides: login, rules, quorum, tenants, ledger; receives OIDC, passkeys and device pairing from sinete-custody-console), sinete-db, sinete-tasks (run by the Vault), sinete-site (from the sinete-custody-console UI; protocol only, no database), sinete-agent and sinete-agent-ui, sinete-ksp and sinete-pkcs11 out of v1. Lower modules never know upper ones. Apache-2.0 crates never depend on AGPL crates.
 
 Known to be unverified: whether a PSC API signs a TLS handshake digest and with which schemes; the WebSocket tunnel and DPoP are design only; what sinete-console has that the custody console lacks.
 
@@ -63,7 +65,7 @@ B8. Setup. A one-time setup token is mandatory. Self-hosted: printed once by `si
 
 B9. Device grant. No `verification_uri_complete`. The person types the code. The approval page needs a fresh SSO login and shows the device name, operating system, address and time. A newly approved device has no certificate access until a rule or an admin approval names it. This is a tenant policy and it is on by default.
 
-B10. Operator API. Separate hostname and separate identity realm. Never served on tenant hostnames. It is not part of the tenant protocol v1; remove the `/v1/operator` surface and the `operator` scope from the protocol draft and describe it only in ADR 0014. The operator cannot change the KEK reference of an active tenant. The drafts must say plainly that in SaaS the operator is also the platform administrator, so "cannot read tenant data" is a property of the API and of customer-held KEKs, not of the platform.
+B10. Operator API. Separate hostname and separate identity realm. Never served on tenant hostnames. It is not part of the tenant protocol; remove the `/api/operator` surface and the `operator` scope from the protocol draft and describe it only in ADR 0014. The operator cannot change the KEK reference of an active tenant. The drafts must say plainly that in SaaS the operator is also the platform administrator, so "cannot read tenant data" is a property of the API and of customer-held KEKs, not of the platform.
 
 B11. Suspended tenant. Unauthenticated requests, including discovery, get a generic 503 with no detail. Authenticated clients get 403 `tenant_suspended`. The discovery document does not publish the tenant state.
 
@@ -119,7 +121,7 @@ C7. `ContentToSign` and its check live in `sinete-keys` with a private construct
 
 C8. The operator API is served by its own process mode of the same binary (`sinete operator`), deployed only in SaaS as its own Deployment, with its own database role limited to the tenant life-cycle tables. The KEK reference lives in a table the operator role can insert into at tenant creation and cannot update. Later changes need the tenant's quorum.
 
-C9. All Vault-served browser pages and browser-facing endpoints live under one reserved prefix, `/vault/`, next to `/v1/` and `/.well-known/`.
+C9. All Vault-served browser pages and browser-facing endpoints live under one reserved prefix, `/vault/`, next to `/api/` and `/.well-known/`.
 
 C10. A name constraint on the tenant CA is a control only after the agent installs the CA as a trust anchor of the isolated browser profile. Today the agent pins the public key with a browser switch.
 
@@ -139,7 +141,7 @@ D1. Disabling a user and pruning expired sessions move to the Vault no later tha
 
 D2. The console keeps its identity-provider egress and its OIDC mounts until its own login code is deleted. The earlier steps do not assert their absence, so a rollback of the gateway switch still reaches the identity provider.
 
-D3. Pending-login state key. There is no stored key and no key table. `sinete-keys` gains one function on the mounted KEK that derives a purpose-labelled subkey with HKDF (the label is fixed in code, for example "sinete login pending v1"). Every Vault replica derives the same key, so the pending state is shared from the start. The key rotates with the KEK: logins in flight at a rotation fail and the person retries. The pending state stays short-lived. Only `sinete-keys` touches the KEK.
+D3. Pending-login state key. There is no stored key and no key table. `sinete-keys` gains one function on the mounted KEK that derives a purpose-labelled subkey with HKDF (the label is fixed in code, for example "sinete login pending"). Every Vault replica derives the same key, so the pending state is shared from the start. The key rotates with the KEK: logins in flight at a rotation fail and the person retries. The pending state stays short-lived. Only `sinete-keys` touches the KEK.
 
 D4. Closing the site-credential path does not close the SSO-session path. Quorum-approved enrolment of a passkey for an existing quorum member is mandatory before `v2` merges to `main`, not optional. Its test must be one that fails today: an SSO session alone cannot add a credential that counts toward a quorum for an existing member.
 

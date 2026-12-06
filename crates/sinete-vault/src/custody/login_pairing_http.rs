@@ -6,7 +6,7 @@
 //!   OIDC policy file: `POST /agent/pair/start` and `POST /agent/pair/token`.
 //!   The agent calls them without a browser, so a request that carries `Origin`
 //!   or `Cookie` is refused, as the console's `protect` does. The wire is the
-//!   console's: bearer `sat1.` token, `challenge` and `verifier`, a 5-minute
+//!   console's: bearer `sat.` token, `challenge` and `verifier`, a 5-minute
 //!   pairing and an 8-hour token;
 //! - the browser endpoint for the gateway peer: `POST /devices` (review,
 //!   approve and revoke), with the guards of the other login routes. Approve and
@@ -14,8 +14,8 @@
 //!   Review answers `200` with the confirmation page, rendered here: it is the
 //!   answer to the `POST` that carried the typed code, and no part of the
 //!   pairing goes into an address (decision B9);
-//! - for the console peer: `POST /internal/login/v1/devices`, the transitional
-//!   contract of `docs/protocol/internal-devices-v1.md`.
+//! - for the console peer: `POST /internal/login/devices`, the transitional
+//!   contract of `docs/protocol/internal-devices.md`.
 //!
 //! The handlers are ports of the console's `device_pair.rs`; the SQL is in
 //! `login::pairing`. The gateway does not route to them yet.
@@ -61,7 +61,7 @@ pub(super) const START_PATH: &str = "/agent/pair/start";
 /// Machine endpoint for one-time challenge redemption.
 pub(super) const TOKEN_PATH: &str = "/agent/pair/token";
 /// Internal endpoint of the console's `/devices` page.
-pub(super) const DEVICES_INTERNAL_PATH: &str = "/internal/login/v1/devices";
+pub(super) const DEVICES_INTERNAL_PATH: &str = "/internal/login/devices";
 
 /// Largest body of a machine or browser pairing request, the console's.
 const MAX_BODY: usize = 1024;
@@ -590,7 +590,7 @@ struct NoneBody {
     status: &'static str,
 }
 
-/// `POST /internal/login/v1/devices`: what the console's `/devices` page shows
+/// `POST /internal/login/devices`: what the console's `/devices` page shows
 /// the person behind the session whose cookie hashes to `proof`, in one
 /// transaction of its own. Neither the proof nor a user code is logged.
 async fn devices_lookup(State(state): State<Arc<Custody>>, request: Request) -> Response {

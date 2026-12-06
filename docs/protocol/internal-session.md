@@ -1,4 +1,4 @@
-# Internal session endpoint, contract v1
+# Internal session endpoint
 
 Specified by plan 0003, section 4.2. Transitional transport between the site (`sinete-site`, process `console`) and the Vault's custody listener. Replaced by the protocol API when the site becomes a protocol client.
 
@@ -8,7 +8,7 @@ Specified by plan 0003, section 4.2. Transitional transport between the site (`s
 - JSON in and out, `Content-Type: application/json`, request body limit 4 KiB, every response `Cache-Control: no-store`.
 - The site calls with a total timeout of 2 seconds and no retry.
 
-## `POST /internal/login/v1/session`
+## `POST /internal/login/session`
 
 Request:
 
@@ -64,12 +64,12 @@ Errors:
 
 The Vault performs the lookup, the registration check (`require_current`) and the access derivation in one transaction of its own. The site's later writes are not covered by that transaction (decision D6).
 
-## `GET /internal/login/v1/ready`
+## `GET /internal/login/ready`
 
 - `200 {"ready":true}` only on a Vault that carries the login handlers and whose OIDC policy file matches the active revision.
 - `503 {"ready":false}` when the policy file is absent or does not match.
 - A Vault without this slice answers 404. The site reports not ready on anything but 200. There is no database source.
 
-## Versioning
+## Releases
 
-The path carries `v1`. A change that removes or renames a field is a new path. Adding a response field is allowed; the site ignores unknown fields. `issuer` is part of the answer from the start; there is no older shape to accept.
+The console and the Vault are released together, and a change to a contract changes both.

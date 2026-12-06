@@ -51,13 +51,12 @@ release" below.
   same table pointing at a file under `vault/`. Without `[login]` it answers `404`/`503` on these routes.
 - Start the Vault and the Console from this release together with the gateway
   configuration; the Console's `/readyz` asks the Vault's
-  `/internal/login/v1/ready`.
+  `/internal/login/ready`.
 - Sign-ins in flight at an upgrade or a rollback must start again.
 - `[console.custody_gateway] session_url` is required.
-- There is one origin. The two-hostname mode (a separate `vault_origin` host)
-  is gone: the `__Host-` session cookie belongs to one host, and the one
-  `public_origin` of the configuration files is also what `PUBLIC_HOST` and
-  `PUBLIC_AUTHORITY` of the gateway are derived from.
+- There is one origin: the `__Host-` session cookie belongs to one host, and
+  the one `public_origin` of the configuration files is also what
+  `PUBLIC_HOST` and `PUBLIC_AUTHORITY` of the gateway are derived from.
 - A further browser route goes in as one line in the `$vault_login_route` map
   (plus its media rule), removed from `$console_route`.
 
@@ -121,9 +120,14 @@ Sinete runtime image runs as UID 65532.
 | Directory | Required files |
 |---|---|
 | `gateway/` | `public.crt`, `public.key` for the public hostname, `console-ca.crt`, `vault-ca.crt`, `vault-client.crt`, `vault-client.key` |
-| `console/` | `oidc.toml`, `server.crt`, `server.key`, `vault-ca.crt`, `client.crt`, `client.key`, `postgres-ca.crt`, Console runtime `db-url` |
+| `console/` | `oidc.toml`, `server.crt`, `server.key`, `vault-ca.crt`, `client.crt`, `client.key`, `postgres-ca.crt`, Console runtime `db-url`, and the directory `releases/` |
 | `vault/` | `server.crt`, `server.key`, `client-ca.crt`, `postgres-ca.crt`, Vault runtime `db-url`, protected 32-byte `wrapping.key` |
 | `migration/` | Schema owner `db-url` and `postgres-ca.crt`, mounted for migration and manual policy activation |
+
+The Console serves its release catalog from `console/releases/`, which Compose
+mounts read-only at `/run/sinete/releases` and names as `release_cache_dir` in
+its `[console]` table. The directory may be empty, but it must exist: the
+Console refuses to start without it.
 
 Console and Vault server certificates need `serverAuth` and SAN DNS
 `console` and `vault`, respectively. Match each CA file to the corresponding
@@ -341,7 +345,7 @@ Set `NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1` and preserve the configured
 Start with `compose.yaml`, migrate the database, activate the policy, and
 complete the first administrator login. Then add `agent.compose.yaml` to
 the same Compose project. The agent uses the existing public hostname
-and TCP 443 with TLS ALPN `sinete-edge/1`. NGINX forwards that connection
+and TCP 443 with TLS ALPN `sinete-edge`. NGINX forwards that connection
 to Edge for device mTLS. Port 7404 stays on the Compose network, and Vault
 gRPC stays private at `vault:7411`.
 
@@ -417,7 +421,7 @@ when replacing containers.
 
 Every key, variable and file removed or renamed, from this release and from
 the one before it. A key that remains in a configuration file stops the
-process at start and the failure names the key that replaces it.
+process at start as an unknown field; the table says what replaced it.
 
 | Was | Now |
 |---|---|
@@ -445,6 +449,19 @@ process at start and the failure names the key that replaces it.
 | `console.session_source` in `sinete.toml` | removed |
 | `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` of the Vault's configuration; the Console service no longer sets them |
 | `[console.custody_gateway] session_url` | now required |
+| `/internal/login/v1/session`, `/internal/login/v1/ready`, `/internal/login/v1/approval`, `/internal/login/v1/devices` | `/internal/login/session`, `/internal/login/ready`, `/internal/login/approval`, `/internal/login/devices`. Internal between the Console and the Vault, which are released together. a hand-written `session_url` (Compose writes it) must now end in `/internal/login/session` |
+| gRPC package `sinete.v1` (`/sinete.v1.Vault/Sign` and the other service paths) | package `sinete` (`/sinete.Vault/Sign`). Internal between the Edge, the Console and the Vault, which are released together |
+| TLS ALPN `sinete-edge/1` | `sinete-edge`. Update the agent and the server together: an agent that offers the old name is not routed to the Edge |
+| agent token prefix `sat1.` | `sat.`. The Vault stores the SHA-256 of the whole token, prefix included, so every token issued before the upgrade stops validating and its agent pairs again (a session lasts 8 hours at most) |
+| sign-ins in flight at the upgrade | start again: the sealing label and the associated data of a pending login lost their `v1`, so a login begun before the restart cannot be resumed |
+| any key, variable or value in this table that is still in your files | fails as an unknown key or value, with no hint of what replaced it |
+| a `public_origin` that is not a lowercase DNS name with a dot (an IP address, `localhost`, a single label, uppercase letters) | refused at start; `*.localhost` names still pass |
+| `vault.approvals.required` or `console.usage_approval_quorum` above 10, or the two different when one file holds both (the Vault's default, 2, counts when its table does not set it) | refused at start |
+| `vault.database.max_connections` or `vault.custody.database_max_connections` of 0 or above 100 | refused at start |
+| `application_ids` (console or Vault) that names an application the pack does not have, or repeats one | refused at start |
+| `console.release_cache_dir` that is relative or names a directory that does not exist | refused at start (Compose now sets `/run/sinete/releases`: create `console/releases/` in the state directory) |
+| an installation whose active policy revision is 0 | has no sign-in until `activate-policy` runs; there is no configuration that works at revision 0 |
+| gateway stream routing on ALPN `sinete-edge/1` (`agent-routing.conf.template`) | exact match on `sinete-edge`; the template is shipped with the release |
 
 The Console no longer mounts the OIDC policy file or CA and has no need to reach
 the identity provider; only the Vault does. Rolling back means the previous

@@ -1,5 +1,5 @@
 //! The production [`RemoteSigner`] and [`SessionVerifier`]: the vault's
-//! `Vault` gRPC service (`proto/sinete/v1/vault.proto`).
+//! `Vault` gRPC service (`proto/sinete/vault.proto`).
 //!
 //! The caller builds the transport (a `tonic::transport::Channel` with the
 //! edge's mTLS identity, or anything else implementing
@@ -53,8 +53,8 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use secrecy::{ExposeSecret, SecretString};
 use sinete_core::signing::KeyAlgorithm;
-use sinete_proto::v1::vault_client::VaultClient;
-use sinete_proto::v1::{
+use sinete_proto::sinete::vault_client::VaultClient;
+use sinete_proto::sinete::{
     ListAllowedCertificatesRequest, RequestContext, SignPurpose, SignRequest as ProtoSignRequest,
 };
 use tonic::client::GrpcService;

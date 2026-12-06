@@ -1,6 +1,5 @@
 //! The contents of `sinete.toml` as the binary reads them: the top-level
-//! settings, the process tables, the checks that span tables, and the errors
-//! an old file gets.
+//! settings, the process tables and the checks that span tables.
 //!
 //! The keys that more than one process reads live at the top level, once:
 //!
@@ -11,8 +10,7 @@
 //!   and nothing else in the file turns these behaviours on.
 //!
 //! The process tables (`[vault]`, `[edge]`, `[console]`) hold only what their
-//! process reads. A key that is not listed is refused, and a key that an
-//! earlier release had is refused with the key that replaces it.
+//! process reads. A key that is not listed is refused as an unknown field.
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -28,7 +26,7 @@ const DEFAULT_FILE: &str = "sinete.toml";
 /// The `[unsafe]` table: every switch that weakens a security property.
 ///
 /// All switches are off by default, and a key that is not listed here is
-/// refused. [`Config::warn_unsafe`] logs one warning line for each switch that
+/// refused. [`Config::unsafe_warnings`] gives one warning line for each switch that
 /// is on when a process starts.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
@@ -46,16 +44,21 @@ pub(crate) struct Unsafe {
 }
 
 impl Unsafe {
-    /// One warning line for each switch that is on, naming the switch.
-    pub(crate) fn warnings(self) -> Vec<String> {
+    /// One warning line for each switch that is on and that the process of
+    /// `scope` reads, naming the switch. The processes that serve connect to
+    /// Postgres; only the Vault talks to the identity provider. The parent of
+    /// `sinete all` reads neither, and each child warns for itself.
+    pub(crate) fn warnings(self, scope: Scope) -> Vec<String> {
         let mut lines = Vec::new();
-        if self.database_tls_disabled {
+        if self.database_tls_disabled
+            && matches!(scope, Scope::Vault | Scope::Edge | Scope::Console)
+        {
             lines.push(
                 "unsafe.database_tls_disabled is on: connections to Postgres are not encrypted"
                     .to_owned(),
             );
         }
-        if self.private_idp_addresses {
+        if self.private_idp_addresses && scope == Scope::Vault {
             lines.push(
                 "unsafe.private_idp_addresses is on: requests to the identity provider may reach loopback and private addresses"
                     .to_owned(),
@@ -95,105 +98,6 @@ pub(crate) struct Config {
     pub(crate) edge_services: Option<admin::EdgeServices>,
 }
 
-/// Keys that earlier releases had, with what replaces each. A file that still
-/// has one fails to load with this text. A path through an array of tables
-/// names the table as `name[]`.
-const REMOVED_KEYS: &[(&str, &str)] = &[
-    (
-        "database.disable_tls_for_local_dev",
-        "set unsafe.database_tls_disabled",
-    ),
-    (
-        "vault.database.disable_tls_for_local_dev",
-        "set unsafe.database_tls_disabled",
-    ),
-    (
-        "vault.custody.disable_database_tls_for_local_dev",
-        "set unsafe.database_tls_disabled",
-    ),
-    (
-        "vault.custody.allow_private_addresses",
-        "set unsafe.private_idp_addresses",
-    ),
-    (
-        "console.allow_insecure_loopback",
-        "removed: the console serves only HTTPS, there is no plain-HTTP mode",
-    ),
-    ("console.origin", "set the top-level public_origin"),
-    (
-        "vault.custody.console_origin",
-        "set the top-level public_origin",
-    ),
-    (
-        "vault.custody.public_origin",
-        "set the top-level public_origin",
-    ),
-    (
-        "console.vault_origin",
-        "removed: the Vault is served on public_origin, there is no second host",
-    ),
-    (
-        "vault.approvals.rp_id",
-        "removed: the relying party id is the host of public_origin",
-    ),
-    (
-        "vault.approvals.origins",
-        "removed: the only origin is public_origin",
-    ),
-    (
-        "vault.custody.oidc_config_file",
-        "set login.policy_file in the top-level [login] table",
-    ),
-    (
-        "vault.custody.oidc_ca_file",
-        "set login.ca_file in the top-level [login] table",
-    ),
-    (
-        "console_services.kek_file",
-        "removed: the console has no audit key",
-    ),
-    (
-        "edge.proxy.apps[].legacy_tls",
-        "removed: the edge has no connector for TLS renegotiation",
-    ),
-    (
-        "console.sso_only",
-        "removed: the console always signs in through the Vault",
-    ),
-    (
-        "console.session_source",
-        "removed: the console always reads sessions from the Vault",
-    ),
-];
-
-/// The keys of `table` that earlier releases had, as `(path, replacement)`.
-fn removed_keys(table: &toml::Table) -> Vec<(&'static str, &'static str)> {
-    fn has(value: &toml::Value, path: &[&str]) -> bool {
-        let Some((first, rest)) = path.split_first() else {
-            return true;
-        };
-        let (key, array) = match first.strip_suffix("[]") {
-            Some(key) => (key, true),
-            None => (*first, false),
-        };
-        let Some(next) = value.get(key) else {
-            return false;
-        };
-        match (array, next.as_array()) {
-            (true, Some(items)) => items.iter().any(|item| has(item, rest)),
-            (true, None) => false,
-            (false, _) => has(next, rest),
-        }
-    }
-
-    let root = toml::Value::Table(table.clone());
-    REMOVED_KEYS
-        .iter()
-        .filter(|(path, _)| has(&root, &path.split('.').collect::<Vec<_>>()))
-        .copied()
-        .collect()
-}
-
 impl Config {
     /// Reads the configuration file.
     ///
@@ -220,17 +124,6 @@ impl Config {
     /// Parses the text of a configuration file and checks what spans tables.
     pub(crate) fn parse(text: &str) -> Result<Self> {
         let table: toml::Table = toml::from_str(text)?;
-        let removed = removed_keys(&table);
-        if !removed.is_empty() {
-            let lines: Vec<String> = removed
-                .iter()
-                .map(|(key, replacement)| format!("{key}: {replacement}"))
-                .collect();
-            bail!(
-                "the file has keys that were removed:\n  {}",
-                lines.join("\n  ")
-            );
-        }
         let mut config: Self = toml::from_str(text)?;
         config.finish(&table)?;
         Ok(config)
@@ -256,21 +149,24 @@ impl Config {
     }
 
     /// The Vault's quorum and the console's must be equal when one file holds
-    /// both. A file with only one of them is checked by that process.
+    /// both. The Vault's value is its effective one: the default when the
+    /// `[vault]` table does not set `approvals.required`. A file without a
+    /// `[vault]` table is checked by the process that reads it.
     fn check_quorum(&self, table: &toml::Table) -> Result<()> {
-        let required = table
-            .get("vault")
-            .and_then(|vault| vault.get("approvals"))
-            .and_then(|approvals| approvals.get("required"))
-            .and_then(toml::Value::as_integer);
         let quorum = self
             .console
             .as_ref()
             .and_then(|console| console.usage_approval_quorum);
-        match (required, quorum) {
-            (Some(required), Some(quorum)) if required != i64::from(quorum) => bail!(
-                "vault.approvals.required ({required}) and console.usage_approval_quorum ({quorum}) must be equal"
-            ),
+        match quorum {
+            Some(quorum)
+                if table.contains_key("vault")
+                    && self.vault.approvals.required != usize::from(quorum) =>
+            {
+                bail!(
+                    "vault.approvals.required ({}) and console.usage_approval_quorum ({quorum}) must be equal",
+                    self.vault.approvals.required
+                )
+            }
             _ => Ok(()),
         }
     }
@@ -300,11 +196,10 @@ impl Config {
         Ok(())
     }
 
-    /// Logs one warning line for each `[unsafe]` switch that is on.
-    pub(crate) fn warn_unsafe(&self) {
-        for line in self.unsafe_switches.warnings() {
-            tracing::warn!("{line}");
-        }
+    /// The warning lines for the `[unsafe]` switches that are on and that the
+    /// process of `scope` reads.
+    pub(crate) fn unsafe_warnings(&self, scope: Scope) -> Vec<String> {
+        self.unsafe_switches.warnings(scope)
     }
 }
 
@@ -318,28 +213,16 @@ fn same_listener(first: SocketAddr, second: SocketAddr) -> bool {
             || second.ip().is_unspecified())
 }
 
-/// Checks `public_origin`: a canonical `https` origin.
+/// Checks `public_origin` with the rule of the code that uses it: a canonical
+/// `https` origin whose host is a DNS name (see
+/// [`sinete_vault::check_public_origin`]).
 fn check_public_origin(value: &str) -> Result<()> {
-    let invalid = || {
-        anyhow::anyhow!(
-            "public_origin must be a canonical origin: https://host with an optional port and nothing else"
-        )
-    };
-    let url = url::Url::parse(value).map_err(|_| invalid())?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || url.port() == Some(0)
-        || url.origin().ascii_serialization() != value
-    {
-        return Err(invalid());
-    }
+    sinete_vault::check_public_origin(value)?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::*;
 
     /// A file that is valid in every table.
@@ -390,7 +273,7 @@ mod tests {
             config.public_origin.as_deref(),
             Some("https://sinete.example.test")
         );
-        // The relying party is the host of the origin, as `approvals.rp_id` was.
+        // The relying party is the host of the origin.
         assert_eq!(config.vault.relying_party().id, "sinete.example.test");
     }
 
@@ -400,7 +283,9 @@ mod tests {
         assert!(config.console.is_none());
         assert!(config.vault.listen.ip().is_loopback());
         assert_eq!(config.unsafe_switches, Unsafe::default());
-        assert!(config.unsafe_switches.warnings().is_empty());
+        for scope in [Scope::All, Scope::Vault, Scope::Edge, Scope::Console] {
+            assert!(config.unsafe_warnings(scope).is_empty());
+        }
     }
 
     #[test]
@@ -438,25 +323,36 @@ mod tests {
     }
 
     #[test]
-    fn unknown_keys_are_rejected_at_every_level() {
+    fn an_unknown_key_is_refused_in_every_table() {
         for text in [
-            "lsiten = 1",
-            "[vault]\nlisten = \"127.0.0.1:1\"\nlsiten = 1",
-            "[edge]\nlisten = \"127.0.0.1:1\"\nlsiten = 1",
-            "[console]\nlsiten = 1",
-            "[login]\npolicy_file = \"/p\"\nversion = 1",
-            "[unsafe]\ndatabase_tls_disable = true",
-            "[database]\nconsole_url_file = \"/u\"\nextra = 1",
+            "unknown_key = 1",
+            "[login]\npolicy_file = \"/p\"\nunknown_key = 1",
+            "[unsafe]\nunknown_key = true",
+            "[vault]\nunknown_key = 1",
+            "[vault.database]\nunknown_key = 1",
+            "[vault.tls]\nunknown_key = 1",
+            "[vault.kek]\nunknown_key = 1",
+            "[vault.approvals]\nunknown_key = 1",
+            "[vault.custody]\nunknown_key = 1",
+            "[edge]\nunknown_key = 1",
+            "[edge.vault]\nunknown_key = 1",
+            "[edge.proxy]\nunknown_key = 1",
+            "[console]\nunknown_key = 1",
+            "[database]\nunknown_key = 1",
+            "[console_services]\nunknown_key = 1",
+            "[edge_services]\nunknown_key = 1",
         ] {
-            assert!(Config::parse(text).is_err(), "{text}");
+            let error = error(text);
+            assert!(error.contains("unknown field"), "{text}: {error}");
+            assert!(error.contains("unknown_key"), "{text}: {error}");
         }
     }
 
     #[test]
     fn the_unsafe_table_refuses_unknown_keys_and_every_switch_is_off_by_default() {
-        let error = error("[unsafe]\nallow_private_addresses = true");
+        let error = error("[unsafe]\nunknown_key = true");
         assert!(error.contains("unknown field"), "{error}");
-        assert!(error.contains("allow_private_addresses"), "{error}");
+        assert!(error.contains("unknown_key"), "{error}");
         let config = Config::parse("[unsafe]").unwrap();
         assert_eq!(config.unsafe_switches, Unsafe::default());
     }
@@ -465,7 +361,7 @@ mod tests {
     fn each_unsafe_switch_that_is_on_produces_one_warning_naming_it() {
         let all =
             Config::parse("[unsafe]\ndatabase_tls_disabled = true\nprivate_idp_addresses = true");
-        let lines = all.unwrap().unsafe_switches.warnings();
+        let lines = all.unwrap().unsafe_warnings(Scope::Vault);
         assert_eq!(lines.len(), 2);
         for (line, name) in lines.iter().zip([
             "unsafe.database_tls_disabled",
@@ -474,124 +370,9 @@ mod tests {
             assert!(line.contains(name), "{line}");
         }
         let one = Config::parse("[unsafe]\nprivate_idp_addresses = true").unwrap();
-        assert_eq!(one.unsafe_switches.warnings().len(), 1);
-    }
-
-    #[test]
-    fn nothing_else_turns_an_unsafe_behaviour_on() {
-        // Every key that used to carry one of these behaviours is refused,
-        // and each refusal names the switch that replaces it.
-        for (text, replacement) in [
-            (
-                "[database]\ndisable_tls_for_local_dev = true",
-                "unsafe.database_tls_disabled",
-            ),
-            (
-                "[vault.database]\ndisable_tls_for_local_dev = true",
-                "unsafe.database_tls_disabled",
-            ),
-            (
-                "[vault.custody]\ndisable_database_tls_for_local_dev = true",
-                "unsafe.database_tls_disabled",
-            ),
-            (
-                "[vault.custody]\nallow_private_addresses = true",
-                "unsafe.private_idp_addresses",
-            ),
-        ] {
-            let error = error(text);
-            assert!(error.contains("were removed"), "{error}");
-            assert!(error.contains(replacement), "{text}: {error}");
-        }
-    }
-
-    #[test]
-    fn every_removed_key_fails_with_the_key_that_replaces_it() {
-        let samples: BTreeMap<&str, &str> = BTreeMap::from([
-            (
-                "database.disable_tls_for_local_dev",
-                "[database]\ndisable_tls_for_local_dev = true",
-            ),
-            (
-                "vault.database.disable_tls_for_local_dev",
-                "[vault.database]\ndisable_tls_for_local_dev = true",
-            ),
-            (
-                "vault.custody.disable_database_tls_for_local_dev",
-                "[vault.custody]\ndisable_database_tls_for_local_dev = true",
-            ),
-            (
-                "vault.custody.allow_private_addresses",
-                "[vault.custody]\nallow_private_addresses = true",
-            ),
-            (
-                "console.allow_insecure_loopback",
-                "[console]\nallow_insecure_loopback = true",
-            ),
-            (
-                "console.origin",
-                "[console]\norigin = \"https://c.example.test\"",
-            ),
-            (
-                "vault.custody.console_origin",
-                "[vault.custody]\nconsole_origin = \"https://c.example.test\"",
-            ),
-            (
-                "vault.custody.public_origin",
-                "[vault.custody]\npublic_origin = \"https://c.example.test\"",
-            ),
-            (
-                "console.vault_origin",
-                "[console]\nvault_origin = \"https://v.example.test\"",
-            ),
-            (
-                "vault.approvals.rp_id",
-                "[vault.approvals]\nrp_id = \"c.example.test\"",
-            ),
-            (
-                "vault.approvals.origins",
-                "[vault.approvals]\norigins = [\"https://c.example.test\"]",
-            ),
-            (
-                "vault.custody.oidc_config_file",
-                "[vault.custody]\noidc_config_file = \"/p\"",
-            ),
-            (
-                "vault.custody.oidc_ca_file",
-                "[vault.custody]\noidc_ca_file = \"/c\"",
-            ),
-            (
-                "console_services.kek_file",
-                "[console_services]\nkek_file = \"/k\"",
-            ),
-            (
-                "edge.proxy.apps[].legacy_tls",
-                "[[edge.proxy.apps]]\nhost = \"a.example\"\nid = \"x/y\"\nlegacy_tls = true",
-            ),
-            ("console.sso_only", "[console]\nsso_only = true"),
-            (
-                "console.session_source",
-                "[console]\nsession_source = \"vault\"",
-            ),
-        ]);
-        for (key, replacement) in REMOVED_KEYS {
-            let text = samples
-                .get(key)
-                .unwrap_or_else(|| panic!("no sample for {key}"));
-            let error = error(text);
-            assert!(error.contains(key), "{key}: {error}");
-            assert!(error.contains(replacement), "{key}: {error}");
-        }
-        assert_eq!(samples.len(), REMOVED_KEYS.len());
-    }
-
-    #[test]
-    fn several_removed_keys_are_all_reported_at_once() {
-        let error = error(
-            "[console]\norigin = \"https://c.example.test\"\n[vault.approvals]\nrp_id = \"c.example.test\"",
-        );
-        assert!(error.contains("console.origin"), "{error}");
-        assert!(error.contains("vault.approvals.rp_id"), "{error}");
+        assert_eq!(one.unsafe_warnings(Scope::Vault).len(), 1);
+        assert!(one.unsafe_warnings(Scope::Edge).is_empty());
+        assert!(one.unsafe_warnings(Scope::Console).is_empty());
     }
 
     #[test]
@@ -615,6 +396,12 @@ mod tests {
             "https://user@sinete.example.test",
             "https://sinete.example.test?x=1",
             "https://SINETE.example.test",
+            "https://192.0.2.10",
+            "https://192.0.2.10:8443",
+            "https://[2001:db8::1]",
+            "https://localhost",
+            "https://localhost:7443",
+            "https://sinete",
             "sinete.example.test",
             "",
         ] {
@@ -629,9 +416,6 @@ mod tests {
             let error = error(&format!("public_origin = \"{origin}\""));
             assert!(error.contains("public_origin"), "{origin}: {error}");
         }
-        // The key that used to allow it is removed, not renamed.
-        let error = error("[console]\nallow_insecure_loopback = true");
-        assert!(error.contains("there is no plain-HTTP mode"), "{error}");
     }
 
     #[test]
@@ -639,10 +423,16 @@ mod tests {
         let console = |quorum: u8| format!("[console]\nusage_approval_quorum = {quorum}");
         let vault = |required: u8| format!("[vault.approvals]\nrequired = {required}");
         assert!(Config::parse(&format!("{}\n{}", vault(2), console(2))).is_ok());
-        let error = error(&format!("{}\n{}", vault(3), console(2)));
+        let mismatch = error(&format!("{}\n{}", vault(3), console(2)));
         assert_eq!(
-            error,
+            mismatch,
             "vault.approvals.required (3) and console.usage_approval_quorum (2) must be equal"
+        );
+        // A `[vault]` table that does not set the quorum has the default, 2.
+        assert!(Config::parse(&format!("[vault]\n{}", console(2))).is_ok());
+        assert_eq!(
+            error(&format!("[vault]\n{}", console(3))),
+            "vault.approvals.required (2) and console.usage_approval_quorum (3) must be equal"
         );
         // A file with one side only is checked by the process that reads it.
         assert!(Config::parse(&console(5)).is_ok());

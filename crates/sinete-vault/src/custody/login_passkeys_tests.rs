@@ -23,7 +23,7 @@ use tower::ServiceExt as _;
 use super::{login_http::LoginSlot, login_passkeys_http::validate_approval, tests::TestMount, *};
 
 const ORIGIN: &str = "https://console.example.test";
-const APPROVAL: &str = "/internal/login/v1/approval";
+const APPROVAL: &str = "/internal/login/approval";
 const START: &str = "/account/passkeys/start";
 const FINISH: &str = "/account/passkeys";
 

@@ -17,7 +17,7 @@ key_path = "/etc/sinete/console.key"
 
 [console.custody_gateway]
 delete_url = "https://vault.localhost:7445/a1/delete"
-session_url = "https://vault.localhost:7445/internal/login/v1/session"
+session_url = "https://vault.localhost:7445/internal/login/session"
 ca_path = "/etc/sinete/custody-vault-ca.crt"
 cert_path = "/etc/sinete/custody-gateway/client.crt"
 key_path = "/etc/sinete/custody-gateway/client.key"

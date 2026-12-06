@@ -5,8 +5,8 @@
 //!   (exact `Origin`, `Sec-Fetch-Site`, body limit, a database permit) and the
 //!   same response headers: `POST /account/passkeys/start` and
 //!   `POST /account/passkeys`, ports of the console's `approval_keys.rs`;
-//! - for the console peer only: `POST /internal/login/v1/approval`, the
-//!   contract of `docs/protocol/internal-approval-v1.md`.
+//! - for the console peer only: `POST /internal/login/approval`, the
+//!   contract of `docs/protocol/internal-approval.md`.
 //!
 //! The gateway does not route the passkey paths here yet; browsers register
 //! passkeys through the console until the routing change.
@@ -42,7 +42,7 @@ use crate::login::{
 
 const START_PATH: &str = "/account/passkeys/start";
 const FINISH_PATH: &str = "/account/passkeys";
-const APPROVAL_PATH: &str = "/internal/login/v1/approval";
+const APPROVAL_PATH: &str = "/internal/login/approval";
 
 /// Largest body of the registration and approval requests.
 const MAX_BODY: usize = 32 * 1024;
@@ -380,7 +380,7 @@ struct ApprovedBody {
     sign_count: u32,
 }
 
-/// `POST /internal/login/v1/approval`.
+/// `POST /internal/login/approval`.
 async fn approval_route(State(state): State<Arc<Custody>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     match approve(&state, &parts.headers, body).await {

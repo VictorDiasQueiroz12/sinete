@@ -40,7 +40,7 @@ key_path = "/run/secrets/sinete/server/tls.key"
 
 [console.custody_gateway]
 delete_url = {{ printf "https://%s:7445/a1/delete" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
-session_url = {{ printf "https://%s:7445/internal/login/v1/session" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
+session_url = {{ printf "https://%s:7445/internal/login/session" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
 ca_path = "/run/secrets/sinete/vault/ca.crt"
 cert_path = "/run/secrets/sinete/vault/tls.crt"
 key_path = "/run/secrets/sinete/vault/tls.key"

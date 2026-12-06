@@ -12,7 +12,7 @@ Decisions cited as P<n>, A<n>, B<n> and C<n> are in the [decision record](0000-d
 
 ## 1. Goal and rule
 
-Move today's code into the A11 modules so that later steps (protocol v1, DPoP, login move, tenancy) land in the right place. Every slice is one pull request and keeps `just ci` green. No slice changes a wire format, a SQL schema, a config key, a CLI flag, a Helm value or a process name. If a slice needs one of those, it is out of this step.
+Move today's code into the A11 modules so that later steps (the protocol, DPoP, login move, tenancy) land in the right place. Every slice is one pull request and keeps `just ci` green. No slice changes a wire format, a SQL schema, a config key, a CLI flag, a Helm value or a process name. If a slice needs one of those, it is out of this step.
 
 Behaviour-preserving means: the existing tests pass with unchanged assertions (a test may change its `use` paths or its fixture setup, not what it asserts), and the smoke scripts that CI runs pass unchanged. One slice (S4) changes the call shape of a database function; it says so and lists the tests whose setup changes.
 
@@ -33,7 +33,7 @@ Licensing rule (B19): nothing moves from an Apache-2.0 crate into an AGPL-3.0-on
 | Crate | License | Owns |
 |---|---|---|
 | `sinete-core` | Apache-2.0 | Domain types, audit events, ledger chain, Merkle, TSA parsing, policy, change encoding, WebAuthn verification, internal PKI (until A4 removes it). Also the key and crypto primitives and interfaces, which all stay: `signing.rs`, `pkcs12.rs`, `crypto.rs` (including `LocalKekProvider`), `sealed_kek.rs`, `shamir.rs`. Gains the `KeyProvider` trait (new code). |
-| `sinete-proto` | Apache-2.0 (AGPL at the alpha.5 tag, see section 2) | The public protocol. Generated gRPC code today; protocol v1 later. |
+| `sinete-proto` | Apache-2.0 (AGPL at the alpha.5 tag, see section 2) | The public protocol. Generated gRPC code today; the protocol later. |
 | `sinete-packs` | AGPL-3.0-only for now (C14) | Country pack data and loaders: application registry, certificate profile, trust anchors, portal catalogue. |
 | `sinete-keys` | AGPL-3.0-only | The server-side providers, all moved from `sinete-vault` (already AGPL): the imported PKCS#12 provider with its RC2 compatibility, the KEK slot. Later remote signing and pkcs11. Rule: only `sinete-keys` loads or uses certificate private keys on the server (see 3.5). |
 | `sinete-db` | AGPL-3.0-only | sqlx migrations, database roles, stores, ledger store, queues, locks. |
@@ -304,7 +304,7 @@ Out of scope and the later step each belongs to:
 - B17, the exposed part losing database access (ledger events and recorded content going to the key part over the socket, with a throughput measurement first): belongs to the step that introduces the socket link between exposed and key parts. Today `sinete-portal` keeps its `sinete-db` edge (section 3.3).
 - B5, the signing input (the key part never signs a caller-supplied digest; TLS 1.3 transcript hash, TLS 1.2 handshake messages): belongs to the protocol and signing step that follows the socket link. In this step the vault keeps signing a digest sent over gRPC, as today.
 - B3, encrypting recorded content to a per-tenant public key, and B2, the per-tenant CA: later steps (tenancy and key part). The audit content key in `sinete-portal` stays (`content.rs`, `ledger.rs`).
-- Protocol changes: protocol v1, discovery document, DPoP, device authorization grant, removal of device certificates and the device CA, removal of ALPN `sinete-edge/1`, the WebSocket tunnel.
+- Protocol changes: the protocol, discovery document, DPoP, device authorization grant, removal of device certificates and the device CA, removal of ALPN `sinete-edge`, the WebSocket tunnel.
 - Login move: OIDC, passkeys and device pairing into the Vault; removing the `sinete-site` -> `sinete-db` edge.
 - Tenancy: tenant resolution, row-level security, per-tenant KEK, ledger chains, policy and quorum; the singleton tables stay.
 - The operator API (ADR 0014): a process mode of the same binary, `sinete operator`, deployed only in SaaS as its own Deployment, with its own database role limited to the tenant life-cycle tables. It is neither the exposed part nor the key part and is not a new crate in this step.

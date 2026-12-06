@@ -309,8 +309,8 @@ pub async fn check_policy(
 /// `fingerprint` is that revision.
 async fn active_revision_of(pool: &PgPool, fingerprint: &[u8; 32]) -> Result<i64, PolicyError> {
     let revision = custody_sso::active_revision(pool).await?;
-    // The policy format has no legacy variant: even revision zero needs an activation.
-    custody_sso::binding(pool, fingerprint, true).await?;
+    // Even revision zero needs an activation.
+    custody_sso::binding(pool, fingerprint).await?;
     Ok(revision)
 }
 

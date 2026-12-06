@@ -1,15 +1,15 @@
 //! The console's only call into the vault: `ApplySignedChange`.
 //!
 //! [`VaultClient`] is what the approval flow depends on. [`GrpcVault`]
-//! speaks the `sinete.v1.Vault` service over any tonic transport the caller
+//! speaks the `sinete.Vault` service over any tonic transport the caller
 //! builds (the binary passes a `tonic::transport::Channel` with mTLS);
 //! [`NoVault`] refuses (no vault configured) and [`RecordingVault`] is a
 //! test double.
 
 use std::sync::Mutex;
 
-use sinete_proto::v1::vault_client::VaultClient as ProtoClient;
-use sinete_proto::v1::{ApplySignedChangeRequest, WebAuthnAssertion};
+use sinete_proto::sinete::vault_client::VaultClient as ProtoClient;
+use sinete_proto::sinete::{ApplySignedChangeRequest, WebAuthnAssertion};
 use tonic::codegen::{Body, Bytes, StdError};
 
 use crate::approvals::SignedApproval;

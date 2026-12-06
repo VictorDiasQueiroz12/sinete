@@ -11,6 +11,7 @@ use aws_lc_rs::digest;
 use crate::audit::AuditEvent;
 use crate::id::EventId;
 
+// Fixed hash and AAD inputs of stored data, not versions: renaming them would stop existing data from verifying or opening.
 const DOMAIN: &[u8] = b"sinete.ledger.v1";
 
 /// A SHA-256 hash in the chain.

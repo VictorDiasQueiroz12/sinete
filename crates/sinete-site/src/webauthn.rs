@@ -1,7 +1,7 @@
 //! The `WebAuthn` assertion as the console carries it to the Vault.
 //!
 //! The console verifies nothing: registration and approval assertions are
-//! verified by the Vault (`docs/protocol/internal-approval-v1.md`), which owns
+//! verified by the Vault (`docs/protocol/internal-approval.md`), which owns
 //! the relying party check, the signature and the counter. The browser side is
 //! `approval_passkeys.js`, served from `/assets` (CSP `script-src 'self'`).
 

@@ -35,7 +35,7 @@ expect_status 404 GET '/a1/upload?extra=1'
 expect_status 404 GET '/a1/%75pload'
 expect_status 404 GET '/a1/../login'
 expect_status 404 GET '//a1/upload'
-expect_status 404 POST '/sinete.v1.Vault/Sign'
+expect_status 404 POST '/sinete.Vault/Sign'
 expect_status 404 GET /livez
 expect_status 404 GET /readyz
 expect_status 421 GET /login -H 'Host: unrelated.example.invalid'

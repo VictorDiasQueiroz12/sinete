@@ -336,8 +336,8 @@ async fn ready_is_true_only_for_a_200() {
 #[test]
 fn the_ready_probe_is_the_sibling_path_of_the_session_url() {
     let sessions = sessions_at(SocketAddr::from(([127, 0, 0, 1], 7445)), VAULT_TIMEOUT);
-    assert_eq!(sessions.ready_url.path(), "/internal/login/v1/ready");
-    assert_eq!(sessions.session_url.path(), "/internal/login/v1/session");
+    assert_eq!(sessions.ready_url.path(), "/internal/login/ready");
+    assert_eq!(sessions.session_url.path(), "/internal/login/session");
     assert_eq!(sessions.ready_url.port(), sessions.session_url.port());
 }
 
@@ -775,7 +775,7 @@ async fn the_policy_client_reads_the_facts_and_ignores_fields_added_later() {
     assert_eq!(facts.revision, 3);
     assert_eq!(facts.max_age_seconds, 300);
     assert_eq!(facts.admin_roles, ["sinete-admin"]);
-    assert_eq!(facts.organization.as_deref(), Some("Example Org"));
+    assert_eq!(facts.organization, "Example Org");
 
     let closed = closed_address().await;
     assert!(matches!(

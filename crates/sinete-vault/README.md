@@ -72,7 +72,7 @@ Routes, by the certificate SAN of the peer (`sinete-custody-gateway` or
 | Peer | Route | Served when |
 |---|---|---|
 | gateway | `POST /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/oidc/reauth`, `POST /auth/logout` | a policy file is configured (`503` until the client is built, `404` otherwise) |
-| console | `POST /internal/login/v1/session`, `GET /internal/login/v1/ready` | always (`503` while login is unavailable) |
+| console | `POST /internal/login/session`, `GET /internal/login/ready` | always (`503` while login is unavailable) |
 
 The browser routes keep the console's guards: an exact single `Origin` equal to
 `public_origin` and a `Sec-Fetch-Site` of `same-origin` (a request without the
@@ -86,7 +86,7 @@ the state, the hash of the binding cookie and the flow, so a row whose unsealed
 columns were rewritten does not open.
 
 The two internal routes are the transitional contract in
-`docs/protocol/internal-session-v1.md`: the console sends the SHA-256 of its
+`docs/protocol/internal-session.md`: the console sends the SHA-256 of its
 session cookie, never the cookie, and the Vault answers from its own database
 transaction. `ready` answers `200` only when this Vault carries the login
 routes and the policy file it built them from is still the active revision.
@@ -101,13 +101,13 @@ can get twice those budgets. Every browser route (login, callback, reauth,
 logout) also takes a permit before it opens a transaction. There are as many
 permits as half the pool (at least one); a route without a free permit answers
 `503` with `Retry-After: 1` at once, never queues, and so leaves connections to
-`/internal/login/v1/session`. Logout does not need the OIDC client: it ends the
+`/internal/login/session`. Logout does not need the OIDC client: it ends the
 session, writes its ledger entry and clears the cookie even when login is not
 built.
 
 Readiness. `/readyz` of the Vault does not depend on login, so an identity
 provider outage does not take certificate operations down. Login readiness is
-`GET /internal/login/v1/ready`. The Vault binds the registration of the active
+`GET /internal/login/ready`. The Vault binds the registration of the active
 revision when it builds the client and keeps it: after an activation, including
 a rollback to a previous fingerprint (which issues a new registration), restart
 the Vault before it serves login again. Until then its login routes and the
@@ -133,7 +133,7 @@ the database, and environment values.
 
 The same KEK file also yields the key that seals the pending state of sign-ins
 in flight (`LocalA1Vault::login_pending_key`, HKDF-SHA256 over the KEK with the
-label `sinete login pending v1` and the KEK UUID). Nothing stores that key, so
+label `sinete login pending` and the KEK UUID). Nothing stores that key, so
 Vault replicas holding the same KEK and UUID share it, and replacing the KEK or
 its UUID makes sign-ins that are in flight fail and start again.
 
@@ -143,8 +143,8 @@ The login code's requests to the identity provider accept only
 `https` to a host name, resolve the name once per request, connect only to
 public addresses, follow no redirect and log one line per request with the host
 and the outcome. The lab, whose provider runs on a local host, can set
-`allow_private_addresses = true` in `[vault.custody]` to let loopback and
-private addresses through; link-local (the cloud metadata address) and the
+`private_idp_addresses = true` in the top-level `[unsafe]` table to let loopback
+and private addresses through; link-local (the cloud metadata address) and the
 other refused ranges stay refused. The setting is read only from `sinete.toml`,
 never from the OIDC policy file, the database or tenant data. Set the
 platform's metadata hop limit on the nodes as well: the address rule is the
@@ -246,3 +246,14 @@ each. The same table, with the console, edge and chart entries, is in the
 | OIDC `[provider]` file | removed; use the one policy format |
 | `console.sso_only`, `console.session_source` | removed (earlier release) |
 | env `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` (earlier release) |
+| `/internal/login/v1/session`, `/internal/login/v1/ready`, `/internal/login/v1/approval`, `/internal/login/v1/devices` | `/internal/login/session`, `/internal/login/ready`, `/internal/login/approval`, `/internal/login/devices`. Internal between the Console and the Vault, which are released together. A hand-written `session_url` of the Console must now end in `/internal/login/session` |
+| gRPC package `sinete.v1` (`/sinete.v1.Vault/Sign` and the other service paths) | package `sinete` (`/sinete.Vault/Sign`). Internal between the Edge, the Console and the Vault, which are released together |
+| TLS ALPN `sinete-edge/1` | `sinete-edge`. Update the agent and the server together: an agent that offers the old name is not routed to the Edge |
+| agent token prefix `sat1.` | `sat.`. The Vault stores the SHA-256 of the whole token, prefix included, so every token issued before the upgrade stops validating and its agent pairs again (a session lasts 8 hours at most) |
+| sign-ins in flight at the upgrade | start again: the sealing label and the associated data of a pending login lost their `v1`, so a login begun before the restart cannot be resumed |
+| any key, variable or value in this table that is still in your files | fails as an unknown key or value, with no hint of what replaced it |
+| a `public_origin` that is not a lowercase DNS name with a dot (an IP address, `localhost`, a single label, uppercase letters) | refused at start; `*.localhost` names still pass |
+| `vault.approvals.required` or `console.usage_approval_quorum` above 10, or the two different when one file holds both (the Vault's default, 2, counts when its table does not set it) | refused at start |
+| `vault.database.max_connections` or `vault.custody.database_max_connections` of 0 or above 100 | refused at start |
+| `application_ids` (console or Vault) that names an application the pack does not have, or repeats one | refused at start |
+| an installation whose active policy revision is 0 | has no sign-in until `activate-policy` runs; there is no configuration that works at revision 0 |

@@ -20,7 +20,7 @@ use super::{A1Error, envelope::KEY_LEN};
 
 /// Purpose label of the HKDF `info` input. It is fixed in code: a key derived
 /// for another purpose from the same wrapping key must use another label.
-const LABEL: &[u8] = b"sinete login pending v1";
+const LABEL: &[u8] = b"sinete login pending";
 
 /// Length of the derived key, in bytes (AES-256).
 const OUTPUT_LEN: usize = KEY_LEN;
@@ -250,7 +250,7 @@ mod tests {
         let kek = random_kek();
         let kek_id = Uuid::now_v7();
         let sealed = derive(&kek, kek_id).unwrap().seal(AAD, PLAINTEXT).unwrap();
-        let other = derive_with_label(&kek, b"sinete login pending v2", kek_id).unwrap();
+        let other = derive_with_label(&kek, b"sinete login pending other", kek_id).unwrap();
         assert_eq!(other.open(AAD, &sealed).unwrap_err(), LoginKeyError::Open);
         let same = derive_with_label(&kek, LABEL, kek_id).unwrap();
         assert_eq!(&**same.open(AAD, &sealed).unwrap(), PLAINTEXT);

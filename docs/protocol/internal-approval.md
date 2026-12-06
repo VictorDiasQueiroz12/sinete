@@ -1,6 +1,6 @@
-# Internal approval endpoint, contract v1
+# Internal approval endpoint
 
-Specified by plan 0003, slice L8 (decision D14). Transitional transport between the site (`sinete-site`, process `console`) and the Vault's custody listener, like `internal-session-v1.md`. Replaced by the protocol API when the site becomes a protocol client.
+Specified by plan 0003, slice L8 (decision D14). Transitional transport between the site (`sinete-site`, process `console`) and the Vault's custody listener, like `internal-session.md`. Replaced by the protocol API when the site becomes a protocol client.
 
 ## What it is for
 
@@ -10,9 +10,9 @@ When an administrator approves a proposal, the passkey's assertion is verified b
 
 - HTTPS on the custody listener, mTLS. Only the peer whose leaf has the DNS SAN `sinete-custody-console` is served (the `Peer::Console` group). Any other peer, or no client certificate, gets the listener's usual refusal for a route outside its group.
 - JSON in and out, `Content-Type: application/json`, request body limit 32 KiB, every response `Cache-Control: no-store`.
-- The site calls with a total timeout of 2 seconds and no retry. The URL is the `session_url` authority with the path `/internal/login/v1/approval`.
+- The site calls with a total timeout of 2 seconds and no retry. The URL is the `session_url` authority with the path `/internal/login/approval`.
 
-## `POST /internal/login/v1/approval`
+## `POST /internal/login/approval`
 
 Request:
 
@@ -69,6 +69,6 @@ Other answers:
 
 The Vault's transaction commits before the site inserts the approval row in its own. If the site's insert then fails, the counter has advanced and the same assertion cannot be replayed; the approver signs again (a fresh assertion has a higher counter), and nothing was recorded without a verified assertion. The reverse case does not exist: the site cannot record an approval the Vault did not verify, and the Vault re-verifies every assertion at apply.
 
-## Versioning
+## Releases
 
-The path carries `v1`. A change that removes or renames a field is a new path. Adding a response field is allowed; the site ignores unknown fields.
+The console and the Vault are released together, and a change to a contract changes both.

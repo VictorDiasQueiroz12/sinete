@@ -4,7 +4,7 @@
 //! A machine asks for a pairing with a device id and a challenge (the SHA-256
 //! of a verifier it keeps). A signed-in person types the user code and approves
 //! the device. The machine then redeems the pairing with its verifier and gets
-//! an agent session token, a bearer credential of the `sat1.` shape that
+//! an agent session token, a bearer credential of the `sat.` shape that
 //! `custody.agent_session` validates. The database stores only the SHA-256 of
 //! the token. The wire (5-minute pairing, 8-hour token, one-time redemption) is
 //! the console's, unchanged.
@@ -24,7 +24,7 @@ use zeroize::Zeroizing;
 use super::{LoginError, store};
 
 /// Prefix of an agent session token.
-pub(crate) const TOKEN_PREFIX: &str = "sat1.";
+pub(crate) const TOKEN_PREFIX: &str = "sat.";
 /// The characters of a user code: no `0`, `1`, `I` or `O`.
 const PAIRING_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
