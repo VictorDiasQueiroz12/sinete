@@ -2086,3 +2086,5 @@ async fn the_session_endpoint_derives_each_case_from_the_rows(pool: PgPool) {
         assert_eq!(body["may_elevate_admin"], elevate_admin);
     }
 }
+
+mod pairing;

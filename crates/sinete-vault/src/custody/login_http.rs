@@ -37,7 +37,7 @@ use sinete_keys::a1::LoginPendingKey;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::Custody;
+use super::{Custody, login_pairing_http};
 use crate::login::{
     LoginError,
     fetch::FetchGuard,
@@ -81,20 +81,20 @@ const PERMISSIONS_POLICY: &str = "accelerometer=(), autoplay=(), camera=(), \
      publickey-credentials-create=(self), publickey-credentials-get=(self)";
 
 /// A fixed window of requests, as the console's `AuthBudget`.
-struct AuthBudget {
+pub(super) struct AuthBudget {
     started: Instant,
     remaining: u16,
 }
 
 impl AuthBudget {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             started: Instant::now(),
             remaining: AUTH_REQUESTS,
         }
     }
 
-    fn take(&mut self, now: Instant) -> bool {
+    pub(super) fn take(&mut self, now: Instant) -> bool {
         if now.duration_since(self.started) >= AUTH_WINDOW {
             self.started = now;
             self.remaining = AUTH_REQUESTS;
@@ -119,9 +119,21 @@ pub(super) struct LoginState {
     /// Budget of the callbacks, per process and separate from `budget`, so a
     /// flood of one cannot deny the other.
     callback_budget: Mutex<AuthBudget>,
+    /// Budgets of the pairing routes (slice L9), per process.
+    pairing: login_pairing_http::Budgets,
 }
 
 impl LoginState {
+    /// The OIDC client and the console origin, for the pairing routes.
+    pub(super) fn parts(&self) -> (&OidcClient, &Origin) {
+        (&self.client, &self.origin)
+    }
+
+    /// The budgets of the pairing routes.
+    pub(super) fn pairing(&self) -> &login_pairing_http::Budgets {
+        &self.pairing
+    }
+
     fn allows_request(&self) -> bool {
         self.budget
             .lock()
@@ -138,7 +150,7 @@ impl LoginState {
 /// Holds the login state once it exists.
 pub(super) type LoginSlot = OnceLock<LoginState>;
 
-fn login_state(state: &Custody) -> Option<&LoginState> {
+pub(super) fn login_state(state: &Custody) -> Option<&LoginState> {
     state.login.as_ref().and_then(|slot| slot.get())
 }
 
@@ -249,6 +261,7 @@ pub(super) async fn build(
         fingerprint,
         budget: Mutex::new(AuthBudget::new()),
         callback_budget: Mutex::new(AuthBudget::new()),
+        pairing: login_pairing_http::Budgets::new(),
     })
 }
 
@@ -406,7 +419,7 @@ impl From<sqlx::Error> for Failure {
 /// do not send it, and the exact `Origin` check still applies. Behind a gateway
 /// that strips the header this check is inert; the gateway must forward it
 /// (slice L6, decision D7).
-fn fetch_site_allows(headers: &HeaderMap) -> bool {
+pub(super) fn fetch_site_allows(headers: &HeaderMap) -> bool {
     headers
         .get_all("sec-fetch-site")
         .iter()
@@ -423,7 +436,11 @@ fn origin_accepts(headers: &HeaderMap, origin: &HeaderValue) -> bool {
 /// exact origin and a fetch site that is not cross-site, and the sign-in
 /// starters are rate limited. No handler reads a body; a declared length over
 /// the limit is refused.
-async fn guard(State(state): State<Arc<Custody>>, request: Request, next: Next) -> Response {
+pub(super) async fn guard(
+    State(state): State<Arc<Custody>>,
+    request: Request,
+    next: Next,
+) -> Response {
     if request.method() == axum::http::Method::POST {
         let headers = request.headers();
         if !fetch_site_allows(headers) || !origin_accepts(headers, &state.console_origin) {
@@ -900,7 +917,7 @@ async fn end_session(state: &Custody, headers: &HeaderMap) -> Result<(), Failure
 
 /// A refusal of the internal endpoints, in the contract's two shapes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum InternalError {
+pub(super) enum InternalError {
     /// `400`: the request is malformed. A bug of the caller.
     InvalidRequest,
     /// `503`: the database or the policy is not available. Never "signed out".
@@ -939,7 +956,7 @@ struct ErrorBody {
     error: &'static str,
 }
 
-fn json_response(status: StatusCode, body: &impl Serialize) -> Response {
+pub(super) fn json_response(status: StatusCode, body: &impl Serialize) -> Response {
     match serde_json::to_vec(body) {
         Ok(bytes) => (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

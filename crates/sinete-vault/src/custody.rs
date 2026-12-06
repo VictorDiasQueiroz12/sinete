@@ -2,6 +2,7 @@ pub(crate) mod agent;
 mod health;
 mod http;
 mod login_http;
+mod login_pairing_http;
 mod store;
 mod tls;
 
