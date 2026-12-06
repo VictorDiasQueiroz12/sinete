@@ -118,6 +118,89 @@ jobs:
       - name: Doctests
         run: cargo test --locked --doc
 
+  # Upgrade harness (plan 0003, section 4.4): the previous release's own site
+  # and database tests, run against the migrations of this checkout. This shows
+  # that binaries of release N-1 keep working on the release N schema, which
+  # is what the expand step of an expand/contract change promises.
+  #
+  # `sinete_db::MIGRATOR` embeds `crates/sinete-db/migrations` at build time.
+  # The site tests name it (`migrator = "sinete_db::MIGRATOR"`) and the bare
+  # `#[sqlx::test]` of the database tests embeds that same directory, so
+  # replacing it before building the previous checkout is enough: its tests
+  # then create their databases from the current migrations.
+  upgrade:
+    name: upgrade (previous release on current migrations)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+        env:
+          POSTGRES_DB: sinete
+          POSTGRES_USER: sinete
+          # Throwaway database that lives only for this job.
+          POSTGRES_PASSWORD: sinete-ci-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sinete"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # `#[sqlx::test]` creates and drops one database per test.
+      DATABASE_URL: postgres://sinete:sinete-ci-only@localhost:5432/sinete
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The previous release is found in the history.
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the previous release
+        id: previous
+        run: |
+          # The previous release is the last commit of `main` that this
+          # checkout builds on: the merge base with `main` on a pull request
+          # (for `v2`, the commit it was created from). On `main` itself it is
+          # the first parent, so a merge of `v2` is tested against the `main`
+          # it replaced. A contract release (plan 0003, K1 to K3) is tested
+          # against the release N tag instead; set the tag here then.
+          head=$(git rev-parse HEAD)
+          base=$(git merge-base HEAD origin/main)
+          if [ "$base" = "$head" ]; then
+            base=$(git rev-parse 'HEAD^1')
+          fi
+          echo "sha=$base" >> "$GITHUB_OUTPUT"
+          git log -1 --format='previous release: %H %s' "$base"
+      - name: Check out the previous release into a second directory
+        env:
+          PREVIOUS: ${{ steps.previous.outputs.sha }}
+        run: git worktree add --detach "$RUNNER_TEMP/previous" "$PREVIOUS"
+      - name: Replace its migrations with the current ones
+        run: |
+          set -eu
+          previous="$RUNNER_TEMP/previous/crates/sinete-db/migrations"
+          rm -rf "$previous"
+          cp -R crates/sinete-db/migrations "$previous"
+          diff -r crates/sinete-db/migrations "$previous"
+          echo "migrations in the previous checkout: $(ls "$previous" | wc -l)"
+          echo "migrations of this checkout: $(ls crates/sinete-db/migrations | wc -l)"
+      - name: Install toolchain (rust-toolchain.toml of the previous release)
+        working-directory: ${{ runner.temp }}/previous
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: ${{ runner.temp }}/previous
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-nextest@0.9.151
+      - name: Site and database tests of the previous release
+        working-directory: ${{ runner.temp }}/previous
+        run: cargo nextest run --locked --no-fail-fast --no-tests=fail -p sinete-site -p sinete-db
+
   docs:
     name: docs
     runs-on: ubuntu-24.04
@@ -250,7 +333,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, docs, msrv, deny, typos, pc-linux, pc-windows]
+    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, typos, pc-linux, pc-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

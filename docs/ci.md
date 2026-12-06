@@ -34,6 +34,7 @@ advisories) and on demand.
 | `fmt` | `cargo fmt --all --check` (`rustfmt.toml`) |
 | `clippy` | `cargo clippy --all-targets -- -D warnings` on the server crates (workspace `default-members`) |
 | `test` | `cargo nextest run` plus doctests, against a `postgres:18` service; `DATABASE_URL` is set for `#[sqlx::test]` |
+| `upgrade` | the previous release's site and database tests (merge base with `main`; on `main`, the first parent) run against the current `crates/sinete-db/migrations`, with a `postgres:18` service. Guards the expand step of an expand/contract migration (plan 0003, 4.4) |
 | `docs` | `cargo doc --no-deps --document-private-items` with `RUSTDOCFLAGS=-D warnings` |
 | `msrv` | `cargo check --all-targets` on the `rust-version` from `Cargo.toml` (e.g. `1.98` → `1.98.0`) |
 | `deny` | `cargo deny check` (`deny.toml`: advisories, licenses, bans incl. `openssl`/`ring`, sources) |
