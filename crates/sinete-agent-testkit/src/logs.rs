@@ -7,6 +7,8 @@ use std::{
 
 use tracing_subscriber::fmt::MakeWriter;
 
+use crate::random;
+
 /// The captured log lines of this process. The capture is global, so it
 /// holds the lines of every test that runs in the binary, which only
 /// makes a "no secret in the logs" check stricter.
@@ -70,9 +72,7 @@ pub fn capture() -> Capture {
             capture
         })
         .clone();
-    let mut nonce = [0_u8; 8];
-    aws_lc_rs::rand::fill(&mut nonce).unwrap();
-    let nonce: String = nonce.iter().map(|byte| format!("{byte:02x}")).collect();
+    let nonce = random::hex(8);
     tracing::info!(probe = %nonce, "testkit log capture probe");
     assert!(
         capture.text().contains(&nonce),

@@ -1,7 +1,7 @@
 //! The live handler against a fake Console, a fake Edge and a fake portal on
 //! loopback, on every operating system.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
 mod common;
 

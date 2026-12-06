@@ -65,7 +65,7 @@ impl Tokens {
     /// Makes every issued token expired for the Edge (the agent's own clock
     /// is not touched).
     pub fn expire_all(&self) {
-        for entry in self.lock().iter_mut() {
+        for entry in &mut *self.lock() {
             entry.expired = true;
         }
     }
@@ -73,7 +73,7 @@ impl Tokens {
     /// Makes the Edge forget every issued token, as when the device is
     /// revoked.
     pub fn revoke_all(&self) {
-        for entry in self.lock().iter_mut() {
+        for entry in &mut *self.lock() {
             entry.registered = false;
         }
     }

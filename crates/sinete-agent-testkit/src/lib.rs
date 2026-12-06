@@ -33,6 +33,7 @@ pub mod lab;
 pub mod logs;
 pub mod pki;
 pub mod portal;
+pub mod random;
 pub mod secrets;
 pub mod tempdir;
 pub mod tokens;

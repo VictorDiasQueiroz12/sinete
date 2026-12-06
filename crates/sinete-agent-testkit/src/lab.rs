@@ -17,6 +17,10 @@ use crate::{
     tokens::{DEFAULT_TTL, Tokens},
 };
 
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "independent switches of a fixture"
+)]
 /// How a [`Lab`] is set up. Start from [`LabSpec::new`] and change fields.
 pub struct LabSpec {
     /// The ALPN protocol the Edge offers.
@@ -151,7 +155,9 @@ impl Lab {
             shown(browser.path()),
         );
         if spec.pin_browser_ca {
-            toml.push_str(&format!("browser_portal_ca = {:?}\n", shown(&portal_ca)));
+            use std::fmt::Write as _;
+
+            let _ = writeln!(toml, "browser_portal_ca = {:?}", shown(&portal_ca));
         }
         let config = write("agent.toml", &toml);
         Self {

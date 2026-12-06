@@ -4,7 +4,7 @@
 //! Each refusal test also checks that the fake portal saw no connection:
 //! nothing the Edge refuses may reach the portal.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
 mod common;
 
@@ -305,12 +305,12 @@ async fn the_token_and_the_verifier_appear_in_no_debug_output_event_error_or_log
     let lab = Lab::start(spec()).await;
     let portal = Portal::load(&lab.config).unwrap();
     let (events, mut received) = mpsc::unbounded_channel();
-    let mut shown = format!("{portal:#?}");
+    let mut shown = vec![format!("{portal:#?}")];
 
     let pairing = portal.start_pairing(&events).await.unwrap();
-    shown += &format!("{pairing:?}{pairing:#?}");
+    shown.push(format!("{pairing:?}{pairing:#?}"));
     let session = pairing.complete(&events).await.unwrap();
-    shown += &format!("{session:?}{session:#?}");
+    shown.push(format!("{session:?}{session:#?}"));
 
     let output = lab.dir().join("page.html");
     lab.edge
@@ -326,16 +326,17 @@ async fn the_token_and_the_verifier_appear_in_no_debug_output_event_error_or_log
     assert!(errors[2].is_ok());
     assert!(matches!(errors[3], Err(Error::Output)));
     for result in &errors {
-        shown += &format!("{result:?}");
+        shown.push(format!("{result:?}"));
         if let Err(error) = result {
-            shown += &format!("{error} {error:?}");
+            shown.push(format!("{error} {error:?}"));
         }
     }
     for event in drain(&mut received) {
-        shown += &format!("{event:?}{event:#?}");
+        shown.push(format!("{event:?}{event:#?}"));
     }
-    shown += &format!("{:?}{:?}", lab.edge.seen(), lab.portal.requests());
+    shown.push(format!("{:?}{:?}", lab.edge.seen(), lab.portal.requests()));
 
+    let shown = shown.join("\n");
     let secrets = lab.secrets();
     assert!(secrets.len() >= 2, "the token and the verifier exist");
     assert!(

@@ -7,10 +7,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use aws_lc_rs::{
-    digest::{SHA256, digest},
-    rand,
-};
+use aws_lc_rs::digest::{SHA256, digest};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
@@ -19,7 +16,7 @@ use hyper_util::rt::TokioIo;
 use tokio::{net::TcpListener, task::JoinHandle};
 use tokio_rustls::TlsAcceptor;
 
-use crate::{pki::Pki, tokens::Tokens};
+use crate::{pki::Pki, random, tokens::Tokens};
 
 /// Pairing code the Console issues (valid for the agent's code check).
 pub const USER_CODE: &str = "ABCDE-FGH23";
@@ -124,12 +121,6 @@ impl Shared {
     }
 }
 
-fn random_hex(bytes: usize) -> String {
-    let mut buffer = vec![0_u8; bytes];
-    rand::fill(&mut buffer).unwrap();
-    buffer.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn reply(status: StatusCode, body: &serde_json::Value) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from(body.to_string())));
     *response.status_mut() = status;
@@ -151,7 +142,7 @@ async fn answer(
 }
 
 fn start(shared: &Shared, body: serde_json::Value) -> Response<Full<Bytes>> {
-    let id = random_hex(16);
+    let id = random::hex(16);
     let pair_id = format!(
         "{}-{}-7{}-8{}-{}",
         &id[..8],

@@ -3,7 +3,7 @@
 //! would reaches the fake portal through the Edge. Runs on every operating
 //! system, with a fake browser that is a Rust executable, not a script.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
 mod common;
 
@@ -362,7 +362,7 @@ async fn the_proxy_password_the_token_and_the_verifier_appear_in_no_debug_event_
     let logs = logs::capture();
     let lab = Lab::start(spec()).await;
     let (handler, mut received) = handler(&lab);
-    let mut shown = format!("{handler:?}");
+    let mut shown = vec![format!("{handler:?}")];
     let mut events = Vec::new();
 
     assert!(matches!(
@@ -371,7 +371,7 @@ async fn the_proxy_password_the_token_and_the_verifier_appear_in_no_debug_event_
     ));
     events.push(next(&mut received).await);
     let proxy = open(&handler).await;
-    shown += &format!("{proxy:?}{proxy:#?}");
+    shown.push(format!("{proxy:?}{proxy:#?}"));
     let (user, password) = basic(&proxy);
     assert_eq!(user, PROXY_USER);
     let started = lab.browser.started().await;
@@ -383,7 +383,7 @@ async fn the_proxy_password_the_token_and_the_verifier_appear_in_no_debug_event_
     .await
     .unwrap_or_else(|reply| panic!("the proxy refused: {}", reply.head));
     assert_eq!(page.body, lab.portal.body());
-    shown += &format!("{:?}", status(&handler).await);
+    shown.push(format!("{:?}", status(&handler).await));
     lab.browser.quit(0);
     events.push(next(&mut received).await);
     assert_eq!(
@@ -393,10 +393,11 @@ async fn the_proxy_password_the_token_and_the_verifier_appear_in_no_debug_event_
         }
     );
     for event in &events {
-        shown += &format!("{event:?}{event:#?}");
+        shown.push(format!("{event:?}{event:#?}"));
     }
-    shown += &format!("{:?}{:?}", lab.edge.seen(), lab.portal.requests());
+    shown.push(format!("{:?}{:?}", lab.edge.seen(), lab.portal.requests()));
 
+    let shown = shown.join("\n");
     let mut secrets = lab.secrets();
     secrets.push(password);
     assert!(secrets.len() >= 3);

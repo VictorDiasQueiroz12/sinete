@@ -1,7 +1,7 @@
 //! The fake Edge is strict: these tests drive it with raw TLS clients, so
 //! that the agent's tests can rely on its refusals meaning something.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
-#![allow(clippy::unwrap_used, clippy::panic)]
+#![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
 use std::{io, sync::Arc};
 
@@ -233,18 +233,18 @@ async fn scripted_refusals_come_one_each_and_then_the_edge_tunnels_again() {
         Refusal::SessionInvalid,
     ]);
     let target = portal_target();
-    let mut heads = Vec::new();
+    let mut answers = Vec::new();
     for _ in 0..3 {
         let mut stream = dial(&lab, Some(lab.pki.device()), ALPN).await.unwrap();
-        heads.push(
+        answers.push(
             connect_head(&mut stream, &target, Some(&token))
                 .await
                 .unwrap(),
         );
     }
-    assert!(heads[0].starts_with("HTTP/1.1 503 ") && !heads[0].contains("X-Sinete"));
-    assert!(heads[1].starts_with("HTTP/1.1 403 ") && heads[1].contains("assurance-required"));
-    assert!(heads[2].starts_with("HTTP/1.1 403 ") && heads[2].contains("session-invalid"));
+    assert!(answers[0].starts_with("HTTP/1.1 503 ") && !answers[0].contains("X-Sinete"));
+    assert!(answers[1].starts_with("HTTP/1.1 403 ") && answers[1].contains("assurance-required"));
+    assert!(answers[2].starts_with("HTTP/1.1 403 ") && answers[2].contains("session-invalid"));
     assert_eq!(lab.portal.connections(), 0);
     let mut stream = dial(&lab, Some(lab.pki.device()), ALPN).await.unwrap();
     let head = connect_head(&mut stream, &target, Some(&token))

@@ -21,8 +21,7 @@ pub async fn until(what: &str, mut check: impl FnMut() -> bool) {
 
 /// Awaits `future`, panicking, naming `what`, after [`PATIENCE`].
 pub async fn bounded<T>(what: &str, future: impl Future<Output = T>) -> T {
-    match timeout(PATIENCE, future).await {
-        Ok(value) => value,
-        Err(_) => panic!("timed out waiting for {what}"),
-    }
+    timeout(PATIENCE, future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
 }

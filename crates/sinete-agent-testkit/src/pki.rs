@@ -48,7 +48,7 @@ fn authority() -> Authority {
     }
 }
 
-fn issue(authority: &Authority, params: CertificateParams) -> Identity {
+fn issue(authority: &Authority, params: &CertificateParams) -> Identity {
     let key = KeyPair::generate().unwrap();
     let certificate = params.signed_by(&key, &authority.issuer).unwrap();
     Identity {
@@ -65,7 +65,7 @@ fn device(authority: &Authority) -> Identity {
         format!("urn:sinete:device:{DEVICE_ID}").try_into().unwrap(),
     )];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    issue(authority, params)
+    issue(authority, &params)
 }
 
 /// The certificates of one test deployment: the server CA that signs the
@@ -99,11 +99,11 @@ impl Pki {
         let portal_ca = authority();
         let server = issue(
             &server_ca,
-            CertificateParams::new(vec!["127.0.0.1".into()]).unwrap(),
+            &CertificateParams::new(vec!["127.0.0.1".into()]).unwrap(),
         );
         let portal = issue(
             &portal_ca,
-            CertificateParams::new(vec![PORTAL_HOST.into()]).unwrap(),
+            &CertificateParams::new(vec![PORTAL_HOST.into()]).unwrap(),
         );
         Self {
             server_ca_pem: server_ca.pem,

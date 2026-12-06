@@ -9,7 +9,6 @@ use std::{
     },
 };
 
-use aws_lc_rs::rand;
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Request, Response, StatusCode, body::Incoming, service::service_fn};
@@ -17,7 +16,7 @@ use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsAcceptor;
 
-use crate::pki::Pki;
+use crate::{pki::Pki, random};
 
 /// What the portal saw in one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,9 +47,7 @@ impl FakePortal {
     /// A portal whose page is a random string, so that a test proves it
     /// read this page and not a canned one.
     pub fn new(pki: &Pki) -> Self {
-        let mut bytes = [0_u8; 12];
-        rand::fill(&mut bytes).unwrap();
-        let body: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let body = random::hex(12);
         Self {
             state: Arc::new(State {
                 acceptor: TlsAcceptor::from(Arc::new(pki.server_config(pki.portal(), &[]))),
