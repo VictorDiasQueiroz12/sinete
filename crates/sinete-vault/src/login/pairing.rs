@@ -553,6 +553,6 @@ mod tests {
         let second = new_agent_token().unwrap();
         assert!(first.starts_with(TOKEN_PREFIX));
         assert_eq!(first.len(), TOKEN_PREFIX.len() + 43);
-        assert!(first.as_str() != second.as_str());
+        assert_ne!(first.as_str(), second.as_str());
     }
 }

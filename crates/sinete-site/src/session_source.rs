@@ -1588,14 +1588,15 @@ session_source = "database"
         assert_eq!(list.devices, ["PC-1"]);
         assert_eq!(list.pending, ["PC-2"]);
         assert_eq!(list.review, Some((pair, "PC-3".to_owned())));
-        let sent = seen.lock().unwrap();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0]["proof"], URL_SAFE_NO_PAD.encode([7; 32]).as_str());
-        assert_eq!(sent[0]["origin"], ORIGIN);
-        assert_eq!(sent[0]["review_code"], "ABCDE-FGHJK");
+        {
+            let sent = seen.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert_eq!(sent[0]["proof"], URL_SAFE_NO_PAD.encode([7; 32]).as_str());
+            assert_eq!(sent[0]["origin"], ORIGIN);
+            assert_eq!(sent[0]["review_code"], "ABCDE-FGHJK");
+        }
 
         // Without a code, the field is left out.
-        drop(sent);
         sessions.devices(&[7; 32], None).await.unwrap();
         assert!(seen.lock().unwrap()[1].get("review_code").is_none());
     }
