@@ -19,6 +19,7 @@ use crate::pki::PORTAL_HOST;
 const STEP: Duration = Duration::from_secs(30);
 
 /// The proxy's answer to a `CONNECT`, and the connection it came on.
+#[derive(Debug)]
 pub struct ConnectReply {
     /// The status line, for example `HTTP/1.1 407 Proxy Authentication
     /// Required`.
