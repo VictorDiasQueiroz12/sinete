@@ -130,3 +130,37 @@ C12. A setup token reaches a Kubernetes installation through an operator-provide
 C13. Emergency access needs N of M custody passkeys, following the tenant's quorum rule.
 
 C14. The re-modularization step relicenses nothing. Code that is AGPL today stays in an AGPL crate when it moves: `sinete-packs` is created as AGPL-3.0-only, and the WebAuthn registration code stays in an AGPL crate. This overrides the `sinete-packs` line of B19. Moving either to Apache-2.0 is a separate, later decision of the owner.
+
+## Part D
+
+Taken on 2026-12-06 after an independent review of plan 0003 (login inside the Vault) against the code. They concern the login step only, and plan 0003 applies them. Where a decision names a step, plan 0003 gives the slice.
+
+D1. Disabling a user and pruning expired sessions move to the Vault no later than the step that revokes the console's session writes, and both are in that step's acceptance tests. Otherwise the revoke would break user disablement and silently stop pruning.
+
+D2. The console keeps its identity-provider egress and its OIDC mounts until its own login code is deleted. The earlier steps do not assert their absence, so a rollback of the gateway switch still reaches the identity provider.
+
+D3. Pending-login state key. There is no stored key and no key table. `sinete-keys` gains one function on the mounted KEK that derives a purpose-labelled subkey with HKDF (the label is fixed in code, for example "sinete login pending v1"). Every Vault replica derives the same key, so the pending state is shared from the start. The key rotates with the KEK: logins in flight at a rotation fail and the person retries. The pending state stays short-lived. Only `sinete-keys` touches the KEK.
+
+D4. Closing the site-credential path does not close the SSO-session path. Quorum-approved enrolment of a passkey for an existing quorum member is mandatory before `v2` merges to `main`, not optional. Its test must be one that fails today: an SSO session alone cannot add a credential that counts toward a quorum for an existing member.
+
+D5. Expand and contract across releases. `v2` merges to `main` with the expand migrations and the code. The contract migrations (the revokes) ship in the following release. Rollback of a contract step is a forward re-grant migration, and the plan says so. An upgrade test runs the previous release's site database tests against the new migrations.
+
+D6. Check-then-write at the site is no longer atomic once sessions live in the Vault. The plan states it, lists the operations affected, and relies on the Vault's re-check at apply and at `vault_a1_authorize`. Moving those writes behind the Vault belongs to the "site as a client" step.
+
+D7. The gateway forwards `Cookie`, `Sec-Fetch-Site` and `Accept` on the Vault-served login paths. `test-startup.py` gains an assertion at the gateway level. The Vault's guard is tested through the gateway, not only through its router.
+
+D8. SSRF guard for the Vault's identity-provider fetches. Only `https`. No IP-literal issuer. Resolve once and connect to the resolved address (a custom resolver, pinned per request). Refuse loopback, link-local, private (10/8, 172.16/12, 192.168/16), CGNAT 100.64/10, 0.0.0.0/8, multicast, IPv6 unique-local and link-local, IPv4-mapped IPv6 of any refused range, and the NAT64 and 6to4 prefixes. No redirects. Response size and time limits as today or stricter. One log line per fetch with the host and the outcome, never the body. A test with a fake resolver that changes its answer between calls. "Allow private addresses" is an operator setting in `sinete.toml`, off by default, meant for the lab, never tenant-configurable, and not part of the registration fingerprint.
+
+D9. The Vault's database role is granted `SELECT` on `custody.sso_policy`, which the Vault's start-up check reads and which an earlier migration revoked from it.
+
+D10. Replicas. With D3 the login state is shared from the start, so more than one Vault replica is allowed and the chart default of 2 stays. The console stays at one replica until its own login is removed. Per-process rate limits remain until they are moved to the database, and the plan says what that means with two Vault replicas. The custody database pool size becomes a configuration value, raised for the lookup load, with the sizing marked unverified until measured.
+
+D11. Deployment order. The Vault handlers ship first. The console gains the Vault session source with the default still "database". The console default flips only after the Vault pods carry the endpoint. The gateway routing switch is last and separate.
+
+D12. Paths. The login step keeps every existing browser-facing path, including the ones that are not the OIDC callback, so there is one cutover and no alias period. This is a stated deviation from C9 for this step only. The move under `/vault/` is the protocol step.
+
+D13. The contract release also revokes the console's writes on `public.console_users` (including `enabled`) and `console_sso_identities`, with the registry tables, under D5.
+
+D14. The apply-time counter check stays at 0 as today. The counter is updated when the assertion is verified at approval, in the Vault. The plan specifies the transaction boundary and the internal endpoint's request and response fields.
+
+D15. The plan's section on verification claims only what CI proves. It lists as work: a gateway-level test for the login paths, a fixture identity provider that exercises cookies and redirects, and the upgrade test of D5.
