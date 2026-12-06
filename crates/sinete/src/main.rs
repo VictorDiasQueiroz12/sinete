@@ -38,7 +38,7 @@ enum Cmd {
     Vault,
     /// Run the edge process (TLS proxy, token relay, signing API).
     Edge,
-    /// Run the console process (SSO admin UI and client downloads). Requires [console].
+    /// Run the console process (SSO admin UI and client downloads). Requires a `[console]` section.
     Console,
     /// Compatibility with the former local enrollment command.
     #[command(hide = true)]
