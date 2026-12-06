@@ -314,87 +314,16 @@ fn unhex_lower(text: &str) -> Option<Vec<u8>> {
         b'a'..=b'f' => Some(b - b'a' + 10),
         _ => None,
     };
-    let pairs = text.as_bytes().chunks_exact(2);
-    if !pairs.remainder().is_empty() {
+    if text.len() & 1 == 1 {
         return None;
     }
-    pairs
+    text.as_bytes()
+        .chunks(2)
         .map(|pair| match pair {
             [high, low] => Some((digit(*high)? << 4) | digit(*low)?),
             _ => None,
         })
         .collect()
-}
-
-/// The authentication evidence required when a person uses an A1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum A1UsageConfirmation {
-    /// An active, admitted SSO session is sufficient.
-    ProviderSession,
-    /// A fresh proof at the configured authentication level is required.
-    VerifiedMfa,
-}
-
-impl A1UsageConfirmation {
-    /// The canonical representation.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::ProviderSession => "provider_session",
-            Self::VerifiedMfa => "verified_mfa",
-        }
-    }
-
-    /// Parses a value in the signed change or storage.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "provider_session" => Some(Self::ProviderSession),
-            "verified_mfa" => Some(Self::VerifiedMfa),
-            _ => None,
-        }
-    }
-}
-
-/// The exact user, certificate version and application in an approved grant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct A1UsageChange {
-    /// Browser custody organization.
-    pub organization_id: Uuid,
-    /// Browser custody user.
-    pub user_id: Uuid,
-    /// Browser custody certificate.
-    pub certificate_id: Uuid,
-    /// Specific version of that certificate.
-    pub version_id: Uuid,
-    /// An application id in the portal pack.
-    pub application_id: String,
-    /// Authentication evidence to use this certificate.
-    pub confirmation: A1UsageConfirmation,
-    /// Published when true, withdrawn when false.
-    pub active: bool,
-    /// The grant revision under review. Zero denotes an unused scope.
-    pub base_revision: u64,
-}
-
-impl A1UsageChange {
-    /// Builds the canonical change for the existing quorum workflow.
-    #[must_use]
-    pub fn proposal(&self, id: &str, proposed_by: &str) -> Change {
-        Change::new(CUSTODY_A1_USAGE_SET, id, proposed_by)
-            .with(
-                "organization_id",
-                self.organization_id.to_string().as_bytes(),
-            )
-            .with("user_id", self.user_id.to_string().as_bytes())
-            .with("certificate_id", self.certificate_id.to_string().as_bytes())
-            .with("version_id", self.version_id.to_string().as_bytes())
-            .with("application_id", self.application_id.as_bytes())
-            .with("action", b"tls_client_auth")
-            .with("confirmation", self.confirmation.name().as_bytes())
-            .with("active", if self.active { b"true" } else { b"false" })
-            .with("base_revision", self.base_revision.to_string().as_bytes())
-    }
 }
 
 impl std::fmt::Debug for ChangeKind {
@@ -857,11 +786,11 @@ mod tests {
         let fixture = passkey_fixture();
         let enrol = fixture.enrol("p1", "user:author").canonical_bytes();
         let approved = ApprovedChange::parse(&enrol).unwrap();
-        assert_eq!(approved.kind.name(), CUSTODY_PASSKEY_73696e6574652e6368616e67652e7631000000000000000015637573746f64792e706173736b65792e656e726f6c0000000000000006000000000000000d63726564656e7469616c5f696400000000000000203131313131313131313131313131313131313131313131313131313131313131000000000000000f6f7267616e697a6174696f6e5f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303031000000000000000b70726f706f73616c5f696400000000000000027031000000000000000b70726f706f7365645f6279000000000000000b757365723a617574686f7200000000000000117075626c69635f6b65795f7368613235360000000000000040323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232320000000000000007757365725f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303032);
+        assert_eq!(approved.kind.name(), CUSTODY_PASSKEY_ENROL);
         assert!(matches!(approved.kind, ChangeKind::PasskeyEnrol(ref c) if *c == fixture));
         let remove = fixture.remove("p1", "user:author").canonical_bytes();
         let approved = ApprovedChange::parse(&remove).unwrap();
-        assert_eq!(approved.kind.name(), CUSTODY_PASSKEY_73696e6574652e6368616e67652e7631000000000000000016637573746f64792e706173736b65792e72656d6f76650000000000000006000000000000000d63726564656e7469616c5f696400000000000000203131313131313131313131313131313131313131313131313131313131313131000000000000000f6f7267616e697a6174696f6e5f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303031000000000000000b70726f706f73616c5f696400000000000000027031000000000000000b70726f706f7365645f6279000000000000000b757365723a617574686f7200000000000000117075626c69635f6b65795f7368613235360000000000000040323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232320000000000000007757365725f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303032);
+        assert_eq!(approved.kind.name(), CUSTODY_PASSKEY_REMOVE);
         assert!(matches!(approved.kind, ChangeKind::PasskeyRemove(ref c) if *c == fixture));
     }
 
@@ -904,7 +833,7 @@ mod tests {
             ApprovedChange::parse(&extra),
             Err(ChangeError::Field(_))
         ));
-        let missing = Change::new(CUSTODY_PASSKEY_73696e6574652e6368616e67652e7631000000000000000015637573746f64792e706173736b65792e656e726f6c0000000000000006000000000000000d63726564656e7469616c5f696400000000000000203131313131313131313131313131313131313131313131313131313131313131000000000000000f6f7267616e697a6174696f6e5f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303031000000000000000b70726f706f73616c5f696400000000000000027031000000000000000b70726f706f7365645f6279000000000000000b757365723a617574686f7200000000000000117075626c69635f6b65795f7368613235360000000000000040323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232320000000000000007757365725f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303032, "p1", "user:author")
+        let missing = Change::new(CUSTODY_PASSKEY_ENROL, "p1", "user:author")
             .with("user_id", fixture.user_id.to_string().as_bytes())
             .canonical_bytes();
         assert!(matches!(
