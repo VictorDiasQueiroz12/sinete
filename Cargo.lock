@@ -5528,9 +5528,19 @@ name = "sinete-keys"
 version = "0.1.0-alpha.5"
 dependencies = [
  "aws-lc-rs",
+ "der 0.8.3",
+ "p12-keystore",
+ "rcgen",
+ "ribergshamra-core",
+ "ribergshamra-pkcs12",
+ "riptering",
  "secrecy",
  "sinete-core",
+ "sinete-rc2-ffi",
  "thiserror 2.0.21",
+ "uuid",
+ "x509-cert",
+ "zeroize",
 ]
 
 [[package]]
@@ -5617,11 +5627,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
- "p12-keystore",
  "rcgen",
- "ribergshamra-core",
- "ribergshamra-pkcs12",
- "riptering",
  "rustls",
  "rustls-pki-types",
  "secrecy",
@@ -5631,7 +5637,6 @@ dependencies = [
  "sinete-keys",
  "sinete-packs",
  "sinete-proto",
- "sinete-rc2-ffi",
  "sqlx",
  "thiserror 2.0.21",
  "time",

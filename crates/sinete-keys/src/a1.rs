@@ -27,7 +27,7 @@ pub struct CertificateContext {
 
 impl CertificateContext {
     /// Custody envelopes bind to the immutable version even when the inventory ID is reused.
-    pub(crate) fn for_version(organization_id: Uuid, version_id: Uuid) -> Self {
+    pub fn for_version(organization_id: Uuid, version_id: Uuid) -> Self {
         Self {
             organization_id,
             certificate_id: version_id,
@@ -117,7 +117,7 @@ pub enum A1Error {
 
 impl LocalA1Vault {
     /// The operator-provisioned identity of the loaded wrapping key.
-    pub(crate) fn kek_id(&self) -> Uuid {
+    pub fn kek_id(&self) -> Uuid {
         self.kek_id
     }
 
@@ -232,8 +232,8 @@ fn certificate_fingerprint(certificate_der: &[u8]) -> digest::Digest {
     digest::digest(&digest::SHA256, certificate_der)
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod tests;
 
-#[cfg(all(test, sinete_db_tests))]
-pub(crate) use tests::synthetic_pkcs12;
+#[cfg(any(test, feature = "test-support"))]
+pub use tests::synthetic_pkcs12;

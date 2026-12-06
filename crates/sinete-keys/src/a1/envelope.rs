@@ -69,7 +69,7 @@ impl LocalA1Vault {
     }
 
     /// Authenticates an existing envelope's wrapped DEK without decrypting its private key.
-    pub(crate) fn authenticate_envelope(
+    pub fn authenticate_envelope(
         &self,
         context: CertificateContext,
         certificate_der: &[u8],
@@ -81,14 +81,14 @@ impl LocalA1Vault {
     }
 
     /// Creates an authenticated empty payload for this mounted KEK and ID.
-    pub(crate) fn create_witness(&self) -> Result<Vec<u8>, A1Error> {
+    pub fn create_witness(&self) -> Result<Vec<u8>, A1Error> {
         let mut witness = Vec::with_capacity(WITNESS_LEN);
         seal_part(&self.kek, &[], &self.witness_aad(), &mut witness)?;
         Ok(witness)
     }
 
     /// Checks possession of the enrolled KEK without retaining its raw bytes.
-    pub(crate) fn verify_witness(&self, witness: &[u8]) -> Result<(), A1Error> {
+    pub fn verify_witness(&self, witness: &[u8]) -> Result<(), A1Error> {
         let mut tag = [0; TAG_LEN];
         open_part(&self.kek, witness, &self.witness_aad(), &mut tag).map(|_| ())
     }

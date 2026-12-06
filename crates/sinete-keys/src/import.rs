@@ -4,7 +4,7 @@
 //! envelope: it parses the bundle, seals the private key under the current
 //! KEK with the new certificate id as AAD, and drops the plaintext key
 //! before returning. It touches no database and uses no database type; the
-//! store in [`crate::pg`] receives its result and persists it.
+//! store in `sinete-vault` (`pg`) receives its result and persists it.
 
 use secrecy::{ExposeSecret, SecretString};
 use sinete_core::crypto::{self, CryptoError, Envelope, KekProvider};

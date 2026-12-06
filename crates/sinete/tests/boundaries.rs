@@ -44,6 +44,7 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete-edge", "sinete-packs"),
     ("sinete-edge", "sinete-proto"),
     ("sinete-keys", "sinete-core"),
+    ("sinete-keys", "sinete-rc2-ffi"),
     ("sinete-tasks", "sinete-core"),
     ("sinete-tasks", "sinete-db"),
     ("sinete-vault", "sinete-core"),
@@ -51,7 +52,6 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete-vault", "sinete-keys"),
     ("sinete-vault", "sinete-packs"),
     ("sinete-vault", "sinete-proto"),
-    ("sinete-vault", "sinete-rc2-ffi"),
 ];
 
 /// A workspace crate with its license and its dependencies on other

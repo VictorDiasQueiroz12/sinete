@@ -14,18 +14,17 @@
 //!   the Postgres implementations over `sinete-db`.
 //! - [`server`] runs everything: gRPC over mTLS ([`server::VaultServer`])
 //!   plus `/livez` and `/readyz`. [`client`] connects to it.
-//! - [`a1`] and the optional custody HTTPS listener isolate local PKCS#12
+//! - [`a1`] (re-exported from `sinete-keys`) and the optional custody HTTPS listener isolate local PKCS#12
 //!   intake and store encrypted credentials pending release.
 
-pub mod a1;
 pub mod admin;
 pub mod audit;
 pub mod changes;
 pub mod client;
 mod config;
 mod custody;
-pub mod import;
 pub use sinete_keys::kek;
+pub use sinete_keys::{a1, import};
 pub mod pg;
 pub mod policy;
 pub mod server;
