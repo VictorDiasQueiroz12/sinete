@@ -50,7 +50,7 @@ use rustls::{
 use secrecy::{ExposeSecret, SecretString};
 use serde_json::{Value, json};
 use sinete_core::{
-    audit::{AuditEvent, EventKind, decode},
+    audit::{DecodedEvent, EventKind, decode},
     id::ActorId,
 };
 use sinete_db::custody_sso;
@@ -63,12 +63,12 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tower::ServiceExt as _;
 use url::form_urlencoded::{Serializer, parse};
 
+use super::*;
 use super::{
     login_http::{self, LoginSlot, Setup},
     store::tests::vault_pool,
     tests::TestMount,
 };
-use super::*;
 use crate::login::{
     fetch::{FetchGuard, Lookup, LookupFuture},
     new_proof,
@@ -774,13 +774,13 @@ impl Harness {
     }
 
     async fn count(&self, table: &str) -> i64 {
-        sqlx::query_scalar(&format!("SELECT count(*) FROM {table}"))
+        sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) FROM {table}")))
             .fetch_one(&self.pool)
             .await
             .unwrap()
     }
 
-    async fn events(&self) -> Vec<AuditEvent> {
+    async fn events(&self) -> Vec<DecodedEvent> {
         let payloads: Vec<Vec<u8>> =
             sqlx::query_scalar("SELECT payload FROM public.ledger_entries WHERE chain = 'main'")
                 .fetch_all(&self.pool)

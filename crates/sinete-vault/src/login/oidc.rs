@@ -661,6 +661,10 @@ impl OidcClient {
 
     /// Returns non-secret operator settings for the Console.
     #[must_use]
+    #[allow(
+        dead_code,
+        reason = "the policy commands that move into the Vault in slice L7 report it"
+    )]
     pub(crate) fn policy_summary(&self) -> PolicySummary<'_> {
         let admission = self.config.policy.admission();
         let admin = self.config.admin.as_ref();
@@ -1041,6 +1045,7 @@ fn verify_id_token(
 }
 
 /// A read-only view of the OIDC settings the operator can display.
+#[allow(dead_code, reason = "built by `policy_summary`, which slice L7 uses")]
 pub(crate) struct PolicySummary<'a> {
     /// Exact OIDC issuer.
     pub(crate) issuer: &'a str,

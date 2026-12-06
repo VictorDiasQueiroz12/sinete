@@ -1219,7 +1219,7 @@ mod tests {
         invalid(Some("application/json"), &good.replace("session", "other"));
         invalid(
             Some("application/json"),
-            &good.replace("}", r#","extra":1}"#),
+            &good.replace('}', r#","extra":1}"#),
         );
         invalid(Some("application/json"), &good.replace(&proof, "AAAA"));
         invalid(

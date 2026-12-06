@@ -45,8 +45,6 @@ pub(crate) enum AccessPage {
     OidcFailed,
     /// The provider confirmed another account.
     OidcAccountMismatch,
-    /// The outcome of a confirmation.
-    Confirmation(ConfirmationOutcome),
 }
 
 fn document(title: &str, content: &Markup) -> Markup {
@@ -221,7 +219,6 @@ impl AccessPage {
                 "Confirmar com SSO",
                 "/auth/reauth",
             ),
-            Self::Confirmation(outcome) => return reauth_result(outcome),
         };
         access_page(
             title,
@@ -314,11 +311,5 @@ mod tests {
         let expired = AccessPage::OidcAttemptExpired.render().into_string();
         assert!(expired.contains("Tentativa de login expirada"));
         assert!(expired.contains("href=\"/\""));
-        assert!(
-            AccessPage::Confirmation(ConfirmationOutcome::NeedsProof)
-                .render()
-                .into_string()
-                .contains("href=\"/auth/reauth\"")
-        );
     }
 }

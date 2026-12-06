@@ -380,6 +380,7 @@ impl FetchGuard {
     }
 
     /// Whether loopback and private addresses pass.
+    #[cfg(test)]
     #[must_use]
     pub(crate) fn allow_private_addresses(&self) -> bool {
         self.allow_private
