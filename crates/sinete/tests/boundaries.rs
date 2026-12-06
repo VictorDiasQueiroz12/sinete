@@ -685,6 +685,10 @@ fn scan_site_source(path: &str, contents: &str) -> Vec<String> {
     problems
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "a test helper: a missing repository root must fail the test"
+)]
 fn repository_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../..")

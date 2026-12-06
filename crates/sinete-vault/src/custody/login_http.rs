@@ -1240,11 +1240,26 @@ mod tests {
         ] {
             let response = callback_error(&error, confirming).into_response();
             assert_eq!(response.status(), status);
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
             let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
             let html = std::str::from_utf8(&body).unwrap();
             assert!(html.contains(title), "{title}");
             assert!(html.contains(&format!("href=\"{target}\"")), "{title}");
         }
+    }
+
+    /// What a step-up answers when a concurrent confirmation already replaced
+    /// the initiating session and the provider demoted the role: the console's
+    /// "role changed" page, with no cookie.
+    #[tokio::test]
+    async fn a_demotion_answers_with_the_role_changed_page_and_no_cookie() {
+        let response = demotion_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let html = std::str::from_utf8(&body).unwrap();
+        assert!(html.contains("Seu papel mudou"));
+        assert!(html.contains("href=\"/\""));
     }
 
     #[tokio::test]

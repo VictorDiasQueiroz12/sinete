@@ -2088,6 +2088,41 @@ async fn the_session_endpoint_derives_each_case_from_the_rows(pool: PgPool) {
     }
 }
 
+/// The console's `the_sso_only_table_has_the_expected_outcomes` row
+/// "administrator whose link moved on": the session's lease is at one
+/// issuance and the link last observed a later one, so the session stays
+/// active but holds no role and no deadline.
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_administrator_whose_link_moved_on_stays_signed_in_without_a_role(pool: PgPool) {
+    let harness = Harness::new(pool, true).await;
+    let app = harness.replica().await;
+    let seeded = harness
+        .seed(&Seed {
+            session_role: Held::Admin,
+            link_role: Held::Admin,
+            lease: "5 minutes",
+            ..Seed::new()
+        })
+        .await;
+    let before = harness.lookup(&app, &seeded.cookie, ORIGIN).await.json();
+    assert_eq!(before["session"]["is_admin"], true);
+
+    // The link observes a later issuance than the session's lease holds.
+    sqlx::query(
+        "UPDATE custody.console_oidc_links AS l SET last_oidc_issued_at = 101
+         FROM custody.console_sessions AS s WHERE s.id = $1 AND l.user_id = s.user_id",
+    )
+    .bind(seeded.id)
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let after = harness.lookup(&app, &seeded.cookie, ORIGIN).await.json();
+    assert_eq!(after["status"], "active");
+    assert_eq!(after["session"]["is_admin"], false);
+    assert_eq!(after["session"]["is_auditor"], false);
+    assert!(after["session"]["oidc_privileged_until"].is_null());
+}
+
 mod admin_tests;
 mod pairing;
 mod passkey_tests;
