@@ -27,10 +27,10 @@ Response `200`, a session exists and is acceptable under the active registration
 ```json
 { "status": "active",
   "session": {
+    "issuer": "https://idp.example",
     "id": "<uuid>", "user_id": "<uuid>", "organization_id": "<uuid>",
     "is_admin": false, "is_auditor": false,
     "oidc_registration": "<base64url, no padding>" ,
-    "oidc_admin_issued_at": null, "oidc_auditor_issued_at": null,
     "expires_at": 0, "oidc_privileged_until": null,
     "display_name": "", "organization_name": "" },
   "local": false,
@@ -40,6 +40,7 @@ Response `200`, a session exists and is acceptable under the active registration
 ```
 
 - `session` carries the fields of the site's `store::Session` after `session_access` has run in the Vault: `is_admin` and `is_auditor` are the effective values (lease checked against the link's last observed role), and `oidc_privileged_until` is null when the lease is not current. `oidc_registration` is null only for a local (non-SSO) session, which the Vault never returns (see `local`).
+- `issuer` is the exact issuer of the identity provider the Vault's active registration names (the configured client's issuer). The site uses it wherever it needs the person's `custody.console_oidc_links` row (`issuer`, `user_id`); it never derives an issuer from the rows. It is required and never empty: the site treats an answer without it as unavailable.
 - `local` is the boolean `session_access` returns. It is always `false` from the Vault, which serves SSO sessions only: a session with no registration gives `{ "status": "none" }`.
 - `may_elevate` is `eligible_role(admin_only = false)`, `may_elevate_admin` is `eligible_role(admin_only = true)`.
 - `server_now` is the Vault's clock in Unix seconds.
@@ -71,4 +72,4 @@ The Vault performs the lookup, the registration check (`require_current`) and th
 
 ## Versioning
 
-The path carries `v1`. A change that removes or renames a field is a new path. Adding a response field is allowed; the site ignores unknown fields.
+The path carries `v1`. A change that removes or renames a field is a new path. Adding a response field is allowed; the site ignores unknown fields. `issuer` is part of the answer from the start; there is no older shape to accept.

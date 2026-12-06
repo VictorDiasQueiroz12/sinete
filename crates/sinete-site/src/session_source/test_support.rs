@@ -27,6 +27,9 @@ use crate::{
 /// The console origin of every test.
 pub(crate) const ORIGIN: &str = "https://console.example.test";
 
+/// The issuer the stub Vault names in its answers: the configured client's.
+pub(crate) const ISSUER: &str = "https://sso.example.test";
+
 /// Serves `router` on a loopback port and returns the address.
 pub(crate) async fn serve(router: Router) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -87,14 +90,13 @@ pub(crate) fn active(registration: &[u8], may_elevate: bool, is_admin: bool) -> 
     json!({
         "status": "active",
         "session": {
+            "issuer": ISSUER,
             "id": Uuid::now_v7(),
             "user_id": Uuid::now_v7(),
             "organization_id": Uuid::now_v7(),
             "is_admin": is_admin,
             "is_auditor": false,
             "oidc_registration": URL_SAFE_NO_PAD.encode(registration),
-            "oidc_admin_issued_at": null,
-            "oidc_auditor_issued_at": null,
             "expires_at": 4_102_444_800_i64,
             "oidc_privileged_until": null,
             "display_name": "Member",
@@ -138,13 +140,15 @@ mod database {
     use serde_json::{Value, json};
     use uuid::Uuid;
 
-    use super::{VaultSessions, serve, sessions_at};
+    use super::{ISSUER, VaultSessions, serve, sessions_at};
     use crate::custody_gateway::{READY_PATH, SESSION_PATH};
 
     /// A Vault whose answers are read from the session rows of `pool`, so a test
-    /// can seed a session and change it under a running router. It derives the
-    /// roles the way the Vault does: an administrator or auditor only while the
-    /// session's lease is current and the person's link last observed that role.
+    /// can seed a session and change it under a running router. It names
+    /// [`ISSUER`] as the issuer, whatever other link rows a person has, and
+    /// derives the roles from the link of that issuer the way the Vault does: an
+    /// administrator or auditor only while the session's lease is current and
+    /// the person's link last observed that role.
     pub(crate) async fn database_backed(pool: sqlx::PgPool) -> VaultSessions {
         #[derive(Deserialize)]
         struct Request {
@@ -160,8 +164,6 @@ mod database {
             display_name: String,
             organization_name: String,
             oidc_registration: Option<Vec<u8>>,
-            oidc_admin_issued_at: Option<i64>,
-            oidc_auditor_issued_at: Option<i64>,
             expires_at: i64,
             oidc_privileged_until: Option<i64>,
             current_admin: bool,
@@ -176,7 +178,6 @@ mod database {
             let found: Option<Found> = sqlx::query_as(
                 "SELECT s.id, u.id AS user_id, u.organization_id, u.display_name,
                         o.name AS organization_name, s.oidc_registration,
-                        s.oidc_admin_issued_at, s.oidc_auditor_issued_at,
                         trunc(extract(epoch FROM s.expires_at))::bigint AS expires_at,
                         trunc(extract(epoch FROM s.oidc_privileged_until))::bigint
                             AS oidc_privileged_until,
@@ -193,13 +194,15 @@ mod database {
                  FROM custody.console_sessions s
                  JOIN custody.console_users u ON u.id = s.user_id
                  JOIN custody.console_organizations o ON o.id = u.organization_id
-                 LEFT JOIN custody.console_oidc_links l ON l.user_id = u.id
+                 LEFT JOIN custody.console_oidc_links l
+                        ON l.user_id = u.id AND l.issuer = $3
                  WHERE s.proof_hash = $1 AND o.origin = $2
                    AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL
                    AND s.oidc_registration IS NOT NULL",
             )
             .bind(proof)
             .bind(&request.origin)
+            .bind(ISSUER)
             .fetch_optional(&pool)
             .await
             .unwrap();
@@ -209,6 +212,7 @@ mod database {
             Json(json!({
                 "status": "active",
                 "session": {
+                    "issuer": ISSUER,
                     "id": found.id,
                     "user_id": found.user_id,
                     "organization_id": found.organization_id,
@@ -216,8 +220,6 @@ mod database {
                     "is_auditor": found.current_auditor,
                     "oidc_registration": found.oidc_registration.as_deref()
                         .map(|value| URL_SAFE_NO_PAD.encode(value)),
-                    "oidc_admin_issued_at": found.oidc_admin_issued_at,
-                    "oidc_auditor_issued_at": found.oidc_auditor_issued_at,
                     "expires_at": found.expires_at,
                     "oidc_privileged_until": found
                         .oidc_privileged_until

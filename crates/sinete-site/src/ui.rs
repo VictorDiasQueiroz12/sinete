@@ -591,14 +591,13 @@ pub(crate) mod tests {
 
     pub(crate) fn sample_session(display_name: &str, organization_name: &str) -> Session {
         Session {
+            issuer: "https://sso.example.test".to_owned(),
             id: Uuid::nil(),
             user_id: Uuid::nil(),
             organization_id: Uuid::nil(),
             is_admin: true,
             is_auditor: true,
             oidc_registration: Some(vec![]),
-            oidc_admin_issued_at: None,
-            oidc_auditor_issued_at: None,
             expires_at: 60,
             oidc_privileged_until: Some(30),
             display_name: display_name.to_owned(),
@@ -754,14 +753,13 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn downloads_distinguishes_a_failed_sync_from_an_empty_release_catalog() {
         let session = Session {
+            issuer: "https://sso.example.test".to_owned(),
             id: Uuid::nil(),
             user_id: Uuid::nil(),
             organization_id: Uuid::nil(),
             is_admin: false,
             is_auditor: false,
             oidc_registration: Some(vec![]),
-            oidc_admin_issued_at: None,
-            oidc_auditor_issued_at: None,
             expires_at: 60,
             oidc_privileged_until: None,
             display_name: "Membro".to_owned(),

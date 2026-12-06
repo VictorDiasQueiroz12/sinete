@@ -188,9 +188,13 @@ helm upgrade --install sinete-schema deploy/helm/sinete-custody \
 For a v1 rollout, run the explicit policy stage after migration and wait
 for it to succeed before installing the runtime. This stage runs
 `sinete --config … activate-policy` with the same public origin and OIDC
-files as Console. It uses a dedicated release and the schema-owner Secret.
-The runtime stage never runs activation. `doctor` checks the configured
-installation and ledger in read-only mode.
+files as the Vault. It uses a dedicated release and the schema-owner Secret.
+The runtime stage never runs activation. `doctor` has a narrower scope: it
+checks that the Console's configuration builds a console, connects to the
+database as the Console and verifies the ledger, read-only. It does not read the
+policy file or compare it with the active revision; `sinete check-policy` with
+`--database-url-file` does, and exits non-zero when the mounted policy is not the
+active revision.
 
 Set `policy.operator` to your operator label for the ledger and
 `policy.expectedRevision` to the current database revision (`0` for the
@@ -276,7 +280,9 @@ upload form work and that `POST /a1/delete`, `GET /readyz` and unknown
 routes return 404. With the configured provider, check ordinary sign-in,
 denial of a user outside the admission mapping, and reauthentication for
 an admitted administrator using fresh MFA. The administrator's read-only
-`/admin/sso` page shows the active revision and policy.
+`/admin/sso` page shows the policy the Vault serves (provider, admission rule,
+role mapping, assurance, revision); it answers `503` while the Vault serves no
+login, for instance when the mounted policy is not the active revision.
 
 ## Enable certificate use from the agent
 

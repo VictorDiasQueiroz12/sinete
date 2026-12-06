@@ -135,14 +135,13 @@ mod tests {
         // Without a pairing to review, the page has no confirmation form, so a
         // link cannot carry one.
         let session = Session {
+            issuer: String::new(),
             id: Uuid::now_v7(),
             user_id: Uuid::now_v7(),
             organization_id: Uuid::now_v7(),
             is_admin: false,
             is_auditor: false,
             oidc_registration: None,
-            oidc_admin_issued_at: None,
-            oidc_auditor_issued_at: None,
             expires_at: 0,
             oidc_privileged_until: None,
             display_name: String::new(),

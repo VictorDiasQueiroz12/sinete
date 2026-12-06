@@ -27,7 +27,7 @@ use uuid::Uuid;
 use crate::{
     auth::AuthError,
     http::{Console, ConsoleState, require_admin},
-    store::{Session, audit, session_issuer, user_event},
+    store::{Session, audit, user_event},
     ui::{self, WorkspacePage},
     webauthn::{b64, unb64},
 };
@@ -57,14 +57,33 @@ pub(crate) struct Approver {
     pub(crate) org_id: String,
 }
 
+/// The administrator of the request and their primary account, in `tx`.
+///
+/// This asks the Vault (`require_admin`) with `tx` already open, which holds a
+/// pooled connection for up to the Vault client's timeout. Callers that do not
+/// need a row locked before that call use [`require_admin`] first and
+/// [`approver`] after; only the approval path, which locks the proposal row
+/// (`review::actions::approve`), starts with a transaction.
 pub(crate) async fn scope(
     state: &Console,
     headers: &HeaderMap,
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<(Session, Approver), AuthError> {
     let session = require_admin(state, headers).await?;
-    let issuer = session_issuer(&mut **tx, &session).await?;
-    let approver = sqlx::query_as(
+    let approver = approver(&session, tx).await?;
+    Ok((session, approver))
+}
+
+/// The primary account of `session` that may approve and propose, under the
+/// issuer the Vault named for the session. The row is locked `FOR SHARE`.
+///
+/// # Errors
+/// [`AuthError::Forbidden`] when the session's person has no such account.
+pub(crate) async fn approver(
+    session: &Session,
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<Approver, AuthError> {
+    sqlx::query_as(
         "SELECT u.id AS primary_id, u.org_id
          FROM public.console_users AS u
          WHERE u.id = custody.a1_usage_proposer($1, $2, $3, $4) AND u.enabled AND u.origin = 'sso'
@@ -73,11 +92,10 @@ pub(crate) async fn scope(
     .bind(session.user_id)
     .bind(session.organization_id)
     .bind(session.id)
-    .bind(issuer)
+    .bind(&session.issuer)
     .fetch_optional(&mut **tx)
     .await?
-    .ok_or(AuthError::Forbidden)?;
-    Ok((session, approver))
+    .ok_or(AuthError::Forbidden)
 }
 
 pub(crate) fn decode_field(value: &str, max_len: usize) -> Result<Vec<u8>, AuthError> {
@@ -116,8 +134,9 @@ struct Listed {
 }
 
 async fn account(State(state): ConsoleState, headers: HeaderMap) -> Result<Markup, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    let actor = approver(&session, &mut tx).await?;
     let listed: Vec<Listed> = sqlx::query_as(
         "SELECT c.credential_id, c.label, c.counts, sha256(c.public_key_sec1) AS fingerprint,
                 EXISTS (SELECT 1 FROM custody.passkey_proposals AS bridge
@@ -204,8 +223,9 @@ async fn propose(
     };
     let credential_id = decode_field(&credential, 1023)?;
     let quorum = state.usage_approval_quorum.ok_or(AuthError::Forbidden)?;
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    let actor = approver(&session, &mut tx).await?;
     queue_passkey_proposal(
         &mut tx,
         &session,
@@ -357,14 +377,13 @@ mod tests {
 
     fn session() -> Session {
         Session {
+            issuer: "https://sso.example.test".to_owned(),
             id: Uuid::now_v7(),
             user_id: Uuid::now_v7(),
             organization_id: Uuid::now_v7(),
             is_admin: true,
             is_auditor: false,
             oidc_registration: None,
-            oidc_admin_issued_at: None,
-            oidc_auditor_issued_at: None,
             expires_at: i64::MAX,
             oidc_privileged_until: None,
             display_name: "Me".into(),

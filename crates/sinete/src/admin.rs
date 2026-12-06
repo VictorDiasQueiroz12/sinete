@@ -52,6 +52,40 @@ pub(super) struct DatabaseArgs {
     disable_tls_for_local_dev: bool,
 }
 
+/// Database access for `check-policy`, which needs none unless the operator
+/// wants the mounted policy compared with the active revision. The flags are
+/// those of the other policy commands.
+#[derive(Args)]
+pub(super) struct CheckPolicyArgs {
+    /// File containing the authorized Postgres URL. With it, the command also
+    /// checks that the mounted policy is the active revision.
+    #[arg(long, env = "SINETE_DATABASE_URL_FILE")]
+    database_url_file: Option<PathBuf>,
+    /// Optional PEM CA for verified Postgres TLS.
+    #[arg(long)]
+    database_ca_file: Option<PathBuf>,
+    /// Only for a disposable or local Docker network without database TLS.
+    #[arg(long)]
+    disable_tls_for_local_dev: bool,
+}
+
+impl CheckPolicyArgs {
+    /// The database access, or `None` when no URL file was given.
+    fn database(&self) -> Result<Option<DatabaseArgs>> {
+        match &self.database_url_file {
+            Some(database_url_file) => Ok(Some(DatabaseArgs {
+                database_url_file: database_url_file.clone(),
+                database_ca_file: self.database_ca_file.clone(),
+                disable_tls_for_local_dev: self.disable_tls_for_local_dev,
+            })),
+            None if self.database_ca_file.is_some() || self.disable_tls_for_local_dev => {
+                bail!("--database-ca-file and --disable-tls-for-local-dev need --database-url-file")
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 fn transport(disable: bool, ca: Option<PathBuf>) -> Tls {
     if disable {
         Tls::DisabledForLocalDev
@@ -182,19 +216,25 @@ pub(super) fn custody(config: Option<&sinete_site::Config>) -> Result<&sinete_si
     config.context("the console is not configured")
 }
 
-/// The origin and the policy inputs the two policy commands share. The
-/// origin is the console's, as before; the policy file and the provider
-/// settings come from `[vault.custody]`, then the environment.
+/// The origin and the policy inputs the two policy commands share.
+///
+/// The policy file and the provider settings come from `[vault.custody]`, then
+/// the environment, so the commands run with the Vault's own configuration and
+/// mounts. The origin is the one the Vault builds its client with
+/// (`[vault.custody] console_origin`); a file without the Vault's custody
+/// settings falls back to the console's `origin`.
 fn policy_target<'a>(
     console: Option<&'a sinete_site::Config>,
-    vault: &sinete_vault::Config,
+    vault: &'a sinete_vault::Config,
 ) -> Result<(&'a str, sinete_vault::login::admin::PolicyInputs)> {
-    let console = custody(console)?;
-    let origin = console
-        .origin
-        .as_deref()
-        .context("console.origin is required")?;
     let settings = vault.custody.as_ref();
+    let origin = match settings {
+        Some(custody) => custody.console_origin.as_str(),
+        None => custody(console)?
+            .origin
+            .as_deref()
+            .context("console.origin is required")?,
+    };
     let inputs = sinete_vault::login::admin::PolicyInputs {
         policy: settings.and_then(|custody| custody.oidc_config_file.clone()),
         ca: settings.and_then(|custody| custody.oidc_ca_file.clone()),
@@ -203,12 +243,34 @@ fn policy_target<'a>(
     Ok((origin, inputs))
 }
 
+#[allow(
+    clippy::print_stdout,
+    reason = "The outcome is CLI output for operators"
+)]
 pub(super) async fn check_policy(
     console: Option<&sinete_site::Config>,
     vault: &sinete_vault::Config,
+    args: &CheckPolicyArgs,
 ) -> Result<()> {
+    use sinete_vault::login::admin::PolicyCheck;
+
     let (origin, inputs) = policy_target(console, vault)?;
-    sinete_vault::login::admin::check_policy(&inputs, origin).await?;
+    let database = args.database()?;
+    let db = match &database {
+        Some(access) => Some(access.connect(Process::Vault).await?),
+        None => None,
+    };
+    let check =
+        sinete_vault::login::admin::check_policy(&inputs, origin, db.as_ref().map(Db::pool))
+            .await?;
+    match check {
+        PolicyCheck::Valid => println!(
+            "the policy file and the provider are valid; give --database-url-file to check that it is the active revision"
+        ),
+        PolicyCheck::Active { revision } => println!(
+            "the policy file and the provider are valid, and the mounted policy is the active revision {revision}"
+        ),
+    }
     Ok(())
 }
 
