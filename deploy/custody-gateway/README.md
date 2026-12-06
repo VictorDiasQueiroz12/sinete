@@ -1,34 +1,72 @@
 # Same-origin A1 custody
 
 The browser reaches Console and uploads A1 through one HTTPS hostname. NGINX
-forwards only `GET /a1/upload`, its `.css` and `.js` files, and `POST /a1` to
-Vault. Console uses a separate private mTLS connection for deletion. The gateway
-verifies both server certificates, forwards no cookies to Vault, and streams
-request bodies with proxy access and request error logs disabled.
+forwards `GET /a1/upload`, its `.css` and `.js` files, and `POST /a1` to
+Vault, and the four login routes described below. Console uses a separate
+private mTLS connection for deletion and for reading sessions. The gateway
+verifies both server certificates, forwards no cookies to Vault on `/a1`, and
+streams request bodies with proxy access and request error logs disabled.
+
+## Login routes
+
+The Vault answers `POST /auth/oidc/login`, `GET /auth/oidc/callback`,
+`POST /auth/oidc/reauth` and `POST /auth/logout`. The gateway selects them by
+exact method and raw request URI (a query string only on the callback; no
+trailing slash, no `%2F`) and sends them to the Vault with the gateway client
+certificate and a fixed header set: `Host`, `Content-Type`, `Origin`, `Cookie`,
+`Sec-Fetch-Site` and `Accept`. It forwards no `Authorization`, `Forwarded` or
+`X-Forwarded-*`, and unlike `/a1` it lets the Vault's `Set-Cookie` through.
+Bodies are limited to 32 KiB, forms and JSON only. Nothing is routed under
+`/vault/`; that prefix is reserved.
+
+`LOGIN_UPSTREAM` (Compose: `SINETE_CUSTODY_LOGIN_UPSTREAM`, default `vault`)
+selects the target. `console` is the rollback: the gateway serves the four
+routes from the Console as before. Any other value routes none of them.
+
+- The identity provider's redirect URI is unchanged: the callback is still
+  `https://<public host>/auth/oidc/callback`.
+- The Vault needs the Console's OIDC file (Compose mounts `console/oidc.toml`
+  into it) and, for a private provider CA, `SINETE_VAULT_OIDC_CA_FILE` pointing
+  at a file under `vault/`. Without them it answers `404`/`503` on these routes.
+- Flip the gateway last: start Console and Vault from this release first (with
+  `SINETE_CUSTODY_LOGIN_UPSTREAM=console` on an existing installation), check
+  that the Vault is ready (`/internal/login/v1/ready` through the Console's
+  `/readyz`), then remove the variable (or set `vault`) and recreate only the
+  gateway: `docker compose up -d --force-recreate gateway`.
+- Sign-ins in flight at the switch, and at a rollback, must start again.
+- Roll back by setting `SINETE_CUSTODY_LOGIN_UPSTREAM=console` and recreating
+  the gateway. The Console's login code is still in place.
+- Two-origin mode (a separate `vault_origin` host) is not supported with login in
+  the Vault: the `__Host-` session cookie belongs to one host.
+- Routes to add later (`POST /devices`, `/account/passkeys*`, `/agent/pair/*`,
+  `POST /admin/users/{id}/disable`) go in as one line in the
+  `$vault_login_route` map of `default.conf.template`, removed from
+  `$console_route`.
 
 ## Local SSO lab
 
+The lab in [`deploy/local-sso`](../local-sso/README.md) runs in this layout:
+Keycloak, the Console and the Vault behind this gateway at one origin,
+`https://console.localhost:7443`. The Vault answers the login routes and has
+`allow_private_addresses = true`, because the lab's identity provider is on a
+loopback address. Two-origin mode is gone from the lab. The lab is not run by
+CI; only the gateway template, the chart and the Compose profile are.
+
 Requires Bash, Python 3.9+, OpenSSL with `req -addext`, Docker Compose 2.24.4+
-and a Sinete image built from a revision that supports custody gateway mode.
+and a Sinete image built from a revision that serves the Vault login routes.
 From the repository root:
 
 ```sh
 bash deploy/local-sso/lab.sh prepare
 docker build --target runtime -t sinete:local-sso .
-export SINETE_LOCAL_SSO_STATE="$(bash deploy/local-sso/lab.sh path)"
-export SINETE_GATEWAY_CONFIG_DIR="$PWD/deploy/custody-gateway"
-bash deploy/custody-gateway/prepare-lab.sh
-
-docker compose -f deploy/local-sso/compose.yaml -f deploy/custody-gateway/lab.compose.yaml config --quiet
-docker compose -f deploy/local-sso/compose.yaml -f deploy/custody-gateway/lab.compose.yaml up -d
+bash deploy/local-sso/lab.sh compose up -d
 ```
 
-If the original lab is running, stop it first with
-`bash deploy/local-sso/lab.sh compose down`, keeping the volumes. The overlay
-uses the same project, database, Keycloak realm, public Console origin and
-Vault wrapping key. The base Compose migration runs before Console and Vault
-start. If upgrading a v8 installation, follow the existing backup and
-migration procedure first. [Local SSO lab and v8 upgrade](../local-sso/README.md#upgrade-a-v8-custody-installation)
+`lab.sh prepare` also creates the gateway's certificates and the Vault's
+gateway-mode configuration in `custody-gateway/` of the lab state directory
+(it rewrites the Vault configuration on every run). Setting
+`SINETE_LOCAL_SSO_LOGIN_UPSTREAM=console` before `compose up -d` sends the login
+routes to the Console, which is the rollback.
 
 The lab keeps the alpha.2 OIDC file. Its Keycloak ACR `1` represents a
 password login and is suitable only for this legacy lab profile. Use an
@@ -36,18 +74,19 @@ issuer with a verified MFA class to exercise the v1 privileged flow.
 
 In a lab browser, trust the public CA at
 `$SINETE_LOCAL_SSO_STATE/custody-gateway/public-ca.crt` and the Keycloak CA
-at `$SINETE_LOCAL_SSO_STATE/ca.pem`. Open [Sinete](https://console.localhost:7443/login)
-and sign in with the lab accounts. Keycloak remains at its separate loopback
-issuer, `https://localhost:7444`. The original lab's browser helper pins its
-own leaf and does not pin this gateway's leaf. Use synthetic A1 material to
-test the upload popup, inventory and deletion. The existing optional
-`lab.sh sync-releases` command still populates desktop downloads.
+at `$SINETE_LOCAL_SSO_STATE/ca.pem`, or use `lab.sh browser` on macOS, which
+pins the gateway's and Keycloak's leaf certificates. Open
+[Sinete](https://console.localhost:7443/login) and sign in with the lab
+accounts. Keycloak remains at its separate loopback issuer,
+`https://localhost:7444`. Use synthetic A1 material to test the upload popup,
+inventory and deletion. The optional `lab.sh sync-releases` command still
+populates desktop downloads.
 
 Run the public boundary smoke test against the running lab:
 
 ```sh
 bash deploy/custody-gateway/smoke.sh https://console.localhost:7443 \
-  "$SINETE_LOCAL_SSO_STATE/custody-gateway/public-ca.crt"
+  "$(bash deploy/local-sso/lab.sh path)/custody-gateway/public-ca.crt"
 ```
 
 ## Compose on a VPS

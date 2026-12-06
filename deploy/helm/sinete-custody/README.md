@@ -10,13 +10,17 @@ The [Workspace chart](../sinete/) is a separate installation profile.
 |---|---|---|
 | Browser | Gateway LoadBalancer | HTTPS on TCP 443 |
 | Gateway | Console ClusterIP | HTTPS with CA and hostname verification |
-| Gateway | Vault ClusterIP | mTLS for the upload form, its assets and import |
+| Gateway | Vault ClusterIP | mTLS for the upload form, its assets and import, and for the login routes |
 | Console | Vault ClusterIP | mTLS for the private `POST /a1/delete` |
 | Console, Vault, migration and policy Jobs | PostgreSQL 18 | TLS with CA and hostname verification |
 | Console, Vault and policy Job | OIDC provider | Verified HTTPS |
 
 The gateway runs the shared route allowlist and strips browser cookies
-on the Vault proxy path. The Vault verifies distinct gateway and Console
+on the Vault proxy path for the upload. The four login routes
+(`POST /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/oidc/reauth`,
+`POST /auth/logout`) go to the Vault with their own header set: `Cookie`,
+`Sec-Fetch-Site` and `Accept` are forwarded and the Vault's `Set-Cookie` reaches
+the browser (`gateway.loginUpstream`, below). The Vault verifies distinct gateway and Console
 client identities. Health endpoints are private. The chart creates no
 Ingress or Secrets. It uses per-workload NetworkPolicies, non-root pods
 and projected secret files. The Vault alone receives the wrapping key.
@@ -248,6 +252,25 @@ until the Vault Pods carry the login endpoints; upgrade both in one release.
 To roll back, set `console.sessionSource: database`. `vault.databaseMaxConnections`
 (default 10, 1 to 100) sizes the Vault's custody database pool; measure it on
 a deployed pair.
+
+### Switch the login routes to the Vault
+
+`gateway.loginUpstream` (`vault` by default, or `console`) decides who answers
+the four login routes. The identity provider's redirect URI is unchanged
+(`https://<publicHost>/auth/oidc/callback`), so nothing changes at the provider.
+
+1. Upgrade the Vault and Console Pods first, with `gateway.loginUpstream:
+   console`. Wait until every Vault Pod is ready and the Console reports ready
+   (its `/readyz` asks the Vault's `GET /internal/login/v1/ready`).
+2. Flip the value to `vault` last and upgrade again. Only the gateway Pods
+   roll. A sign-in that was in flight at that moment must start again, because
+   the pending state belongs to the process that began it.
+3. To roll back, set `gateway.loginUpstream: console` and upgrade. The
+   Console's login code and mounts are still present, so no data needs repair.
+   Sign-ins in flight at the rollback also start again.
+
+Any other value fails to render. Routes of later slices (user disable, passkeys,
+pairing, `POST /devices`) stay with the Console until a later change moves them.
 
 The kubelet probes the Console over HTTPS and the Vault over HTTP on a
 dedicated pod port (7401). With the agent profile, the Vault startup probe

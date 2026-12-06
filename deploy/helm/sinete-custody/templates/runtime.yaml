@@ -112,7 +112,7 @@ spec:
             - {name: NGINX_ENVSUBST_TEMPLATE_DIR, value: /etc/sinete/config}
             - {name: NGINX_ENTRYPOINT_LOCAL_RESOLVERS, value: "1"}
             - name: NGINX_ENVSUBST_FILTER
-              value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|NGINX_LOCAL_RESOLVERS)$"
+              value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|LOGIN_UPSTREAM|NGINX_LOCAL_RESOLVERS)$"
             {{- $console := include "sinete-custody.serviceHost" (dict "root" $ "component" "console") }}
             {{- $vault := include "sinete-custody.serviceHost" (dict "root" $ "component" "vault") }}
             - {name: PUBLIC_HOST, value: {{ $.Values.publicHost | quote }}}
@@ -121,6 +121,7 @@ spec:
             - {name: CONSOLE_TLS_NAME, value: {{ $console | quote }}}
             - {name: VAULT_UPSTREAM, value: {{ printf "%s:7445" $vault | quote }}}
             - {name: VAULT_TLS_NAME, value: {{ $vault | quote }}}
+            - {name: LOGIN_UPSTREAM, value: {{ $.Values.gateway.loginUpstream | quote }}}
             {{- if $.Values.agent.enabled }}
             - {name: EDGE_UPSTREAM, value: {{ printf "%s:7404" (include "sinete-custody.serviceHost" (dict "root" $ "component" "edge")) | quote }}}
             {{- else }}
