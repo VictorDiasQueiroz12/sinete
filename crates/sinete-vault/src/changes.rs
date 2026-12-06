@@ -58,13 +58,15 @@ pub trait ChangeStore: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<AdminCredential>, ChangeStoreError>> + Send;
 
     /// Applies a verified change and records it in the ledger, atomically.
-    /// `hash` is the SHA-256 of the signed bytes.
+    /// `hash` is the SHA-256 of the signed bytes; `required` is the number of
+    /// approvals the organization requires.
     fn apply(
         &self,
         kek: Arc<KekSlot>,
         change: ApprovedChange,
         hash: [u8; 32],
         approvals: Vec<VerifiedApproval>,
+        required: usize,
     ) -> impl Future<Output = Result<AppliedChange, ChangeStoreError>> + Send;
 }
 
@@ -82,8 +84,9 @@ impl<T: ChangeStore> ChangeStore for Arc<T> {
         change: ApprovedChange,
         hash: [u8; 32],
         approvals: Vec<VerifiedApproval>,
+        required: usize,
     ) -> impl Future<Output = Result<AppliedChange, ChangeStoreError>> + Send {
-        T::apply(self, kek, change, hash, approvals)
+        T::apply(self, kek, change, hash, approvals, required)
     }
 }
 
@@ -153,6 +156,7 @@ impl ChangeStore for InMemoryChangeStore {
         change: ApprovedChange,
         hash: [u8; 32],
         _approvals: Vec<VerifiedApproval>,
+        _required: usize,
     ) -> impl Future<Output = Result<AppliedChange, ChangeStoreError>> + Send {
         let result = (|| {
             let mut s = self

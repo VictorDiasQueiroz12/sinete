@@ -22,7 +22,7 @@ use sinete_db::certificates::{
     CertificateError, CertificateRecord, CertificateRepo, ImportRequest, ImportSealer,
     REWRAP_BATCH, SealedCertificate,
 };
-use sinete_db::changes::{AdminStore, AppliedChange, ChangeApplyError, apply_change};
+use sinete_db::changes::{AdminStore, AppliedChange, ChangeApplyError, apply_change_with_quorum};
 use sinete_db::ledger::LedgerStore;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -148,11 +148,12 @@ impl ChangeStore for PostgresChangeStore {
         change: ApprovedChange,
         hash: [u8; 32],
         approvals: Vec<VerifiedApproval>,
+        required: usize,
     ) -> Result<AppliedChange, ChangeStoreError> {
         if kek.is_sealed() && matches!(change.kind, ChangeKind::CertificateImport { .. }) {
             return Err(ChangeStoreError::Sealed);
         }
-        apply_change(
+        apply_change_with_quorum(
             &self.db,
             &self.ledger,
             &KekSealer(kek.as_ref()),
@@ -160,6 +161,7 @@ impl ChangeStore for PostgresChangeStore {
             &change,
             &hash,
             &approvals,
+            required,
         )
         .await
         .map_err(|e| match e {

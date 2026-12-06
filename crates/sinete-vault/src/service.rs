@@ -627,7 +627,13 @@ where
         let applied = match self
             .parts
             .changes
-            .apply(self.parts.kek.clone(), change, hash, approvals)
+            .apply(
+                self.parts.kek.clone(),
+                change,
+                hash,
+                approvals,
+                settings.required,
+            )
             .await
         {
             Ok(applied) => applied,

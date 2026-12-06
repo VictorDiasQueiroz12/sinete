@@ -11,10 +11,14 @@
     reason = "test code; the fixtures read better unsplit"
 )]
 
+use std::{net::IpAddr, sync::Arc};
+
 use secrecy::SecretString;
 use sinete_core::{
     change::{ApprovedChange, PasskeyChange, challenge_of},
+    crypto::LocalKekProvider,
     id::ActorId,
+    policy::{EXAMPLE_POLICIES, PolicyEngine},
     webauthn::{
         AdminCredential, Assertion, RelyingParty as CoreRelyingParty, WebAuthnError, verify_quorum,
     },
@@ -23,11 +27,25 @@ use sinete_db::{
     Db,
     certificates::{CertificateError, ImportSealer, SealedCertificate},
     changes::{AdminStore, ChangeApplyError, apply_change},
-    custody_quorum,
+    custody_quorum::{self, Passkeys},
     ledger::LedgerStore,
 };
+use sinete_keys::kek::KekSlot;
+use sinete_proto::v1::{ApplySignedChangeRequest, WebAuthnAssertion, vault_server::Vault};
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use time::{OffsetDateTime, UtcOffset};
+use tonic::{Code, Request};
 use uuid::Uuid;
+
+use crate::{
+    audit::InMemoryAuditSink,
+    changes::ApprovalSettings,
+    pg::PostgresChangeStore,
+    policy::PolicyHandle,
+    service::{Clock, GeoIp, Parts, VaultService},
+    session::InMemorySessions,
+    store::InMemoryCertificateStore,
+};
 
 use super::{
     approval::{self, ApprovalError, Approved},
@@ -180,14 +198,15 @@ impl World {
             .unwrap();
         tx.commit().await.unwrap();
         // A passkey registered through a session does not count by itself. The
-        // owner path (`sinete quorum-member`, run again after registration)
-        // marks it: this fixture is a member whose passkey counts.
-        custody_quorum::set_membership(
+        // owner path (`sinete quorum-member --all-passkeys`, run again after
+        // registration) marks it: this fixture is a member whose passkey counts.
+        custody_quorum::set_membership_with_passkeys(
             &owner,
             ISSUER,
             &subject,
             true,
             &ActorId::new("operator:fixture"),
+            &Passkeys::All,
         )
         .await
         .unwrap();
@@ -754,16 +773,22 @@ impl World {
 
     /// The change that lets `credential` count, proposed by `proposer`.
     fn enrolment(&self, credential: &NewCredential, proposer: &str) -> (ApprovedChange, [u8; 32]) {
+        let bytes = self.enrolment_bytes(credential, proposer);
+        (ApprovedChange::parse(&bytes).unwrap(), challenge_of(&bytes))
+    }
+
+    /// The canonical bytes of the same change.
+    fn enrolment_bytes(&self, credential: &NewCredential, proposer: &str) -> Vec<u8> {
         let passkey = PasskeyChange {
             organization_id: self.session.organization_id,
             user_id: self.session.user_id,
             credential_id: credential.id.clone(),
             public_key_sha256: challenge_of(&credential.public_key),
         };
-        let bytes = passkey
+        passkey
             .enrol(&Uuid::now_v7().to_string(), proposer)
-            .canonical_bytes();
-        (ApprovedChange::parse(&bytes).unwrap(), challenge_of(&bytes))
+            .canonical_bytes()
+            .to_vec()
     }
 }
 
@@ -906,4 +931,89 @@ async fn the_session_path_cannot_register_a_counting_passkey(pool: PgPool) {
             "{statement}"
         );
     }
+}
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH
+    }
+}
+
+struct NoGeoIp;
+
+impl GeoIp for NoGeoIp {
+    fn country(&self, _ip: IpAddr) -> Option<String> {
+        None
+    }
+}
+
+fn proto_assertion(assertion: &Assertion) -> WebAuthnAssertion {
+    WebAuthnAssertion {
+        credential_id: b64(&assertion.credential_id),
+        authenticator_data: assertion.authenticator_data.clone(),
+        client_data_json: assertion.client_data_json.clone(),
+        signature: assertion.signature.clone(),
+    }
+}
+
+/// The whole path of `ApplySignedChange` over the Postgres store, which reads
+/// `counts` (the in-memory store of the service tests ignores it): a valid
+/// signature by a passkey that does not count is refused, the same change
+/// signed by one that counts is applied.
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_service_over_postgres_refuses_a_signature_by_a_passkey_that_does_not_count(
+    pool: PgPool,
+) {
+    let mut world = World::new(pool).await;
+    let proposer = world.add_member().await;
+    let mut second = SoftAuthenticator::new();
+    let credential = world.register_another(&second).await;
+    let kek = LocalKekProvider::generate("local:test").unwrap();
+    let service = VaultService::new(Parts {
+        store: InMemoryCertificateStore::new(),
+        audit: InMemoryAuditSink::new(),
+        sessions: InMemorySessions::new(),
+        changes: PostgresChangeStore::new(
+            Db::from_pool(world.vault.clone()),
+            world.workspace_org.clone(),
+        ),
+        approvals: ApprovalSettings {
+            org: world.workspace_org.clone(),
+            rp: world.rp.clone(),
+            required: 1,
+        },
+        policy: Arc::new(PolicyHandle::fixed(
+            0,
+            PolicyEngine::new(EXAMPLE_POLICIES).unwrap(),
+        )),
+        kek: Arc::new(KekSlot::unsealed(Arc::new(kek))),
+        clock: Arc::new(FixedClock),
+        geoip: Arc::new(NoGeoIp),
+        utc_offset: UtcOffset::UTC,
+    });
+    let change = world.enrolment_bytes(&credential, &proposer);
+    let hash = challenge_of(&change);
+
+    let by_the_new_passkey = second.assert(RP_ID, ORIGIN, &b64(&hash));
+    let refused = service
+        .apply_signed_change(Request::new(ApplySignedChangeRequest {
+            change: change.clone(),
+            approvals: vec![proto_assertion(&by_the_new_passkey)],
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    assert_eq!(world.counting().await.len(), 1);
+
+    let by_a_member = world.assertion(&hash);
+    service
+        .apply_signed_change(Request::new(ApplySignedChangeRequest {
+            change,
+            approvals: vec![proto_assertion(&by_a_member)],
+        }))
+        .await
+        .unwrap();
+    assert_eq!(world.counting().await.len(), 2);
 }
