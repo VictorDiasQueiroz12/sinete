@@ -69,7 +69,7 @@ pub(crate) enum SessionSource {
     /// Today's queries against `custody.console_sessions`.
     Database,
     /// The Vault's internal session endpoint.
-    Vault(VaultSessions),
+    Vault(Box<VaultSessions>),
 }
 
 impl SessionSource {
@@ -85,12 +85,12 @@ impl SessionSource {
                 let (http, session_url) = gateway
                     .and_then(CustodyGateway::session_transport)
                     .ok_or(AuthError::CustodyGateway)?;
-                Ok(Self::Vault(VaultSessions::new(
+                Ok(Self::Vault(Box::new(VaultSessions::new(
                     http,
                     session_url,
                     origin.value.clone(),
                     VAULT_TIMEOUT,
-                )))
+                ))))
             }
         }
     }
@@ -711,7 +711,6 @@ mod tests {
             )
             .unwrap(),
         )
-        .unwrap()
     }
 
     fn registration() -> Vec<u8> {
@@ -761,7 +760,7 @@ mod tests {
         let address = serve_stub(stub).await;
         router_with(
             lazy_pool(),
-            SessionSource::Vault(sessions_at(address, timeout)),
+            SessionSource::Vault(Box::new(sessions_at(address, timeout))),
             true,
             true,
         )
@@ -848,7 +847,7 @@ mod tests {
         let address = closed_address().await;
         let app = router_with(
             lazy_pool(),
-            SessionSource::Vault(sessions_at(address, Duration::from_secs(1))),
+            SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(1)))),
             true,
             true,
         );
@@ -1271,7 +1270,7 @@ session_source = "vault"
                 let address = database_backed_vault(Arc::clone(&database)).await;
                 let vault = console(
                     &pool,
-                    SessionSource::Vault(sessions_at(address, Duration::from_secs(5))),
+                    SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(5)))),
                     sso_only,
                 );
                 assert!(vault.sessions.ready().await);
@@ -1378,7 +1377,7 @@ session_source = "vault"
                 let address = serve_stub(&stub).await;
                 let app = router_with(
                     pool.clone(),
-                    SessionSource::Vault(sessions_at(address, Duration::from_secs(5))),
+                    SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(5)))),
                     true,
                     true,
                 );
@@ -1398,7 +1397,7 @@ session_source = "vault"
             let address = serve_stub(&stub).await;
             let app = router_with(
                 pool,
-                SessionSource::Vault(sessions_at(address, Duration::from_secs(5))),
+                SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(5)))),
                 true,
                 true,
             );
@@ -1437,7 +1436,7 @@ session_source = "vault"
                 let address = serve_stub(&stub).await;
                 let app = router_with(
                     pool.clone(),
-                    SessionSource::Vault(sessions_at(address, Duration::from_secs(5))),
+                    SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(5)))),
                     true,
                     true,
                 );

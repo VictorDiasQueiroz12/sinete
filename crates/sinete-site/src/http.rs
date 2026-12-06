@@ -128,7 +128,7 @@ pub(crate) async fn router(
     let mut client = crate::configured_client(config).await?;
     let registration = crate::policy_revision::binding(&pool, &client).await?;
     client.bind_registration(registration);
-    console_router(new_console(
+    Ok(console_router(new_console(
         pool,
         origin,
         true,
@@ -145,9 +145,10 @@ pub(crate) async fn router(
                 config.application_ids.as_deref(),
             )?,
         }),
-    )?)
+    )?))
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 fn build_router(
     pool: PgPool,
@@ -159,7 +160,7 @@ fn build_router(
     release_cache: Option<PathBuf>,
     publication: Option<Publication>,
 ) -> Result<Router, AuthError> {
-    console_router(new_console(
+    Ok(console_router(new_console(
         pool,
         origin,
         sso_only,
@@ -169,7 +170,7 @@ fn build_router(
         SessionSource::Database,
         release_cache,
         publication,
-    )?)
+    )?))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -226,7 +227,7 @@ pub(crate) fn new_console(
     Ok(state)
 }
 
-pub(crate) fn console_router(state: Arc<Console>) -> Result<Router, AuthError> {
+pub(crate) fn console_router(state: Arc<Console>) -> Router {
     let strict_transport = state.origin.is_secure();
     let sso_only = state.sso_only;
     let oidc_enabled = state.oidc.is_some();
@@ -268,12 +269,12 @@ pub(crate) fn console_router(state: Arc<Console>) -> Result<Router, AuthError> {
         .layer(DefaultBodyLimit::max(32 * 1024))
         .layer(middleware::from_fn_with_state(Arc::clone(&state), protect));
 
-    Ok(hardened(
+    hardened(
         auth.route("/livez", get(|| async { StatusCode::OK }))
             .route("/readyz", get(readyz))
             .with_state(state),
         strict_transport,
-    ))
+    )
 }
 
 /// Two years, with subdomains: the value the retired workspace console sends.
