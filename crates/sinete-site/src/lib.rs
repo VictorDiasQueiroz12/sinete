@@ -18,6 +18,7 @@ mod policy_revision;
 pub mod primitives;
 pub mod release_catalog;
 mod review;
+mod session_source;
 mod store;
 mod tls;
 mod ui;
@@ -30,6 +31,7 @@ mod webauthn_parity;
 
 pub use auth::AuthError;
 pub use custody_gateway::CustodyGatewayConfig;
+pub use session_source::SessionSourceKind;
 pub use tls::TlsConfig;
 
 use std::future::Future;
@@ -69,6 +71,11 @@ pub struct Config {
     pub vault_origin: Option<String>,
     /// Enables a shared public origin and configures the private A1 deletion client.
     pub custody_gateway: Option<Box<CustodyGatewayConfig>>,
+    /// Where browser sessions are read from. `database` keeps today's direct
+    /// queries; `vault` asks the Vault over the custody gateway's mutual TLS
+    /// client and needs `custody_gateway.session_url`. Removed once the login
+    /// code leaves the console.
+    pub session_source: SessionSourceKind,
     /// Required Workspace approvals when submitting an A1 usage proposal.
     /// Set to the Vault's quorum to enable submission in Custody.
     pub usage_approval_quorum: Option<u8>,
@@ -90,6 +97,7 @@ impl Default for Config {
             sso_only: true,
             vault_origin: None,
             custody_gateway: None,
+            session_source: SessionSourceKind::Database,
             usage_approval_quorum: None,
             approval_vault_endpoint: None,
             application_pack: None,
