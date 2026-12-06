@@ -338,11 +338,35 @@ database login only the `sinete_edge` role and database `CONNECT`.
 | `edge/proxy/` | `ca.crt`, `ca.key` for a dedicated portal proxy CA trusted by the managed client browsers. |
 
 Set `SINETE_CUSTODY_APPROVAL_QUORUM` to the number of other administrators
-required for publication. It defaults to two. An operator enrolls eligible
-administrators through `sinete quorum-member` using their exact OIDC issuer
-and subject. They register approval passkeys at `/account` and review or
-apply signed proposals at `/approvals`. Users pair their device at
+required for publication. It defaults to two. Users pair their device at
 `/devices` through the corporate login.
+
+Approval passkeys and who counts:
+
+1. An operator enrolls each eligible administrator with
+   `sinete quorum-member --issuer <issuer> --subject <subject> --operator <name>`
+   (exact OIDC issuer and subject). This changes the membership only.
+2. The administrator registers an approval passkey at `/account`. It is stored
+   but does not count toward a quorum, and `/account` shows its fingerprint.
+3. The operator runs the same command again with `--passkey <credential id>`
+   (repeatable; the lowercase hex id printed by the previous run, next to the
+   key's SHA-256, creation time and AAGUID) or `--all-passkeys`. The command
+   prints every passkey of the account and which ones this run marked; the
+   ledger event records their ids and key hashes. Check the fingerprint with
+   the administrator before marking.
+4. Later passkeys of a current member count when the existing quorum approves
+   them at `/approvals` (the administrator asks from `/account`). With one
+   required approval and a single administrator the quorum cannot enrol that
+   person's second passkey; step 3 is the way.
+
+`sinete quorum-member ... --revoke` removes the membership and clears the mark
+on all of the person's passkeys. Administrators review or apply signed
+proposals at `/approvals`.
+
+The protection holds only once every Vault replica runs this release: an older
+Vault replica's quorum query ignores the mark, so a rolling upgrade, or a
+rollback of the Vault, reopens the old behaviour (a passkey registered through
+a session counts at once) for as long as such a replica serves.
 
 ```sh
 docker compose -f deploy/custody-gateway/compose.yaml \

@@ -69,14 +69,21 @@
   const status = document.querySelector("[data-approval-status]");
   if (!status) return;
   for (const button of document.querySelectorAll(
-    "[data-approval-register], [data-approval-id], [data-approval-apply]",
+    "[data-approval-register], [data-approval-id], [data-approval-apply], [data-passkey-propose]",
   )) {
     button.addEventListener("click", async () => {
       button.disabled = true;
       const apply = button.dataset.approvalApply;
-      status.textContent = apply ? "Aplicando a proposta." : "Confirme na janela da passkey.";
+      const propose = button.dataset.passkeyPropose;
+      status.textContent = apply ? "Aplicando a proposta."
+        : propose ? "Enviando o pedido ao quórum." : "Confirme na janela da passkey.";
       try {
-        if (apply) await post("/approvals/" + encodeURIComponent(apply) + "/apply", {});
+        if (propose) {
+          await post(
+            "/account/passkey-proposals/" + encodeURIComponent(button.dataset.passkeyCredential),
+            { action: propose },
+          );
+        } else if (apply) await post("/approvals/" + encodeURIComponent(apply) + "/apply", {});
         else if (!window.PublicKeyCredential) throw new Error("unsupported");
         else if (button.hasAttribute("data-approval-register")) await register();
         else await approve(button);

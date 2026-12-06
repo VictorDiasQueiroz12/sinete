@@ -20,7 +20,7 @@
 
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::change::{A1UsageChange, ApprovedChange, ChangeKind};
+use sinete_core::change::{A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange};
 use sinete_core::id::ActorId;
 use sinete_core::policy::{self, PolicyError};
 use sinete_core::webauthn::{AdminCredential, VerifiedApproval};
@@ -59,6 +59,11 @@ pub enum ChangeApplyError {
     /// The requested custody grant no longer refers to an applicable scope or revision.
     #[error("custody certificate usage scope or revision changed")]
     StaleA1Usage,
+    /// The passkey change no longer applies: the credential or its key is not
+    /// what was approved, someone involved is no longer a quorum member, or
+    /// the credential is already in the requested state.
+    #[error("passkey no longer matches the approved change")]
+    StalePasskey,
     /// The import failed (bad file or password, duplicate, sealed KEK).
     #[error(transparent)]
     Certificate(#[from] CertificateError),
@@ -92,9 +97,12 @@ pub struct AppliedChange {
 pub struct AdminStore;
 
 impl AdminStore {
-    /// Passkeys whose approvals count for `org`: those of enabled users of
-    /// `org` who are **local** members of an admin group of `org`.
-    /// Memberships synced from an identity provider (`source = 'sso'`) do
+    /// Passkeys whose approvals count for `org`: the **counting** passkeys
+    /// (`counts`, see below) of enabled users of `org` who are **local**
+    /// members of an admin group of `org`. A passkey registered through a
+    /// session does not count until an applied `custody.passkey.enrol`
+    /// change or `sinete quorum-member` marks it, so a session alone cannot
+    /// manufacture an approval. Memberships synced from an identity provider (`source = 'sso'`) do
     /// not count, so a compromised identity provider cannot grant itself
     /// approval power.
     ///
@@ -119,7 +127,7 @@ impl AdminStore {
              JOIN console_users u ON u.id = c.user_id \
              JOIN console_group_members m ON m.user_id = u.id AND m.source = 'local' \
              JOIN console_groups g ON g.id = m.group_id \
-             WHERE u.enabled AND u.org_id = $1 AND g.admin AND g.org_id = $1 \
+             WHERE c.counts AND u.enabled AND u.org_id = $1 AND g.admin AND g.org_id = $1 \
              ORDER BY c.credential_id",
         )
         .bind(org)
@@ -213,6 +221,9 @@ pub fn compose(rules: &[RuleVersion]) -> String {
 /// replay check, inside the transaction).
 /// See the [module docs](self).
 ///
+/// A passkey removal is checked against one required approval; use
+/// [`apply_change_with_quorum`] to pass the configured number.
+///
 /// # Errors
 ///
 /// See [`ChangeApplyError`]; on error the transaction is rolled back.
@@ -224,6 +235,27 @@ pub async fn apply_change(
     change: &ApprovedChange,
     hash: &[u8; 32],
     approvals: &[VerifiedApproval],
+) -> Result<AppliedChange, ChangeApplyError> {
+    apply_change_with_quorum(db, ledger, sealer, org, change, hash, approvals, 1).await
+}
+
+/// As [`apply_change`], with the number of approvals the organization
+/// requires (`required`, at least 1). A passkey removal is refused when it
+/// would leave fewer distinct members with a counting passkey than that.
+///
+/// # Errors
+///
+/// See [`ChangeApplyError`]; on error the transaction is rolled back.
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_change_with_quorum(
+    db: &Db,
+    ledger: &LedgerStore,
+    sealer: &dyn ImportSealer,
+    org: &str,
+    change: &ApprovedChange,
+    hash: &[u8; 32],
+    approvals: &[VerifiedApproval],
+    required: usize,
 ) -> Result<AppliedChange, ChangeApplyError> {
     if matches!(change.kind, ChangeKind::ContentAccess { .. }) {
         return Err(ChangeApplyError::NotForVault);
@@ -250,7 +282,7 @@ pub async fn apply_change(
         .with("proposed_by", change.proposed_by.as_str())
         .with("approved_by", approvers(approvals).join(","));
     let (event, mut applied) = apply_effect(
-        &mut tx, ledger, sealer, org, change, &actor, hash, approvals, event,
+        &mut tx, ledger, sealer, org, change, &actor, hash, approvals, required, event,
     )
     .await?;
 
@@ -298,6 +330,7 @@ async fn apply_effect(
     actor: &ActorId,
     hash: &[u8; 32],
     approvals: &[VerifiedApproval],
+    required: usize,
     mut event: AuditEvent,
 ) -> Result<(AuditEvent, AppliedChange), ChangeApplyError> {
     let mut applied = AppliedChange {
@@ -394,8 +427,63 @@ async fn apply_effect(
             applied.policy_version = Some(revision);
             event = a1_usage_event(event, grant, revision);
         }
+        ChangeKind::PasskeyEnrol(passkey) | ChangeKind::PasskeyRemove(passkey) => {
+            let enrol = matches!(change.kind, ChangeKind::PasskeyEnrol(_));
+            apply_passkey_change(tx, org, passkey, enrol, change, approvals, required).await?;
+            event = passkey_event(event, passkey, enrol);
+        }
     }
     Ok((event, applied))
+}
+
+fn passkey_event(event: AuditEvent, passkey: &PasskeyChange, enrol: bool) -> AuditEvent {
+    event
+        .with(
+            "action",
+            if enrol {
+                "vault.passkey.enrolled"
+            } else {
+                "vault.passkey.removed"
+            },
+        )
+        .with("organization_id", passkey.organization_id.to_string())
+        .with("user_id", passkey.user_id.to_string())
+        .with("credential_id", hex(&passkey.credential_id))
+        .with("public_key_sha256", hex(&passkey.public_key_sha256))
+}
+
+/// Sets or clears `counts` through `custody.apply_passkey_change`, a definer
+/// function only the Vault role may call: no application role has `UPDATE`
+/// on the column. The function re-checks the people and the key.
+async fn apply_passkey_change(
+    tx: &mut Transaction<'_, Postgres>,
+    workspace_org: &str,
+    passkey: &PasskeyChange,
+    enrol: bool,
+    change: &ApprovedChange,
+    approvals: &[VerifiedApproval],
+    required: usize,
+) -> Result<(), ChangeApplyError> {
+    let required = i32::try_from(required).map_err(|_| ChangeApplyError::StalePasskey)?;
+    let applied: Option<bool> = sqlx::query_scalar(
+        "SELECT custody.apply_passkey_change($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+    )
+    .bind(workspace_org)
+    .bind(passkey.organization_id)
+    .bind(passkey.user_id)
+    .bind(&passkey.credential_id)
+    .bind(passkey.public_key_sha256.as_slice())
+    .bind(enrol)
+    .bind(&change.proposed_by)
+    .bind(approvers(approvals))
+    .bind(required)
+    .fetch_one(&mut **tx)
+    .await?;
+    if applied == Some(true) {
+        Ok(())
+    } else {
+        Err(ChangeApplyError::StalePasskey)
+    }
 }
 
 fn a1_usage_event(event: AuditEvent, grant: &A1UsageChange, revision: u64) -> AuditEvent {

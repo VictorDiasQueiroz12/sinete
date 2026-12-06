@@ -140,6 +140,11 @@ pub(crate) async fn take_challenge(
 /// `console.approval_passkey.registered` event into the ledger in the same
 /// transaction. The caller commits.
 ///
+/// The statement does not name `counts`: the column defaults to false, and the
+/// Vault role holds `INSERT` on the other columns only, so a session can
+/// register a passkey but never one that counts toward a quorum. It counts
+/// after an applied `custody.passkey.enrol` change or `sinete quorum-member`.
+///
 /// # Errors
 /// [`LoginError::Conflict`] when the credential id exists already (or the
 /// database refuses the row), [`LoginError::Audit`], storage errors.

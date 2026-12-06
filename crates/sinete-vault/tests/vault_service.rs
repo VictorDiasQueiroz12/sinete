@@ -16,7 +16,8 @@ use aws_lc_rs::signature::{self, EcdsaKeyPair, KeyPair, RsaKeyPair, UnparsedPubl
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::change::{
-    A1UsageChange, A1UsageConfirmation, CERTIFICATE_IMPORT, CONTENT_ACCESS, Change, RULE_SET,
+    A1UsageChange, A1UsageConfirmation, CERTIFICATE_IMPORT, CONTENT_ACCESS, Change, PasskeyChange,
+    RULE_SET,
 };
 use sinete_core::crypto::{self, LocalKekProvider};
 use sinete_core::policy::{EXAMPLE_POLICIES, PolicyEngine};
@@ -1018,4 +1019,63 @@ async fn approved_import_reaches_the_store() {
     .await
     .unwrap();
     assert_eq!(changes.applied_kinds(), vec!["certificate.import"]);
+}
+
+/// A passkey change proposed by user:ana for one of her own passkeys.
+fn passkey_enrolment(proposal: &str) -> Vec<u8> {
+    PasskeyChange {
+        organization_id: uuid::Uuid::now_v7(),
+        user_id: uuid::Uuid::now_v7(),
+        credential_id: vec![5; 16],
+        public_key_sha256: [6; 32],
+    }
+    .enrol(proposal, "user:ana")
+    .canonical_bytes()
+    .to_vec()
+}
+
+#[tokio::test]
+async fn a_proposers_own_passkey_never_counts_toward_their_own_passkey_enrolment() {
+    let audit = Arc::new(InMemoryAuditSink::new());
+    let (svc, _, changes) = service_with_changes(SharedSink(audit.clone()), WEDNESDAY_10H_BRT);
+    let ana = Passkey::new("user:ana", 1);
+    let bia = Passkey::new("user:bia", 2);
+    let caio = Passkey::new("user:caio", 4);
+    for p in [&ana, &bia, &caio] {
+        changes.add_credential("acme", p.credential.clone());
+    }
+    let apply = |change: Vec<u8>, approvals: Vec<WebAuthnAssertion>| {
+        svc.apply_signed_change(Request::new(ApplySignedChangeRequest { change, approvals }))
+    };
+    let change = passkey_enrolment("p1");
+    // The quorum is two other administrators: the proposer's own passkey is
+    // not one of them, however many she signs with.
+    let err = apply(
+        change.clone(),
+        vec![ana.approve(&change, 1), bia.approve(&change, 1)],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+    // Approvals of another change do not transfer to this one.
+    let other = passkey_enrolment("p2");
+    let err = apply(
+        change.clone(),
+        vec![bia.approve(&other, 1), caio.approve(&other, 1)],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+    // Two other administrators pass the checks of the vault service and reach
+    // the store, which here has no database to apply a passkey change to: the
+    // kind is known, so it was not refused for its kind.
+    let err = apply(
+        change.clone(),
+        vec![bia.approve(&change, 1), caio.approve(&change, 1)],
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code(), Code::FailedPrecondition);
+    assert_eq!(err.message(), "passkey changes require a database");
+    assert!(changes.applied_kinds().is_empty());
 }

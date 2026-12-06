@@ -77,9 +77,18 @@ enum Cmd {
         issuer: String,
         #[arg(long)]
         subject: String,
-        /// Remove the existing membership.
-        #[arg(long)]
+        /// Remove the existing membership and stop all of the account's
+        /// passkeys counting.
+        #[arg(long, conflicts_with_all = ["passkey", "all_passkeys"])]
         revoke: bool,
+        /// Make this passkey count toward a quorum: its credential id in
+        /// lowercase hex, as printed by a previous run. Repeat for several.
+        /// Without `--passkey` or `--all-passkeys` no passkey is marked.
+        #[arg(long = "passkey", value_name = "CREDENTIAL_ID")]
+        passkey: Vec<String>,
+        /// Make every passkey the account holds count toward a quorum.
+        #[arg(long, conflicts_with = "passkey")]
+        all_passkeys: bool,
         /// Operator identifier recorded in the audit ledger.
         #[arg(long)]
         operator: String,
@@ -164,8 +173,23 @@ async fn main() -> Result<()> {
             issuer,
             subject,
             revoke,
+            passkey,
+            all_passkeys,
             operator,
-        } => admin::quorum_member(&database, &issuer, &subject, !revoke, &operator).await,
+        } => {
+            admin::quorum_member(
+                &database,
+                admin::QuorumMember {
+                    issuer: &issuer,
+                    subject: &subject,
+                    enabled: !revoke,
+                    passkeys: &passkey,
+                    all_passkeys,
+                    operator: &operator,
+                },
+            )
+            .await
+        }
         Cmd::Doctor => admin::doctor(config.console.as_ref(), &config.database).await,
         Cmd::Database {
             command: DatabaseCmd::Migrate(args),

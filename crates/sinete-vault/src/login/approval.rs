@@ -133,7 +133,7 @@ pub(crate) async fn verify(
     for attempt in 0..2 {
         let (public_key, stored): (Vec<u8>, i64) = sqlx::query_as(
             "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
-             WHERE credential_id = $1 AND user_id = $2",
+             WHERE credential_id = $1 AND user_id = $2 AND counts",
         )
         .bind(&assertion.credential_id)
         .bind(&approver.primary_id)

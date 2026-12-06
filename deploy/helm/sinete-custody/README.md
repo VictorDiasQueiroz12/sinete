@@ -342,10 +342,34 @@ Secrets also apply to Compose as separate per-process mounts.
 
 Use the role identities issued by Sinete's internal PKI for the gRPC
 certificate set. `agent.approvalQuorum` sets the number of other administrators
-needed to approve a proposal. An authorized operator enrolls each admitted
-SSO administrator using `sinete quorum-member` and the issuer and subject from
-the verified identity. Administrators enroll their approval passkeys in
-`/account` and review or apply signed proposals in `/approvals`.
+needed to approve a proposal.
+
+Approval passkeys and who counts:
+
+1. An authorized operator enrolls each admitted SSO administrator with
+   `sinete quorum-member --issuer <issuer> --subject <subject> --operator <name>`
+   (the issuer and subject from the verified identity). This changes the
+   membership only.
+2. The administrator registers an approval passkey in `/account`. It is stored
+   but does not count toward a quorum, and `/account` shows its fingerprint.
+3. The operator runs the same command again with `--passkey <credential id>`
+   (repeatable; the lowercase hex id printed by the previous run, next to the
+   key's SHA-256, creation time and AAGUID) or `--all-passkeys`. The command
+   prints every passkey of the account and which ones this run marked; the
+   ledger event records their ids and key hashes. Check the fingerprint with
+   the administrator before marking.
+4. Later passkeys of a current member count when the existing quorum approves
+   them in `/approvals` (the administrator asks from `/account`). With one
+   required approval and a single administrator the quorum cannot enrol that
+   person's second passkey; step 3 is the way.
+
+`--revoke` removes the membership and clears the mark on all of the person's
+passkeys. Administrators review or apply signed proposals in `/approvals`.
+
+The protection holds only once every Vault replica runs this release: an older
+Vault replica's quorum query ignores the mark, so a rolling upgrade, or a
+rollback of the Vault, reopens the old behaviour (a passkey registered through
+a session counts at once) for as long as such a replica serves.
 
 The device must pair through SSO at `/devices` and use an active rule for
 its user, certificate version and portal. An ordinary rule accepts a live

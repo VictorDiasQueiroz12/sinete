@@ -11,21 +11,47 @@
     reason = "test code; the fixtures read better unsplit"
 )]
 
+use std::{net::IpAddr, sync::Arc};
+
+use secrecy::SecretString;
 use sinete_core::{
+    change::{ApprovedChange, PasskeyChange, challenge_of},
+    crypto::LocalKekProvider,
     id::ActorId,
+    policy::{EXAMPLE_POLICIES, PolicyEngine},
     webauthn::{
         AdminCredential, Assertion, RelyingParty as CoreRelyingParty, WebAuthnError, verify_quorum,
     },
 };
-use sinete_db::{changes::AdminStore, custody_quorum};
+use sinete_db::{
+    Db,
+    certificates::{CertificateError, ImportSealer, SealedCertificate},
+    changes::{AdminStore, ChangeApplyError, apply_change},
+    custody_quorum::{self, Passkeys},
+    ledger::LedgerStore,
+};
+use sinete_keys::kek::KekSlot;
+use sinete_proto::v1::{ApplySignedChangeRequest, WebAuthnAssertion, vault_server::Vault};
 use sqlx::{PgPool, postgres::PgPoolOptions};
+use time::{OffsetDateTime, UtcOffset};
+use tonic::{Code, Request};
 use uuid::Uuid;
+
+use crate::{
+    audit::InMemoryAuditSink,
+    changes::ApprovalSettings,
+    pg::PostgresChangeStore,
+    policy::PolicyHandle,
+    service::{Clock, GeoIp, Parts, VaultService},
+    session::InMemorySessions,
+    store::InMemoryCertificateStore,
+};
 
 use super::{
     approval::{self, ApprovalError, Approved},
     passkeys,
     store::Session,
-    webauthn::{Challenge, RelyingParty, b64, unb64, verify_registration},
+    webauthn::{Challenge, NewCredential, RelyingParty, b64, unb64, verify_registration},
     webauthn_test_support::{FLAG_UP, FLAG_UV, SoftAuthenticator},
 };
 
@@ -171,6 +197,19 @@ impl World {
             .await
             .unwrap();
         tx.commit().await.unwrap();
+        // A passkey registered through a session does not count by itself. The
+        // owner path (`sinete quorum-member --all-passkeys`, run again after
+        // registration) marks it: this fixture is a member whose passkey counts.
+        custody_quorum::set_membership_with_passkeys(
+            &owner,
+            ISSUER,
+            &subject,
+            true,
+            &ActorId::new("operator:fixture"),
+            &Passkeys::All,
+        )
+        .await
+        .unwrap();
 
         let workspace_org: String =
             sqlx::query_scalar("SELECT org_id FROM public.console_users WHERE id = $1")
@@ -638,4 +677,343 @@ async fn two_valid_assertions_read_at_the_same_counter_both_succeed_and_a_replay
         );
     }
     assert_eq!(world.stored_count().await, 3);
+}
+
+/// Passkey changes never import a certificate; sealing is refused if one tries.
+struct NoImport;
+
+impl ImportSealer for NoImport {
+    fn seal_import(
+        &self,
+        _pfx: &[u8],
+        _password: &SecretString,
+    ) -> Result<SealedCertificate, CertificateError> {
+        Err(CertificateError::Corrupt("import"))
+    }
+}
+
+impl World {
+    /// Registers one more passkey for the signed-in member through the
+    /// session path (the Vault's own `passkeys` steps), as the endpoint does.
+    async fn register_another(&self, auth: &SoftAuthenticator) -> NewCredential {
+        let mut tx = self.vault.begin().await.unwrap();
+        let approver = passkeys::approver(&mut tx, &self.session, ISSUER)
+            .await
+            .unwrap()
+            .unwrap();
+        passkeys::start(&mut tx, &self.session, &approver)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let mut tx = self.vault.begin().await.unwrap();
+        let challenge = passkeys::take_challenge(&mut tx, &self.session, &approver)
+            .await
+            .unwrap()
+            .unwrap();
+        let rp = RelyingParty::from_origin(ORIGIN).unwrap();
+        let response = auth.register(&rp.id, ORIGIN, &challenge.to_b64());
+        let credential = verify_registration(&rp, &challenge, &response).unwrap();
+        passkeys::register(&mut tx, &self.session, &approver, &credential)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        credential
+    }
+
+    /// A second quorum member of the organization, with no passkey. Returns
+    /// its Workspace user id.
+    async fn add_member(&self) -> String {
+        let user = Uuid::now_v7();
+        let subject = format!("subject-{user}");
+        sqlx::query(
+            "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
+             VALUES ($1, $2, $3, 'Proposer', FALSE)",
+        )
+        .bind(user)
+        .bind(self.session.organization_id)
+        .bind(format!("member-{user}"))
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_oidc_links
+                 (issuer, subject, user_id, last_oidc_admin, last_oidc_issued_at)
+             VALUES ($1, $2, $3, TRUE, 42)",
+        )
+        .bind(ISSUER)
+        .bind(&subject)
+        .bind(user)
+        .execute(&self.owner)
+        .await
+        .unwrap();
+        custody_quorum::set_membership(
+            &self.owner,
+            ISSUER,
+            &subject,
+            true,
+            &ActorId::new("operator:fixture"),
+        )
+        .await
+        .unwrap();
+        sqlx::query_scalar("SELECT primary_id FROM custody.primary_users WHERE custody_id = $1")
+            .bind(user)
+            .fetch_one(&self.owner)
+            .await
+            .unwrap()
+    }
+
+    /// What the quorum query hands `verify_quorum`, read under the Vault role.
+    async fn counting(&self) -> Vec<AdminCredential> {
+        let mut connection = self.vault.acquire().await.unwrap();
+        AdminStore
+            .credentials(&mut connection, &self.workspace_org)
+            .await
+            .unwrap()
+    }
+
+    /// The change that lets `credential` count, proposed by `proposer`.
+    fn enrolment(&self, credential: &NewCredential, proposer: &str) -> (ApprovedChange, [u8; 32]) {
+        let bytes = self.enrolment_bytes(credential, proposer);
+        (ApprovedChange::parse(&bytes).unwrap(), challenge_of(&bytes))
+    }
+
+    /// The canonical bytes of the same change.
+    fn enrolment_bytes(&self, credential: &NewCredential, proposer: &str) -> Vec<u8> {
+        let passkey = PasskeyChange {
+            organization_id: self.session.organization_id,
+            user_id: self.session.user_id,
+            credential_id: credential.id.clone(),
+            public_key_sha256: challenge_of(&credential.public_key),
+        };
+        passkey
+            .enrol(&Uuid::now_v7().to_string(), proposer)
+            .canonical_bytes()
+            .to_vec()
+    }
+}
+
+/// The acceptance test of plan 0003, L10 (threat T-sso-3): a session alone
+/// registers a passkey, but it counts toward a quorum only after the existing
+/// quorum approved it and the Vault applied the change.
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn passkey_enrolment_after_setup_needs_existing_quorum(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    let proposer = world.add_member().await;
+    let mut second = SoftAuthenticator::new();
+    let credential = world.register_another(&second).await;
+
+    // Registered through the member's session, the second passkey is stored
+    // but the quorum query returns the first one only.
+    let counting = world.counting().await;
+    assert_eq!(counting.len(), 1);
+    assert_eq!(counting[0].credential_id, world.auth.credential_id);
+    let stored: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM public.console_webauthn_credentials")
+            .fetch_one(&world.owner)
+            .await
+            .unwrap();
+    assert_eq!(stored, 2);
+
+    // An assertion by the non-counting passkey does not satisfy verify_quorum.
+    let probe = challenge();
+    let assertion = second.assert(RP_ID, ORIGIN, &b64(&probe));
+    assert_eq!(
+        verify_quorum(&world.rp, &counting, &[assertion], &probe, 1).map(|_| ()),
+        Err(WebAuthnError::UnknownCredential)
+    );
+
+    // Another member proposes the enrolment, and the member's first passkey
+    // approves it.
+    let (change, hash) = world.enrolment(&credential, &proposer);
+    let approval = world.assertion(&hash);
+    let approvals = verify_quorum(&world.rp, &counting, &[approval], &hash, 1).unwrap();
+    let db = Db::from_pool(world.vault.clone());
+    let ledger = LedgerStore::main();
+    let before = world.ledger_head().await;
+    apply_change(
+        &db,
+        &ledger,
+        &NoImport,
+        &world.workspace_org,
+        &change,
+        &hash,
+        &approvals,
+    )
+    .await
+    .unwrap();
+    assert_eq!(world.ledger_head().await, before + 1, "one ledger event");
+    let mut counting: Vec<Vec<u8>> = world
+        .counting()
+        .await
+        .into_iter()
+        .map(|c| c.credential_id)
+        .collect();
+    counting.sort();
+    let mut both = vec![world.auth.credential_id.clone(), credential.id.clone()];
+    both.sort();
+    assert_eq!(counting, both);
+
+    // The same change cannot be applied twice.
+    assert!(matches!(
+        apply_change(
+            &db,
+            &ledger,
+            &NoImport,
+            &world.workspace_org,
+            &change,
+            &hash,
+            &approvals
+        )
+        .await,
+        Err(ChangeApplyError::AlreadyApplied)
+    ));
+    assert_eq!(world.ledger_head().await, before + 1);
+
+    // Now the second passkey can approve.
+    let confirmed = challenge();
+    let assertion = second.assert(RP_ID, ORIGIN, &b64(&confirmed));
+    let credentials = world.counting().await;
+    assert_eq!(
+        verify_quorum(&world.rp, &credentials, &[assertion], &confirmed, 1)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_passkey_that_does_not_count_cannot_record_an_approval(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    let mut second = SoftAuthenticator::new();
+    world.register_another(&second).await;
+    let before = world.ledger_head().await;
+    let proposal = challenge();
+    let assertion = second.assert(RP_ID, ORIGIN, &b64(&proposal));
+    assert_eq!(
+        world.approve(&proposal, &assertion, None).await,
+        Err(ApprovalError::Refused)
+    );
+    assert_eq!(world.ledger_head().await, before, "nothing recorded");
+    let assertion = world.assertion(&proposal);
+    world.approve(&proposal, &assertion, None).await.unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_session_path_cannot_register_a_counting_passkey(pool: PgPool) {
+    let world = World::new(pool).await;
+    let second = SoftAuthenticator::new();
+    let credential = world.register_another(&second).await;
+    let counts: bool = sqlx::query_scalar(
+        "SELECT counts FROM public.console_webauthn_credentials WHERE credential_id = $1",
+    )
+    .bind(&credential.id)
+    .fetch_one(&world.owner)
+    .await
+    .unwrap();
+    assert!(!counts);
+    // The Vault's own role cannot write the column either.
+    for statement in [
+        "UPDATE public.console_webauthn_credentials SET counts = TRUE",
+        "INSERT INTO public.console_webauthn_credentials
+         (credential_id, user_id, public_key_cose, public_key_sec1, aaguid, label, counts)
+         VALUES (decode(repeat('0b', 16), 'hex'), 'user:nobody', decode(repeat('01', 64), 'hex'),
+                 decode(repeat('02', 65), 'hex'), decode(repeat('00', 16), 'hex'), 'Key', TRUE)",
+    ] {
+        let denied = sqlx::query(statement).execute(&world.vault).await;
+        assert_eq!(
+            denied
+                .err()
+                .and_then(|e| e
+                    .as_database_error()
+                    .and_then(|d| d.code().map(|c| c.to_string())))
+                .as_deref(),
+            Some("42501"),
+            "{statement}"
+        );
+    }
+}
+
+struct FixedClock;
+
+impl Clock for FixedClock {
+    fn now(&self) -> OffsetDateTime {
+        OffsetDateTime::UNIX_EPOCH
+    }
+}
+
+struct NoGeoIp;
+
+impl GeoIp for NoGeoIp {
+    fn country(&self, _ip: IpAddr) -> Option<String> {
+        None
+    }
+}
+
+fn proto_assertion(assertion: &Assertion) -> WebAuthnAssertion {
+    WebAuthnAssertion {
+        credential_id: b64(&assertion.credential_id),
+        authenticator_data: assertion.authenticator_data.clone(),
+        client_data_json: assertion.client_data_json.clone(),
+        signature: assertion.signature.clone(),
+    }
+}
+
+/// The whole path of `ApplySignedChange` over the Postgres store, which reads
+/// `counts` (the in-memory store of the service tests ignores it): a valid
+/// signature by a passkey that does not count is refused, the same change
+/// signed by one that counts is applied.
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_service_over_postgres_refuses_a_signature_by_a_passkey_that_does_not_count(
+    pool: PgPool,
+) {
+    let mut world = World::new(pool).await;
+    let proposer = world.add_member().await;
+    let mut second = SoftAuthenticator::new();
+    let credential = world.register_another(&second).await;
+    let kek = LocalKekProvider::generate("local:test").unwrap();
+    let service = VaultService::new(Parts {
+        store: InMemoryCertificateStore::new(),
+        audit: InMemoryAuditSink::new(),
+        sessions: InMemorySessions::new(),
+        changes: PostgresChangeStore::new(
+            Db::from_pool(world.vault.clone()),
+            world.workspace_org.clone(),
+        ),
+        approvals: ApprovalSettings {
+            org: world.workspace_org.clone(),
+            rp: world.rp.clone(),
+            required: 1,
+        },
+        policy: Arc::new(PolicyHandle::fixed(
+            0,
+            PolicyEngine::new(EXAMPLE_POLICIES).unwrap(),
+        )),
+        kek: Arc::new(KekSlot::unsealed(Arc::new(kek))),
+        clock: Arc::new(FixedClock),
+        geoip: Arc::new(NoGeoIp),
+        utc_offset: UtcOffset::UTC,
+    });
+    let change = world.enrolment_bytes(&credential, &proposer);
+    let hash = challenge_of(&change);
+
+    let by_the_new_passkey = second.assert(RP_ID, ORIGIN, &b64(&hash));
+    let refused = service
+        .apply_signed_change(Request::new(ApplySignedChangeRequest {
+            change: change.clone(),
+            approvals: vec![proto_assertion(&by_the_new_passkey)],
+        }))
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code(), Code::PermissionDenied);
+    assert_eq!(world.counting().await.len(), 1);
+
+    let by_a_member = world.assertion(&hash);
+    service
+        .apply_signed_change(Request::new(ApplySignedChangeRequest {
+            change,
+            approvals: vec![proto_assertion(&by_a_member)],
+        }))
+        .await
+        .unwrap();
+    assert_eq!(world.counting().await.len(), 2);
 }

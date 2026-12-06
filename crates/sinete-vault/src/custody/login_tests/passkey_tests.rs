@@ -80,8 +80,8 @@ async fn enroll(harness: &Harness, seed: &Seed) -> Approver {
     let auth = SoftAuthenticator::new();
     sqlx::query(
         "INSERT INTO public.console_webauthn_credentials
-         (credential_id, user_id, public_key_cose, public_key_sec1, sign_count, aaguid, label)
-         VALUES ($1, $2, $3, $4, 1, decode(repeat('00', 16), 'hex'), 'Test passkey')",
+         (credential_id, user_id, public_key_cose, public_key_sec1, sign_count, aaguid, label, counts)
+         VALUES ($1, $2, $3, $4, 1, decode(repeat('00', 16), 'hex'), 'Test passkey', TRUE)",
     )
     .bind(&auth.credential_id)
     .bind(&primary_id)

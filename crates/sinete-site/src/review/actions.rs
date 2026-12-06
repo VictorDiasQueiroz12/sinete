@@ -10,7 +10,7 @@ use axum::{
 use serde::Deserialize;
 use sinete_core::{
     audit::EventKind,
-    change::{ApprovedChange, ChangeKind, challenge_of},
+    change::{A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange, challenge_of},
 };
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
@@ -71,9 +71,11 @@ async fn open_proposal(
     sqlx::query_as(
         "SELECT p.proposed_by, p.required, p.change_plain, p.change_sha256
          FROM public.console_proposals AS p
-         JOIN custody.a1_usage_proposals AS mapped ON mapped.proposal_id = p.id
+         LEFT JOIN custody.a1_usage_proposals AS a1 ON a1.proposal_id = p.id
+         LEFT JOIN custody.passkey_proposals AS pk ON pk.proposal_id = p.id
          JOIN public.console_users AS proposer ON proposer.id = p.proposed_by
          WHERE p.id = $1 AND proposer.org_id = $2 AND p.status = 'pending'
+           AND (a1.proposal_id IS NOT NULL OR pk.proposal_id IS NOT NULL)
            AND p.kind = 'rule-change' AND p.applies_in = 'vault' AND p.change_plain IS NOT NULL
          FOR UPDATE OF p",
     )
@@ -84,22 +86,86 @@ async fn open_proposal(
     .ok_or(AuthError::Conflict)
 }
 
+/// What a stored proposal asks the quorum to approve, checked against the
+/// bytes the approvals sign.
+pub(super) enum Reviewed {
+    /// Publish or withdraw an A1 usage grant.
+    Usage(A1UsageChange),
+    /// Let one passkey count toward the quorum, or stop it counting.
+    Passkey {
+        /// True to enrol, false to remove.
+        enrol: bool,
+        /// The exact passkey.
+        change: PasskeyChange,
+    },
+}
+
+/// The change in `canonical`, if it is exactly what proposal `proposal` by
+/// `proposed_by` was stored with (same hash) and belongs to `organization`.
+pub(super) fn reviewed(
+    canonical: &[u8],
+    digest: &[u8],
+    proposed_by: &str,
+    proposal: Uuid,
+    organization: Uuid,
+) -> Option<Reviewed> {
+    let approved = ApprovedChange::parse(canonical).ok()?;
+    if approved.proposal_id != proposal.to_string()
+        || approved.proposed_by != proposed_by
+        || challenge_of(canonical).as_slice() != digest
+    {
+        return None;
+    }
+    match approved.kind {
+        ChangeKind::CustodyA1Usage(usage) if usage.organization_id == organization => {
+            Some(Reviewed::Usage(usage))
+        }
+        ChangeKind::PasskeyEnrol(change) if change.organization_id == organization => {
+            Some(Reviewed::Passkey {
+                enrol: true,
+                change,
+            })
+        }
+        ChangeKind::PasskeyRemove(change) if change.organization_id == organization => {
+            Some(Reviewed::Passkey {
+                enrol: false,
+                change,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 pub(super) fn scope_matches(
     canonical: &[u8],
     digest: &[u8],
     proposed_by: &str,
     proposal: Uuid,
     organization: Uuid,
-) -> Option<sinete_core::change::A1UsageChange> {
-    let approved = ApprovedChange::parse(canonical).ok()?;
-    let ChangeKind::CustodyA1Usage(usage) = approved.kind else {
-        return None;
-    };
-    (approved.proposal_id == proposal.to_string()
-        && approved.proposed_by == proposed_by
-        && usage.organization_id == organization
-        && challenge_of(canonical).as_slice() == digest)
-        .then_some(usage)
+) -> Option<A1UsageChange> {
+    match reviewed(canonical, digest, proposed_by, proposal, organization)? {
+        Reviewed::Usage(usage) => Some(usage),
+        Reviewed::Passkey { .. } => None,
+    }
+}
+
+/// The key and counter of `primary_id`'s passkey `credential_id`, locked, if it
+/// counts toward the quorum. A passkey that does not count cannot approve.
+async fn counting_credential(
+    tx: &mut Transaction<'_, Postgres>,
+    primary_id: &str,
+    credential_id: &[u8],
+) -> Result<(Vec<u8>, i64), AuthError> {
+    sqlx::query_as(
+        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
+         WHERE credential_id = $1 AND user_id = $2 AND counts FOR UPDATE",
+    )
+    .bind(credential_id)
+    .bind(primary_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AuthError::Forbidden)
 }
 
 async fn advance_credential(
@@ -116,15 +182,8 @@ async fn advance_credential(
     {
         return Err(AuthError::Forbidden);
     }
-    let (key, old_counter): (Vec<u8>, i64) = sqlx::query_as(
-        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
-         WHERE credential_id = $1 AND user_id = $2 FOR UPDATE",
-    )
-    .bind(&assertion.credential_id)
-    .bind(&approver.primary_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(AuthError::Forbidden)?;
+    let (key, old_counter) =
+        counting_credential(tx, &approver.primary_id, &assertion.credential_id).await?;
     let counter = u32::try_from(old_counter).map_err(|_| AuthError::Data)?;
     let verified = verify_assertion(&relying_party(state), challenge, assertion, &key, counter)
         .map_err(|_| AuthError::Forbidden)?;
@@ -205,7 +264,7 @@ pub(super) async fn approve(
     if candidate.proposed_by == actor.primary_id {
         return Err(AuthError::Forbidden);
     }
-    if scope_matches(
+    if reviewed(
         &candidate.change_plain,
         &candidate.change_sha256,
         &candidate.proposed_by,
@@ -309,5 +368,59 @@ mod tests {
         assert!(
             scope_matches(&bytes, &[0; 32], proposer, proposal, grant.organization_id).is_none()
         );
+    }
+}
+
+#[cfg(all(test, sinete_db_tests))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed fixture must fail its database test"
+)]
+mod credential_tests {
+    use sqlx::PgPool;
+
+    use super::*;
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn only_a_passkey_that_counts_can_approve(pool: PgPool) {
+        sqlx::query("INSERT INTO public.console_organizations (id, name) VALUES ('org', 'Org')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO public.console_users
+                 (id, org_id, email, display_name, origin, webauthn_user_handle)
+             VALUES ('user:me', 'org', 'me@example.test', 'Me', 'sso', decode(repeat('01', 16), 'hex'))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, counts) in [(1u8, true), (2u8, false)] {
+            sqlx::query(
+                "INSERT INTO public.console_webauthn_credentials
+                 (credential_id, user_id, public_key_cose, public_key_sec1, aaguid, label, counts)
+                 VALUES ($1, 'user:me', decode(repeat('01', 64), 'hex'), decode(repeat('02', 65), 'hex'),
+                         decode(repeat('00', 16), 'hex'), 'Key', $2)",
+            )
+            .bind(vec![id; 16])
+            .bind(counts)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let mut tx = pool.begin().await.unwrap();
+        assert!(
+            counting_credential(&mut tx, "user:me", &[1; 16])
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            counting_credential(&mut tx, "user:me", &[2; 16]).await,
+            Err(AuthError::Forbidden)
+        ));
+        assert!(matches!(
+            counting_credential(&mut tx, "user:other", &[1; 16]).await,
+            Err(AuthError::Forbidden)
+        ));
     }
 }

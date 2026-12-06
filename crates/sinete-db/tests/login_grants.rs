@@ -20,6 +20,8 @@ const ISSUER: &str = "https://idp.example.invalid";
 
 /// Table-level privileges (S for select, I insert, U update, D delete) of the Vault
 /// and the console after all migrations. Column-level grants do not appear.
+/// The passkey registry's `INSERT` is column-level since plan 0003, L10 (it
+/// leaves out `counts`), so it is not listed here; `passkey_quorum.rs` pins it.
 const TABLES: [(&str, &str, &str); 11] = [
     ("custody.sso_policy", "S", "S"),
     ("custody.console_organizations", "SI", "SI"),
@@ -31,7 +33,7 @@ const TABLES: [(&str, &str, &str); 11] = [
     ("custody.agent_pairings", "SID", "SID"),
     ("custody.agent_sessions", "SI", "SI"),
     ("custody.approval_registrations", "SID", "SID"),
-    ("public.console_webauthn_credentials", "ID", "SID"),
+    ("public.console_webauthn_credentials", "D", "SD"),
 ];
 
 /// Tables the Vault must not reach through this step.
