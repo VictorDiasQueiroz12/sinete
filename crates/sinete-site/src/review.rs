@@ -342,7 +342,7 @@ fn passkey_details(enrol: bool, change: &PasskeyChange, holder: Option<&HolderFa
                 dd { (hex_lower(&holder.aaguid)) }
                 @if !holder.key_matches {
                     dt { "Atenção" }
-                    dd { "A chave guardada hoje não é a que esta proposta assina. Não aprove." }
+                    dd { "A chave guardada hoje não é a que esta proposta assina. Recuse esta proposta." }
                 }
             } @else {
                 dt { "Usuário" }

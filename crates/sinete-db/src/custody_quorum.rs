@@ -73,6 +73,9 @@ pub struct PasskeyInfo {
     pub unmarked: bool,
 }
 
+/// A passkey row: id, key hash, creation time, AAGUID, whether it counts.
+type PasskeyRow = (Vec<u8>, Vec<u8>, String, Vec<u8>, bool);
+
 /// What a membership run did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MembershipReport {
@@ -224,15 +227,7 @@ pub async fn set_membership_with_passkeys(
     // Same transaction as the membership: the owner's explicit decision about
     // which passkeys count (or, on revoke, that none of them does).
     let mut changed_ids: Vec<Vec<u8>> = Vec::new();
-    if !enabled {
-        changed_ids = sqlx::query_scalar(
-            "UPDATE public.console_webauthn_credentials SET counts = FALSE
-             WHERE user_id = $1 AND counts RETURNING credential_id",
-        )
-        .bind(&workspace_user)
-        .fetch_all(&mut *tx)
-        .await?;
-    } else {
+    if enabled {
         match passkeys {
             Passkeys::None => {}
             Passkeys::All => {
@@ -271,8 +266,16 @@ pub async fn set_membership_with_passkeys(
                 }
             }
         }
+    } else {
+        changed_ids = sqlx::query_scalar(
+            "UPDATE public.console_webauthn_credentials SET counts = FALSE
+             WHERE user_id = $1 AND counts RETURNING credential_id",
+        )
+        .bind(&workspace_user)
+        .fetch_all(&mut *tx)
+        .await?;
     }
-    let rows: Vec<(Vec<u8>, Vec<u8>, String, Vec<u8>, bool)> = sqlx::query_as(
+    let rows: Vec<PasskeyRow> = sqlx::query_as(
         "SELECT credential_id, sha256(public_key_sec1), created_at::text, aaguid, counts
          FROM public.console_webauthn_credentials WHERE user_id = $1
          ORDER BY created_at, credential_id",

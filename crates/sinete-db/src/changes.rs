@@ -321,10 +321,6 @@ pub async fn apply_change_with_quorum(
 /// Step 2 of [`apply_change`]: the change's effect, inside `tx`. Returns the
 /// change event with the effect's attributes added.
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear sequence of checks and writes, clearer unsplit"
-)]
 async fn apply_effect(
     tx: &mut Transaction<'_, Postgres>,
     ledger: &LedgerStore,
