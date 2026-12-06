@@ -1956,18 +1956,22 @@ async fn a_confirmation_row_pointed_at_another_session_does_not_open(pool: PgPoo
     assert_eq!(harness.login_events("oidc.reauth").await, 0);
 }
 
+async fn readyz(harness: &Harness, replica: &Replica) -> StatusCode {
+    let request = call("GET", "/readyz", Some(&harness.gateway), &[], "");
+    replica.send(request).await.status
+}
+
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn readyz_does_not_depend_on_the_login_slot(pool: PgPool) {
     let harness = Harness::new(pool, false).await;
     let unbuilt = harness.replica().await;
     let absent = harness.replica_without_login();
-    let ask = |replica: &Replica| {
-        let request = call("GET", "/readyz", Some(&harness.gateway), &[], "");
-        async move { replica.send(request).await.status }
-    };
     // Whatever the database says about certificate operations, an inactive
     // login changes nothing about it.
-    assert_eq!(ask(&unbuilt).await, ask(&absent).await);
+    assert_eq!(
+        readyz(&harness, &unbuilt).await,
+        readyz(&harness, &absent).await
+    );
 }
 
 // ---------------------------------------------------------------------------

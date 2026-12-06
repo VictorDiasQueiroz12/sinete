@@ -330,7 +330,6 @@ impl Failure {
             Self::Conflict => StatusCode::CONFLICT,
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-            Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
             Self::Unauthorized | Self::OidcAttemptExpired => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::AdmissionDenied
@@ -338,7 +337,7 @@ impl Failure {
             | Self::LoginAssuranceRequired
             | Self::AssuranceRequired
             | Self::OidcAccountMismatch => StatusCode::FORBIDDEN,
-            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Busy | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }
