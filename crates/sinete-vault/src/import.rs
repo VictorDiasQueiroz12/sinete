@@ -103,10 +103,13 @@ mod tests {
     use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
     use sinete_core::crypto::LocalKekProvider;
 
-    const PASSWORD: &str = "fixture password, not a secret";
+    /// A password made for one test run.
+    fn one_time_password() -> String {
+        Uuid::now_v7().to_string()
+    }
 
     /// A throwaway ICP-Brasil-shaped bundle with a fresh key.
-    fn fixture() -> Vec<u8> {
+    fn fixture(password: &str) -> Vec<u8> {
         let ca_key = KeyPair::generate().unwrap();
         let mut ca = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca.distinguished_name.push(DnType::CommonName, "AC Teste");
@@ -130,7 +133,7 @@ mod tests {
         let mut store = KeyStore::new();
         store.add_entry("c", KeyStoreEntry::PrivateKeyChain(chain));
         store
-            .writer(PASSWORD)
+            .writer(password)
             .encryption_algorithm(EncryptionAlgorithm::PbeWithHmacSha256AndAes256)
             .mac_algorithm(MacAlgorithm::HmacSha256)
             .encryption_iterations(2048)
@@ -154,8 +157,9 @@ mod tests {
     #[test]
     fn sealed_import_opens_to_the_same_key_and_certificate_as_the_old_path() {
         let kek = LocalKekProvider::generate("local:test").unwrap();
-        let pfx = fixture();
-        let password = SecretString::from(PASSWORD);
+        let password = one_time_password();
+        let pfx = fixture(&password);
+        let password = SecretString::from(password);
         let parsed = pkcs12::import_pkcs12(&pfx, &password).unwrap();
 
         let sealed = parse_and_seal(&kek, &pfx, &password).unwrap();
@@ -199,7 +203,9 @@ mod tests {
     #[test]
     fn a_wrong_password_is_rejected_before_anything_is_sealed() {
         let kek = LocalKekProvider::generate("local:test").unwrap();
-        let err = parse_and_seal(&kek, &fixture(), &SecretString::from("wrong")).unwrap_err();
+        let pfx = fixture(&one_time_password());
+        let other = SecretString::from(one_time_password());
+        let err = parse_and_seal(&kek, &pfx, &other).unwrap_err();
         assert!(matches!(
             err,
             SealImportError::Pkcs12(Pkcs12Error::BadPasswordOrCorrupt)
@@ -209,7 +215,9 @@ mod tests {
     #[test]
     fn debug_output_holds_no_key_material() {
         let kek = LocalKekProvider::generate("local:test").unwrap();
-        let sealed = parse_and_seal(&kek, &fixture(), &SecretString::from(PASSWORD)).unwrap();
+        let password = one_time_password();
+        let sealed =
+            parse_and_seal(&kek, &fixture(&password), &SecretString::from(password)).unwrap();
         // `Debug` prints bytes as decimal numbers, so look for those.
         let decimal = |bytes: &[u8]| {
             bytes
