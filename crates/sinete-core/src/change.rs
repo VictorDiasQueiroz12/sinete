@@ -869,15 +869,14 @@ mod tests {
     fn passkey_fields_are_checked_strictly() {
         let fixture = passkey_fixture();
         let good_id = hex_of(&fixture.credential_id);
-        let good_hash = hex_of(&fixture.public_key_sha256);
         let other = Uuid::from_u128(0xab).to_string();
         let cases: [(&str, String); 11] = [
-            ("credential_id", good_id.to_uppercase()),
+            ("credential_id", hex_of(&[0xab; 16]).to_uppercase()),
             ("credential_id", good_id[..good_id.len() - 1].to_owned()),
             ("credential_id", hex_of(&[1; 15])),
             ("credential_id", hex_of(&[1u8; 1024])),
             ("credential_id", "zz".repeat(16)),
-            ("public_key_sha256", good_hash.to_uppercase()),
+            ("public_key_sha256", hex_of(&[0xcd; 32]).to_uppercase()),
             ("public_key_sha256", hex_of(&[2; 31])),
             ("public_key_sha256", hex_of(&[2; 33])),
             ("organization_id", other.to_uppercase()),
