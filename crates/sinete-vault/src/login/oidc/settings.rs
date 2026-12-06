@@ -702,12 +702,9 @@ mod tests {
     }
 
     fn secret_policy(secret_file: &Path) -> String {
-        POLICY.replace(
-            "client_id = \"sinete\"",
-            &format!(
-                "client_id = \"sinete\"\n[oidc.authentication]\nmethod = \"client_secret_basic\"\nclient_secret_file = {:?}",
-                secret_file.display().to_string()
-            ),
+        format!(
+            "{POLICY}\n[oidc.authentication]\nmethod = \"client_secret_basic\"\nclient_secret_file = {:?}\n",
+            secret_file.display().to_string()
         )
     }
 

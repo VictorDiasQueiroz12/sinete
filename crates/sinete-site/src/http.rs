@@ -922,21 +922,23 @@ mod protection_tests {
                 .await
                 .unwrap();
         let sessions = database_backed(pool.clone()).await;
-        let app = console_router(
-            new_console(
-                pool.clone(),
-                origin.clone(),
-                None,
-                sessions,
-                None,
-                Some(Publication {
-                    vault: None,
-                    quorum: Some(1),
-                    applications: crate::usage::applications(None, None).unwrap(),
-                }),
-            )
-            .unwrap(),
-        );
+        let mut console = new_console(
+            pool.clone(),
+            origin.clone(),
+            None,
+            sessions,
+            None,
+            Some(Publication {
+                vault: None,
+                quorum: Some(1),
+                applications: crate::usage::applications(None, None).unwrap(),
+            }),
+        )
+        .unwrap();
+        // The grant route needs the Vault's origin, which the gateway profile
+        // derives from the console's; set it as that profile does.
+        Arc::get_mut(&mut console).unwrap().vault_origin = Some(origin.value.clone());
+        let app = console_router(console);
         let get = |path: String| {
             let app = app.clone();
             let cookie = cookie.clone();
