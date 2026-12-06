@@ -623,13 +623,28 @@ mod tests {
         }
     }
 
-    async fn session_route(State(stub): State<Arc<Stub>>, body: String) -> impl IntoResponse {
-        let request: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+    /// The request body of the contract. Any other field is refused.
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct StubRequest {
+        proof: String,
+        origin: String,
+        kind: String,
+    }
+
+    async fn session_route(
+        State(stub): State<Arc<Stub>>,
+        Json(request): Json<StubRequest>,
+    ) -> impl IntoResponse {
         let origin_matches = stub
             .only_origin
             .as_deref()
-            .is_none_or(|only| request["origin"] == only);
-        stub.seen.lock().unwrap().push(request);
+            .is_none_or(|only| request.origin == only);
+        stub.seen.lock().unwrap().push(json!({
+            "proof": request.proof,
+            "origin": request.origin,
+            "kind": request.kind,
+        }));
         tokio::time::sleep(stub.delay).await;
         let body = if origin_matches {
             stub.body.clone()
@@ -1155,12 +1170,12 @@ session_source = "vault"
 
         /// The stub Vault: today's queries behind the contract's JSON.
         async fn database_backed_vault(console: Arc<Console>) -> SocketAddr {
-            async fn answer(State(console): State<Arc<Console>>, body: String) -> Json<Value> {
-                let request: Value = serde_json::from_str(&body).unwrap();
-                let proof = URL_SAFE_NO_PAD
-                    .decode(request["proof"].as_str().unwrap())
-                    .unwrap();
-                if request["origin"] != console.origin.value.as_str() {
+            async fn answer(
+                State(console): State<Arc<Console>>,
+                Json(request): Json<super::StubRequest>,
+            ) -> Json<Value> {
+                let proof = URL_SAFE_NO_PAD.decode(&request.proof).unwrap();
+                if request.origin != console.origin.value {
                     return Json(json!({ "status": "none" }));
                 }
                 let mut tx = console.pool.begin().await.unwrap();
