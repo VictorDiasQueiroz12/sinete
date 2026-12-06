@@ -1,10 +1,13 @@
+#![allow(
+    clippy::unwrap_used,
+    clippy::wildcard_imports,
+    reason = "test code; also compiled for the `test-support` fixture, where clippy does not see a test"
+)]
 #![cfg_attr(
     not(test),
     allow(
         dead_code,
         unused_imports,
-        clippy::unwrap_used,
-        clippy::wildcard_imports,
         reason = "compiled outside tests only to expose the `test-support` fixture"
     )
 )]
