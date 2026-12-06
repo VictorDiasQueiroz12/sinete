@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aws_lc_rs::{constant_time::verify_slices_are_equal, digest, rand};
 use axum::{
     Form, Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,10 +21,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    auth::AuthError,
+    auth::{AuthError, CookieKind},
     http::{Console, ConsoleState, read_session, read_session_in_tx},
     oidc::OidcClient,
     policy_revision,
+    session_source::SessionSource,
     store::{Session, audit, user_event},
     ui::{self, WorkspacePage},
 };
@@ -254,12 +255,106 @@ async fn issue(
     .await?)
 }
 
-async fn index(State(state): ConsoleState, headers: HeaderMap) -> Result<Markup, AuthError> {
+const NOTICE_APPROVED: &str = "Pareamento autorizado. Volte ao agente para concluir.";
+const NOTICE_REVOKED: &str = "Acesso do dispositivo revogado.";
+const NOTICE_INVALID: &str = "Código inválido ou expirado.";
+
+/// What the page's query asks for: a user code to review, and a notice the
+/// Vault's `303` after a form names (`docs/protocol/internal-devices-v1.md`).
+/// Unknown notice keys are ignored.
+fn page_query(query: Option<&str>) -> (Option<String>, Option<&'static str>) {
+    let mut review = None;
+    let mut notice = None;
+    for (name, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match (&*name, &*value) {
+            ("review", code) => review = Some(code.to_owned()),
+            ("notice", "approved") => notice = Some(NOTICE_APPROVED),
+            ("notice", "revoked") => notice = Some(NOTICE_REVOKED),
+            ("notice", "invalid") => notice = Some(NOTICE_INVALID),
+            _ => {}
+        }
+    }
+    (review, notice)
+}
+
+async fn index(
+    State(state): ConsoleState,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Result<Markup, AuthError> {
     let client = provider(&state)?;
     let (session, _) = read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    page(&state, client, &session, None, None).await
+    let (code, notice) = page_query(query.as_deref());
+    let (devices, review) =
+        devices_view(&state, client, &session, &headers, code.as_deref()).await?;
+    // A code that names nothing is the same notice a wrong code gets.
+    let notice = match (notice, code.is_some(), review.is_some()) {
+        (None, true, false) => Some(NOTICE_INVALID),
+        (notice, _, _) => notice,
+    };
+    Ok(render(&session, &devices, review.as_ref(), notice))
+}
+
+/// The devices the page lists, and the pairing a typed `code` names, from the
+/// configured source: the Vault's devices endpoint, or today's queries.
+async fn devices_view(
+    state: &Console,
+    client: &OidcClient,
+    session: &Session,
+    headers: &HeaderMap,
+    code: Option<&str>,
+) -> Result<(Vec<String>, Option<Review>), AuthError> {
+    match &state.sessions {
+        SessionSource::Database => {
+            let devices = database_devices(state, client, session).await?;
+            let review = match code.and_then(|code| canonical_code(code).ok()) {
+                Some(code) => database_review(state, code).await?,
+                None => None,
+            };
+            Ok((devices, review))
+        }
+        SessionSource::Vault(vault) => {
+            let proof = state
+                .origin
+                .cookie_hash(headers, CookieKind::Session)
+                .ok_or(AuthError::Unauthorized)?;
+            let list = vault
+                .devices(&proof, code)
+                .await?
+                .ok_or(AuthError::Unauthorized)?;
+            let mut devices = list.devices;
+            devices.extend(list.pending);
+            devices.sort();
+            devices.dedup();
+            let review = match (list.review, code.and_then(|code| canonical_code(code).ok())) {
+                (Some((pair_id, device)), Some(code)) => Some(Review {
+                    pair_id,
+                    device,
+                    code,
+                }),
+                _ => None,
+            };
+            Ok((devices, review))
+        }
+    }
+}
+
+async fn database_review(state: &Console, code: String) -> Result<Option<Review>, AuthError> {
+    let hash = code_hash(&code)?;
+    let found: Option<(Uuid, String)> = sqlx::query_as(
+        "SELECT id, device_id FROM custody.agent_pairings
+         WHERE user_code_hash = $1 AND session_id IS NULL AND expires_at > clock_timestamp()",
+    )
+    .bind(hash.as_ref())
+    .fetch_optional(&state.pool)
+    .await?;
+    Ok(found.map(|(pair_id, device)| Review {
+        pair_id,
+        device,
+        code,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -323,28 +418,16 @@ async fn manage(
                     }),
                     None,
                 ),
-                None => (
-                    StatusCode::NOT_FOUND,
-                    None,
-                    Some("Código inválido ou expirado."),
-                ),
+                None => (StatusCode::NOT_FOUND, None, Some(NOTICE_INVALID)),
             }
         }
         Action::Approve => {
             let pair_id = form.pair_id.ok_or(AuthError::Input)?;
             let hash = code_hash(form.code.as_deref().ok_or(AuthError::Input)?)?;
             if approve(&mut tx, &session, client, pair_id, hash.as_ref()).await? {
-                (
-                    StatusCode::OK,
-                    None,
-                    Some("Pareamento autorizado. Volte ao agente para concluir."),
-                )
+                (StatusCode::OK, None, Some(NOTICE_APPROVED))
             } else {
-                (
-                    StatusCode::NOT_FOUND,
-                    None,
-                    Some("Código inválido ou expirado."),
-                )
+                (StatusCode::NOT_FOUND, None, Some(NOTICE_INVALID))
             }
         }
         Action::Revoke => {
@@ -354,18 +437,12 @@ async fn manage(
                 .filter(|id| valid_device_id(id))
                 .ok_or(AuthError::Input)?;
             revoke(&mut tx, &session, device).await?;
-            (
-                StatusCode::OK,
-                None,
-                Some("Acesso do dispositivo revogado."),
-            )
+            (StatusCode::OK, None, Some(NOTICE_REVOKED))
         }
     };
     tx.commit().await?;
-    Ok((
-        status,
-        page(&state, client, &session, review.as_ref(), notice).await?,
-    ))
+    let devices = database_devices(&state, client, &session).await?;
+    Ok((status, render(&session, &devices, review.as_ref(), notice)))
 }
 
 async fn approve(
@@ -475,14 +552,13 @@ pub(crate) async fn transfer(
     Ok(())
 }
 
-async fn page(
+/// The console's own query for the devices the page lists.
+async fn database_devices(
     state: &Console,
     client: &OidcClient,
     session: &Session,
-    review: Option<&Review>,
-    notice: Option<&str>,
-) -> Result<Markup, AuthError> {
-    let devices: Vec<String> = sqlx::query_scalar(
+) -> Result<Vec<String>, AuthError> {
+    Ok(sqlx::query_scalar(
         "SELECT a.device_id FROM custody.agent_sessions AS a
          JOIN custody.console_sessions AS s ON s.id = a.session_id
          WHERE s.user_id = $1 AND a.registration = $2 AND a.expires_at > clock_timestamp()
@@ -497,8 +573,16 @@ async fn page(
     .bind(session.user_id)
     .bind(client.registration())
     .fetch_all(&state.pool)
-    .await?;
-    Ok(ui::workspace(
+    .await?)
+}
+
+fn render(
+    session: &Session,
+    devices: &[String],
+    review: Option<&Review>,
+    notice: Option<&str>,
+) -> Markup {
+    ui::workspace(
         session,
         WorkspacePage::Devices,
         &html! {
@@ -557,7 +641,7 @@ async fn page(
                 }
             }
         },
-    ))
+    )
 }
 
 fn valid_device_id(value: &str) -> bool {
@@ -601,6 +685,12 @@ fn new_user_code() -> Result<String, AuthError> {
 }
 
 fn code_hash(code: &str) -> Result<digest::Digest, AuthError> {
+    let canonical = canonical_code(code)?;
+    Ok(digest::digest(&digest::SHA256, canonical.as_bytes()))
+}
+
+/// The user code in the form it is stored and compared in.
+fn canonical_code(code: &str) -> Result<String, AuthError> {
     let canonical = code.trim().to_ascii_uppercase();
     let bytes = canonical.as_bytes();
     if bytes.len() != 11
@@ -612,7 +702,7 @@ fn code_hash(code: &str) -> Result<digest::Digest, AuthError> {
     {
         return Err(AuthError::Input);
     }
-    Ok(digest::digest(&digest::SHA256, bytes))
+    Ok(canonical)
 }
 
 #[cfg(test)]

@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, CookieKind, Origin},
-    custody_gateway::{CustodyGateway, READY_PATH},
+    custody_gateway::{CustodyGateway, DEVICES_PATH, READY_PATH},
     http::{Console, check_workspace_context, required_cookie},
     store::{self, Session},
 };
@@ -146,8 +146,44 @@ pub(crate) struct VaultSessions {
     http: Client,
     session_url: Url,
     ready_url: Url,
+    devices_url: Url,
     origin: String,
     timeout: Duration,
+}
+
+/// What the Vault's devices endpoint says the `/devices` page shows.
+pub(crate) struct DeviceList {
+    /// Device ids with a live agent session.
+    pub(crate) devices: Vec<String>,
+    /// Device ids with an approved pairing no machine redeemed yet.
+    pub(crate) pending: Vec<String>,
+    /// The pairing a typed user code names, as its id and device id.
+    pub(crate) review: Option<(Uuid, String)>,
+}
+
+#[derive(Serialize)]
+struct DevicesRequest<'a> {
+    proof: &'a str,
+    origin: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_code: Option<&'a str>,
+}
+
+// Unknown fields are ignored on purpose: the contract allows adding fields.
+#[derive(Deserialize)]
+struct DevicesReply {
+    status: WireStatus,
+    #[serde(default)]
+    devices: Vec<String>,
+    #[serde(default)]
+    pending: Vec<String>,
+    review: Option<DevicesReview>,
+}
+
+#[derive(Deserialize)]
+struct DevicesReview {
+    pair_id: Uuid,
+    device_id: String,
 }
 
 #[derive(Serialize)]
@@ -221,10 +257,13 @@ impl VaultSessions {
     pub(crate) fn new(http: Client, session_url: Url, origin: String, timeout: Duration) -> Self {
         let mut ready_url = session_url.clone();
         ready_url.set_path(READY_PATH);
+        let mut devices_url = session_url.clone();
+        devices_url.set_path(DEVICES_PATH);
         Self {
             http,
             session_url,
             ready_url,
+            devices_url,
             origin,
             timeout,
         }
@@ -278,6 +317,51 @@ impl VaultSessions {
             })),
             (WireStatus::Active, None) => Err(AuthError::Unavailable),
         }
+    }
+
+    /// Asks the Vault what the `/devices` page shows for one cookie hash
+    /// (contract `internal-devices-v1`), and the pairing a typed user code names.
+    ///
+    /// `Ok(None)` is the Vault's `none` answer. Failures are as for
+    /// [`lookup`](Self::lookup).
+    pub(crate) async fn devices(
+        &self,
+        proof: &[u8],
+        review_code: Option<&str>,
+    ) -> Result<Option<DeviceList>, AuthError> {
+        let proof = URL_SAFE_NO_PAD.encode(proof);
+        let body = serde_json::to_vec(&DevicesRequest {
+            proof: &proof,
+            origin: &self.origin,
+            review_code,
+        })
+        .map_err(|_| AuthError::Data)?;
+        let response = self
+            .http
+            .post(self.devices_url.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .timeout(self.timeout)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::BAD_REQUEST => return Err(AuthError::Data),
+            _ => return Err(AuthError::Unavailable),
+        }
+        let bytes = read_capped(response).await?;
+        let reply: DevicesReply =
+            serde_json::from_slice(&bytes).map_err(|_| AuthError::Unavailable)?;
+        Ok(match reply.status {
+            WireStatus::None => None,
+            WireStatus::Active => Some(DeviceList {
+                devices: reply.devices,
+                pending: reply.pending,
+                review: reply.review.map(|found| (found.pair_id, found.device_id)),
+            }),
+        })
     }
 
     /// True only when `ready` answers 200. A 404 (a Vault without the login
@@ -1462,5 +1546,71 @@ session_source = "vault"
                 assert_eq!(response.status(), expected, "ready answered {ready}");
             }
         }
+    }
+
+    /// A stub of the Vault's devices endpoint: records the request and answers
+    /// with `reply`.
+    async fn devices_stub(reply: Value) -> (SocketAddr, Arc<Mutex<Vec<Value>>>) {
+        async fn route(
+            State((reply, seen)): State<(Value, Arc<Mutex<Vec<Value>>>)>,
+            Json(request): Json<Value>,
+        ) -> impl IntoResponse {
+            seen.lock().unwrap().push(request);
+            Json(reply)
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let address = serve(
+            Router::new()
+                .route(DEVICES_PATH, post(route))
+                .with_state((reply, Arc::clone(&seen))),
+        )
+        .await;
+        (address, seen)
+    }
+
+    #[tokio::test]
+    async fn the_devices_are_asked_with_the_hash_and_the_code_and_read_back() {
+        let pair = Uuid::now_v7();
+        let (address, seen) = devices_stub(json!({
+            "status": "active",
+            "devices": ["PC-1"],
+            "pending": ["PC-2"],
+            "review": { "pair_id": pair, "device_id": "PC-3" },
+            "added_later": true,
+        }))
+        .await;
+        let sessions = sessions_at(address, Duration::from_secs(5));
+        let list = sessions
+            .devices(&[7; 32], Some("ABCDE-FGHJK"))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(list.devices, ["PC-1"]);
+        assert_eq!(list.pending, ["PC-2"]);
+        assert_eq!(list.review, Some((pair, "PC-3".to_owned())));
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["proof"], URL_SAFE_NO_PAD.encode([7; 32]).as_str());
+        assert_eq!(sent[0]["origin"], ORIGIN);
+        assert_eq!(sent[0]["review_code"], "ABCDE-FGHJK");
+
+        // Without a code, the field is left out.
+        drop(sent);
+        sessions.devices(&[7; 32], None).await.unwrap();
+        assert!(seen.lock().unwrap()[1].get("review_code").is_none());
+    }
+
+    #[tokio::test]
+    async fn no_session_and_a_failing_vault_are_not_the_same_for_devices() {
+        let (address, _) = devices_stub(json!({ "status": "none" })).await;
+        let sessions = sessions_at(address, Duration::from_secs(5));
+        assert!(sessions.devices(&[7; 32], None).await.unwrap().is_none());
+
+        let closed = closed_address().await;
+        let sessions = sessions_at(closed, Duration::from_secs(1));
+        assert!(matches!(
+            sessions.devices(&[7; 32], None).await,
+            Err(AuthError::Unavailable)
+        ));
     }
 }
