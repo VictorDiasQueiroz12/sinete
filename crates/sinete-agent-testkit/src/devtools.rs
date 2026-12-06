@@ -72,9 +72,8 @@ impl Endpoint {
     /// (waits for `within` at most).
     pub async fn page_path(&self, within: Duration) -> Result<String, String> {
         let deadline = Instant::now() + within;
-        let mut last = String::from("no answer");
         loop {
-            match http_get(&self.address(), "/json/list").await {
+            let last = match http_get(&self.address(), "/json/list").await {
                 Ok(body) => {
                     let targets: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                     let url = targets.as_array().and_then(|targets| {
@@ -91,10 +90,10 @@ impl Endpoint {
                     {
                         return Ok(format!("/{path}"));
                     }
-                    last = format!("targets: {body}");
+                    format!("targets: {body}")
                 }
-                Err(error) => last = error.to_string(),
-            }
+                Err(error) => error.to_string(),
+            };
             if Instant::now() >= deadline {
                 return Err(format!("no page target after {within:?}: {last}"));
             }
