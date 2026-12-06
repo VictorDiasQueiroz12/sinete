@@ -1,0 +1,18 @@
+[package]
+name = "sinete-agent-fake-browser"
+description = "Test helper: a stand-in for the isolated browser that runs the same on Windows and Unix"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# No dependencies on purpose: the tests build this crate on demand with a
+# nested `cargo build`, which must stay quick and independent of the features
+# the rest of the workspace turns on.
+[dependencies]

@@ -379,8 +379,12 @@ fn response(status: StatusCode) -> Response<Empty<Bytes>> {
 
 #[cfg(test)]
 mod tests {
+    use sinete_agent_testkit::{
+        browser::{Behavior, FakeBrowser},
+        tempdir::TempDir,
+    };
+
     use super::*;
-    #[cfg(unix)]
     use crate::portal::Session;
 
     #[test]
@@ -474,15 +478,19 @@ mod tests {
         assert_eq!(pinned.len(), plain.len() + 1);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn browser_mode_hands_the_proxy_credentials_to_the_caller_without_a_terminal() {
-        // Any executable that exits at once stands in for the browser.
-        let browser = ["/usr/bin/true", "/bin/true"]
-            .into_iter()
-            .map(Path::new)
-            .find(|path| path.is_file())
-            .unwrap();
+        // A helper executable that exits at once stands in for the browser;
+        // it is a Rust program, so this runs the same on every system.
+        let dir = TempDir::new("browser-unit");
+        let fake = FakeBrowser::install(
+            dir.path(),
+            Behavior {
+                exit_at_once: true,
+                ..Behavior::default()
+            },
+        );
+        let browser = fake.path();
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))

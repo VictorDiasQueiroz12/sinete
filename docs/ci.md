@@ -39,8 +39,8 @@ advisories) and on demand.
 | `msrv` | `cargo check --all-targets` on the `rust-version` from `Cargo.toml` (e.g. `1.98` → `1.98.0`) |
 | `deny` | `cargo deny check` (`deny.toml`: advisories, licenses, bans incl. `openssl`/`ring`, sources) |
 | `typos` | spell check (`typos.toml`) |
-| `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
-| `pc (windows)` | clippy and tests for the PC-side crates on Windows, plus a release build of the KSP and PKCS#11 DLLs |
+| `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, the test support crates `sinete-agent-testkit` and `sinete-agent-fake-browser`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
+| `pc (windows)` | clippy and tests for the PC-side crates on Windows (the tunnel, the loopback proxy and the browser launch run end to end against fakes on loopback; the fake browser is a Rust program, not a script), plus a release build of the KSP and PKCS#11 DLLs |
 | `ci-ok` | passes only when every job above passed; the one check to require |
 
 Notes:
