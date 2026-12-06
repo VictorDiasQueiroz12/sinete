@@ -3,6 +3,7 @@
 //! See `crates/sinete-vault/README.md` for the operator and caller requirements.
 
 mod envelope;
+mod login_key;
 mod pkcs12;
 
 use std::fs::File;
@@ -15,6 +16,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use self::envelope::KEY_LEN;
+pub use self::login_key::{LoginKeyError, LoginPendingKey};
 
 /// The immutable organization and certificate IDs assigned by the vault.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -70,6 +72,7 @@ pub struct SealedA1 {
 pub struct LocalA1Vault {
     kek_id: Uuid,
     kek: aead::RandomizedNonceKey,
+    login_pending: LoginPendingKey,
 }
 
 /// Errors with fixed messages that omit data from the credential and secret mount.
@@ -123,6 +126,18 @@ impl LocalA1Vault {
         self.kek_id
     }
 
+    /// The key that seals the pending state of in-flight logins.
+    ///
+    /// Derived at load time with HKDF-SHA256 from the wrapping key: empty salt,
+    /// `info` equal to `"sinete login pending v1"` followed by the 16 bytes of
+    /// [`kek_id`](Self::kek_id). Nothing stores it, so every replica loading the
+    /// same wrapping key under the same identifier derives the same key, and it
+    /// changes when the mounted key or its identifier changes.
+    #[must_use]
+    pub fn login_pending_key(&self) -> LoginPendingKey {
+        self.login_pending.clone()
+    }
+
     /// Load a raw 32-byte KEK from an operator-controlled secret mount.
     ///
     /// The path and key identifier must come from trusted process configuration.
@@ -158,7 +173,14 @@ impl LocalA1Vault {
             Err(_) => return Err(A1Error::ReadKek),
         }
         let kek = envelope::aead_key(bytes.as_ref())?;
-        Ok(Self { kek_id, kek })
+        // The login key is derived while the bytes are in hand: nothing else
+        // in this process keeps the raw wrapping key.
+        let login_pending = login_key::derive(bytes.as_ref(), kek_id)?;
+        Ok(Self {
+            kek_id,
+            kek,
+            login_pending,
+        })
     }
 
     /// Import a password-protected A1 bundle and seal the matching RSA key.
