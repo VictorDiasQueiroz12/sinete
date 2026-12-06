@@ -5,6 +5,9 @@
 //! parser rejects unknown keys), name every key the profile knows, and keep
 //! its Windows paths as written.
 
+// Test helpers outside `#[test]` functions may unwrap too.
+#![allow(clippy::unwrap_used)]
+
 use std::path::{Path, PathBuf};
 
 use sinete_agent::portal::Config;
