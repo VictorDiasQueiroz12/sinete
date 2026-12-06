@@ -1,0 +1,546 @@
+//! Database tests of passkey registration and approval verification under the
+//! Vault's own role (plan 0003, slice L8): the counter rules through
+//! [`approval::verify`], the registration steps, and the apply-time check that
+//! keeps the registry's counter of 0.
+//!
+//! The world is built the way production builds it: an OIDC link projects the
+//! Workspace user, the owner's quorum command makes it a local administrator, and
+//! the Vault registers the passkey itself.
+#![allow(
+    clippy::too_many_lines,
+    reason = "test code; the fixtures read better unsplit"
+)]
+
+use sinete_core::{
+    id::ActorId,
+    webauthn::{
+        AdminCredential, Assertion, RelyingParty as CoreRelyingParty, WebAuthnError, verify_quorum,
+    },
+};
+use sinete_db::{changes::AdminStore, custody_quorum};
+use sqlx::{PgPool, postgres::PgPoolOptions};
+use uuid::Uuid;
+
+use super::{
+    approval::{self, ApprovalError, Approved},
+    passkeys,
+    store::Session,
+    webauthn::{Challenge, RelyingParty, b64, unb64, verify_registration},
+    webauthn_test_support::SoftAuthenticator,
+};
+
+const ISSUER: &str = "https://mfa.example.invalid";
+const ORIGIN: &str = "https://console.example.test";
+const RP_ID: &str = "console.example.test";
+
+/// A pool whose connections all act as `sinete_vault`.
+async fn vault_pool(pool: &PgPool) -> PgPool {
+    PgPoolOptions::new()
+        .max_connections(4)
+        .after_connect(|connection, _| {
+            Box::pin(async move {
+                sqlx::query("SET ROLE sinete_vault")
+                    .execute(&mut *connection)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with(pool.connect_options().as_ref().clone())
+        .await
+        .unwrap()
+}
+
+struct World {
+    owner: PgPool,
+    vault: PgPool,
+    session: Session,
+    user_handle: Vec<u8>,
+    primary_id: String,
+    workspace_org: String,
+    rp: CoreRelyingParty,
+    auth: SoftAuthenticator,
+}
+
+/// The session row as the Vault reads it after `session::resolve`.
+fn session_of(id: Uuid, user: Uuid, organization: Uuid) -> Session {
+    Session {
+        id,
+        user_id: user,
+        organization_id: organization,
+        is_admin: true,
+        is_auditor: false,
+        oidc_registration: Some(vec![7; 32]),
+        oidc_admin_issued_at: Some(42),
+        oidc_auditor_issued_at: None,
+        expires_at: 0,
+        oidc_privileged_until: None,
+        display_name: "Approver".to_owned(),
+        organization_name: "Passkeys".to_owned(),
+    }
+}
+
+impl World {
+    /// An administrator session, a local quorum member, and one registered
+    /// passkey (counter 1).
+    async fn new(owner: PgPool) -> Self {
+        let organization = Uuid::now_v7();
+        let user = Uuid::now_v7();
+        let session = Uuid::now_v7();
+        let subject = format!("subject-{}", Uuid::now_v7());
+        sqlx::query("INSERT INTO custody.console_organizations VALUES ($1, 'Passkeys', $2)")
+            .bind(organization)
+            .bind(ORIGIN)
+            .execute(&owner)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE custody.console_installation SET organization_id = $1")
+            .bind(organization)
+            .execute(&owner)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
+             VALUES ($1, $2, 'approver', 'Approver', FALSE)",
+        )
+        .bind(user)
+        .bind(organization)
+        .execute(&owner)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_oidc_links
+                 (issuer, subject, user_id, last_oidc_admin, last_oidc_issued_at)
+             VALUES ($1, $2, $3, TRUE, 42)",
+        )
+        .bind(ISSUER)
+        .bind(&subject)
+        .bind(user)
+        .execute(&owner)
+        .await
+        .unwrap();
+        custody_quorum::set_membership(
+            &owner,
+            ISSUER,
+            &subject,
+            true,
+            &ActorId::new("operator:fixture"),
+        )
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_sessions (proof_hash, id, user_id, expires_at)
+             VALUES (sha256(uuid_send($1)), $1, $2, clock_timestamp() + interval '1 hour')",
+        )
+        .bind(session)
+        .bind(user)
+        .execute(&owner)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE custody.console_sessions
+             SET oidc_registration = decode(repeat('07', 32), 'hex'), oidc_admin_issued_at = 42,
+                 oidc_privileged_until = expires_at
+             WHERE id = $1",
+        )
+        .bind(session)
+        .execute(&owner)
+        .await
+        .unwrap();
+
+        let vault = vault_pool(&owner).await;
+        let session = session_of(session, user, organization);
+        let mut tx = vault.begin().await.unwrap();
+        let approver = passkeys::approver(&mut tx, &session, ISSUER)
+            .await
+            .unwrap()
+            .unwrap();
+        let options = passkeys::start(&mut tx, &session, &approver).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let auth = SoftAuthenticator::new(&approver.user_handle);
+        let mut tx = vault.begin().await.unwrap();
+        let challenge = passkeys::take_challenge(&mut tx, &session, &approver)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(challenge.to_b64(), options.challenge);
+        let rp = RelyingParty::from_origin(ORIGIN).unwrap();
+        let response = auth.register(&rp.id, ORIGIN, &challenge.to_b64());
+        let credential = verify_registration(&rp, &challenge, &response).unwrap();
+        passkeys::register(&mut tx, &session, &approver, &credential)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        Self {
+            owner,
+            vault,
+            session,
+            user_handle: approver.user_handle,
+            primary_id: approver.primary_id,
+            workspace_org: approver.workspace_org,
+            rp: CoreRelyingParty {
+                id: RP_ID.to_owned(),
+                origins: vec![ORIGIN.to_owned()],
+            },
+            auth,
+        }
+    }
+
+    /// A new assertion over `challenge` (the counter moves forward first).
+    fn assertion(&mut self, challenge: &[u8; 32]) -> Assertion {
+        self.auth.assert(RP_ID, ORIGIN, &b64(challenge))
+    }
+
+    /// Runs the approval in its own transaction and commits it only on success,
+    /// as the endpoint does.
+    async fn approve(
+        &self,
+        challenge: &[u8; 32],
+        assertion: &Assertion,
+        user_handle: Option<&[u8]>,
+    ) -> Result<Approved, ApprovalError> {
+        let mut tx = self.vault.begin().await.unwrap();
+        let approved = approval::verify(
+            &mut tx,
+            &self.session,
+            ISSUER,
+            &self.rp,
+            challenge,
+            assertion,
+            user_handle,
+        )
+        .await?;
+        tx.commit().await.unwrap();
+        Ok(approved)
+    }
+
+    async fn stored_count(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT sign_count FROM public.console_webauthn_credentials WHERE credential_id = $1",
+        )
+        .bind(&self.auth.credential_id)
+        .fetch_one(&self.owner)
+        .await
+        .unwrap()
+    }
+
+    async fn ledger_head(&self) -> u64 {
+        sinete_db::custody_ledger::verify(&self.owner)
+            .await
+            .unwrap()
+            .seq
+    }
+}
+
+fn challenge() -> [u8; 32] {
+    Challenge::random().unwrap().0
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn registration_takes_the_challenge_once_and_stores_the_credential(pool: PgPool) {
+    let world = World::new(pool).await;
+    assert_eq!(world.stored_count().await, 1);
+    let (label, aaguid_len, used): (String, i32, bool) = sqlx::query_as(
+        "SELECT label, octet_length(aaguid), last_used_at IS NOT NULL
+         FROM public.console_webauthn_credentials WHERE user_id = $1",
+    )
+    .bind(&world.primary_id)
+    .fetch_one(&world.owner)
+    .await
+    .unwrap();
+    assert_eq!(
+        (label.as_str(), aaguid_len, used),
+        ("Passkey de aprovação", 16, false)
+    );
+
+    // The challenge was consumed by `World::new`; a second take finds nothing.
+    let mut tx = world.vault.begin().await.unwrap();
+    let approver = passkeys::approver(&mut tx, &world.session, ISSUER)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        passkeys::take_challenge(&mut tx, &world.session, &approver)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    // A new start lists the credential to exclude and replaces the challenge.
+    let options = passkeys::start(&mut tx, &world.session, &approver)
+        .await
+        .unwrap();
+    assert_eq!(options.exclude, [b64(&world.auth.credential_id)]);
+    assert_eq!(unb64(&options.user_handle).unwrap(), world.user_handle);
+    // The same credential id cannot be registered twice.
+    let rp = RelyingParty::from_origin(ORIGIN).unwrap();
+    let again = Challenge(unb64(&options.challenge).unwrap().try_into().unwrap());
+    let response = world.auth.register(&rp.id, ORIGIN, &again.to_b64());
+    let credential = verify_registration(&rp, &again, &response).unwrap();
+    assert!(
+        passkeys::register(&mut tx, &world.session, &approver, &credential)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_expired_registration_challenge_is_not_taken(pool: PgPool) {
+    let world = World::new(pool).await;
+    let mut tx = world.vault.begin().await.unwrap();
+    let approver = passkeys::approver(&mut tx, &world.session, ISSUER)
+        .await
+        .unwrap()
+        .unwrap();
+    passkeys::start(&mut tx, &world.session, &approver)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    sqlx::query(
+        "UPDATE custody.approval_registrations
+         SET created_at = created_at - interval '3 minutes',
+             expires_at = created_at - interval '1 minute'",
+    )
+    .execute(&world.owner)
+    .await
+    .unwrap();
+    let mut tx = world.vault.begin().await.unwrap();
+    assert!(
+        passkeys::take_challenge(&mut tx, &world.session, &approver)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    tx.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_valid_assertion_advances_the_counter_and_the_same_one_is_refused(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    let before = world.ledger_head().await;
+    let challenge = challenge();
+    let assertion = world.assertion(&challenge);
+    let approved = world
+        .approve(&challenge, &assertion, Some(world.user_handle.as_slice()))
+        .await
+        .unwrap();
+    assert_eq!(approved.sign_count, 2);
+    assert_eq!(approved.user_id, world.primary_id);
+    assert_eq!(approved.credential_id, world.auth.credential_id);
+    assert_eq!(world.stored_count().await, 2);
+    let used: bool = sqlx::query_scalar(
+        "SELECT last_used_at IS NOT NULL FROM public.console_webauthn_credentials
+         WHERE credential_id = $1",
+    )
+    .bind(&world.auth.credential_id)
+    .fetch_one(&world.owner)
+    .await
+    .unwrap();
+    assert!(used);
+    assert_eq!(world.ledger_head().await, before + 1, "one ledger event");
+
+    // The very same assertion again: its counter no longer advances.
+    assert_eq!(
+        world.approve(&challenge, &assertion, None).await,
+        Err(ApprovalError::Refused)
+    );
+    assert_eq!(world.stored_count().await, 2);
+    assert_eq!(
+        world.ledger_head().await,
+        before + 1,
+        "a refusal writes nothing"
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_assertion_whose_counter_does_not_advance_is_refused_and_changes_nothing(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    let challenge = challenge();
+    let first = world.assertion(&challenge);
+    world.approve(&challenge, &first, None).await.unwrap();
+    let stored = world.stored_count().await;
+    let before = world.ledger_head().await;
+
+    // Equal to the stored counter, and lower than it: both are a clone's.
+    for counter in [u32::try_from(stored).unwrap(), 1] {
+        world.auth.counter = counter;
+        let stale = world.auth.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
+        assert_eq!(
+            world.approve(&challenge, &stale, None).await,
+            Err(ApprovalError::Refused)
+        );
+        assert_eq!(world.stored_count().await, stored);
+    }
+    assert_eq!(world.ledger_head().await, before);
+
+    // A fresh assertion with a higher counter is accepted.
+    world.auth.counter = u32::try_from(stored).unwrap();
+    let fresh = world.assertion(&challenge);
+    assert_eq!(
+        world
+            .approve(&challenge, &fresh, None)
+            .await
+            .unwrap()
+            .sign_count,
+        3
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn every_refusal_is_the_same_refusal_and_leaves_the_counter_alone(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    let challenge = challenge();
+    let good = world.assertion(&challenge);
+    world.auth.counter -= 1;
+
+    let mut wrong_challenge = world.assertion(&challenge);
+    wrong_challenge.client_data_json =
+        SoftAuthenticator::client_data("webauthn.get", &b64(&self::challenge()), ORIGIN);
+    let mut unknown_credential = good.clone();
+    unknown_credential.credential_id = vec![9; 32];
+    let mut bad_signature = good.clone();
+    let last = bad_signature.signature.len() - 1;
+    bad_signature.signature[last] ^= 1;
+    let mut truncated = good.clone();
+    truncated.authenticator_data.truncate(36);
+    let other_origin =
+        world
+            .auth
+            .sign_assertion(RP_ID, "https://evil.example.test", &b64(&challenge));
+    let other_handle = vec![5_u8; 16];
+    let mut missing_flags = SoftAuthenticator::new(&world.user_handle);
+    missing_flags.flags = 0;
+    let no_presence = missing_flags.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
+
+    let cases: Vec<(&str, &Assertion, Option<&[u8]>)> = vec![
+        ("wrong challenge", &wrong_challenge, None),
+        ("unknown credential", &unknown_credential, None),
+        ("bad signature", &bad_signature, None),
+        ("truncated data", &truncated, None),
+        ("another origin", &other_origin, None),
+        ("another user handle", &good, Some(other_handle.as_slice())),
+        ("another key", &no_presence, None),
+    ];
+    let stored = world.stored_count().await;
+    for (name, assertion, handle) in cases {
+        assert_eq!(
+            world.approve(&challenge, assertion, handle).await,
+            Err(ApprovalError::Refused),
+            "{name}"
+        );
+        assert_eq!(world.stored_count().await, stored, "{name}");
+    }
+    // The good assertion was never spent by the refusals.
+    assert_eq!(
+        world
+            .approve(&challenge, &good, None)
+            .await
+            .unwrap()
+            .sign_count,
+        2
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_session_that_no_longer_qualifies_is_refused(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    let challenge = challenge();
+    let assertion = world.assertion(&challenge);
+    // The lease ended.
+    sqlx::query("UPDATE custody.console_sessions SET oidc_privileged_until = clock_timestamp() - interval '1 second'")
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        world.approve(&challenge, &assertion, None).await,
+        Err(ApprovalError::Refused)
+    );
+    // The lease is back, but the user lost the local quorum membership.
+    sqlx::query("UPDATE custody.console_sessions SET oidc_privileged_until = expires_at")
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM public.console_group_members")
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    assert_eq!(
+        world.approve(&challenge, &assertion, None).await,
+        Err(ApprovalError::Refused)
+    );
+    assert_eq!(world.stored_count().await, 1);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_failed_site_insert_after_the_vault_commit_leaves_the_counter_advanced(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    let challenge = challenge();
+    let assertion = world.assertion(&challenge);
+    // The Vault commits; the site's insert of the approval row then fails, so
+    // the site records nothing. The counter stays where the Vault left it.
+    world.approve(&challenge, &assertion, None).await.unwrap();
+    assert_eq!(world.stored_count().await, 2);
+    // The same assertion cannot be replayed to retry the site's insert...
+    assert_eq!(
+        world.approve(&challenge, &assertion, None).await,
+        Err(ApprovalError::Refused)
+    );
+    // ...and the approver signs again: a fresh assertion is accepted.
+    let fresh = world.assertion(&challenge);
+    assert_eq!(
+        world
+            .approve(&challenge, &fresh, None)
+            .await
+            .unwrap()
+            .sign_count,
+        3
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_credential_with_sign_count_5_still_passes_verify_quorum_at_apply(pool: PgPool) {
+    let mut world = World::new(pool).await;
+    sqlx::query("UPDATE public.console_webauthn_credentials SET sign_count = 5")
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    // The registry reports 0 whatever the stored counter is.
+    let mut connection = world.vault.acquire().await.unwrap();
+    let credentials = AdminStore
+        .credentials(&mut connection, &world.workspace_org)
+        .await
+        .unwrap();
+    drop(connection);
+    assert_eq!(credentials.len(), 1);
+    assert_eq!(credentials[0].credential_id, world.auth.credential_id);
+    assert_eq!(credentials[0].sign_count, 0);
+
+    // An approval made at counter 3, before later approvals moved the stored
+    // counter to 5, passes at apply. Comparing with the stored counter would
+    // refuse it, which is why the apply-time check stays at 0.
+    world.auth.counter = 2;
+    let challenge = challenge();
+    let assertion = world.assertion(&challenge);
+    assert_eq!(
+        verify_quorum(
+            &world.rp,
+            &credentials,
+            std::slice::from_ref(&assertion),
+            &challenge,
+            1
+        )
+        .unwrap()
+        .len(),
+        1
+    );
+    let stored = AdminCredential {
+        sign_count: 5,
+        ..credentials[0].clone()
+    };
+    assert_eq!(
+        sinete_core::webauthn::verify_assertion(&world.rp, &stored, &assertion, &challenge)
+            .map(|_| ()),
+        Err(WebAuthnError::Counter)
+    );
+}

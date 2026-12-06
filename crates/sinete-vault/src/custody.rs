@@ -2,6 +2,7 @@ pub(crate) mod agent;
 mod health;
 mod http;
 mod login_http;
+mod login_passkeys_http;
 mod store;
 mod tls;
 
@@ -367,3 +368,6 @@ mod tests;
 
 #[cfg(all(test, sinete_db_tests))]
 mod login_tests;
+
+#[cfg(test)]
+mod login_passkeys_tests;

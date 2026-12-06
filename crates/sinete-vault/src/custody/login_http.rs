@@ -109,8 +109,8 @@ impl AuthBudget {
 
 /// The built OIDC client and what the handlers need around it.
 pub(super) struct LoginState {
-    client: OidcClient,
-    origin: Origin,
+    pub(super) client: OidcClient,
+    pub(super) origin: Origin,
     /// The registration the policy file computes, before it is bound to the
     /// active revision. `ready` compares the database's answer for it.
     fingerprint: [u8; 32],
@@ -138,7 +138,7 @@ impl LoginState {
 /// Holds the login state once it exists.
 pub(super) type LoginSlot = OnceLock<LoginState>;
 
-fn login_state(state: &Custody) -> Option<&LoginState> {
+pub(super) fn login_state(state: &Custody) -> Option<&LoginState> {
     state.login.as_ref().and_then(|slot| slot.get())
 }
 
@@ -275,7 +275,7 @@ pub(super) fn internal_routes() -> Router<Arc<Custody>> {
 /// What a login route answers when it cannot do what was asked. The texts and
 /// the pages are the console's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Failure {
+pub(super) enum Failure {
     /// The request is not allowed (origin, fetch site, or a signed-in browser
     /// starting a sign-in). `403`.
     Forbidden,
@@ -423,7 +423,11 @@ fn origin_accepts(headers: &HeaderMap, origin: &HeaderValue) -> bool {
 /// exact origin and a fetch site that is not cross-site, and the sign-in
 /// starters are rate limited. No handler reads a body; a declared length over
 /// the limit is refused.
-async fn guard(State(state): State<Arc<Custody>>, request: Request, next: Next) -> Response {
+pub(super) async fn guard(
+    State(state): State<Arc<Custody>>,
+    request: Request,
+    next: Next,
+) -> Response {
     if request.method() == axum::http::Method::POST {
         let headers = request.headers();
         if !fetch_site_allows(headers) || !origin_accepts(headers, &state.console_origin) {
@@ -939,7 +943,7 @@ struct ErrorBody {
     error: &'static str,
 }
 
-fn json_response(status: StatusCode, body: &impl Serialize) -> Response {
+pub(super) fn json_response(status: StatusCode, body: &impl Serialize) -> Response {
     match serde_json::to_vec(body) {
         Ok(bytes) => (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

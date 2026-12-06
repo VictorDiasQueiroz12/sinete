@@ -12,12 +12,23 @@
 //! - [`fetch`]: the guard on every outbound request to an identity provider.
 //! - [`session`]: cookies and the session facts the console reads.
 //! - [`pages`]: the pages the login routes render.
+//! - [`passkeys`], [`approval`] and [`webauthn`]: passkey registration, approval
+//!   assertions with the passkey counter, and the registration verifier.
 
+pub(crate) mod approval;
 pub(crate) mod fetch;
 pub(crate) mod oidc;
 pub(crate) mod pages;
+pub(crate) mod passkeys;
 pub(crate) mod session;
 pub(crate) mod store;
+pub(crate) mod webauthn;
+#[cfg(test)]
+mod webauthn_test_support;
+#[cfg(test)]
+mod webauthn_tests;
+#[cfg(all(test, sinete_db_tests))]
+mod approval_tests;
 
 use aws_lc_rs::{
     digest::{SHA256, digest},
