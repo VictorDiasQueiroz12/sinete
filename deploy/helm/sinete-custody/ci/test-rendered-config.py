@@ -199,7 +199,7 @@ def check_gateway(data, upstream, chart_template, compose_template):
     rendered = resources["ConfigMap", "sinete-custody-gateway"]["data"]["default.conf.template"]
     assert rendered.strip() == template.strip()
     # Both routes of the switch are in the template and keyed on the variable.
-    assert template.count('"${LOGIN_UPSTREAM}:$request_method:$request_uri"') == 2
+    assert template.count('"${LOGIN_UPSTREAM}:$request_method:$request_uri"') == 3
     assert "~^vault:POST:/auth/oidc/login$" in template
     assert "~^console:POST:/auth/(?:logout|oidc/(?:login|reauth))$" in template
     container = pod_of(resources, "gateway")["containers"][0]
