@@ -1,14 +1,27 @@
 //! Service skeleton: accepts app connections on the local socket,
 //! authenticates the peer and answers requests.
 //!
-//! Requests are answered by a [`Handler`]. The only handler today is
-//! [`FakeHandler`], which returns fixed data; the real one will sit on top
-//! of the TPM device key, the login token store, the local proxy and the
-//! token relay.
+//! Requests are answered by a [`Handler`]: [`FakeHandler`] returns fixed
+//! data for the demo, [`PortalHandler`] runs the live device flow of
+//! [`crate::portal`] (pairing, then the isolated browser behind the local
+//! proxy).
+//!
+//! [`Handler::handle`] is asynchronous so that a request that needs the
+//! network (the pairing code) is answered with its real result. Work that
+//! outlives a request (waiting for the pairing approval, the browser and
+//! its proxy, the session expiry) runs in Tokio tasks that report through
+//! the service's [`Event`] broadcast channel.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+mod live;
+
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use tokio::sync::broadcast;
+
+pub use live::PortalHandler;
 
 use crate::ipc::protocol::{
     AccessPath, DeviceFlowInfo, ErrorCode, ErrorInfo, Event, Notice, NoticeLevel, NoticeList,
@@ -20,8 +33,9 @@ pub const MAX_CONNECTIONS: usize = 16;
 
 /// Answers requests from the app.
 pub trait Handler: Send + Sync + 'static {
-    /// Produces the response to `request`.
-    fn handle(&self, request: Request) -> Response;
+    /// Produces the response to `request`. Requests on one connection are
+    /// answered in order, so a slow answer delays only that connection.
+    fn handle(&self, request: Request) -> impl Future<Output = Response> + Send;
 }
 
 /// Handler returning fixed data, used until the real agent exists.
@@ -43,7 +57,13 @@ impl FakeHandler {
 }
 
 impl Handler for FakeHandler {
-    fn handle(&self, request: Request) -> Response {
+    fn handle(&self, request: Request) -> impl Future<Output = Response> + Send {
+        std::future::ready(self.respond(&request))
+    }
+}
+
+impl FakeHandler {
+    fn respond(&self, request: &Request) -> Response {
         match request {
             Request::Status => Response::Status(StatusInfo {
                 agent_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -52,6 +72,7 @@ impl Handler for FakeHandler {
                 edge_connected: false,
                 paused: self.paused.load(Ordering::Relaxed),
                 pending_pick: None,
+                session: None,
             }),
             Request::StartLogin => Response::LoginStarted(DeviceFlowInfo {
                 verification_uri: "https://sinete.invalid/device".to_owned(),
@@ -77,7 +98,7 @@ impl Handler for FakeHandler {
                     last_used_at: "2026-01-01T00:00:00Z".to_owned(),
                 }],
             }),
-            Request::SetPaused { paused } => {
+            &Request::SetPaused { paused } => {
                 self.paused.store(paused, Ordering::Relaxed);
                 // No subscriber is fine: nobody is listening for events.
                 let _ = self.events.send(Event::PausedChanged { paused });
@@ -86,6 +107,10 @@ impl Handler for FakeHandler {
             Request::PickCertificate(_) => Response::Error(ErrorInfo::new(
                 ErrorCode::UnknownPickRequest,
                 "no certificate choice is pending",
+            )),
+            Request::OpenPortal => Response::Error(ErrorInfo::new(
+                ErrorCode::Unsupported,
+                "the demonstration agent has no portal",
             )),
         }
     }
@@ -248,7 +273,7 @@ mod unix {
             };
             match decode_client(&body) {
                 Ok(frame) => {
-                    let response = handler.handle(frame.request);
+                    let response = handler.handle(frame.request).await;
                     if tx
                         .send(ServerFrame::reply(frame.id, response))
                         .await

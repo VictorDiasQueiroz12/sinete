@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
 import { createServer, request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
-import { createServer as tcpServer } from 'node:net';
+import { connect as tcpConnect, createServer as tcpServer } from 'node:net';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -497,8 +497,7 @@ async function submit(admin, rulePath, op, draft, approvers) {
       'Proposal applies only after the second approver');
   }
 }
-async function portalGet(config, member, label, shouldAllow) {
-  const file = certificate(label+'.body');
+async function pairAgent(config, member, label, file) {
   const process = child(agent,['portal','--config',config,'--manual-pairing','--output',file],label);
   const code = await poll(()=>{
     if (process.instance.exitCode !== null) throw new Error('Agent exited before requesting pairing');
@@ -515,9 +514,18 @@ async function portalGet(config, member, label, shouldAllow) {
   valid(pair_id,'Operator received the corresponding pairing ID');
   assertSuccess(await member.send('/devices',{method:'POST',form:{action:'approve',code,pair_id,session_id}}),200,
     'Operator approves the agent using the existing SSO session');
+  return process;
+}
+async function agentExit(process, label) {
   const exit = process.instance.exitCode ?? (await once(process.instance,'exit'))[0];
   const match = process.stderr().match(/agent service stopped error=([^\r\n]+)/);
   if (match) scriptLog.push(label + ' failed: ' + match[1]);
+  return exit;
+}
+async function portalGet(config, member, label, shouldAllow) {
+  const file = certificate(label+'.body');
+  const process = await pairAgent(config, member, label, file);
+  const exit = await agentExit(process, label);
   if (shouldAllow) {
     assert.equal(exit,0,'The real Sinete agent reached the mTLS portal');
     assert.equal(readFileSync(file,'utf8'),'synthetic portal accepted the A1');
@@ -539,6 +547,75 @@ async function registerRule(admin, certificateInfo, memberId, confirmation) {
   const draft = sql("SELECT id FROM custody.console_a1_usage_drafts WHERE version_id = " + quote(certificateInfo.version_id));
   valid(/^[0-9a-f-]{36}$/.test(draft),'Certificate usage draft is available');
   return [path,draft];
+}
+
+// sinete_core::audit canonical bytes: 16-byte id, then length-prefixed
+// (u64 big endian) kind, actor, attribute count and key/value pairs.
+function decodeEvent(hex) {
+  const bytes = Buffer.from(hex,'hex');
+  let offset = 16;
+  const length = () => { const value = Number(bytes.readBigUInt64BE(offset)); offset += 8; return value; };
+  const take = () => { const size = length(); const value = bytes.subarray(offset,offset+size).toString('utf8'); offset += size; return value; };
+  const kind = take();
+  const actor = take();
+  const attributes = {};
+  for (let count = length(); count > 0; count--) attributes[take()] = take();
+  assert.equal(offset,bytes.length,'Ledger payload decodes exactly');
+  return { kind, actor, attributes };
+}
+function certificateUses() {
+  const rows = sql("SELECT encode(payload,'hex') FROM public.ledger_entries WHERE position(convert_to('sinete.certificate.used','UTF8') in payload) > 0 ORDER BY seq");
+  return rows ? rows.split('\n').map(decodeEvent).filter(event=>event.kind==='sinete.certificate.used') : [];
+}
+// Fields that say who used which A1 version, on which portal and device, under which rule revision.
+const useFields = ['action','algorithm','application_id','certificate_id','device','host','organization_id','session_id','usage_revision','version_id'];
+function assertUse(use, expected, label) {
+  assert.equal(use.actor,'user:'+expected.user,label+': the use names the user');
+  for (const field of useFields) valid(use.attributes[field],label+': the use records '+field);
+  assert.equal(use.attributes.action,'tls_client_auth',label+': portal TLS client authentication');
+  assert.equal(use.attributes.organization_id,expected.organization,label+': the use names the organization');
+  assert.equal(use.attributes.certificate_id,expected.certificate,label+': the use names the certificate');
+  assert.equal(use.attributes.version_id,expected.version,label+': the use names the A1 version');
+  assert.equal(use.attributes.application_id,appId,label+': the use names the portal application');
+  assert.equal(use.attributes.host,portalHost,label+': the use names the portal host');
+  assert.equal(use.attributes.device,deviceId,label+': the use names the device');
+  assert.equal(use.attributes.usage_revision,expected.revision,label+': the use names the rule revision');
+}
+// Checks the newest certificate-use event right after a handshake, while
+// the grant revision it was authorized under is still the current one.
+function assertLatestUse(count, expected, label) {
+  const uses = certificateUses();
+  assert.equal(uses.length,count,label+': one certificate-use event per portal handshake');
+  const revision = sql("SELECT revision FROM custody.a1_usage_grants WHERE active AND user_id = " + quote(expected.user)
+    + " AND certificate_id = " + quote(expected.certificate) + " AND version_id = " + quote(expected.version)
+    + " AND application_id = " + quote(appId));
+  valid(/^[1-9][0-9]*$/.test(revision),label+': the used rule is published');
+  assertUse(uses.at(-1),{ ...expected, revision },label);
+}
+// A loopback TCP relay to the Edge that holds the agent's first connection
+// until released: the test revokes the device between pairing and CONNECT.
+async function heldRelay(target) {
+  let release;
+  const released = new Promise(resolve => { release = resolve; });
+  let held = false;
+  const sockets = new Set();
+  const server = tcpServer(socket => {
+    sockets.add(socket);
+    socket.pause();
+    socket.on('error',()=>socket.destroy());
+    held = true;
+    released.then(() => {
+      const upstream = tcpConnect(target,'127.0.0.1',() => {
+        socket.pipe(upstream);
+        upstream.pipe(socket);
+        socket.resume();
+      });
+      sockets.add(upstream);
+      upstream.on('error',()=>socket.destroy());
+    });
+  });
+  const port = await listen(server);
+  return { port, release, connected: () => held, close() { for (const socket of sockets) socket.destroy(); server.close(); } };
 }
 
 function stopIfInterrupted() {
@@ -659,10 +736,13 @@ portal_url = "https://${portalHost}/"
   await submit(admin,rule,'publish',draft,approvers);
   await portalGet(agentConfig,member,'authorized',true);
   assert.equal(hits,1);
+  const firstVersion = { user:memberId, organization:org, certificate:a1.id, version:a1.version_id };
+  assertLatestUse(1,firstVersion,'authorized');
   const originDenialConfig = shellFile('denial-agent.toml',readFileSync(agentConfig,'utf8').replace(
     'portal_url = "https://' + portalHost + '/"', 'portal_url = "https://' + portalHost + '/denied"'));
   await portalGet(originDenialConfig,member,'upstream-denial',false);
   assert.equal(spoofedDenials,1,'A valid upstream 403 cannot urge the agent to prompt for MFA');
+  assertLatestUse(2,firstVersion,'upstream-denial');
   out('PASS import and publication by actual Vault quorum, use by paired SSO member without MFA');
 
   phase = 'revocation, optional MFA and version change';
@@ -681,18 +761,84 @@ portal_url = "https://${portalHost}/"
   assert.equal(confirmed.privileged_until,null);
   await portalGet(agentConfig,member,'confirmed',true);
   assert.equal(hits,2,'A recent user confirmation authorizes the selected rule');
+  assertLatestUse(3,firstVersion,'confirmed');
   const replacement = await importA1(admin,'update','a1-replacement',{id:a1.id,version_id:a1.version_id});
   assert.equal(replacement.id,a1.id);
   assert.notEqual(replacement.version_id,a1.version_id);
   await portalGet(agentConfig,member,'replaced',false);
   assert.equal(hits,2,'Replacing the certificate version does not transfer the old permission');
+  assert.equal(certificateUses().length,3,'The stale A1 version records no use');
   out('PASS revoked rule, MFA only where specified, and stale A1 version denied');
+
+  phase = 'rule republished for the new A1 version';
+  assertSuccess(await admin.authenticate('admin-mfa',{reauth:true,stepUp:true}),200,'Administrator confirms MFA before republishing');
+  const [replacementRule,replacementDraft] = await registerRule(admin,replacement,memberId,'provider_session');
+  await submit(admin,replacementRule,'publish',replacementDraft,approvers);
+  await portalGet(agentConfig,member,'republished',true);
+  assert.equal(hits,3,'The rule published for the new version authorizes the replacement A1');
+  assertLatestUse(4,{ ...firstVersion, version:replacement.version_id },'republished');
+  out('PASS rule republished for the new A1 version by Vault quorum, and use resumes on that version');
+
+  phase = 'device revocation';
+  const relay = await heldRelay(proxyPort);
+  try {
+    const revokedConfig = shellFile('revoked-agent.toml',readFileSync(agentConfig,'utf8').replace(
+      'edge_address = "127.0.0.1:' + proxyPort + '"', 'edge_address = "127.0.0.1:' + relay.port + '"'));
+    const revokedAgent = await pairAgent(revokedConfig,member,'revoked',certificate('revoked.body'));
+    // The agent holds a fresh session and is waiting on the Edge.
+    await poll(()=>{
+      if (revokedAgent.instance.exitCode !== null) throw new Error('Agent exited before reaching the Edge');
+      return relay.connected();
+    });
+    const devices = await member.send('/devices');
+    assertSuccess(devices,200,'Operator opens Computadores');
+    const session_id = devices.body.match(/name="session_id" value="([0-9a-f-]+)"/)?.[1];
+    valid(session_id,'Revocation form is bound to the current session');
+    valid(devices.body.includes(deviceId),'The paired computer is listed');
+    const revocation = await member.send('/devices',{method:'POST',form:{action:'revoke',device_id:deviceId,session_id}});
+    assertSuccess(revocation,200,'Operator revokes the computer in Computadores');
+    valid(revocation.body.includes('Acesso do dispositivo revogado.'),'Console confirms the revocation');
+    assert.equal(sql("SELECT count(*) FROM custody.agent_sessions WHERE device_id = " + quote(deviceId) + " AND revoked_at IS NULL"),'0',
+      'No session of the computer remains active');
+    relay.release();
+    const exit = await agentExit(revokedAgent,'revoked');
+    assert.notEqual(exit,0,'The agent is refused with the revoked session');
+    const failure = revokedAgent.stderr();
+    valid(failure.includes('Sinete no longer accepts this device session. Pair this device again.'),
+      'The agent reports the invalid session and asks to pair again');
+    valid(failure.includes('the Sinete device session is no longer valid'),'The agent ends with the invalid-session error');
+    valid(!/HTTP 403/.test(failure) && !failure.includes('Confirm your identity with SSO'),
+      'An invalid session is reported apart from a policy denial or an MFA prompt');
+  } finally {
+    relay.close();
+  }
+  assert.equal(hits,3,'The revoked session reaches no portal');
+  assert.equal(certificateUses().length,4,'The revoked session records no certificate use');
+  out('PASS revoked computer refused on the next attempt, reported as an invalid session, with no new use');
 
   phase = 'ledger verification';
   await cmd(config,'ledger','verify','--database-url-file',consoleUrl,'--disable-tls-for-local-dev');
   const uses = sql("SELECT count(*) FROM public.ledger_entries WHERE position(convert_to('sinete.certificate.used','UTF8') in payload) > 0");
-  assert.equal(uses,'3','The ledger contains one certificate-use event for each portal handshake');
-  out('PASS three signed portal sessions and verified audit chain');
+  assert.equal(uses,'4','The ledger contains one certificate-use event for each portal handshake');
+  const decoded = certificateUses();
+  assert.equal(decoded.length,4,'Every certificate-use payload decodes');
+  assert.deepEqual(decoded.map(use=>use.attributes.version_id),[a1.version_id,a1.version_id,a1.version_id,replacement.version_id],
+    'Uses name the A1 version in force at each handshake');
+  for (const [index,use] of decoded.entries()) {
+    for (const field of useFields) valid(use.attributes[field],'Use '+(index+1)+' records '+field);
+    assert.equal(use.actor,'user:'+memberId,'Use '+(index+1)+' names the user');
+  }
+  out('PASS four signed portal sessions naming user, certificate, A1 version, portal, device and rule revision, and verified audit chain');
+
+  phase = 'history page';
+  assertSuccess(await admin.authenticate('admin-mfa',{reauth:true,stepUp:true}),200,'Administrator confirms MFA before reading the history');
+  const history = await admin.send('/history');
+  assertSuccess(history,200,'Administrator opens Histórico');
+  valid(history.body.includes('Certificado utilizado'),'The history lists the certificate use');
+  valid(history.body.includes(portalHost),'The history names the synthetic portal host');
+  valid(history.body.includes('title="' + replacement.version_id + '"'),'The history names the A1 version of the latest use');
+  valid(history.body.includes('<code>' + deviceId + '</code>'),'The history names the computer');
+  out('PASS administrator history names the portal host, A1 version and computer of the latest use');
 } catch (error) {
   const message = error instanceof assert.AssertionError ? error.message.split('\n')[0] : error.code ?? error.message.split('\n')[0];
   console.error('Agent smoke failed at ' + phase + ': ' + message);

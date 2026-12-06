@@ -318,9 +318,16 @@ pub struct VerifiedSession {
 /// Why a session token was not accepted.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionError {
-    /// Unknown, expired or revoked token.
+    /// Unknown, expired or revoked token. The `CONNECT` refusal tells the
+    /// agent so, without the reason, so that it can ask the user to pair
+    /// the device again.
     #[error("invalid session")]
     Invalid,
+    /// The verifier refused the tunnel for this session and portal for a
+    /// reason other than the session itself (a policy refusal). The agent
+    /// must not read it as an ended session.
+    #[error("session refused for this portal")]
+    Refused,
     /// A valid session needs fresh confirmation before it can use a certificate here.
     #[error("recent identity confirmation required")]
     AssuranceRequired,

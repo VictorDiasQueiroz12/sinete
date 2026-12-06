@@ -1,12 +1,13 @@
 //! Organization-scoped projections of the canonical audit ledger.
 
+use sinete_core::audit::decode::{DecodedEvent, decode as decode_event};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 const PAGE_SIZE: usize = 25;
 const SCAN_LIMIT: i64 = 256;
 const MAX_PAYLOAD: i32 = 8192;
-const MAX_ATTRIBUTES: u64 = 64;
+const MAX_ATTRIBUTES: usize = 64;
 
 /// A known ledger action that is safe to display in the console.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -83,6 +84,49 @@ pub enum Outcome {
     Denied,
 }
 
+/// Which certificate version was used, on which portal and computer.
+///
+/// Filled only for certificate use, policy denial and portal session events,
+/// and only with the attributes that the event recorded. Text values are
+/// event data: render them escaped.
+#[derive(Default)]
+pub struct UseContext {
+    /// The certificate named by the event.
+    pub certificate_id: Option<Uuid>,
+    /// The certificate version (for an A1, the imported version) named by the event.
+    pub version_id: Option<Uuid>,
+    /// The portal application identifier.
+    pub application_id: Option<String>,
+    /// The portal host.
+    pub host: Option<String>,
+    /// The paired computer's device identifier.
+    pub device: Option<String>,
+}
+
+impl UseContext {
+    fn from_event(event: &DecodedEvent) -> Self {
+        let text = |key: &str| attribute(event, key).filter(|value| !value.is_empty());
+        let id = |key: &str| text(key).and_then(|value| Uuid::parse_str(value).ok());
+        Self {
+            certificate_id: id("certificate_id"),
+            version_id: id("version_id"),
+            application_id: text("application_id").map(str::to_owned),
+            host: text("host").map(str::to_owned),
+            device: text("device").map(str::to_owned),
+        }
+    }
+
+    /// Whether the event recorded none of the fields.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.certificate_id.is_none()
+            && self.version_id.is_none()
+            && self.application_id.is_none()
+            && self.host.is_none()
+            && self.device.is_none()
+    }
+}
+
 /// A row stripped of raw ledger data and unrecognized attributes.
 pub struct Entry {
     /// UTC time of the event in ISO 8601 notation.
@@ -95,6 +139,8 @@ pub struct Entry {
     pub action: Action,
     /// The recognized result.
     pub outcome: Outcome,
+    /// Certificate use context; empty for actions that do not carry one.
+    pub context: UseContext,
 }
 
 /// One window of history and its continuation cursor.
@@ -153,13 +199,14 @@ pub async fn load(
             .payload
             .as_deref()
             .and_then(|bytes| decode(row.event_id, bytes, &organization));
-        if let Some((action, outcome, actor_id)) = decoded {
+        if let Some(visible) = decoded {
             entries.push(Entry {
                 occurred_at: row.occurred_at,
                 date_label: row.date_label,
-                actor_id,
-                action,
-                outcome,
+                actor_id: visible.actor_id,
+                action: visible.action,
+                outcome: visible.outcome,
+                context: visible.context,
             });
         }
         if entries.len() == PAGE_SIZE {
@@ -172,41 +219,52 @@ pub async fn load(
     })
 }
 
-fn decode(id: Uuid, payload: &[u8], organization: &str) -> Option<(Action, Outcome, Option<Uuid>)> {
-    let mut bytes = payload.strip_prefix(id.as_bytes().as_slice())?;
-    let kind = string(&mut bytes)?;
-    let actor = string(&mut bytes)?;
-    let count = number(&mut bytes)?;
-    if count > MAX_ATTRIBUTES {
-        return None;
-    }
+struct Visible {
+    action: Action,
+    outcome: Outcome,
+    actor_id: Option<Uuid>,
+    context: UseContext,
+}
 
-    let mut organization_id = None;
-    let mut action = None;
-    let mut outcome = None;
-    let mut previous_key = None;
-    for _ in 0..count {
-        let key = string(&mut bytes)?;
-        let value = string(&mut bytes)?;
-        if previous_key.is_some_and(|previous| previous >= key) {
-            return None;
-        }
-        previous_key = Some(key);
-        match key {
-            "organization_id" => organization_id = Some(value),
-            "action" => action = Some(value),
-            "outcome" => outcome = Some(value),
-            _ => {}
-        }
-    }
-    if !bytes.is_empty() || organization_id != Some(organization) {
+fn decode(id: Uuid, payload: &[u8], organization: &str) -> Option<Visible> {
+    let event = decode_event(payload).ok()?;
+    if *event.id.as_uuid() != id || event.attributes.len() > MAX_ATTRIBUTES {
         return None;
     }
-    let (action, outcome) = displayed_action(kind, action, outcome)?;
-    let actor_id = actor
+    if attribute(&event, "organization_id") != Some(organization) {
+        return None;
+    }
+    let (action, outcome) = displayed_action(
+        &event.kind,
+        attribute(&event, "action"),
+        attribute(&event, "outcome"),
+    )?;
+    let actor_id = event
+        .actor
+        .as_str()
         .strip_prefix("user:")
         .and_then(|id| Uuid::parse_str(id).ok());
-    Some((action, outcome, actor_id))
+    let context = match action {
+        Action::CertificateUsed | Action::PolicyDenied | Action::SessionOpened => {
+            UseContext::from_event(&event)
+        }
+        _ => UseContext::default(),
+    };
+    Some(Visible {
+        action,
+        outcome,
+        actor_id,
+        context,
+    })
+}
+
+fn attribute<'a>(event: &'a DecodedEvent, key: &str) -> Option<&'a str> {
+    event
+        .attributes
+        .binary_search_by(|(name, _)| name.as_str().cmp(key))
+        .ok()
+        .and_then(|index| event.attributes.get(index))
+        .map(|(_, value)| value.as_str())
 }
 
 fn displayed_action(
@@ -261,19 +319,6 @@ fn rule_change(action: &str) -> Option<Action> {
     }
 }
 
-fn number(bytes: &mut &[u8]) -> Option<u64> {
-    let (head, rest) = bytes.split_at_checked(8)?;
-    *bytes = rest;
-    Some(u64::from_be_bytes(head.try_into().ok()?))
-}
-
-fn string<'a>(bytes: &mut &'a [u8]) -> Option<&'a str> {
-    let size = usize::try_from(number(bytes)?).ok()?;
-    let (head, rest) = bytes.split_at_checked(size)?;
-    *bytes = rest;
-    std::str::from_utf8(head).ok()
-}
-
 #[cfg(test)]
 mod tests {
     use sinete_core::{
@@ -304,7 +349,8 @@ mod tests {
         let id = Uuid::from_bytes(*event.id().as_bytes());
         assert!(matches!(
             decode(id, row.payload(), &organization.to_string()),
-            Some((Action::A1Imported, Outcome::Completed, Some(user))) if user == actor
+            Some(Visible { action: Action::A1Imported, outcome: Outcome::Completed, actor_id: Some(user), context })
+                if user == actor && context.is_empty()
         ));
         assert!(decode(id, row.payload(), &Uuid::now_v7().to_string()).is_none());
         assert!(decode(Uuid::now_v7(), row.payload(), &organization.to_string()).is_none());
@@ -332,7 +378,8 @@ mod tests {
             let id = Uuid::from_bytes(*event.id().as_bytes());
             assert!(matches!(
                 decode(id, row.payload(), &organization.to_string()),
-                Some((action, Outcome::Completed, Some(user))) if action == expected && user == actor
+                Some(Visible { action, outcome: Outcome::Completed, actor_id: Some(user), .. })
+                    if action == expected && user == actor
             ));
         }
 
@@ -346,6 +393,72 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn use_events_keep_only_the_recorded_use_context() {
+        let organization = Uuid::now_v7();
+        let actor = Uuid::now_v7();
+        let certificate = Uuid::now_v7();
+        let version = Uuid::now_v7();
+        // The attributes the Vault records for a portal TLS client authentication.
+        let used = AuditEvent::new(
+            EventKind::CertificateUsed,
+            ActorId::new(format!("user:{actor}")),
+        )
+        .with("action", "tls_client_auth")
+        .with("algorithm", "rsa-pss-sha256")
+        .with("application_id", "br.gov.example")
+        .with("certificate_id", certificate.to_string())
+        .with("device", "pc-01")
+        .with("host", "portal.example.test")
+        .with("organization_id", organization.to_string())
+        .with("session_id", Uuid::now_v7().to_string())
+        .with("usage_revision", "3")
+        .with("version_id", version.to_string());
+        let row = link(Head::EMPTY, &used);
+        let visible = decode(
+            Uuid::from_bytes(*used.id().as_bytes()),
+            row.payload(),
+            &organization.to_string(),
+        )
+        .unwrap();
+        assert!(visible.action == Action::CertificateUsed && visible.actor_id == Some(actor));
+        let context = visible.context;
+        assert_eq!(context.certificate_id, Some(certificate));
+        assert_eq!(context.version_id, Some(version));
+        assert_eq!(context.application_id.as_deref(), Some("br.gov.example"));
+        assert_eq!(context.host.as_deref(), Some("portal.example.test"));
+        assert_eq!(context.device.as_deref(), Some("pc-01"));
+
+        // Absent, empty and malformed attributes stay absent.
+        let denied = AuditEvent::new(
+            EventKind::PolicyDenied,
+            ActorId::new(format!("user:{actor}")),
+        )
+        .with("certificate_id", "not-a-uuid")
+        .with("host", "")
+        .with("organization_id", organization.to_string());
+        let row = link(Head::EMPTY, &denied);
+        let visible = decode(
+            Uuid::from_bytes(*denied.id().as_bytes()),
+            row.payload(),
+            &organization.to_string(),
+        )
+        .unwrap();
+        assert!(visible.action == Action::PolicyDenied && visible.outcome == Outcome::Denied);
+        assert!(visible.context.is_empty());
+
+        // Rule changes never expose these attributes, even when present.
+        let rule = rule_event(organization, actor, "vault.a1.imported").with("host", "x");
+        let row = link(Head::EMPTY, &rule);
+        let visible = decode(
+            Uuid::from_bytes(*rule.id().as_bytes()),
+            row.payload(),
+            &organization.to_string(),
+        )
+        .unwrap();
+        assert!(visible.context.is_empty());
     }
 
     #[cfg(sinete_db_tests)]

@@ -1,6 +1,6 @@
 [package]
 name = "sinete-agent-ui"
-description = "Sinete agent desktop app (iced): tray, login, certificate picker and notices"
+description = "Sinete agent desktop app (iced): tray, pairing, portal, certificate picker and notices"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
@@ -22,13 +22,18 @@ sinete-agent.workspace = true
 iced = { workspace = true, features = ["tiny-skia", "canvas", "x11", "wayland", "linux-theme-detection", "tokio", "crisp"] }
 tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "sync"] }
 png.workspace = true
+secrecy.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 tray-icon = { workspace = true, optional = true }
 
 [dev-dependencies]
+# A Console on loopback for the in-process agent's end-to-end test.
+rcgen.workspace = true
+rustls.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
+tokio-rustls.workspace = true
 
 # On Linux the tray uses the KSNI backend (StatusNotifierItem over D-Bus),
 # which needs neither GTK nor libappindicator.

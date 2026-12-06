@@ -1,28 +1,39 @@
-//! How the app talks to the agent service.
+//! How the app talks to the agent.
 //!
-//! [`AgentClient`] hides the transport so the UI can run against the real
-//! service ([`SocketClient`]) or against [`FakeAgent`], an in-memory stand-in
-//! used when the service is not running (and in tests).
+//! [`AgentClient`] hides the transport. The real mode uses [`LocalAgent`],
+//! which runs the agent's [`PortalHandler`] in this process and calls it
+//! directly; its events reach the app through an [`EventFeed`]. The
+//! demonstration uses the demo service's socket ([`SocketClient`], macOS and
+//! Linux) or [`FakeAgent`], an in-memory stand-in (Windows, and tests). The
+//! real mode never falls back to the fake.
 
 use std::future::Future;
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
 
+use iced::futures::Stream;
 use sinete_agent::ipc::protocol::{
     AccessPath, CertificateId, CertificateKind, CertificateSummary, DeviceFlowInfo, ErrorCode,
-    ErrorInfo, Notice, NoticeLevel, NoticeList, PickRequest, PickRequestId, ProgramInfo, Request,
-    Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
+    ErrorInfo, Event, Notice, NoticeLevel, NoticeList, PickRequest, PickRequestId, ProgramInfo,
+    Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
 };
+use sinete_agent::portal::Portal;
+use sinete_agent::service::{Handler, PortalHandler};
+use tokio::sync::broadcast;
 
 /// Future returned by [`AgentClient::call`].
 pub(crate) type CallFuture = Pin<Box<dyn Future<Output = Result<Response, ClientError>> + Send>>;
 
-/// Why a call to the service failed.
+/// Why a call to the service failed. The in-process agent never fails a
+/// call: its errors are [`Response::Error`] answers.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum ClientError {
     /// Nothing answers on the socket: the service is not running.
     #[error("agent service not reachable")]
+    #[cfg_attr(not(unix), allow(dead_code))] // only the Unix transport exists yet
     Unreachable,
     /// The service answered with something the app does not understand, or
     /// the connection broke mid-call.
@@ -37,11 +48,88 @@ pub(crate) trait AgentClient: Send + Sync + 'static {
     fn call(&self, request: Request) -> CallFuture;
 }
 
-/// Longest time a call may take before the service is considered gone.
-const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// Events kept for a slow app before the oldest are skipped.
+const EVENT_BUFFER: usize = 32;
 
-/// Client for the real service over its local socket. Opens one short
+/// The agent in this process: a [`PortalHandler`] answered by direct calls,
+/// without a socket or peer check. The handler's background work (the
+/// pairing poll, the isolated browser and its proxy, the session expiry)
+/// runs on the app's Tokio runtime and stops when the last clone is dropped.
+#[derive(Debug, Clone)]
+pub(crate) struct LocalAgent {
+    handler: Arc<PortalHandler>,
+}
+
+impl LocalAgent {
+    /// Runs `portal` with `browser` as the isolated browser. Returns the
+    /// client and the feed of the handler's events.
+    pub(crate) fn start(portal: Portal, browser: PathBuf) -> (Self, EventFeed) {
+        let (events, _) = broadcast::channel(EVENT_BUFFER);
+        let handler = PortalHandler::new(portal, Some(browser), events.clone());
+        (
+            Self {
+                handler: Arc::new(handler),
+            },
+            EventFeed::new(events),
+        )
+    }
+}
+
+impl AgentClient for LocalAgent {
+    fn call(&self, request: Request) -> CallFuture {
+        let handler = Arc::clone(&self.handler);
+        Box::pin(async move { Ok(handler.handle(request).await) })
+    }
+}
+
+/// The events of one [`LocalAgent`], for an iced subscription
+/// ([`events`]). Two feeds are the same subscription only if they come from
+/// the same agent.
+#[derive(Debug, Clone)]
+pub(crate) struct EventFeed {
+    id: u64,
+    events: broadcast::Sender<Event>,
+}
+
+impl EventFeed {
+    fn new(events: broadcast::Sender<Event>) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self {
+            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            events,
+        }
+    }
+}
+
+impl Hash for EventFeed {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+/// The events published by the feed's agent from now on, in order. Events
+/// a slow app missed are skipped; the stream ends with the agent.
+pub(crate) fn events(feed: &EventFeed) -> impl Stream<Item = Event> + Send + use<> {
+    iced::futures::stream::unfold(feed.events.subscribe(), |mut receiver| async move {
+        loop {
+            match receiver.recv().await {
+                Ok(event) => return Some((event, receiver)),
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    tracing::warn!(skipped, "agent events skipped");
+                }
+                Err(broadcast::error::RecvError::Closed) => return None,
+            }
+        }
+    })
+}
+
+/// Longest time a call may take before the service is considered gone.
+#[cfg(unix)]
+const CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Client for the demo service over its local socket. Opens one short
 /// connection per call, so a restarted service is picked up transparently.
+#[cfg(unix)]
 #[derive(Debug, Clone)]
 pub(crate) struct SocketClient {
     path: Option<std::path::PathBuf>,
@@ -49,6 +137,7 @@ pub(crate) struct SocketClient {
     demo: bool,
 }
 
+#[cfg(unix)]
 impl SocketClient {
     /// Client for the selected socket. If its path is unavailable, every
     /// call fails with [`ClientError::Unreachable`].
@@ -73,6 +162,7 @@ impl SocketClient {
     }
 }
 
+#[cfg(unix)]
 impl AgentClient for SocketClient {
     fn call(&self, request: Request) -> CallFuture {
         let path = self.path.clone();
@@ -132,18 +222,10 @@ async fn call_socket(path: std::path::PathBuf, request: Request) -> Result<Respo
         .map_err(|e| ClientError::Protocol(e.to_string()))
 }
 
-#[cfg(not(unix))]
-#[allow(clippy::unused_async)] // same signature as the Unix transport
-async fn call_socket(
-    _path: std::path::PathBuf,
-    _request: Request,
-) -> Result<Response, ClientError> {
-    // The Windows named-pipe transport is not implemented yet.
-    Err(ClientError::Unreachable)
-}
-
-/// In-memory agent with demo data. Holds no secrets: there are none to hold.
+/// In-memory agent with demo data, for the Windows demonstration and for
+/// tests. Holds no secrets: there are none to hold.
 #[derive(Debug, Default)]
+#[cfg_attr(unix, allow(dead_code))] // the demo uses the socket on Unix
 pub(crate) struct FakeAgent {
     state: Mutex<FakeState>,
 }
@@ -165,6 +247,7 @@ impl Default for FakeState {
     }
 }
 
+#[cfg_attr(unix, allow(dead_code))] // the demo uses the socket on Unix
 impl FakeAgent {
     /// A fake agent with one pending certificate choice.
     pub(crate) fn new() -> Arc<Self> {
@@ -185,6 +268,7 @@ impl FakeAgent {
                 edge_connected: false,
                 paused: state.paused,
                 pending_pick: state.pending_pick.clone(),
+                session: None,
             }),
             Request::StartLogin => {
                 state.logged_in = true;
@@ -245,6 +329,10 @@ impl FakeAgent {
                 state.paused = paused;
                 Response::Ack
             }
+            Request::OpenPortal => Response::Error(ErrorInfo::new(
+                ErrorCode::Unsupported,
+                "the demonstration has no portal",
+            )),
         }
     }
 }
@@ -256,6 +344,7 @@ impl AgentClient for FakeAgent {
     }
 }
 
+#[cfg_attr(unix, allow(dead_code))] // the demo uses the socket on Unix
 fn demo_pick() -> PickRequest {
     PickRequest {
         id: PickRequestId(1),
@@ -306,6 +395,7 @@ mod tests {
         ));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn socket_client_without_service_is_unreachable() {
         let client = SocketClient {
@@ -380,7 +470,7 @@ mod tests {
             Err(ClientError::Unreachable)
         );
         assert!(
-            tokio::time::timeout(Duration::from_millis(25), normal.accept())
+            tokio::time::timeout(std::time::Duration::from_millis(25), normal.accept())
                 .await
                 .is_err()
         );

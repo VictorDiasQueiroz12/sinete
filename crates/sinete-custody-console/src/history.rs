@@ -9,15 +9,33 @@ use axum::{
 };
 use maud::{Markup, html};
 use sinete_core::audit::EventKind;
-use sinete_db::history::{self, Action, Outcome, Page};
+use sinete_db::history::{self, Action, Entry, Outcome, Page, UseContext};
 use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, CookieKind},
     http::{ConsoleState, can_step_up, read_session_in_tx, required_cookie},
+    inventory::short_fingerprint,
     store::{audit, user_event},
     ui::{WorkspacePage, workspace},
+    usage::{Application, application_name},
 };
+
+/// The organization's current A1 inventory record for a certificate named by an event.
+#[derive(sqlx::FromRow)]
+struct Certificate {
+    id: Uuid,
+    label: String,
+    version_id: Uuid,
+    fingerprint: String,
+}
+
+/// What the page resolves within the organization for the listed events.
+struct Names<'a> {
+    actors: HashMap<Uuid, String>,
+    certificates: HashMap<Uuid, Certificate>,
+    applications: &'a [Application],
+}
 
 pub(crate) async fn index(
     State(state): ConsoleState,
@@ -54,6 +72,26 @@ pub(crate) async fn index(
         .into_iter()
         .collect()
     };
+    let certificate_ids: Vec<Uuid> = page
+        .entries
+        .iter()
+        .filter_map(|row| row.context.certificate_id)
+        .collect();
+    let certificates: HashMap<Uuid, Certificate> = if certificate_ids.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as::<_, Certificate>(
+            "SELECT id, label, version_id, fingerprint FROM custody.vault_a1_inventory
+             WHERE organization_id = $1 AND id = ANY($2)",
+        )
+        .bind(session.organization_id)
+        .bind(&certificate_ids)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|certificate| (certificate.id, certificate))
+        .collect()
+    };
     audit(
         &mut tx,
         &user_event(
@@ -68,7 +106,15 @@ pub(crate) async fn index(
     Ok(workspace(
         &session,
         WorkspacePage::History,
-        &history_panel(&page, &actors, before.is_some()),
+        &history_panel(
+            &page,
+            &Names {
+                actors,
+                certificates,
+                applications: &state.applications,
+            },
+            before.is_some(),
+        ),
     )
     .into_response())
 }
@@ -85,7 +131,7 @@ fn parse_before(query: Option<&str>) -> Result<Option<i64>, AuthError> {
     Ok(Some(value))
 }
 
-fn history_panel(page: &Page, actors: &HashMap<Uuid, String>, older_page: bool) -> Markup {
+fn history_panel(page: &Page, names: &Names<'_>, older_page: bool) -> Markup {
     html! {
         section class="console-card console-card--wide" aria-label="Eventos de auditoria" {
             @if page.entries.is_empty() {
@@ -106,7 +152,7 @@ fn history_panel(page: &Page, actors: &HashMap<Uuid, String>, older_page: bool) 
                             div {
                                 strong class="history-event-title" { (action_label(entry.action)) }
                                 span class="history-event-actor" {
-                                    @if let Some(name) = entry.actor_id.and_then(|id| actors.get(&id)) {
+                                    @if let Some(name) = entry.actor_id.and_then(|id| names.actors.get(&id)) {
                                         @if matches!(entry.action, Action::RoleReduced | Action::AdmissionRevoked) {
                                             "Conta de " (name)
                                         } @else { "Por " (name) }
@@ -116,6 +162,7 @@ fn history_panel(page: &Page, actors: &HashMap<Uuid, String>, older_page: bool) 
                                         "Responsável indisponível"
                                     }
                                 }
+                                (use_details(entry, names))
                             }
                             time class="history-event-time" datetime=(entry.occurred_at) { (entry.date_label) }
                             span class="user-status history-event-result"
@@ -142,6 +189,77 @@ fn history_panel(page: &Page, actors: &HashMap<Uuid, String>, older_page: bool) 
             }
         }
     }
+}
+
+/// Certificate, A1 version, portal and computer recorded by a use event.
+///
+/// Every value comes from the event or the organization's inventory and is
+/// rendered escaped. Fields the event did not record are left out.
+fn use_details(entry: &Entry, names: &Names<'_>) -> Markup {
+    let UseContext {
+        certificate_id,
+        version_id,
+        application_id,
+        host,
+        device,
+    } = &entry.context;
+    let certificate = certificate_id.and_then(|id| names.certificates.get(&id));
+    let application = application_id
+        .as_deref()
+        .map(|id| application_name(names.applications, id).unwrap_or(id));
+    html! {
+        @if !entry.context.is_empty() {
+            dl class="history-event-details" {
+                @if let Some(id) = certificate_id {
+                    div {
+                        dt { "Certificado" }
+                        dd {
+                            @if let Some(certificate) = certificate {
+                                (certificate.label)
+                            } @else {
+                                code title=(id) { (short_id(*id)) }
+                            }
+                        }
+                    }
+                }
+                @if let Some(version) = version_id {
+                    div {
+                        dt { "Versão do A1" }
+                        dd {
+                            code title=(version) { (short_id(*version)) }
+                            @if let Some(current) = certificate.filter(|certificate| certificate.version_id == *version) {
+                                " · versão atual, " (short_fingerprint(&current.fingerprint))
+                            }
+                        }
+                    }
+                }
+                @if application.is_some() || host.is_some() {
+                    div {
+                        dt { "Portal" }
+                        dd {
+                            @if let Some(application) = application {
+                                (application)
+                                @if host.is_some() { " · " }
+                            }
+                            @if let Some(host) = host { (host) }
+                        }
+                    }
+                }
+                @if let Some(device) = device {
+                    div {
+                        dt { "Computador" }
+                        dd { code { (device) } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The last eight hexadecimal digits of an identifier, the random part of a
+/// time-ordered UUID; the full value is kept in the element's title.
+fn short_id(id: Uuid) -> String {
+    format!("{:08x}", id.as_u128() & 0xffff_ffff)
 }
 
 fn action_label(action: Action) -> &'static str {

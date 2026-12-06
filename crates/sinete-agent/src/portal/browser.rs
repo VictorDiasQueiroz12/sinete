@@ -1,7 +1,8 @@
 use std::{
     convert::Infallible,
+    ffi::OsString,
     fs,
-    io::IsTerminal,
+    future::Future,
     net::{Ipv4Addr, SocketAddr},
     path::{Path, PathBuf},
     process::Stdio,
@@ -23,27 +24,61 @@ use tokio::{
     process::Command,
     sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
-    time::{sleep_until, timeout_at},
+    time::{Instant, sleep, sleep_until, timeout_at},
 };
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{Edge, Error, confirmation_link, pair::random_secret, terminal};
+use super::{
+    Edge, Error,
+    event::{self, EventSender, PortalEvent, ProxyCredentials},
+    pair::random_secret,
+};
 
 const MAX_CLIENTS: usize = 32;
-const PROXY_USER: &str = "sinete";
+/// How long [`Profile::remove`] keeps trying after the browser is killed.
+const PROFILE_REMOVAL: Duration = Duration::from_secs(5);
+/// How long the removed profile must stay gone before [`Profile::remove`]
+/// trusts that no helper process writes to it any more.
+const PROFILE_SETTLE: Duration = Duration::from_millis(500);
+/// How often [`Profile::remove`] looks at the profile.
+const PROFILE_POLL: Duration = Duration::from_millis(50);
+/// User name of the loopback proxy's Basic credentials.
+pub const PROXY_USER: &str = "sinete";
+
+/// Chromium's switch that skips certificate verification for chains that
+/// contain a certificate with one of the listed keys.
+const SPKI_LIST_SWITCH: &str = "--ignore-certificate-errors-spki-list=";
+
+/// What a proxy connection reports back to the caller.
+struct Notify {
+    reauth: Url,
+    events: EventSender,
+    /// Set when the Edge marks a refused tunnel as an invalid session; ends
+    /// [`serve`].
+    invalid: watch::Sender<bool>,
+}
+
+/// What [`serve`] starts.
+pub(super) struct Launch<'a> {
+    /// The page the browser opens.
+    pub(super) url: &'a Url,
+    /// The Console's confirmation page, for [`PortalEvent::AssuranceRequired`].
+    pub(super) reauth: &'a Url,
+    /// The Chromium-compatible executable.
+    pub(super) executable: &'a Path,
+    /// Value for [`SPKI_LIST_SWITCH`], from `browser_portal_ca`.
+    pub(super) spki_pins: Option<&'a str>,
+}
 
 pub(super) async fn serve(
     edge: Edge,
-    url: &Url,
-    reauth: &Url,
-    browser: &Path,
+    launch: Launch<'_>,
+    events: &EventSender,
+    shutdown: impl Future<Output = Result<(), Error>>,
 ) -> Result<(), Error> {
-    if !std::io::stderr().is_terminal() {
-        return Err(Error::BrowserTerminal);
-    }
-    let browser = fs::canonicalize(browser).map_err(|_| Error::Browser)?;
-    if !browser.is_file() {
+    let executable = fs::canonicalize(launch.executable).map_err(|_| Error::Browser)?;
+    if !executable.is_file() {
         return Err(Error::Browser);
     }
     let profile = Profile::create()?;
@@ -53,27 +88,49 @@ pub(super) async fn serve(
         .await
         .map_err(|_| Error::Browser)?;
     let address = listener.local_addr().map_err(|_| Error::Browser)?;
-    terminal(format_args!(
-        "In the browser proxy prompt use username {PROXY_USER} and password {}.",
-        password.expose_secret()
-    ))?;
-    drop(password);
-    let mut browser = launch(&browser, &profile, address, url)?;
+    event::emit(
+        events,
+        PortalEvent::ProxyCredentials(ProxyCredentials { address, password }),
+    );
+    let mut browser = start(
+        &executable,
+        arguments(&profile.0, address, launch.url, launch.spki_pins),
+    )?;
     let until = edge.session.until;
     let edge = Arc::new(edge);
     let auth = Arc::new(auth);
+    let (invalid, mut invalidated) = watch::channel(false);
+    let notify = Arc::new(Notify {
+        reauth: launch.reauth.clone(),
+        events: events.clone(),
+        invalid,
+    });
     let (cancel, cancelled) = watch::channel(());
+    // Every way out kills the browser below, then removes the profile.
     let result = tokio::select! {
-        result = browser.wait() => match result {
-            Ok(status) if status.success() => Ok(()),
-            _ => Err(Error::Browser),
-        },
-        () = sleep_until(until) => Err(Error::Expired),
-        result = tokio::signal::ctrl_c() => result.map_err(|_| Error::Browser),
-        result = relay(&listener, edge, auth, Arc::new(reauth.clone()), cancelled) => result,
+        result = browser.wait() => {
+            event::emit(events, PortalEvent::BrowserClosed);
+            match result {
+                Ok(status) if status.success() => Ok(()),
+                _ => Err(Error::Browser),
+            }
+        }
+        () = sleep_until(until) => {
+            event::emit(events, PortalEvent::SessionExpired);
+            Err(Error::Expired)
+        }
+        // Only `handle` sends, and only `true`. However many tunnels the
+        // Edge refuses, this branch reports the session once.
+        Ok(()) = invalidated.changed() => {
+            event::emit(events, PortalEvent::SessionInvalid);
+            Err(Error::SessionInvalid)
+        }
+        result = shutdown => result,
+        result = relay(&listener, edge, auth, notify, cancelled) => result,
     };
     drop(cancel);
     let _ = browser.kill().await;
+    profile.remove().await;
     result
 }
 
@@ -92,6 +149,30 @@ impl Profile {
         builder.create(&path).map_err(|_| Error::Browser)?;
         Ok(Self(path))
     }
+
+    /// Removes the profile once the browser process is gone. Chromium's
+    /// helper processes outlive a killed browser process for a moment and
+    /// may still write to (or, on Windows, lock) the profile, so this
+    /// removes it again whenever it reappears, until it has stayed gone for
+    /// [`PROFILE_SETTLE`] or [`PROFILE_REMOVAL`] has passed. [`Drop`] tries
+    /// once more.
+    async fn remove(&self) {
+        let until = Instant::now() + PROFILE_REMOVAL;
+        let mut gone_since = None;
+        loop {
+            let now = Instant::now();
+            if fs::symlink_metadata(&self.0).is_ok() {
+                gone_since = None;
+                let _ = fs::remove_dir_all(&self.0);
+            } else if *gone_since.get_or_insert(now) + PROFILE_SETTLE <= now {
+                return;
+            }
+            if now >= until {
+                return;
+            }
+            sleep(PROFILE_POLL).await;
+        }
+    }
 }
 
 impl Drop for Profile {
@@ -100,24 +181,42 @@ impl Drop for Profile {
     }
 }
 
-fn launch(
-    executable: &Path,
-    profile: &Profile,
-    address: SocketAddr,
+/// The browser's command line: the temporary `profile`, every request
+/// (loopback included) through the proxy at `proxy`, and `url`.
+///
+/// With `spki_pins`, this browser process (and no other) skips certificate
+/// verification for any chain the server presents that contains a
+/// certificate with one of those keys. It does not check that the key
+/// signed the chain, nor the host name; that is acceptable only because the
+/// proxy sends every connection through the tunnel the agent authenticated
+/// to the Edge, and the Edge presents the chain. The generic
+/// `--ignore-certificate-errors` is never passed.
+fn arguments(
+    profile: &Path,
+    proxy: SocketAddr,
     url: &Url,
-) -> Result<tokio::process::Child, Error> {
-    let mut profile_flag = std::ffi::OsString::from("--user-data-dir=");
-    profile_flag.push(&profile.0);
+    spki_pins: Option<&str>,
+) -> Vec<OsString> {
+    let mut profile_flag = OsString::from("--user-data-dir=");
+    profile_flag.push(profile);
+    let mut arguments = vec![
+        profile_flag,
+        "--no-first-run".into(),
+        "--disable-background-mode".into(),
+        "--disable-quic".into(),
+        "--proxy-bypass-list=<-loopback>".into(),
+        format!("--proxy-server=http://{proxy}").into(),
+    ];
+    if let Some(pins) = spki_pins {
+        arguments.push(format!("{SPKI_LIST_SWITCH}{pins}").into());
+    }
+    arguments.push(url.as_str().into());
+    arguments
+}
+
+fn start(executable: &Path, arguments: Vec<OsString>) -> Result<tokio::process::Child, Error> {
     Command::new(executable)
-        .arg(profile_flag)
-        .args([
-            "--no-first-run",
-            "--disable-background-mode",
-            "--disable-quic",
-            "--proxy-bypass-list=<-loopback>",
-        ])
-        .arg(format!("--proxy-server=http://{address}"))
-        .arg(url.as_str())
+        .args(arguments)
         .kill_on_drop(true)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -159,7 +258,7 @@ async fn relay(
     listener: &TcpListener,
     edge: Arc<Edge>,
     auth: Arc<ProxyAuth>,
-    reauth: Arc<Url>,
+    notify: Arc<Notify>,
     cancelled: watch::Receiver<()>,
 ) -> Result<(), Error> {
     let limit = Arc::new(Semaphore::new(MAX_CLIENTS));
@@ -169,7 +268,7 @@ async fn relay(
             incoming = listener.accept() => {
                 let (stream, _) = incoming.map_err(|_| Error::Browser)?;
                 if let Ok(slot) = Arc::clone(&limit).try_acquire_owned() {
-                    clients.spawn(connection(stream, Arc::clone(&edge), Arc::clone(&auth), Arc::clone(&reauth), Arc::new(slot), cancelled.clone()));
+                    clients.spawn(connection(stream, Arc::clone(&edge), Arc::clone(&auth), Arc::clone(&notify), Arc::new(slot), cancelled.clone()));
                 }
             }
             _ = clients.join_next(), if !clients.is_empty() => {}
@@ -181,7 +280,7 @@ async fn connection(
     stream: TcpStream,
     edge: Arc<Edge>,
     auth: Arc<ProxyAuth>,
-    reauth: Arc<Url>,
+    notify: Arc<Notify>,
     slot: Arc<OwnedSemaphorePermit>,
     cancelled: watch::Receiver<()>,
 ) {
@@ -191,7 +290,7 @@ async fn connection(
             request,
             Arc::clone(&edge),
             Arc::clone(&auth),
-            Arc::clone(&reauth),
+            Arc::clone(&notify),
             Arc::clone(&slot),
             cancelled.clone(),
         )
@@ -208,7 +307,7 @@ async fn handle(
     mut request: Request<Incoming>,
     edge: Arc<Edge>,
     auth: Arc<ProxyAuth>,
-    reauth: Arc<Url>,
+    notify: Arc<Notify>,
     slot: Arc<OwnedSemaphorePermit>,
     mut cancelled: watch::Receiver<()>,
 ) -> Result<Response<Empty<Bytes>>, Infallible> {
@@ -226,10 +325,21 @@ async fn handle(
     let mut remote = match edge.tunnel().await {
         Ok(remote) => remote,
         Err(Error::AssuranceRequired) => {
-            let _ = confirmation_link(&reauth);
+            event::emit(
+                &notify.events,
+                PortalEvent::AssuranceRequired {
+                    confirmation_uri: notify.reauth.clone(),
+                },
+            );
+            return Ok(response(StatusCode::FORBIDDEN));
+        }
+        Err(Error::SessionInvalid) => {
+            // `serve` reports it once and closes the browser.
+            notify.invalid.send_replace(true);
             return Ok(response(StatusCode::FORBIDDEN));
         }
         Err(Error::EdgeDenied(code)) => {
+            event::emit(&notify.events, PortalEvent::Denied { status: code });
             return Ok(response(
                 StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY),
             ));
@@ -270,6 +380,8 @@ fn response(status: StatusCode) -> Response<Empty<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    use crate::portal::Session;
 
     #[test]
     fn browser_proxy_accepts_only_connect_to_the_configured_portal() {
@@ -312,5 +424,106 @@ mod tests {
             http::HeaderValue::from_static("Basic invalid"),
         );
         assert!(!session.permits(&headers));
+    }
+
+    #[test]
+    fn launch_arguments_carry_the_spki_list_only_when_a_ca_is_pinned() {
+        let profile = std::env::temp_dir().join("sinete-browser-test");
+        let proxy = SocketAddr::from((Ipv4Addr::LOCALHOST, 41000));
+        let url = Url::parse("https://portal.example.test/start").unwrap();
+        let text = |arguments: Vec<OsString>| {
+            arguments
+                .into_iter()
+                .map(|argument| argument.into_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        let plain = text(arguments(&profile, proxy, &url, None));
+        let pin = "4eF4sDFL/+J42katuww0N467F6Dn8UBaBIjFGvRpGdU=,V9toma+DRweD8P5BoZm9ki0pi9alCmYwxyN9io9VnBM=";
+        let pinned = text(arguments(&profile, proxy, &url, Some(pin)));
+        for arguments in [&plain, &pinned] {
+            assert_eq!(
+                arguments[0],
+                format!("--user-data-dir={}", profile.display())
+            );
+            assert!(arguments.contains(&"--proxy-server=http://127.0.0.1:41000".to_owned()));
+            assert!(arguments.contains(&"--proxy-bypass-list=<-loopback>".to_owned()));
+            assert_eq!(arguments.last().unwrap(), url.as_str());
+            // Never the switch that disables verification for every chain.
+            assert!(
+                arguments
+                    .iter()
+                    .all(|argument| argument != "--ignore-certificate-errors"
+                        && !argument.starts_with("--ignore-certificate-errors=")),
+                "{arguments:?}"
+            );
+        }
+        assert!(
+            plain
+                .iter()
+                .all(|argument| !argument.starts_with("--ignore-certificate-errors")),
+            "{plain:?}"
+        );
+        let switches = pinned
+            .iter()
+            .filter(|argument| argument.starts_with("--ignore-certificate-errors"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            switches,
+            [&format!("--ignore-certificate-errors-spki-list={pin}")]
+        );
+        assert_eq!(pinned.len(), plain.len() + 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn browser_mode_hands_the_proxy_credentials_to_the_caller_without_a_terminal() {
+        // Any executable that exits at once stands in for the browser.
+        let browser = ["/usr/bin/true", "/bin/true"]
+            .into_iter()
+            .map(Path::new)
+            .find(|path| path.is_file())
+            .unwrap();
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        let token = "sat1.never-sent-in-this-test";
+        let edge = Edge {
+            address: "127.0.0.1:9".into(),
+            name: rustls::pki_types::ServerName::try_from("edge.example.test").unwrap(),
+            tls: Arc::new(tls),
+            target: "portal.example.test:443".into(),
+            session: Session {
+                token: Arc::new(String::from(token).into()),
+                until: tokio::time::Instant::now() + Duration::from_secs(60),
+            },
+        };
+        let url = Url::parse("https://portal.example.test/").unwrap();
+        let reauth = Url::parse("https://console.example.test/auth/reauth").unwrap();
+        let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+        let launch = Launch {
+            url: &url,
+            reauth: &reauth,
+            executable: browser,
+            spki_pins: None,
+        };
+        let result = serve(edge, launch, &events, std::future::pending()).await;
+        assert!(result.is_ok(), "{result:?}");
+        let Some(PortalEvent::ProxyCredentials(credentials)) = received.recv().await else {
+            panic!("expected the proxy credentials first");
+        };
+        assert_eq!(credentials.username(), PROXY_USER);
+        assert!(credentials.address().ip().is_loopback());
+        let password = credentials.password().expose_secret();
+        assert_eq!(password.len(), 16);
+        let shown = format!("{credentials:?}");
+        assert!(!shown.contains(password) && !shown.contains(token));
+        assert!(matches!(
+            received.recv().await,
+            Some(PortalEvent::BrowserClosed)
+        ));
     }
 }

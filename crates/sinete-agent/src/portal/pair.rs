@@ -1,6 +1,7 @@
 use std::{
-    fs,
+    fmt, fs,
     path::Path,
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -17,15 +18,126 @@ use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{Error, open_default, terminal};
+use super::{
+    Error,
+    event::{self, EventSender, PairingCode, PortalEvent},
+};
 
 const PAIR_WINDOW: Duration = Duration::from_secs(300);
 const SESSION_LIMIT: u64 = 8 * 60 * 60;
 const MAX_RESPONSE: usize = 4096;
 
-pub(super) struct Session {
-    pub(super) token: SecretString,
+/// A device session issued by the Console after pairing.
+///
+/// The `sat1` token stays inside: it is only sent to the Edge, never shown
+/// by `Debug`, and zeroized when the last clone is dropped.
+#[derive(Clone)]
+pub struct Session {
+    pub(super) token: Arc<SecretString>,
     pub(super) until: Instant,
+}
+
+impl Session {
+    /// When the session expires.
+    #[must_use]
+    pub fn expires_at(&self) -> Instant {
+        self.until
+    }
+
+    /// Time left until the session expires (zero once expired).
+    #[must_use]
+    pub fn expires_in(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    /// Whether the session has expired.
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        self.until <= Instant::now()
+    }
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("token", &"[redacted]")
+            .field("expires_in", &self.expires_in())
+            .finish()
+    }
+}
+
+/// A pairing the Console started and the user still has to approve.
+///
+/// Holds the one-time PKCE verifier; `Debug` shows only the code.
+pub struct Pairing {
+    client: reqwest::Client,
+    token: Url,
+    pair_id: Uuid,
+    verifier: SecretString,
+    code: PairingCode,
+    until: Instant,
+}
+
+impl fmt::Debug for Pairing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pairing")
+            .field("code", &self.code)
+            .field("expires_in", &self.expires_in())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Pairing {
+    /// The code and page to show to the user.
+    #[must_use]
+    pub fn code(&self) -> &PairingCode {
+        &self.code
+    }
+
+    /// When the pairing window closes.
+    #[must_use]
+    pub fn expires_at(&self) -> Instant {
+        self.until
+    }
+
+    /// Time left to approve the pairing (zero once expired).
+    #[must_use]
+    pub fn expires_in(&self) -> Duration {
+        self.until.saturating_duration_since(Instant::now())
+    }
+
+    /// Polls the Console until the user approves the pairing, then returns
+    /// the device session. Emits [`PortalEvent::SessionOpened`] or
+    /// [`PortalEvent::PairingExpired`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::PairExpired`] when the window closes or the Console refuses,
+    /// [`Error::PairService`] or [`Error::PairResponse`] on Console failures.
+    pub async fn complete(self, events: &EventSender) -> Result<Session, Error> {
+        let payload = Redeem {
+            pair_id: self.pair_id,
+            verifier: self.verifier.expose_secret(),
+        };
+        let result = timeout_at(
+            self.until,
+            redeem(&self.client, self.token.clone(), &payload),
+        )
+        .await
+        .map_err(|_| Error::PairExpired)
+        .and_then(|result| result);
+        match &result {
+            Ok(session) => event::emit(
+                events,
+                PortalEvent::SessionOpened {
+                    expires_in: session.expires_in(),
+                },
+            ),
+            Err(Error::PairExpired) => event::emit(events, PortalEvent::PairingExpired),
+            Err(_) => {}
+        }
+        result
+    }
 }
 
 #[derive(Serialize)]
@@ -53,13 +165,12 @@ struct Issued {
     expires_at: u64,
 }
 
-pub(super) async fn pair(
+pub(super) async fn start(
+    client: &reqwest::Client,
     console: &Url,
-    ca_file: Option<&Path>,
     device_id: &str,
-    manual_pairing: bool,
-) -> Result<Session, Error> {
-    let client = client(ca_file)?;
+    events: &EventSender,
+) -> Result<Pairing, Error> {
     let verifier = random_secret::<32>()?;
     let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.expose_secret().as_bytes()));
     let start = console
@@ -86,22 +197,20 @@ pub(super) async fn pair(
     if pair.verification_uri != verify.as_str() || !valid_code(&pair.user_code) {
         return Err(Error::PairResponse);
     }
-    terminal(format_args!(
-        "Device {device_id}\nCompare this code in Sinete: {}\n{}",
-        pair.user_code, verify
-    ))?;
-    if manual_pairing || open_default(&verify).is_err() {
-        terminal(format_args!(
-            "Open the address above in the browser that holds your company session."
-        ))?;
-    }
-    let payload = Redeem {
-        pair_id: pair.pair_id,
-        verifier: verifier.expose_secret(),
+    let code = PairingCode {
+        device_id: device_id.to_owned(),
+        user_code: pair.user_code,
+        verification_uri: verify,
     };
-    timeout_at(until, redeem(&client, token, &payload))
-        .await
-        .map_err(|_| Error::PairExpired)?
+    event::emit(events, PortalEvent::PairingCode(code.clone()));
+    Ok(Pairing {
+        client: client.clone(),
+        token,
+        pair_id: pair.pair_id,
+        verifier,
+        code,
+        until,
+    })
 }
 
 async fn redeem(
@@ -154,12 +263,12 @@ fn session(issued: Issued) -> Result<Session, Error> {
         return Err(Error::PairResponse);
     }
     Ok(Session {
-        token: issued.token,
+        token: Arc::new(issued.token),
         until: Instant::now() + Duration::from_secs(remaining),
     })
 }
 
-fn client(ca_file: Option<&Path>) -> Result<reqwest::Client, Error> {
+pub(super) fn client(ca_file: Option<&Path>) -> Result<reqwest::Client, Error> {
     let mut builder = reqwest::Client::builder()
         .https_only(true)
         .no_proxy()

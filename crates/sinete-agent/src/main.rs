@@ -1,6 +1,6 @@
 //! Command line interface for the Sinete agent.
 
-mod portal;
+mod cli;
 
 use std::{path::PathBuf, process::ExitCode};
 
@@ -66,7 +66,7 @@ fn main() -> ExitCode {
                 browser,
                 manual_pairing,
                 output,
-            }) => portal::run(
+            }) => cli::portal(
                 &config,
                 browser.as_deref(),
                 output.as_deref(),
