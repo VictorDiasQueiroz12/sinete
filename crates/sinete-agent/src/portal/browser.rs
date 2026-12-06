@@ -77,7 +77,8 @@ pub(super) async fn serve(
     events: &EventSender,
     shutdown: impl Future<Output = Result<(), Error>>,
 ) -> Result<(), Error> {
-    let executable = fs::canonicalize(launch.executable).map_err(|_| Error::Browser)?;
+    let executable =
+        without_verbatim_prefix(fs::canonicalize(launch.executable).map_err(|_| Error::Browser)?);
     if !executable.is_file() {
         return Err(Error::Browser);
     }
@@ -96,6 +97,7 @@ pub(super) async fn serve(
         &executable,
         arguments(&profile.0, address, launch.url, launch.spki_pins),
     )?;
+    let mut tree = Tree(browser.id());
     let until = edge.session.until;
     let edge = Arc::new(edge);
     let auth = Arc::new(auth);
@@ -109,6 +111,8 @@ pub(super) async fn serve(
     // Every way out kills the browser below, then removes the profile.
     let result = tokio::select! {
         result = browser.wait() => {
+            // The process is gone and its id may be reused.
+            tree.0 = None;
             event::emit(events, PortalEvent::BrowserClosed);
             match result {
                 Ok(status) if status.success() => Ok(()),
@@ -129,9 +133,67 @@ pub(super) async fn serve(
         result = relay(&listener, edge, auth, notify, cancelled) => result,
     };
     drop(cancel);
+    tree.kill();
     let _ = browser.kill().await;
     profile.remove().await;
     result
+}
+
+/// The id of the browser process while it runs. On Windows, ending that
+/// process leaves the browser's helper processes (GPU, renderers) running
+/// for a while, holding files of the profile open; [`Tree::kill`], which
+/// [`Drop`] calls too, ends the whole tree with `taskkill`. Elsewhere it
+/// does nothing and the process kill is left to Tokio.
+struct Tree(Option<u32>);
+
+impl Tree {
+    fn kill(&mut self) {
+        if let Some(pid) = self.0.take() {
+            kill_tree(pid);
+        }
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let root = std::env::var_os("SystemRoot")
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let _ = std::process::Command::new(root.join("System32").join("taskkill.exe"))
+        .args(["/PID", pid.to_string().as_str(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(windows))]
+fn kill_tree(_pid: u32) {}
+
+/// Windows' `canonicalize` returns `\\?\C:\...`, a form some programs
+/// cannot cope with as their own path; a plain drive path is the same file.
+/// Paths of any other shape, and ones too long for the plain form, stay
+/// as they are.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    const MAX_PLAIN: usize = 260;
+    let plain = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| {
+            let bytes = rest.as_bytes();
+            rest.len() < MAX_PLAIN
+                && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+                && bytes.get(1) == Some(&b':')
+                && bytes.get(2) == Some(&b'\\')
+        })
+        .map(PathBuf::from);
+    plain.unwrap_or(path)
 }
 
 struct Profile(PathBuf);
@@ -386,6 +448,26 @@ mod tests {
 
     use super::*;
     use crate::portal::Session;
+
+    #[test]
+    fn a_verbatim_drive_path_becomes_a_plain_one_and_nothing_else_changes() {
+        let plain = |path: &str| without_verbatim_prefix(PathBuf::from(path));
+        assert_eq!(
+            plain(r"\\?\C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+        );
+        for unchanged in [
+            "/usr/bin/google-chrome",
+            r"C:\Program Files\chrome.exe",
+            r"\\?\UNC\server\share\chrome.exe",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\chrome.exe",
+            r"\\?\C:",
+        ] {
+            assert_eq!(plain(unchanged), PathBuf::from(unchanged), "{unchanged}");
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(plain(&long), PathBuf::from(&long));
+    }
 
     #[test]
     fn browser_proxy_accepts_only_connect_to_the_configured_portal() {
