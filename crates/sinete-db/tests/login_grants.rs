@@ -500,7 +500,7 @@ async fn sso_policy_lock_runs_under_the_vault_role(pool: PgPool) -> TestResult {
 // ---------------------------------------------------------------------------
 
 const APPROVER: &str = "custody.vault_approver(uuid, uuid, uuid, text)";
-const ADVANCE: &str = "custody.vault_advance_passkey_counter(bytea, text, bigint, bigint)";
+const ADVANCE: &str = "custody.vault_advance_passkey_counter(bytea, text, bigint, bigint, bytea)";
 
 async fn can_execute(pool: &PgPool, role: &str, function: &str) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT has_function_privilege($1::name, $2::regprocedure, 'EXECUTE')")
@@ -542,6 +542,8 @@ async fn passkey(pool: &PgPool, id: &str, count: i64) -> Result<Vec<u8>, sqlx::E
     Ok(credential)
 }
 
+/// Calls the counter function with the challenge named by the move, so two
+/// different moves present two different assertions.
 async fn advance(
     pool: &PgPool,
     credential: &[u8],
@@ -549,13 +551,45 @@ async fn advance(
     expected: i64,
     new: i64,
 ) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4)")
-        .bind(credential)
-        .bind(user)
-        .bind(expected)
-        .bind(new)
-        .fetch_one(pool)
-        .await
+    advance_with(
+        pool,
+        credential,
+        user,
+        expected,
+        new,
+        &format!("{expected}->{new}"),
+    )
+    .await
+}
+
+/// As [`advance`], for the assertion over the challenge named `challenge`.
+async fn advance_with(
+    pool: &PgPool,
+    credential: &[u8],
+    user: &str,
+    expected: i64,
+    new: i64,
+    challenge: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4, sha256(convert_to($5, 'UTF8')))",
+    )
+    .bind(credential)
+    .bind(user)
+    .bind(expected)
+    .bind(new)
+    .bind(challenge)
+    .fetch_one(pool)
+    .await
+}
+
+async fn seen(pool: &PgPool, credential: &[u8]) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM custody.passkey_assertions_seen WHERE credential_id = $1",
+    )
+    .bind(credential)
+    .fetch_one(pool)
+    .await
 }
 
 async fn counter(pool: &PgPool, credential: &[u8]) -> Result<i64, sqlx::Error> {
@@ -593,7 +627,7 @@ async fn only_the_vault_executes_the_passkey_functions(pool: PgPool) -> TestResu
     for role in ["sinete_console", "sinete_edge"] {
         for sql in [
             "SELECT * FROM custody.vault_approver(gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'x')",
-            "SELECT custody.vault_advance_passkey_counter(decode('00', 'hex'), 'user:x', 0, 1)",
+            "SELECT custody.vault_advance_passkey_counter(decode('00', 'hex'), 'user:x', 0, 1, sha256('c'::bytea))",
         ] {
             assert_eq!(
                 sqlstate_as(&pool, role, sql).await?.as_deref(),
@@ -742,6 +776,89 @@ async fn two_calls_with_the_same_expected_counter_let_exactly_one_succeed(
     open.commit().await?;
     assert!(!waiter.await??);
     assert_eq!(counter(&pool, &credential).await?, stored + 1);
+    vault.close().await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_same_assertion_is_accepted_once_even_when_the_counter_stays_zero(
+    pool: PgPool,
+) -> TestResult {
+    let synced = passkey(&pool, "user:synced-once", 0).await?;
+    let vault = pool_as(&pool, "sinete_vault").await?;
+    assert!(advance_with(&vault, &synced, "user:synced-once", 0, 0, "first").await?);
+    // The same pair again: the counter matches (0 to 0), the pair was seen.
+    assert!(!advance_with(&vault, &synced, "user:synced-once", 0, 0, "first").await?);
+    assert_eq!(seen(&pool, &synced).await?, 1);
+    // Another challenge with the same credential is another assertion.
+    assert!(advance_with(&vault, &synced, "user:synced-once", 0, 0, "second").await?);
+    assert_eq!(seen(&pool, &synced).await?, 2);
+    // A refusal for another reason leaves no trace in the table.
+    assert!(!advance_with(&vault, &synced, "user:synced-once", 7, 8, "third").await?);
+    assert!(!advance_with(&vault, &synced, "user:other", 0, 0, "third").await?);
+    assert_eq!(seen(&pool, &synced).await?, 2);
+    // A challenge hash must be 32 bytes.
+    let short: bool = sqlx::query_scalar(
+        "SELECT custody.vault_advance_passkey_counter($1, 'user:synced-once', 0, 1, decode('00', 'hex'))",
+    )
+    .bind(&synced)
+    .fetch_one(&vault)
+    .await?;
+    assert!(!short);
+    assert_eq!(counter(&pool, &synced).await?, 0);
+    vault.close().await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_seen_table_is_closed_to_every_application_role_and_trimmed_after_30_days(
+    pool: PgPool,
+) -> TestResult {
+    for role in ["sinete_vault", "sinete_console", "sinete_edge"] {
+        let any: bool = sqlx::query_scalar(
+            "SELECT has_any_column_privilege($1::name, 'custody.passkey_assertions_seen',
+                                             'SELECT, INSERT, UPDATE, REFERENCES')
+                    OR has_table_privilege($1::name, 'custody.passkey_assertions_seen', 'DELETE')",
+        )
+        .bind(role)
+        .fetch_one(&pool)
+        .await?;
+        assert!(!any, "{role} holds a privilege on the seen table");
+        for sql in [
+            "SELECT * FROM custody.passkey_assertions_seen",
+            "INSERT INTO custody.passkey_assertions_seen (credential_id, challenge_sha256)
+             VALUES (decode('00', 'hex'), sha256('x'::bytea))",
+            "DELETE FROM custody.passkey_assertions_seen",
+            "UPDATE custody.passkey_assertions_seen SET seen_at = clock_timestamp()",
+        ] {
+            assert_eq!(
+                sqlstate_as(&pool, role, sql).await?.as_deref(),
+                Some(INSUFFICIENT_PRIVILEGE),
+                "{role} {sql}"
+            );
+        }
+    }
+
+    let old = passkey(&pool, "user:trim", 1).await?;
+    let other = passkey(&pool, "user:trim-other", 1).await?;
+    for credential in [&old, &other] {
+        sqlx::query(
+            "INSERT INTO custody.passkey_assertions_seen (credential_id, challenge_sha256, seen_at)
+             VALUES ($1, sha256('ancient'::bytea), clock_timestamp() - interval '31 days'),
+                    ($1, sha256('recent'::bytea), clock_timestamp() - interval '29 days')",
+        )
+        .bind(credential)
+        .execute(&pool)
+        .await?;
+    }
+    let vault = pool_as(&pool, "sinete_vault").await?;
+    assert!(advance_with(&vault, &old, "user:trim", 1, 2, "fresh").await?);
+    // The credential's rows older than 30 days are gone; the recent one and the
+    // new one stay, and another credential's rows are not touched.
+    assert_eq!(seen(&pool, &old).await?, 2);
+    assert_eq!(seen(&pool, &other).await?, 2);
+    // A trimmed challenge can be presented again (the counter rule still guards it).
+    assert!(advance_with(&vault, &old, "user:trim", 2, 3, "ancient").await?);
     vault.close().await;
     Ok(())
 }

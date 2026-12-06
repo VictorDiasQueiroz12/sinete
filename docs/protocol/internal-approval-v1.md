@@ -4,7 +4,7 @@ Specified by plan 0003, slice L8 (decision D14). Transitional transport between 
 
 ## What it is for
 
-When an administrator approves a proposal, the passkey's assertion is verified by the Vault, not by the site. The Vault checks the session, verifies the assertion against the stored public key and the **stored signature counter**, advances the counter and links a ledger event in one transaction. The site records the approval row only after the Vault has answered `200`. The apply-time check is unchanged: at apply the registry reports a counter of 0 to `verify_quorum`, because other approvals move the stored counter between an approval and the apply.
+When an administrator approves a proposal, the passkey's assertion is verified by the Vault, not by the site. The Vault checks the session, verifies the assertion against the stored public key and the **stored signature counter**, advances the counter, records that this credential signed this challenge (each assertion is accepted once, including for authenticators whose counter stays 0) and links a ledger event in one transaction. The site records the approval row only after the Vault has answered `200`. The apply-time check is unchanged: at apply the registry reports a counter of 0 to `verify_quorum`, because other approvals move the stored counter between an approval and the apply.
 
 ## Transport
 
@@ -40,7 +40,7 @@ What the Vault does, in one transaction of its own:
 3. Refuses a `user_handle` that is not the approver's.
 4. Finds the credential of that user by `credential_id`, reads its public key and counter.
 5. Verifies the assertion with `sinete_core::webauthn::verify_assertion` against that key, that counter, the console's relying party (the host of the console origin) and `challenge`.
-6. Calls `custody.vault_advance_passkey_counter(credential_id, user_id, expected, new)` with the counter it read as `expected`. The function updates only if the stored counter still is `expected` and the counter grew (or both are 0). A concurrent approval with the same counter makes exactly one of them succeed.
+6. Calls `custody.vault_advance_passkey_counter(credential_id, user_id, expected, new, challenge_sha256)` with the counter it read as `expected` and the SHA-256 of `challenge`. In one statement sequence the function locks the credential, requires that the stored counter still is `expected` and that the counter grew (or both are 0), records the pair (credential, challenge) in a table no application role can touch, and updates the counter. **Each assertion is accepted once**: the same credential and challenge again is refused, which matters for authenticators whose counter stays 0 (synced passkeys), where the counter alone would accept the same assertion for ever. The table keeps a pair for 30 days; the function deletes that credential's older pairs when it records a new one. A concurrent approval with the same counter makes exactly one of them succeed; if the counter moved between the read and the update, the Vault reads it again and verifies and applies the assertion once more (two valid assertions in a row both succeed; a replayed one is still refused). Residual: after the 30 days a counter-0 assertion is forgotten and could be presented again, but only inside a live administrator session of that user with a current lease, and a session lives 8 hours.
 7. Appends a `console.approval.assertion_verified` event to the ledger and commits.
 
 Response `200`:
@@ -60,6 +60,7 @@ Other answers:
 | Status | Body | Meaning for the site |
 |---|---|---|
 | 400 | `{"error":"invalid_request"}` | bug of the site; it answers 500 |
+| 503 | `{"error":"unavailable"}` plus `Retry-After: 1` | no permit is free: the endpoint has its own small pool of concurrent verifications (a quarter of the database pool, at least one), separate from the browser routes'; the site answers 503 and records nothing |
 | 503 | `{"error":"unavailable"}` | database, ledger or policy not available, including "the policy file of this Vault is not the active revision"; the site answers 503 and records nothing |
 | timeout, connection or TLS failure | none | same as 503. The Vault may have committed before the answer was lost: the counter has then advanced, and the approver signs again |
 | 404 | none | a Vault without this slice; same as 503 |

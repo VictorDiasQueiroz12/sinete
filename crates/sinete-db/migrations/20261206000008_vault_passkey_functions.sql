@@ -28,35 +28,73 @@ REVOKE ALL ON FUNCTION custody.vault_approver(uuid, uuid, uuid, text)
     FROM PUBLIC, sinete_console, sinete_vault, sinete_edge;
 GRANT EXECUTE ON FUNCTION custody.vault_approver(uuid, uuid, uuid, text) TO sinete_vault;
 
--- Moves a passkey's signature counter forward, once. The caller read
--- `p_expected` and verified an assertion carrying `p_new` against it. The
--- update happens only if the stored counter still is `p_expected` and the
--- WebAuthn rule holds: the counter grew, or both are zero (authenticators with
--- no counter). It changes `sign_count` and `last_used_at` and nothing else, and
--- returns whether a row changed.
+-- Assertions the Vault already accepted, by credential and challenge. An
+-- authenticator with no counter (synced passkeys) reports 0 forever, so the
+-- counter alone cannot stop the same assertion being presented again: this
+-- table does. No application role can read or write it; only the function
+-- below, which runs as the owner, touches it.
+CREATE TABLE custody.passkey_assertions_seen (
+    credential_id    bytea       NOT NULL,
+    challenge_sha256 bytea       NOT NULL CHECK (pg_catalog.octet_length(challenge_sha256) = 32),
+    seen_at          timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
+    PRIMARY KEY (credential_id, challenge_sha256)
+);
+
+REVOKE ALL ON custody.passkey_assertions_seen
+    FROM PUBLIC, sinete_console, sinete_vault, sinete_edge;
+
+-- Moves a passkey's signature counter forward, once per assertion. The caller
+-- read `p_expected` and verified an assertion over the challenge whose SHA-256
+-- is `p_challenge_sha256`, carrying `p_new`. In one statement sequence, so the
+-- caller's ledger event commits or rolls back with all of it:
+--   1. the credential row is locked and its counter must still be `p_expected`;
+--   2. the WebAuthn rule must hold: the counter grew, or both are 0;
+--   3. the pair (credential, challenge) must not have been accepted before;
+--   4. the pair is recorded, rows of this credential older than 30 days are
+--      deleted, and `sign_count` and `last_used_at` are updated.
+-- It changes no other column and returns whether it changed anything; false
+-- leaves the counter and the table as they were.
 CREATE FUNCTION custody.vault_advance_passkey_counter(
-    p_credential bytea, p_user text, p_expected bigint, p_new bigint
+    p_credential bytea, p_user text, p_expected bigint, p_new bigint, p_challenge_sha256 bytea
 ) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
-    changed bigint;
+    stored bigint;
+    recorded bigint;
 BEGIN
     IF p_credential IS NULL OR p_user IS NULL OR p_expected IS NULL OR p_new IS NULL
+        OR p_challenge_sha256 IS NULL OR pg_catalog.octet_length(p_challenge_sha256) <> 32
         OR p_expected < 0 OR p_new < 0 OR p_new > 4294967295
         OR NOT (p_new > p_expected OR (p_new = 0 AND p_expected = 0)) THEN
         RETURN FALSE;
     END IF;
+    SELECT c.sign_count INTO stored
+    FROM public.console_webauthn_credentials AS c
+    WHERE c.credential_id = p_credential AND c.user_id = p_user
+    FOR UPDATE;
+    IF NOT FOUND OR stored <> p_expected THEN
+        RETURN FALSE;
+    END IF;
+    DELETE FROM custody.passkey_assertions_seen AS seen
+    WHERE seen.credential_id = p_credential
+      AND seen.seen_at < pg_catalog.clock_timestamp() - interval '30 days';
+    INSERT INTO custody.passkey_assertions_seen (credential_id, challenge_sha256)
+    VALUES (p_credential, p_challenge_sha256)
+    ON CONFLICT DO NOTHING;
+    GET DIAGNOSTICS recorded = ROW_COUNT;
+    IF recorded <> 1 THEN
+        RETURN FALSE;
+    END IF;
     UPDATE public.console_webauthn_credentials AS c
     SET sign_count = p_new, last_used_at = pg_catalog.clock_timestamp()
-    WHERE c.credential_id = p_credential AND c.user_id = p_user AND c.sign_count = p_expected;
-    GET DIAGNOSTICS changed = ROW_COUNT;
-    RETURN changed = 1;
+    WHERE c.credential_id = p_credential AND c.user_id = p_user;
+    RETURN TRUE;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION custody.vault_advance_passkey_counter(bytea, text, bigint, bigint)
+REVOKE ALL ON FUNCTION custody.vault_advance_passkey_counter(bytea, text, bigint, bigint, bytea)
     FROM PUBLIC, sinete_console, sinete_vault, sinete_edge;
-GRANT EXECUTE ON FUNCTION custody.vault_advance_passkey_counter(bytea, text, bigint, bigint)
+GRANT EXECUTE ON FUNCTION custody.vault_advance_passkey_counter(bytea, text, bigint, bigint, bytea)
     TO sinete_vault;
