@@ -469,24 +469,22 @@ mod active_tests {
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn the_mounted_policy_is_the_active_one_only_when_its_fingerprint_is(pool: PgPool) {
         activate(&pool, 3).await;
-        assert_eq!(active_revision_of(&pool, &ACTIVE, true).await.unwrap(), 3);
+        assert_eq!(active_revision_of(&pool, &ACTIVE).await.unwrap(), 3);
         assert!(matches!(
-            active_revision_of(&pool, &OTHER, true).await,
+            active_revision_of(&pool, &OTHER).await,
             Err(PolicyError::NotActive)
         ));
         // The same file on a later revision still matches, and says which.
         activate(&pool, 4).await;
-        assert_eq!(active_revision_of(&pool, &ACTIVE, true).await.unwrap(), 4);
+        assert_eq!(active_revision_of(&pool, &ACTIVE).await.unwrap(), 4);
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-    async fn an_installation_without_an_activation_has_no_active_versioned_policy(pool: PgPool) {
-        // Revision zero: a versioned policy was never activated, and only a
-        // legacy one is served.
+    async fn an_installation_without_an_activation_has_no_active_policy(pool: PgPool) {
+        // Revision zero: no policy was ever activated.
         assert!(matches!(
-            active_revision_of(&pool, &ACTIVE, true).await,
+            active_revision_of(&pool, &ACTIVE).await,
             Err(PolicyError::NotActive)
         ));
-        assert_eq!(active_revision_of(&pool, &ACTIVE, false).await.unwrap(), 0);
     }
 }

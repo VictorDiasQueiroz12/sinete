@@ -76,7 +76,7 @@ const MAX_DATABASE_CONNECTIONS: u32 = 100;
 #[derive(Clone, Debug, Default)]
 pub struct Installation {
     /// The installation's one public HTTPS origin (`public_origin`). The
-    /// WebAuthn relying party id is its host, and the login redirect URI is
+    /// `WebAuthn` relying party id is its host, and the login redirect URI is
     /// this origin followed by `/auth/oidc/callback`. Required by
     /// `[vault.custody]`.
     pub public_origin: Option<String>,
