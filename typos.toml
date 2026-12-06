@@ -59,6 +59,8 @@ excede = "excede"
 limite = "limite"
 registre = "registre"
 vai = "vai"
+# Portuguese ("to be"), in a quoted ICP-Brasil resolution (ADR 0013).
+ser = "ser"
 # EDE is the Triple DES encrypt-decrypt-encrypt construction.
 EDE = "EDE"
 
@@ -67,3 +69,5 @@ EDE = "EDE"
 PNGs = "PNGs"
 # Tampered test input.
 statemenT = "statemenT"
+# Name of an ICP-Brasil cloud certificate provider (ADR 0013).
+VIDaaS = "VIDaaS"
