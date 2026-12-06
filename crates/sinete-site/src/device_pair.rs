@@ -4,7 +4,7 @@
 //! which answers with a `303` back to this page and a notice; the pairing
 //! endpoints the agent calls (`/agent/pair/start`, `/agent/pair/token`) are the
 //! Vault's too. The devices listed come from the Vault's devices endpoint
-//! (`docs/protocol/internal-devices-v1.md`).
+//! (`docs/protocol/internal-devices.md`).
 
 use std::sync::Arc;
 
@@ -35,7 +35,7 @@ const NOTICE_REVOKED: &str = "Acesso do dispositivo revogado.";
 const NOTICE_INVALID: &str = "Código inválido ou expirado.";
 
 /// The notice the Vault's `303` after a form names
-/// (`docs/protocol/internal-devices-v1.md`). Unknown keys are ignored. The
+/// (`docs/protocol/internal-devices.md`). Unknown keys are ignored. The
 /// query carries nothing else: no code, no pairing.
 fn page_notice(query: Option<&str>) -> Option<&'static str> {
     let mut notice = None;

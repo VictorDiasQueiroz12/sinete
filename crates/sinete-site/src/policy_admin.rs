@@ -38,15 +38,11 @@ fn panel(policy: &PolicyFacts) -> Markup {
             dl class="console-facts" {
                 (fact("Provedor", &policy.issuer))
                 (fact("Cliente", &policy.client_id))
-                @if let Some(org) = &policy.organization { (fact("Organização", org)) }
-                @if let Some(claim) = &policy.admission_claim {
-                    div { dt { "Quem pode entrar" } dd { code { (claim) } " contém " (policy.admission_values.join(" ou ")) } }
-                } @else { (fact("Quem pode entrar", "Registro legado, com admissão pelo provedor.")) }
-                @if let Some(claim) = &policy.role_claim {
-                    (fact("Atributo de papel", claim))
-                    @if !policy.admin_roles.is_empty() { (fact("Administrador", &policy.admin_roles.join(", "))) }
-                    @if !policy.auditor_roles.is_empty() { (fact("Auditor", &policy.auditor_roles.join(", "))) }
-                }
+                (fact("Organização", &policy.organization))
+                div { dt { "Quem pode entrar" } dd { code { (policy.admission_claim) } " contém " (policy.admission_values.join(" ou ")) } }
+                (fact("Atributo de papel", &policy.role_claim))
+                @if !policy.admin_roles.is_empty() { (fact("Administrador", &policy.admin_roles.join(", "))) }
+                @if !policy.auditor_roles.is_empty() { (fact("Auditor", &policy.auditor_roles.join(", "))) }
                 (fact("Login comum", if policy.login_requires_mfa { "MFA comprovado pelo SSO" } else { "Sessão válida do SSO" }))
                 @if policy.privileged_requires_mfa {
                     div { dt { "Acesso administrativo e de auditoria" } dd { "MFA com validade de até " (policy.max_age_seconds) " segundos" } }
@@ -84,10 +80,10 @@ mod tests {
             revision: 4,
             issuer: "https://idp.example.test".to_owned(),
             client_id: "sinete".to_owned(),
-            organization: Some("Example Org".to_owned()),
-            admission_claim: Some("roles".to_owned()),
+            organization: "Example Org".to_owned(),
+            admission_claim: "roles".to_owned(),
             admission_values: vec!["sinete-access".to_owned(), "sinete-guest".to_owned()],
-            role_claim: Some("groups".to_owned()),
+            role_claim: "groups".to_owned(),
             admin_roles: vec!["sinete-admin".to_owned()],
             auditor_roles: vec!["sinete-audit".to_owned(), "sinete-read".to_owned()],
             login_requires_mfa: false,
@@ -125,10 +121,10 @@ mod tests {
         let policy = PolicyFacts {
             issuer: hostile.to_owned(),
             client_id: hostile.to_owned(),
-            organization: Some(hostile.to_owned()),
-            admission_claim: Some(hostile.to_owned()),
+            organization: hostile.to_owned(),
+            admission_claim: hostile.to_owned(),
             admission_values: vec![hostile.to_owned()],
-            role_claim: Some(hostile.to_owned()),
+            role_claim: hostile.to_owned(),
             admin_roles: vec![hostile.to_owned()],
             auditor_roles: vec![hostile.to_owned()],
             accepted_acr: vec![hostile.to_owned()],
@@ -140,12 +136,8 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_policy_without_an_admission_rule_or_roles_still_renders() {
+    fn a_policy_without_mfa_or_authentication_classes_says_so() {
         let policy = PolicyFacts {
-            organization: None,
-            admission_claim: None,
-            admission_values: Vec::new(),
-            role_claim: None,
             admin_roles: Vec::new(),
             auditor_roles: Vec::new(),
             privileged_requires_mfa: false,
@@ -153,9 +145,9 @@ mod tests {
             ..facts()
         };
         let html = panel(&policy).into_string();
-        assert!(html.contains("Registro legado, com admissão pelo provedor."));
         assert!(html.contains("Sessão SSO ativa com papel atribuído pelo provedor"));
         assert!(html.contains("Sem classes de autenticação configuradas"));
-        assert!(!html.contains("Atributo de papel"));
+        assert!(!html.contains("<dt>Administrador</dt>"));
+        assert!(!html.contains("<dt>Auditor</dt>"));
     }
 }

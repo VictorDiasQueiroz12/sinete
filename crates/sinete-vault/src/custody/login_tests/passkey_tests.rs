@@ -23,7 +23,7 @@ use crate::login::{
     webauthn_test_support::SoftAuthenticator,
 };
 
-const APPROVAL: &str = "/internal/login/v1/approval";
+const APPROVAL: &str = "/internal/login/approval";
 const START: &str = "/account/passkeys/start";
 const FINISH: &str = "/account/passkeys";
 const RP_ID: &str = "console.example.test";

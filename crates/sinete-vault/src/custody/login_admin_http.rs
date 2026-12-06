@@ -70,10 +70,7 @@ async fn disable(
     let login = login_state(&state).ok_or(Failure::Unavailable)?;
     let token = cookie_token(&headers, CookieKind::Session).ok_or(Failure::Unauthorized)?;
     let hash = proof_hash(&token)?;
-    let origin = state
-        .console_origin
-        .to_str()
-        .map_err(|_| Failure::Internal)?;
+    let origin = state.origin.to_str().map_err(|_| Failure::Internal)?;
     let mut tx = state.db.begin().await?;
     let actor = admin::require_admin(&mut tx, &login.client, origin, &hash).await?;
     admin::disable_user(&mut tx, &actor, id).await?;

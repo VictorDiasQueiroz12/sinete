@@ -6,25 +6,23 @@
 
 mod admin;
 
+mod settings;
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
-use serde::Deserialize;
+use settings::Config;
 use tokio::process::Command;
 
 #[derive(Parser)]
 #[command(version, about = "Central vault for digital certificates")]
 struct Cli {
-    /// Configuration file. Missing file means secure defaults.
-    #[arg(
-        long,
-        short,
-        env = "SINETE_CONFIG",
-        default_value = "sinete.toml",
-        global = true
-    )]
-    config: PathBuf,
+    /// Configuration file. Without this option and `SINETE_CONFIG`, `sinete.toml`
+    /// in the working directory is read if it exists and secure defaults apply
+    /// if it does not. A file named here must exist.
+    #[arg(long, short, env = "SINETE_CONFIG", global = true)]
+    config: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Cmd,
@@ -40,12 +38,6 @@ enum Cmd {
     Edge,
     /// Run the console process (SSO admin UI and client downloads). Requires a `[console]` section.
     Console,
-    /// Compatibility with the former local enrollment command.
-    #[command(hide = true)]
-    Init {
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
-        arguments: Vec<std::ffi::OsString>,
-    },
     /// Install or upgrade the unified database schema.
     Database {
         #[command(subcommand)]
@@ -113,64 +105,36 @@ enum LedgerCmd {
     Verify(admin::DatabaseArgs),
 }
 
-/// Contents of `sinete.toml`.
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields, default)]
-struct Config {
-    vault: sinete_vault::Config,
-    edge: sinete_portal::Config,
-    console: Option<sinete_site::Config>,
-    database: admin::DatabaseConfig,
-    console_services: Option<admin::ProcessServices>,
-    edge_services: Option<admin::EdgeServices>,
-}
-
-impl Config {
-    fn load(path: &Path) -> Result<Self> {
-        match std::fs::read_to_string(path) {
-            Ok(text) => {
-                toml::from_str(&text).with_context(|| format!("invalid config {}", path.display()))
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(e).with_context(|| format!("cannot read {}", path.display())),
-        }
-    }
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
-    init_tracing();
+    init_tracing()?;
     let cli = Cli::parse();
-    let config = Config::load(&cli.config)?;
+    let config = Config::load(cli.config.as_deref())?;
 
     match cli.command {
-        Cmd::All => run_all(&cli.config, config.console.is_some()).await,
-        Cmd::Vault => Ok(sinete_vault::run(config.vault, shutdown_signal()).await?),
-        Cmd::Edge => admin::edge(config.edge, &config.database, config.edge_services).await,
+        Cmd::All => {
+            before_start(&config, Scope::All)?;
+            run_all(cli.config.as_deref(), config.console.is_some()).await
+        }
+        Cmd::Vault => {
+            before_start(&config, Scope::Vault)?;
+            Ok(sinete_vault::run(config.vault, shutdown_signal()).await?)
+        }
+        Cmd::Edge => {
+            before_start(&config, Scope::Edge)?;
+            admin::edge(config.edge, &config.database, config.edge_services).await
+        }
         Cmd::Console => {
+            before_start(&config, Scope::Console)?;
             admin::console(config.console, &config.database, config.console_services).await
         }
-        Cmd::Init { .. } => bail!(
-            "local administrator enrollment is disabled; configure OIDC and sign in through SSO"
-        ),
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
-        Cmd::CheckPolicy(args) => {
-            admin::check_policy(config.console.as_ref(), &config.vault, &args).await
-        }
+        Cmd::CheckPolicy(args) => admin::check_policy(&config.vault, &args).await,
         Cmd::ActivatePolicy {
             database,
             expected_revision,
             operator,
-        } => {
-            admin::activate_policy(
-                config.console.as_ref(),
-                &config.vault,
-                &database,
-                expected_revision,
-                &operator,
-            )
-            .await
-        }
+        } => admin::activate_policy(&config.vault, &database, expected_revision, &operator).await,
         Cmd::QuorumMember {
             database,
             issuer,
@@ -203,6 +167,19 @@ async fn main() -> Result<()> {
     }
 }
 
+/// What a command does before it serves: the checks that span the file, then
+/// one warning for each `[unsafe]` switch that its process reads. Returns the
+/// warning lines it logged. Every arm of [`main`] that starts a process calls
+/// it with the process's own scope, and a test fails when one does not.
+fn before_start(config: &Config, scope: Scope) -> Result<Vec<String>> {
+    config.check_listeners(scope)?;
+    let lines = config.unsafe_warnings(scope);
+    for line in &lines {
+        tracing::warn!("{line}");
+    }
+    Ok(lines)
+}
+
 /// Starts the vault and edge, and the console when `[console]` is configured,
 /// and stops all of them as soon as one exits or a shutdown signal arrives.
 ///
@@ -210,7 +187,7 @@ async fn main() -> Result<()> {
 /// process keeps state outside Postgres and S3, and every audit write is a
 /// committed transaction. Forwarding SIGTERM for a graceful drain comes with
 /// the edge's long-lived connections in phase 2.
-async fn run_all(config: &Path, console_configured: bool) -> Result<()> {
+async fn run_all(config: Option<&Path>, console_configured: bool) -> Result<()> {
     let exe = std::env::current_exe().context("cannot find own executable")?;
     let mut names = vec!["vault", "edge"];
     if console_configured {
@@ -220,9 +197,11 @@ async fn run_all(config: &Path, console_configured: bool) -> Result<()> {
     }
     let mut children = Vec::new();
     for name in names {
-        let child = Command::new(&exe)
-            .arg("--config")
-            .arg(config)
+        let mut command = Command::new(&exe);
+        if let Some(config) = config {
+            command.arg("--config").arg(config);
+        }
+        let child = command
             .arg(name)
             .kill_on_drop(true)
             .spawn()
@@ -294,23 +273,102 @@ async fn shutdown_signal() {
     }
 }
 
+/// How the processes write their logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LogFormat {
+    Text,
+    Json,
+}
+
+impl LogFormat {
+    /// The format `SINETE_LOG_FORMAT` names: `text` or `json`, `text` when the
+    /// variable is not set. Anything else is an error.
+    fn parse(value: Option<&str>) -> Result<Self> {
+        match value {
+            None | Some("text") => Ok(Self::Text),
+            Some("json") => Ok(Self::Json),
+            Some(_) => bail!("SINETE_LOG_FORMAT must be text or json"),
+        }
+    }
+}
+
 /// Logs go to stderr. `SINETE_LOG_FORMAT=json` for containers, `RUST_LOG`
 /// to filter. Audit events never go through here: see `sinete_core::audit`.
-fn init_tracing() {
+fn init_tracing() -> Result<()> {
     use tracing_subscriber::{EnvFilter, fmt};
+    let format = match std::env::var("SINETE_LOG_FORMAT") {
+        Ok(value) => LogFormat::parse(Some(&value))?,
+        Err(std::env::VarError::NotPresent) => LogFormat::Text,
+        Err(std::env::VarError::NotUnicode(_)) => LogFormat::parse(Some(""))?,
+    };
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
-    let json = std::env::var("SINETE_LOG_FORMAT").is_ok_and(|v| v == "json");
     let builder = fmt().with_env_filter(filter).with_writer(std::io::stderr);
-    if json {
-        builder.json().init();
-    } else {
-        builder.init();
+    match format {
+        LogFormat::Json => builder.json().init(),
+        LogFormat::Text => builder.init(),
     }
+    Ok(())
+}
+
+/// Which processes a command starts, for the checks that depend on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope {
+    All,
+    Vault,
+    Edge,
+    Console,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_process_start_warns_only_about_the_switches_it_reads() {
+        let config = Config::parse(
+            "[unsafe]\ndatabase_tls_disabled = true\nprivate_idp_addresses = true\n[console]",
+        )
+        .unwrap();
+        let lines = |scope| before_start(&config, scope).unwrap();
+        let vault = lines(Scope::Vault);
+        assert_eq!(vault.len(), 2, "{vault:?}");
+        for scope in [Scope::Edge, Scope::Console] {
+            let lines = lines(scope);
+            assert_eq!(lines.len(), 1, "{scope:?}: {lines:?}");
+            assert!(
+                lines[0].contains("unsafe.database_tls_disabled"),
+                "{lines:?}"
+            );
+        }
+        // The parent of `sinete all` reads neither; each child warns for itself.
+        assert!(lines(Scope::All).is_empty());
+        let off = Config::parse("[console]").unwrap();
+        assert!(before_start(&off, Scope::Vault).unwrap().is_empty());
+    }
+
+    #[test]
+    fn every_arm_that_starts_a_process_calls_before_start_with_its_scope() {
+        let source = include_str!("main.rs");
+        let from = source.find("async fn main()").unwrap();
+        let to = source
+            .find("/// What a command does before it serves")
+            .unwrap();
+        let body = &source[from..to];
+        for (arm, scope) in [
+            ("Cmd::All =>", "Scope::All"),
+            ("Cmd::Vault =>", "Scope::Vault"),
+            ("Cmd::Edge =>", "Scope::Edge"),
+            ("Cmd::Console =>", "Scope::Console"),
+        ] {
+            let start = body.find(arm).unwrap();
+            let rest = &body[start + arm.len()..];
+            let arm_body = &rest[..rest.find("Cmd::").unwrap_or(rest.len())];
+            assert!(
+                arm_body.contains(&format!("before_start(&config, {scope})")),
+                "{arm} does not call before_start with {scope}"
+            );
+        }
+    }
 
     #[test]
     fn cli_is_well_formed() {
@@ -319,23 +377,28 @@ mod tests {
     }
 
     #[test]
-    fn missing_config_uses_defaults() {
-        let config = Config::load(Path::new("/nonexistent/sinete.toml")).unwrap();
-        assert!(config.vault.listen.ip().is_loopback());
+    fn the_log_format_is_text_or_json_and_nothing_else() {
+        assert_eq!(LogFormat::parse(None).unwrap(), LogFormat::Text);
+        assert_eq!(LogFormat::parse(Some("text")).unwrap(), LogFormat::Text);
+        assert_eq!(LogFormat::parse(Some("json")).unwrap(), LogFormat::Json);
+        for bad in ["", "JSON", "Text", "yaml", "json ", "1"] {
+            let error = LogFormat::parse(Some(bad)).unwrap_err().to_string();
+            assert_eq!(error, "SINETE_LOG_FORMAT must be text or json", "{bad:?}");
+        }
     }
 
     #[test]
-    fn console_is_absent_unless_configured() {
-        assert!(toml::from_str::<Config>("").unwrap().console.is_none());
-        let configured =
-            toml::from_str::<Config>("[console]\norigin = \"https://console.example.com\"\n")
-                .unwrap();
-        assert!(configured.console.is_some());
+    fn the_config_option_has_no_default_so_that_an_explicit_missing_file_can_fail() {
+        use clap::Parser as _;
+        let cli = Cli::try_parse_from(["sinete", "doctor"]).unwrap();
+        assert!(cli.config.is_none());
+        let cli = Cli::try_parse_from(["sinete", "--config", "/x/sinete.toml", "doctor"]).unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("/x/sinete.toml")));
     }
 
     #[test]
-    fn unknown_keys_are_rejected() {
-        let err = toml::from_str::<Config>("[vault]\nlisten = \"127.0.0.1:1\"\nlsiten = 1\n");
-        assert!(err.is_err());
+    fn the_hidden_init_command_is_gone() {
+        use clap::Parser as _;
+        assert!(Cli::try_parse_from(["sinete", "init"]).is_err());
     }
 }

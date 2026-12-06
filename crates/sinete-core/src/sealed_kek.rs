@@ -49,6 +49,7 @@ use crate::shamir::{self, SET_ID_LEN, ShamirError, Share};
 pub const SEALED_FILE_FORMAT: u8 = 1;
 
 const TAG_LEN: usize = 16;
+// Fixed hash and AAD inputs of stored data, not versions: renaming them would stop existing data from verifying or opening.
 const FILE_KEY_DOMAIN: &[u8] = b"sinete.kek.sealed.v1.file-key";
 const FILE_AAD_DOMAIN: &[u8] = b"sinete.kek.sealed.v1.file";
 const WRAP_AAD_DOMAIN: &[u8] = b"sinete.kek.sealed.v1";

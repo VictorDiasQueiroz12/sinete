@@ -1,0 +1,35 @@
+# The OIDC policy file: one format, no version key. The Vault reads it, named by
+# `policy_file` in the top-level `[login]` table of its configuration; the
+# console does not read it.
+#
+# Compose: copy it to `console/oidc.toml` in the state directory (the Vault
+# service mounts that file). Helm: store it as the `oidc.toml` key of the Secret
+# named by `secrets.oidcPolicy`. Replace the example values with your
+# registration. A key that is not listed here is refused, including `version`.
+
+[oidc]
+issuer = "https://sso.example.com/realms/example"
+client_id = "sinete-custody"
+# On upgrade, use the exact existing organization name.
+organization = "Example Organization"
+
+# A confidential client authenticates with a secret in a file, never inline:
+# [oidc.authentication]
+# method = "client_secret_basic"
+# client_secret_file = "/run/secrets/sinete/oidc/client-secret"
+
+[admission]
+claim = "sinete_groups"
+any_of = ["sinete-users"]
+
+[roles]
+claim = "sinete_roles"
+admin = ["sinete-admin"]
+auditor = ["sinete-auditor"]
+
+[assurance]
+login = "provider_session"
+privileged = "verified_mfa"
+# Use the exact ACRs your provider issues only after verified MFA.
+accepted_acr = ["urn:example:acr:mfa"]
+max_age_seconds = 300

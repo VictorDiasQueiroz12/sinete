@@ -9,7 +9,11 @@
   "defaultSignatureAlgorithm": "RS256",
   "roles": {
     "client": {
-      "sinete": [{ "name": "sinete-admin" }, { "name": "sinete-auditor" }]
+      "sinete": [
+        { "name": "sinete-user" },
+        { "name": "sinete-admin" },
+        { "name": "sinete-auditor" }
+      ]
     }
   },
   "clients": [
@@ -57,14 +61,15 @@
       "lastName": "Admin",
       "email": "admin@sinete.example",
       "enabled": true,
-      "clientRoles": { "sinete": ["sinete-admin"] }
+      "clientRoles": { "sinete": ["sinete-user", "sinete-admin"] }
     },
     {
       "username": "sinete-viewer",
       "firstName": "Sinete",
       "lastName": "Viewer",
       "email": "viewer@sinete.example",
-      "enabled": true
+      "enabled": true,
+      "clientRoles": { "sinete": ["sinete-user"] }
     }
   ]
 }

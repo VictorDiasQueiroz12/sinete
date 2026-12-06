@@ -25,11 +25,6 @@ pub struct AppConfig {
     /// decides; absent, every certificate the vault allows is offered.
     #[serde(default)]
     pub certificate: Option<String>,
-    /// The portal needs TLS 1.2 renegotiation for client authentication.
-    /// Such apps are refused until a legacy connector is installed (see
-    /// `sinete_portal::proxy::UpstreamConnector`).
-    #[serde(default)]
-    pub legacy_tls: bool,
     /// Observation mode for the application (see [`crate::apps`]).
     #[serde(default)]
     pub observation: bool,

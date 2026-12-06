@@ -41,6 +41,9 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// Domain separator at the start of every change.
+///
+/// A fixed hash input, not a version: approvers already signed these bytes,
+/// so the label must not change.
 pub const DOMAIN: &[u8] = b"sinete.change.v1\0";
 
 /// `rule.set`: create or replace a Cedar rule.

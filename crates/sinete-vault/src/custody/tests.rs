@@ -14,17 +14,12 @@ use tokio_rustls::TlsConnector;
 use super::*;
 
 const PUBLIC_ORIGIN: &str = "https://console.example.test";
-const LEGACY_ORIGIN: &str = "https://vault.example.test";
+const FOREIGN_ORIGIN: &str = "https://other.example.test";
 
 #[test]
-fn custody_gateway_requires_an_exact_canonical_https_origin() {
-    assert!(validate_origins(PUBLIC_ORIGIN, PUBLIC_ORIGIN, true).is_ok());
-    assert!(validate_origins(PUBLIC_ORIGIN, LEGACY_ORIGIN, false).is_ok());
-    assert!(validate_origins(PUBLIC_ORIGIN, PUBLIC_ORIGIN, false).is_err());
-    assert!(validate_origins(PUBLIC_ORIGIN, LEGACY_ORIGIN, true).is_err());
-    let other_port = "https://console.example.test:8443";
-    assert!(validate_origins(PUBLIC_ORIGIN, other_port, true).is_err());
-    assert!(validate_origins(PUBLIC_ORIGIN, other_port, false).is_err());
+fn the_public_origin_is_an_exact_canonical_https_origin() {
+    assert!(parse_origin(PUBLIC_ORIGIN).is_ok());
+    assert!(parse_origin("https://console.example.test:8443").is_ok());
     for origin in [
         "http://console.example.test",
         "https://CONSOLE.example.test",
@@ -33,7 +28,7 @@ fn custody_gateway_requires_an_exact_canonical_https_origin() {
         "https://console.example.test/",
         "https://console.example.test?test=1",
     ] {
-        assert!(validate_origins(origin, origin, true).is_err());
+        assert!(parse_origin(origin).is_err(), "{origin}");
     }
 }
 
@@ -45,8 +40,7 @@ fn custody_config(extra: &str) -> CustodyConfig {
         kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
         cert_path = "/test/custody.pem"
         key_path = "/test/custody.key"
-        console_origin = "https://console.example.test"
-        public_origin = "https://console.example.test"
+        gateway_client_ca = "/test/clients.pem"
         {extra}
         "#
     ))
@@ -70,45 +64,26 @@ fn browser_login_routes_get_half_the_pool_and_at_least_one_connection() {
 }
 
 #[test]
-fn oidc_inputs_come_from_the_settings_or_the_vaults_own_variables() {
+fn oidc_inputs_come_only_from_the_login_table() {
     let paths = |files: Option<OidcFiles>| files.map(|files| (files.policy, files.ca));
-    let unset = custody_config("");
-    assert!(oidc_files_from(&unset, None, None).is_none());
-    assert!(oidc_files_from(&unset, Some(OsString::new()), None).is_none());
-    // Without a policy there is nothing to enable, whatever the CA says.
-    assert!(oidc_files_from(&unset, None, Some("/env/ca.pem".into())).is_none());
+    let mut config = custody_config("");
+    // No `[login]`: no login, whatever the environment says.
+    assert!(config.oidc_files().is_none());
 
-    let from_env = oidc_files_from(
-        &unset,
-        Some("/env/policy.toml".into()),
-        Some("/env/ca.pem".into()),
-    );
+    config.installation.login = Some(crate::LoginConfig {
+        policy_file: PathBuf::from("/etc/policy.toml"),
+        ca_file: None,
+    });
     assert_eq!(
-        paths(from_env),
-        Some((
-            PathBuf::from("/env/policy.toml"),
-            Some(PathBuf::from("/env/ca.pem"))
-        ))
+        paths(config.oidc_files()),
+        Some((PathBuf::from("/etc/policy.toml"), None))
     );
-    let empty_ca = oidc_files_from(
-        &unset,
-        Some("/env/policy.toml".into()),
-        Some(OsString::new()),
-    );
+    config.installation.login = Some(crate::LoginConfig {
+        policy_file: PathBuf::from("/etc/policy.toml"),
+        ca_file: Some(PathBuf::from("/etc/ca.pem")),
+    });
     assert_eq!(
-        paths(empty_ca),
-        Some((PathBuf::from("/env/policy.toml"), None))
-    );
-
-    let set =
-        custody_config("oidc_config_file = \"/etc/policy.toml\"\noidc_ca_file = \"/etc/ca.pem\"");
-    let from_file = oidc_files_from(
-        &set,
-        Some("/env/policy.toml".into()),
-        Some("/env/ca.pem".into()),
-    );
-    assert_eq!(
-        paths(from_file),
+        paths(config.oidc_files()),
         Some((
             PathBuf::from("/etc/policy.toml"),
             Some(PathBuf::from("/etc/ca.pem"))
@@ -117,10 +92,22 @@ fn oidc_inputs_come_from_the_settings_or_the_vaults_own_variables() {
 }
 
 #[test]
+fn the_private_address_and_database_tls_switches_come_from_the_unsafe_table_only() {
+    let mut config = custody_config("");
+    assert!(!config.fetch_guard().allow_private_addresses());
+    config.installation.private_idp_addresses = true;
+    assert!(config.fetch_guard().allow_private_addresses());
+    // An unknown key of this table is refused.
+    let text = "database_url_file = \"/d\"\nkek_path = \"/k\"\nkek_id = \"fbb33842-0676-49ed-82e5-716201c442db\"\ncert_path = \"/c\"\nkey_path = \"/k\"\ngateway_client_ca = \"/g\"\nunknown_key = true";
+    assert!(toml::from_str::<CustodyConfig>(text).is_err());
+}
+
+#[test]
 fn the_login_code_reads_no_environment_variable() {
     // The Vault must not read the console's OIDC variables, or any other: the
-    // inputs reach the login code as paths from `CustodyConfig`.
+    // inputs reach the login code as paths from `[login]`.
     for (file, source) in [
+        ("custody.rs", include_str!("../custody.rs")),
         ("login/oidc.rs", include_str!("../login/oidc.rs")),
         (
             "login/oidc/settings.rs",
@@ -222,19 +209,13 @@ async fn request(
     .await?
 }
 
-fn test_state(path: &Path, gateway_mode: bool, db: sqlx::PgPool) -> Arc<Custody> {
+fn test_state(path: &Path, db: sqlx::PgPool) -> Arc<Custody> {
     let kek = path.join("test-kek");
     fs::write(&kek, [7_u8; 32]).unwrap();
     Arc::new(Custody {
         db,
         vault: Arc::new(LocalA1Vault::from_mounted_kek(Uuid::now_v7(), &kek).unwrap()),
-        console_origin: HeaderValue::from_static(PUBLIC_ORIGIN),
-        vault_origin: HeaderValue::from_static(if gateway_mode {
-            PUBLIC_ORIGIN
-        } else {
-            LEGACY_ORIGIN
-        }),
-        gateway_mode,
+        origin: HeaderValue::from_static(PUBLIC_ORIGIN),
         agent_mode: false,
         in_flight: Arc::new(Semaphore::new(2)),
         login: None,
@@ -243,11 +224,11 @@ fn test_state(path: &Path, gateway_mode: bool, db: sqlx::PgPool) -> Arc<Custody>
     })
 }
 
-fn test_router(path: &Path, gateway_mode: bool) -> axum::Router {
+fn test_router(path: &Path) -> axum::Router {
     let db = PgPoolOptions::new()
         .connect_lazy("postgres://localhost/unused_in_custody_http_tests")
         .unwrap();
-    http::router(test_state(path, gateway_mode, db))
+    http::router(test_state(path, db))
 }
 
 async fn start_server(
@@ -283,14 +264,14 @@ async fn custody_https_enforces_client_identities_routes_and_exact_origin() {
     let client_roots = mounts.0.join("clients.pem");
     fs::write(&cert, server_cert.pem()).unwrap();
     fs::write(&key, Zeroizing::new(server_key.serialize_pem()).as_bytes()).unwrap();
-    assert!(tls::load(&cert, &key, Some(&client_roots)).is_err());
+    assert!(tls::load(&cert, &key, &client_roots).is_err());
     fs::write(&client_roots, b"invalid CA").unwrap();
-    assert!(tls::load(&cert, &key, Some(&client_roots)).is_err());
+    assert!(tls::load(&cert, &key, &client_roots).is_err());
     fs::write(&client_roots, client_ca.pem()).unwrap();
 
     let (address, stop, server) = start_server(
-        tls::load(&cert, &key, Some(&client_roots)).unwrap(),
-        test_router(&mounts.0, true),
+        tls::load(&cert, &key, &client_roots).unwrap(),
+        test_router(&mounts.0),
     )
     .await;
     let none = client(&server_ca, None);
@@ -310,26 +291,6 @@ async fn custody_https_enforces_client_identities_routes_and_exact_origin() {
     }
 
     assert_gateway_routes(address, &server_ca, &client_issuer).await;
-    stop.send(()).unwrap();
-    server.await.unwrap().unwrap();
-
-    let (address, stop, server) = start_server(
-        tls::load(&cert, &key, None).unwrap(),
-        test_router(&mounts.0, false),
-    )
-    .await;
-    let reply = request(
-        address,
-        &none,
-        "OPTIONS",
-        "/a1",
-        &format!("Origin: {PUBLIC_ORIGIN}\r\nAccess-Control-Request-Method: POST\r\n"),
-    )
-    .await
-    .unwrap()
-    .to_ascii_lowercase();
-    assert!(reply.starts_with("http/1.1 204 "));
-    assert!(reply.contains(&format!("access-control-allow-origin: {PUBLIC_ORIGIN}")));
     stop.send(()).unwrap();
     server.await.unwrap().unwrap();
 }
@@ -355,7 +316,7 @@ async fn assert_gateway_routes(
         )),
     );
     let origin = format!("Origin: {PUBLIC_ORIGIN}\r\n");
-    let foreign_origin = format!("Origin: {LEGACY_ORIGIN}\r\n");
+    let foreign_origin = format!("Origin: {FOREIGN_ORIGIN}\r\n");
     let duplicate_origin = origin.repeat(2);
     for (identity, method, path, headers, status) in [
         (&gateway, "GET", "/livez", "", 200),
@@ -417,7 +378,7 @@ async fn custody_gateway_imports_real_pkcs12_once_and_records_the_ledger(pool: s
     use store::tests::{seed_create_grant, vault_pool};
 
     let mounts = TestMount::new();
-    let state = test_state(&mounts.0, true, vault_pool(&pool).await);
+    let state = test_state(&mounts.0, vault_pool(&pool).await);
     let app = http::router(Arc::clone(&state));
     let (pfx, password) = synthetic_pkcs12();
     let password_len = u16::try_from(password.len()).unwrap();

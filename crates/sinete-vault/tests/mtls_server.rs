@@ -18,8 +18,8 @@ use sinete_core::pki::{
 use sinete_core::policy::{EXAMPLE_POLICIES, PolicyEngine};
 use sinete_core::sealed_kek::SealedKekFile;
 use sinete_keys::kek::KekSlot;
-use sinete_proto::v1::vault_admin_client::VaultAdminClient;
-use sinete_proto::v1::{ListAllowedCertificatesRequest, SealStatusRequest, UnsealRequest};
+use sinete_proto::sinete::vault_admin_client::VaultAdminClient;
+use sinete_proto::sinete::{ListAllowedCertificatesRequest, SealStatusRequest, UnsealRequest};
 use sinete_vault::Config;
 use sinete_vault::admin::{AdminError, CertificateAdmin, Imported};
 use sinete_vault::audit::InMemoryAuditSink;

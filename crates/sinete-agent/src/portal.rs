@@ -61,7 +61,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_HEADERS: usize = 8192;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 /// The ALPN protocol the Edge must negotiate on the agent's mTLS connection.
-pub const EDGE_ALPN: &[u8] = b"sinete-edge/1";
+pub const EDGE_ALPN: &[u8] = b"sinete-edge";
 const AUTH_RESULT: &[u8] = b"x-sinete-auth-result";
 const ASSURANCE_REQUIRED: &[u8] = b"assurance-required";
 const SESSION_INVALID: &[u8] = b"session-invalid";

@@ -54,23 +54,16 @@ pub async fn active_revision(pool: &PgPool) -> Result<i64, Error> {
 /// # Errors
 ///
 /// Returns an error if the policy is unavailable or the fingerprint is not
-/// active. Only legacy configurations work on a migrated revision-zero DB.
-pub async fn binding(
-    pool: &PgPool,
-    fingerprint: &[u8; 32],
-    is_versioned: bool,
-) -> Result<[u8; 32], Error> {
-    let (revision, stored, registration) =
-        sqlx::query_as::<_, (i64, Option<Vec<u8>>, Option<Vec<u8>>)>(
-            "SELECT revision, fingerprint, registration FROM custody.sso_policy WHERE singleton",
-        )
-        .fetch_one(pool)
-        .await
-        .map_err(database_error)?;
+/// active. Until the operator runs `activate-policy`, the active revision is 0
+/// and no fingerprint is active, so there is no login.
+pub async fn binding(pool: &PgPool, fingerprint: &[u8; 32]) -> Result<[u8; 32], Error> {
+    let (stored, registration) = sqlx::query_as::<_, (Option<Vec<u8>>, Option<Vec<u8>>)>(
+        "SELECT fingerprint, registration FROM custody.sso_policy WHERE singleton",
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(database_error)?;
 
-    if revision == 0 && !is_versioned {
-        return Ok(*fingerprint);
-    }
     if stored.as_deref() != Some(fingerprint.as_slice()) {
         return Err(Error::Inactive);
     }
@@ -159,6 +152,7 @@ pub async fn activate(
     }
     let revision = current.checked_add(1).ok_or(Error::Exhausted)?;
     let mut hash = Context::new(&SHA256);
+    // A fixed hash input, not a version: active registrations were hashed with it.
     hash.update(b"sinete.custody.sso-registration.v1\0");
     hash.update(&revision.to_be_bytes());
     hash.update(fingerprint);

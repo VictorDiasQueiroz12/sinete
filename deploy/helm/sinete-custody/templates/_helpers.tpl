@@ -12,6 +12,20 @@ app.kubernetes.io/instance: {{ .root.Release.Name | quote }}
 app.kubernetes.io/component: {{ .component | quote }}
 {{- end -}}
 
+{{- /* The installation's one public origin. Every configuration file writes it as public_origin, and the gateway's PUBLIC_HOST and PUBLIC_AUTHORITY are derived from this same string, so they cannot disagree. */ -}}
+{{- define "sinete-custody.publicOrigin" -}}
+{{- printf "https://%s" .Values.publicHost -}}
+{{- end -}}
+
+{{- /* The public origin is https://<publicHost> on port 443, so the gateway's authority and host are the host itself. */ -}}
+{{- define "sinete-custody.publicAuthority" -}}
+{{- .Values.publicHost -}}
+{{- end -}}
+
+{{- define "sinete-custody.publicHostName" -}}
+{{- .Values.publicHost -}}
+{{- end -}}
+
 {{- define "sinete-custody.serviceHost" -}}
 {{- printf "%s-%s.%s.svc.%s" (include "sinete-custody.fullname" .root) .component .root.Release.Namespace .root.Values.clusterDomain -}}
 {{- end -}}
@@ -59,18 +73,7 @@ securityContext:
 {{- fail "set exactly one of postgres.cidrs or postgres.podSelector" -}}
 {{- end -}}
 {{- $s := .Values.secrets -}}
-{{- /* Values removed in this release fail with a message instead of being ignored. */ -}}
-{{- if hasKey .Values.gateway "loginUpstream" -}}
-{{- fail "gateway.loginUpstream was removed: the gateway always sends the login routes to the Vault" -}}
-{{- end -}}
-{{- if hasKey .Values.console "sessionSource" -}}
-{{- fail "console.sessionSource was removed: the console always reads sessions from the Vault" -}}
-{{- end -}}
-{{- range $old, $new := dict "consoleOidc" "oidcPolicy" "consoleOidcCa" "oidcCa" "consoleOidcClientSecret" "oidcClientSecret" -}}
-{{- if hasKey $s $old -}}
-{{- fail (printf "secrets.%s was renamed to secrets.%s" $old $new) -}}
-{{- end -}}
-{{- end -}}
+{{- /* Values the chart does not have, including the ones earlier releases had, are refused by values.schema.json. */ -}}
 {{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.oidcPolicy $s.oidcCa $s.oidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
 {{- if and .Values.agent.enabled (eq .Values.stage "runtime") -}}
 {{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeAuditKey $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa -}}
@@ -90,8 +93,8 @@ securityContext:
 {{- end -}}
 {{- end -}}
 {{- if eq .Values.stage "runtime" -}}
-{{- if not (kindIs "bool" .Values.vault.oidcAllowPrivateAddresses) -}}
-{{- fail "vault.oidcAllowPrivateAddresses must be true or false" -}}
+{{- if not (kindIs "bool" .Values.unsafe.privateIdpAddresses) -}}
+{{- fail "unsafe.privateIdpAddresses must be true or false" -}}
 {{- end -}}
 {{- if not (regexMatch "^([1-9][0-9]?|100)$" (.Values.vault.databaseMaxConnections | toString)) -}}
 {{- fail "vault.databaseMaxConnections must be an integer between 1 and 100" -}}

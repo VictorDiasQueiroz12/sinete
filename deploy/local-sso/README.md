@@ -6,7 +6,15 @@ From the repository root, with Docker Compose, Bash, Python 3.9+ and OpenSSL:
 bash deploy/local-sso/lab.sh prepare
 docker build --target runtime -t sinete:local-sso .
 bash deploy/local-sso/lab.sh compose up -d
+bash deploy/local-sso/lab.sh compose run --rm policy
 ```
+
+The last command activates the policy in `oidc.toml` for the revision the
+database holds (`0` the first time). The Vault serves no sign-in until its
+policy is the active one, and activation is needed again after every change to
+`oidc.toml`: set `SINETE_LOCAL_SSO_POLICY_REVISION` to the revision that
+`lab.sh compose run --rm --no-deps console policy-status --disable-tls-for-local-dev --database-url-file /run/secrets/console_db_url`
+prints, then run the same command.
 
 `prepare` asks you to choose the three passwords. Use `prepare --generate-passwords`
 to generate disposable lab passwords instead. A second invocation keeps the
@@ -52,9 +60,16 @@ sign-in routes (`/auth/oidc/login`, `/auth/oidc/callback`, `/auth/oidc/reauth`,
 own. The [Keycloak admin console](https://localhost:7444/admin/) stays on its
 own port. The registered redirect URI is unchanged. The Console has no
 login handler and no OIDC input: the identity provider is configured on the
-Vault only. `SINETE_LOCAL_SSO_LOGIN_UPSTREAM`, `console.sso_only` and
-`console.session_source` no longer exist; remove them from a lab state you
-carried over from the previous release. This lab is not run by CI. On macOS with Chrome,
+Vault only. A lab state carried over from an earlier release is not read; see
+Upgrading below. This lab is not run by CI.
+
+The lab's origin, `https://console.localhost:7443`, is written once as
+`public_origin` in `console.toml` and in the Vault's generated
+`custody-gateway/vault.toml`; the gateway's `PUBLIC_HOST` and
+`PUBLIC_AUTHORITY` in `compose.yaml` are that origin's host and authority. The
+two `[unsafe]` switches the lab needs, `database_tls_disabled` and
+`private_idp_addresses`, are in `vault.toml`, and `database_tls_disabled` is in
+`console.toml`; the Vault logs a warning for each at start. On macOS with Chrome,
 open the dedicated browser profile with:
 
 ```sh
@@ -68,17 +83,21 @@ lab state directory in a dedicated browser profile.
 loopback on the Docker host.
 
 1. Select **Entrar com SSO** in Sinete. Sign in to Keycloak as `sinete-admin`
-   first. This account has the `sinete-admin` client role and can initialize the
-   organization and administer its console.
-2. In a separate browser session, sign in as `sinete-viewer`. This account
-   receives console access after the organization is initialized.
+   first. This account has the `sinete-user` and `sinete-admin` client roles
+   and can initialize the organization and administer its console.
+2. In a separate browser session, sign in as `sinete-viewer`. This account has
+   the `sinete-user` client role and receives console access after the
+   organization is initialized.
 3. Use `keycloak-admin` in the Keycloak admin console to change the account's
    client role in the `sinete-local` realm. Select **Confirmar acesso** in the
    Sinete workspace to observe the updated role after fresh authentication.
 
-The `sinete-auditor` client role grants history access. For an existing realm,
-create this role on the `sinete` client before assigning it. Keycloak keeps the
-existing realm when the lab starts with a persisted volume.
+The `sinete-auditor` client role grants history access. The `sinete-user` role
+is what the policy's admission rule requires. For an existing realm, create
+`sinete-user` (and `sinete-auditor`) on the `sinete` client and assign
+`sinete-user` to every account before signing in: Keycloak keeps the existing
+realm when the lab starts with a persisted volume, so the new role in
+`realm.json` is not imported.
 
 The Sinete session has an eight-hour absolute lifetime. SSO administrator
 and auditor privileges need fresh authentication and last up to five minutes.
@@ -117,6 +136,27 @@ bash deploy/local-sso/lab.sh compose run --rm --no-deps console ledger verify \
 On failure, keep writers stopped until the original
 schema is confirmed or the backup is restored. After a committed upgrade,
 running an old binary against the upgraded database is unsupported.
+
+## Upgrading the lab
+
+The lab follows the configuration of the release it ships with. Removed or
+renamed:
+
+| Was | Now |
+|---|---|
+| `console.origin`, Vault `console_origin` and `public_origin` | top-level `public_origin` |
+| `vault.custody.disable_database_tls_for_local_dev`, env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV`, `database.disable_tls_for_local_dev` | `[unsafe] database_tls_disabled` |
+| `vault.custody.allow_private_addresses` | `[unsafe] private_idp_addresses` |
+| `vault.custody.oidc_config_file`, `oidc_ca_file` | `[login] policy_file`, `ca_file` |
+| env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` |
+| `oidc.toml` in the `[provider]` format (static endpoints, `trusted_acr`) | the one policy format; the realm needs the `sinete-user` role |
+| `/internal/login/v1/...` in a hand-written `session_url` | `/internal/login/session` (`console.toml` of the lab is updated) |
+| TLS ALPN `sinete-edge/1`, agent token prefix `sat1.` | `sinete-edge`, `sat.`; tokens issued before the upgrade stop validating |
+| `vault/config.toml` in the lab state | `vault/kek-id`; a lab state that still has `vault/config.toml` is not migrated, start from a new state directory |
+
+Run `lab.sh prepare` again after pulling this release: it keeps the Vault state and
+rewrites the Vault's configuration. Then activate the policy as above. A state
+directory from before this release is not migrated: start from a new one.
 
 ## Certificates and history
 

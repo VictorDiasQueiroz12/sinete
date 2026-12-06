@@ -18,7 +18,7 @@ const SUBJECT: &str = "actor-fixture";
 const APP: &str = "test/portal";
 const HOST: &str = "portal.example.test";
 const DEVICE: &str = "device-fixture";
-const TOKEN: &str = "sat1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const TOKEN: &str = "sat.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const PACK: &str = r#"
     [[application]]
     id = "test/portal"
@@ -88,7 +88,7 @@ async fn fixture(pool: &PgPool) -> Result<Fixture, Box<dyn std::error::Error + S
         &ActorId::new("operator:fixture"),
     )
     .await?;
-    let registration = custody_sso::binding(pool, &fingerprint, true).await?;
+    let registration = custody_sso::binding(pool, &fingerprint).await?;
     sqlx::query(
         "INSERT INTO custody.console_sessions (proof_hash,id,user_id,expires_at,oidc_registration)
          VALUES (pg_catalog.sha256(pg_catalog.uuid_send($1)),$1,$2,

@@ -19,7 +19,7 @@ const FIXTURE_ISSUER: &str = "https://idp.example.test";
 const DEVICES: &str = "/devices";
 const START: &str = "/agent/pair/start";
 const TOKEN: &str = "/agent/pair/token";
-const DEVICES_INTERNAL: &str = "/internal/login/v1/devices";
+const DEVICES_INTERNAL: &str = "/internal/login/devices";
 const FORM: &str = "application/x-www-form-urlencoded";
 
 fn random32() -> [u8; 32] {
@@ -193,7 +193,7 @@ async fn an_agent_session_the_console_wrote_before_the_migration_validates_as_th
             .await
             .unwrap();
     // The row as the console role wrote it, with a token of the same shape.
-    let token = format!("sat1.{}", URL_SAFE_NO_PAD.encode(random32()));
+    let token = format!("sat.{}", URL_SAFE_NO_PAD.encode(random32()));
     let hash: [u8; 32] = digest(&SHA256, token.as_bytes())
         .as_ref()
         .try_into()
@@ -500,8 +500,8 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
     assert_eq!(redeemed.headers[header::CACHE_CONTROL], "no-store");
     let issued = redeemed.json();
     let token = issued["token"].as_str().unwrap().to_owned();
-    assert!(token.starts_with("sat1."));
-    assert_eq!(token.len(), "sat1.".len() + 43);
+    assert!(token.starts_with("sat."));
+    assert_eq!(token.len(), "sat.".len() + 43);
     let now = i64::try_from(now()).unwrap();
     let expires = issued["expires_at"].as_i64().unwrap();
     assert!(expires > now && expires <= now + 8 * 60 * 60 + 5);

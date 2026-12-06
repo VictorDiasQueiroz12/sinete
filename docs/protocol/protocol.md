@@ -1,4 +1,4 @@
-# Sinete Vault protocol v1 (draft)
+# Sinete Vault the protocol (draft)
 
 Status: proposed
 
@@ -37,7 +37,7 @@ Status: Stable enough to prototype.
   URL the protocol hands out (discovery fields, tunnel endpoint, redirects)
   is on this origin (B12, section 2).
 - Reserved prefixes. The Vault owns three path prefixes on the tenant origin:
-  `/v1/` (the API), `/.well-known/` (discovery) and `/vault/`. Every page and
+  `/api/` (the API), `/.well-known/` (discovery) and `/vault/`. Every page and
   browser-facing endpoint the Vault serves lives under `/vault/`: the
   authorization endpoint of section 3 (proposed `/vault/authorize`), the
   provider callback (proposed `/vault/callback`), the re-authentication page
@@ -45,10 +45,12 @@ Status: Stable enough to prototype.
   the origin belongs to the site. A proxy or chart routes the three prefixes
   to the exposed part (plan 0002, `routes.protocolPrefixes`). The exact names
   under `/vault/` are proposals.
-- Version. Every resource path starts with `/v1/`. A breaking change gets
-  `/v2/`; both may run together. Additive changes (new fields, new endpoints,
-  new error codes) do not change the version. Clients ignore unknown JSON
-  fields. The discovery document lists the versions served.
+- One protocol. There is one protocol and no version: no version in a path,
+  a name, a media type, a subprotocol or a token prefix, and no negotiation.
+  Clients must be current. A client that is not current is refused with a
+  fixed answer, `426` with code `update_required`, whose body names no
+  version and offers no older shape. Clients ignore unknown JSON fields.
+  Decision record P8.
 - Transport. HTTPS only, TLS 1.2 or later. HTTP/1.1 and HTTP/2. Over plain
   HTTP the Vault answers nothing but a redirect, and only if the operator
   turns that on. Loopback listening is the default and anything wider is
@@ -59,7 +61,7 @@ Status: Stable enough to prototype.
 - Time. Timestamps are RFC 3339 in UTC. Durations are integer seconds.
 - Identifiers. Opaque strings. Clients must not parse them. Certificate ids
   are opaque and are returned unchanged to the signing step, as in
-  `proto/sinete/v1/vault.proto:57-61`.
+  `proto/sinete/vault.proto:57-61`.
 - Authorization. `Authorization: DPoP <access_token>` plus a `DPoP` proof
   header (section 5). A request with a Bearer scheme is rejected.
 - Pagination. List endpoints take `limit` (default 50, maximum 200) and
@@ -69,7 +71,7 @@ Status: Stable enough to prototype.
 - Concurrency. Resources that change under approval carry a `revision`.
   A write sends `If-Match: "<revision>"`. A stale write gets
   `412` with code `revision_stale`. Today: a stale rule version is
-  `FAILED_PRECONDITION` (`proto/sinete/v1/vault.proto:32-34`).
+  `FAILED_PRECONDITION` (`proto/sinete/vault.proto:32-34`).
 - Idempotency. Every `POST` that creates or applies something accepts
   `Idempotency-Key` (16 to 64 URL-safe characters). The Vault keeps the key
   and the response for 24 hours (proposed; shorter is fine). The record is
@@ -77,13 +79,13 @@ Status: Stable enough to prototype.
   the same body returns the first response. A repeat with a different body
   gets `422` `idempotency_key_reuse`. The Vault never stores a secret in an
   idempotency record: for a response that carries a token, ticket, code or
-  other secret (token endpoint, `POST /v1/portal-sessions`, setup and
+  other secret (token endpoint, `POST /api/portal-sessions`, setup and
   emergency endpoints) it stores only a reference, and a repeat gets `409`
   `already_applied` without the secret. Stored responses are encrypted with
   the tenant KEK. Signing is not exposed as an endpoint and is never
   retried by the Vault (see section 9). Today: `ApplySignedChange` answers
   `ALREADY_EXISTS` for a change applied twice
-  (`proto/sinete/v1/vault.proto:32-36`); `Sign` is never retried
+  (`proto/sinete/vault.proto:32-36`); `Sign` is never retried
   (`crates/sinete-edge/src/grpc.rs:14-20`).
 - Request size. 64 KiB for JSON bodies unless stated (proposed). Today the
   device pairing endpoints limit bodies to 1 KiB
@@ -131,6 +133,7 @@ Codes (starting set):
 | `policy_denied` | 403 | A rule denied the use of a certificate |
 | `not_found` | 404 | No such resource, or not visible to this person |
 | `revision_stale` | 412 | `If-Match` does not match |
+| `update_required` | 426 | The client is not current; fixed answer, no negotiation |
 | `idempotency_key_reuse` | 422 | Same key, different body |
 | `quorum_not_met` | 403 | Not enough distinct approvals |
 | `approval_invalid` | 403 | An assertion failed verification |
@@ -200,7 +203,6 @@ Fields (all required unless marked optional):
 
 | Field | Type | Meaning |
 |---|---|---|
-| `protocol_versions` | array of string | For example `["v1"]` |
 | `issuer` | string | The tenant base URL; must equal the URL the document was fetched from |
 | `tenant` | object | `id` (opaque) and `display_name` |
 | `authorization_endpoint` | string | Site login (section 3) |
@@ -212,8 +214,8 @@ Fields (all required unless marked optional):
 | `code_challenge_methods_supported` | array | `["S256"]` only |
 | `dpop_signing_alg_values_supported` | array | `["ES256"]` |
 | `token_endpoint_auth_methods_supported` | array | `["none"]`; clients are public and sender-constrained |
-| `api_base` | string | `<issuer>/v1` |
-| `tunnel` | object | `endpoint` (a `wss://` URL), `subprotocols` (`["sinete.tunnel.v1"]`), `max_frame_bytes`, `max_streams_per_session`, `ca` (see below) |
+| `api_base` | string | `<issuer>/api` |
+| `tunnel` | object | `endpoint` (a `wss://` URL), `subprotocols` (`["sinete.tunnel"]`), `max_frame_bytes`, `max_streams_per_session`, `ca` (see below) |
 | `tunnel.ca` | object | `sha256` fingerprint and `pem` of the tenant CA public key (section 8.5). Informative after pairing: the agent trusts the pin it stored at pairing, not this field |
 | `webauthn` | object | `rp_id` (equal to the tenant host) and `origins` the Vault accepts for admin assertions |
 | `packs` | array | `id`, `status`, `country` for each active certificate pack (A10) |
@@ -233,14 +235,14 @@ Rules:
   origin. Today the console does the issuer check for the provider ("the
   discovery issuer must exactly match the configured issuer",
   `docs/adr/0006-login.md:15-20`).
-- A client refuses a document that does not list `v1` in
-  `protocol_versions`.
+- The document carries no version. A client that cannot read it as written
+  is not current and must update.
 - The agent stores `issuer` as the key of one Sinete profile (P3). It stores
   the tunnel CA pin at pairing (section 8.5). A later change of any endpoint
   or of the CA in the document does not change what the agent trusts; the
   agent warns the person, and a new CA needs a new approval by the person.
 - The document is public and carries no tenant state, quorum or approver
-  data. Quorum settings are read after login (`GET /v1/admin/quorum`,
+  data. Quorum settings are read after login (`GET /api/admin/quorum`,
   section 7.5).
 - `dpop_signing_alg_values_supported` is `["ES256"]`; nonces are always
   required at the token endpoint (section 5), so there is no flag for it.
@@ -392,7 +394,7 @@ settled: the person types it on the approval page.
 Status: Stable enough to prototype (rules), Needs design (nonce policy,
 cross-instance replay cache).
 
-New. Today the credential is a bearer `sat1.` token of 43 base64url
+New. Today the credential is a bearer `sat.` token of 43 base64url
 characters, stored as a SHA-256 hash and checked with the device id
 (`crates/sinete-vault/src/custody/agent.rs:497-531`).
 
@@ -470,7 +472,7 @@ exposed part supplies (host, application, source address) are never trusted
 for authorization alone. There is no `device_attested` field from the caller;
 the key part reads it from the device record. Today `RequestContext` carries
 `device_attested`, `host` and `source_ip` asserted by the edge
-(`proto/sinete/v1/vault.proto:40-48`) and the Vault checks only the token
+(`proto/sinete/vault.proto:40-48`) and the Vault checks only the token
 hash and the device id (`crates/sinete-vault/src/custody/agent.rs:497-531`).
 Residual risk: a compromised exposed part can still misuse sessions that are
 live, because it sees live tokens and proofs; it cannot mint new ones.
@@ -496,18 +498,18 @@ Roles: `person` is any admitted user. Admin and auditor are in 7.
 
 | Operation | Method and path | Today |
 |---|---|---|
-| Who am I | `GET /v1/me` | New. Session fields come from `custody.agent_session` (`crates/sinete-vault/src/custody/agent.rs:154,497-531`) |
-| List allowed certificates for an application | `GET /v1/applications/{app_id}/certificates` | `ListAllowedCertificates` (`proto/sinete/v1/vault.proto:11`; handler `crates/sinete-vault/src/custody/agent.rs:282`) |
-| List applications the person may use | `GET /v1/applications` | Pack data `packs/br-icp/pack.toml` read by the Vault (`agent.rs:50-148`, from the code survey, not re-read); `AppRegistry` in `crates/sinete-edge/src/apps.rs:181` |
-| Open a portal session | `POST /v1/portal-sessions` | New. Edge opens it on `CONNECT` (`crates/sinete-edge/src/proxy/mod.rs:7-20`) |
-| Read a portal session | `GET /v1/portal-sessions/{id}` | New |
-| Close a portal session | `DELETE /v1/portal-sessions/{id}` | New |
-| Choose a certificate for a session | `PUT /v1/portal-sessions/{id}/certificate` | The chooser page (`crates/sinete-edge/src/proxy/chooser.rs`) |
-| List my devices | `GET /v1/me/devices` | `/devices` page (`device_pair.rs:44`) |
-| Revoke one of my devices | `DELETE /v1/me/devices/{id}` | `revoke` at `device_pair.rs:414` |
-| End my session | `POST /v1/me/sessions/revoke` | Logout and revoke (code survey: `/auth/logout`) |
+| Who am I | `GET /api/me` | New. Session fields come from `custody.agent_session` (`crates/sinete-vault/src/custody/agent.rs:154,497-531`) |
+| List allowed certificates for an application | `GET /api/applications/{app_id}/certificates` | `ListAllowedCertificates` (`proto/sinete/vault.proto:11`; handler `crates/sinete-vault/src/custody/agent.rs:282`) |
+| List applications the person may use | `GET /api/applications` | Pack data `packs/br-icp/pack.toml` read by the Vault (`agent.rs:50-148`, from the code survey, not re-read); `AppRegistry` in `crates/sinete-edge/src/apps.rs:181` |
+| Open a portal session | `POST /api/portal-sessions` | New. Edge opens it on `CONNECT` (`crates/sinete-edge/src/proxy/mod.rs:7-20`) |
+| Read a portal session | `GET /api/portal-sessions/{id}` | New |
+| Close a portal session | `DELETE /api/portal-sessions/{id}` | New |
+| Choose a certificate for a session | `PUT /api/portal-sessions/{id}/certificate` | The chooser page (`crates/sinete-edge/src/proxy/chooser.rs`) |
+| List my devices | `GET /api/me/devices` | `/devices` page (`device_pair.rs:44`) |
+| Revoke one of my devices | `DELETE /api/me/devices/{id}` | `revoke` at `device_pair.rs:414` |
+| End my session | `POST /api/me/sessions/revoke` | Logout and revoke (code survey: `/auth/logout`) |
 
-`GET /v1/applications/{app_id}/certificates` response item:
+`GET /api/applications/{app_id}/certificates` response item:
 
 - `id` (opaque), `holder_name`, `holder_document`, `serial`,
   `not_after` (RFC 3339), `type` (`a1` or `a3`), `provider`
@@ -517,13 +519,13 @@ Roles: `person` is any admitted user. Admin and auditor are in 7.
   (boolean). No chain is returned to people; the chain stays server side
   because the Vault, not the client, presents it (A1). Today the response
   carries a DER chain because the edge needs it
-  (`proto/sinete/v1/vault.proto:62-64`).
+  (`proto/sinete/vault.proto:62-64`).
 
 The answer depends on the person, the device, the application and the rules.
 A rule may deny. A device that no rule or admin approval names gets an empty
 list (section 4, step 8). The Vault records the decision in the ledger.
 
-`POST /v1/portal-sessions` body: `application_id`, optional `certificate_id`,
+`POST /api/portal-sessions` body: `application_id`, optional `certificate_id`,
 optional `client_session_hint`. Response: `id`, `tunnel` (the `endpoint` and
 a one-time `ticket` valid for 30 seconds, proposed), `expires_at`, and
 `certificate_choices` when the person must choose. The ticket is bound to
@@ -542,12 +544,12 @@ access only. Changes that need approval follow section 7.3.
 
 | Operation | Method and path | Today |
 |---|---|---|
-| List certificates | `GET /v1/admin/certificates` | Custody inventory (`crates/sinete-custody-console/src/inventory.rs:29-35`) |
-| Get one | `GET /v1/admin/certificates/{id}` | Same |
-| Import A1 (PKCS#12) | `POST /v1/admin/certificates/imports` (creates a change, 7.3); the import key is `GET /v1/admin/import-key` | Kind `certificate.import` (`crates/sinete-core/src/change.rs:40-46`), applied by the Vault (`crates/sinete-vault/src/service.rs:18-30`). The custody routes at `inventory.rs:29-35` list and grant; they are not an upload route. The custody upload path is not re-read (from the code survey, not re-read) |
-| Register A3 record (label and reference) | `POST /v1/admin/certificates/a3` | `inventory.rs:32` |
-| Update or delete a record | `PATCH` or `DELETE /v1/admin/certificates/{id}` | `inventory.rs:33-34` |
-| Revoke use | `POST /v1/admin/certificates/{id}/revoke` | `VaultAdmin.RevokeCertificate` (`proto/sinete/v1/vault.proto:120-135`; at alpha.5 it is served to the gRPC peer with the operator identity, `crates/sinete-vault/src/server.rs:259-273`; that identity is not the service operator of section 7.5) |
+| List certificates | `GET /api/admin/certificates` | Custody inventory (`crates/sinete-custody-console/src/inventory.rs:29-35`) |
+| Get one | `GET /api/admin/certificates/{id}` | Same |
+| Import A1 (PKCS#12) | `POST /api/admin/certificates/imports` (creates a change, 7.3); the import key is `GET /api/admin/import-key` | Kind `certificate.import` (`crates/sinete-core/src/change.rs:40-46`), applied by the Vault (`crates/sinete-vault/src/service.rs:18-30`). The custody routes at `inventory.rs:29-35` list and grant; they are not an upload route. The custody upload path is not re-read (from the code survey, not re-read) |
+| Register A3 record (label and reference) | `POST /api/admin/certificates/a3` | `inventory.rs:32` |
+| Update or delete a record | `PATCH` or `DELETE /api/admin/certificates/{id}` | `inventory.rs:33-34` |
+| Revoke use | `POST /api/admin/certificates/{id}/revoke` | `VaultAdmin.RevokeCertificate` (`proto/sinete/vault.proto:120-135`; at alpha.5 it is served to the gRPC peer with the operator identity, `crates/sinete-vault/src/server.rs:259-273`; that identity is not the service operator of section 7.5) |
 
 Import encryption (B4). The `.pfx` and its password never reach the ingress,
 the exposed part or a pending change in clear.
@@ -555,7 +557,7 @@ the exposed part or a pending change in clear.
 - The key part holds an import key pair per tenant (HPKE, RFC 9180:
   DHKEM(P-256, HKDF-SHA256), HKDF-SHA256, AES-256-GCM; proposed). The
   private key never leaves the key part.
-- `GET /v1/admin/import-key` returns `key_id`, the suite, the public key,
+- `GET /api/admin/import-key` returns `key_id`, the suite, the public key,
   `not_after`, and a signature over those fields made with the tenant CA key
   (section 8.5). Rotation: a new key every 30 days (proposed); an old key
   stays until the pending changes encrypted to it are applied or expired.
@@ -584,16 +586,16 @@ the exposed part or a pending change in clear.
 
 | Operation | Method and path | Today |
 |---|---|---|
-| List rules | `GET /v1/admin/rules` | Workspace `/rules` backed by an empty in-memory book in production (console survey: `RuleBook` stub) |
-| Get rule | `GET /v1/admin/rules/{id}` | Same |
-| Propose rule change | `POST /v1/admin/rules/{id}/changes` | `rule.set` (`crates/sinete-vault/src/service.rs:18-30`) |
-| Usage rules for a certificate | `GET /v1/admin/certificates/{id}/usage` | `usage.rs:188-190` (console survey) |
-| Propose usage change | `POST /v1/admin/certificates/{id}/usage/changes` | `A1UsageChange` (`crates/sinete-core/src/change.rs:274`) |
+| List rules | `GET /api/admin/rules` | Workspace `/rules` backed by an empty in-memory book in production (console survey: `RuleBook` stub) |
+| Get rule | `GET /api/admin/rules/{id}` | Same |
+| Propose rule change | `POST /api/admin/rules/{id}/changes` | `rule.set` (`crates/sinete-vault/src/service.rs:18-30`) |
+| Usage rules for a certificate | `GET /api/admin/certificates/{id}/usage` | `usage.rs:188-190` (console survey) |
+| Propose usage change | `POST /api/admin/certificates/{id}/usage/changes` | `A1UsageChange` (`crates/sinete-core/src/change.rs:274`) |
 
 Rules are Cedar policies validated against the schema before apply
 (`crates/sinete-vault/src/service.rs:18-30`, step 3). Per-user usage rules
 (`/admin/users/{id}/certificate-usage`) become `GET` and change proposals
-under `/v1/admin/users/{id}/usage`.
+under `/api/admin/users/{id}/usage`.
 
 ### 7.3 Changes and quorum approval with WebAuthn
 
@@ -611,17 +613,17 @@ usage kind (`crates/sinete-vault/src/service.rs:18-30`,
 
 | Operation | Method and path | Today |
 |---|---|---|
-| List changes | `GET /v1/admin/changes?state=` | `/approvals` (`crates/sinete-custody-console/src/review.rs:28-36`) |
-| Get a change with its challenge | `GET /v1/admin/changes/{id}` | Same |
-| Get WebAuthn options for approving | `POST /v1/admin/changes/{id}/approval-options` | Browser JS in `approval_keys.rs` (code survey) |
-| Approve | `POST /v1/admin/changes/{id}/approvals` | `/approvals/{id}/approve` (`review.rs:30-32`, `actions.rs`) |
-| Refuse | `POST /v1/admin/changes/{id}/refusals` | Workspace only (`/approvals/{id}/refuse`, console survey) |
-| Apply | `POST /v1/admin/changes/{id}/apply` | `ApplySignedChange` (`proto/sinete/v1/vault.proto:37`; `crates/sinete-vault/src/service.rs:551`) |
-| Enrol a passkey: options and finish | `POST /v1/admin/passkeys/options`, `POST /v1/admin/passkeys` | `/account/passkeys/start`, `/account/passkeys` (`approval_keys.rs:28-38`, from the code survey, not re-read) |
-| List and remove own passkeys | `GET /v1/admin/passkeys`, `DELETE /v1/admin/passkeys/{id}` (removal is a change) | New |
+| List changes | `GET /api/admin/changes?state=` | `/approvals` (`crates/sinete-custody-console/src/review.rs:28-36`) |
+| Get a change with its challenge | `GET /api/admin/changes/{id}` | Same |
+| Get WebAuthn options for approving | `POST /api/admin/changes/{id}/approval-options` | Browser JS in `approval_keys.rs` (code survey) |
+| Approve | `POST /api/admin/changes/{id}/approvals` | `/approvals/{id}/approve` (`review.rs:30-32`, `actions.rs`) |
+| Refuse | `POST /api/admin/changes/{id}/refusals` | Workspace only (`/approvals/{id}/refuse`, console survey) |
+| Apply | `POST /api/admin/changes/{id}/apply` | `ApplySignedChange` (`proto/sinete/vault.proto:37`; `crates/sinete-vault/src/service.rs:551`) |
+| Enrol a passkey: options and finish | `POST /api/admin/passkeys/options`, `POST /api/admin/passkeys` | `/account/passkeys/start`, `/account/passkeys` (`approval_keys.rs:28-38`, from the code survey, not re-read) |
+| List and remove own passkeys | `GET /api/admin/passkeys`, `DELETE /api/admin/passkeys/{id}` (removal is a change) | New |
 
 Approval body (same fields as `WebAuthnAssertion`,
-`proto/sinete/v1/vault.proto:98-103`): `credential_id` (unpadded base64url),
+`proto/sinete/vault.proto:98-103`): `credential_id` (unpadded base64url),
 `authenticator_data`, `client_data_json`, `signature`, all base64url.
 
 Rules the Vault enforces (today in `ApplySignedChange`,
@@ -658,7 +660,7 @@ code survey, not re-read).
 Errors: `approval_invalid`, `quorum_not_met`, `revision_stale`,
 `already_applied`, `sealed`. Today these are `PERMISSION_DENIED`,
 `FAILED_PRECONDITION`, `ALREADY_EXISTS` and `UNAVAILABLE`
-(`proto/sinete/v1/vault.proto:28-36`).
+(`proto/sinete/vault.proto:28-36`).
 
 ### 7.4 History
 
@@ -666,11 +668,11 @@ Status: Stable enough to prototype.
 
 | Operation | Method and path | Today |
 |---|---|---|
-| Search events | `GET /v1/admin/history?from=&to=&actor=&certificate=&type=` | Custody `/history` (read-only list) and workspace `/history` (filters; console survey) |
-| Get an event | `GET /v1/admin/history/{id}` | Workspace `/history/{event}` |
-| Chain proof for an event or range | `GET /v1/admin/ledger/proof?from_seq=&to_seq=` | `sinete_db::custody_ledger::verify` (`crates/sinete/src/admin.rs:121-126`) |
-| Latest signed checkpoint | `GET /v1/admin/ledger/checkpoint` | Checkpointer (`crates/sinete-tasks/src/checkpoint.rs:294`, run by no process today) |
-| Request content access | `POST /v1/admin/history/{id}/content-requests` (needs quorum) | Workspace `/history/{event}/content` (console survey) |
+| Search events | `GET /api/admin/history?from=&to=&actor=&certificate=&type=` | Custody `/history` (read-only list) and workspace `/history` (filters; console survey) |
+| Get an event | `GET /api/admin/history/{id}` | Workspace `/history/{event}` |
+| Chain proof for an event or range | `GET /api/admin/ledger/proof?from_seq=&to_seq=` | `sinete_db::custody_ledger::verify` (`crates/sinete/src/admin.rs:121-126`) |
+| Latest signed checkpoint | `GET /api/admin/ledger/checkpoint` | Checkpointer (`crates/sinete-tasks/src/checkpoint.rs:294`, run by no process today) |
+| Request content access | `POST /api/admin/history/{id}/content-requests` (needs quorum) | Workspace `/history/{event}/content` (console survey) |
 
 Audit events are never returned as logs and the client types that hold them
 must not derive `Debug` or `Serialize` (project rule). The history API
@@ -682,15 +684,15 @@ Status: Needs design.
 
 | Operation | Method and path | Today |
 |---|---|---|
-| Read SSO policy and revision | `GET /v1/admin/sso` | `/admin/sso` read-only (`policy_admin.rs`, console survey) |
-| Propose a new SSO policy | `POST /v1/admin/sso/changes` (quorum) | CLI `activate-policy --expected-revision` (`crates/sinete/src/main.rs:146-154`, code survey); policy comes from a file |
-| Users: list, disable, set role | `GET /v1/admin/users`, `POST /v1/admin/users/{id}/disable` | `/admin/users` (`http.rs:199,201`, console survey) |
-| Quorum members and quorum settings | `GET /v1/admin/quorum`, `PUT /v1/admin/quorum/members` (change) | `sinete quorum-member` (`crates/sinete-db/src/custody_quorum.rs:51`, code survey) |
-| Site clients | `GET`, `POST`, `DELETE /v1/admin/clients` | New |
-| Application packs | `GET /v1/admin/packs`, `PUT /v1/admin/packs/{id}/state` | `PackStatus` draft, confirmed, active (`crates/sinete-edge/src/packs.rs:61`, code survey) |
+| Read SSO policy and revision | `GET /api/admin/sso` | `/admin/sso` read-only (`policy_admin.rs`, console survey) |
+| Propose a new SSO policy | `POST /api/admin/sso/changes` (quorum) | CLI `activate-policy --expected-revision` (`crates/sinete/src/main.rs:146-154`, code survey); policy comes from a file |
+| Users: list, disable, set role | `GET /api/admin/users`, `POST /api/admin/users/{id}/disable` | `/admin/users` (`http.rs:199,201`, console survey) |
+| Quorum members and quorum settings | `GET /api/admin/quorum`, `PUT /api/admin/quorum/members` (change) | `sinete quorum-member` (`crates/sinete-db/src/custody_quorum.rs:51`, code survey) |
+| Site clients | `GET`, `POST`, `DELETE /api/admin/clients` | New |
+| Application packs | `GET /api/admin/packs`, `PUT /api/admin/packs/{id}/state` | `PackStatus` draft, confirmed, active (`crates/sinete-edge/src/packs.rs:61`, code survey) |
 
 Tenant configuration lives in the database through this API (A8). The
-service operator is not part of protocol v1 (B10): its API is served by its
+service operator is not part of the protocol (B10): its API is served by its
 own process mode of the same binary (`sinete operator`, SaaS only, ADR 0014),
 not by the exposed part or the key part, on a separate
 hostname with a separate identity realm, never served on a tenant hostname,
@@ -702,18 +704,18 @@ endpoint or scope.
 Status: Needs design.
 
 A site is proposed to be a public client (section 3), registered through
-`/v1/admin/clients`. The scopes are `person`, `admin` and `auditor`. How a
+`/api/admin/clients`. The scopes are `person`, `admin` and `auditor`. How a
 third-party site obtains its WebAuthn origin is open (7.3).
 
 ### 7.7 Device management (admin)
 
 | Operation | Method and path | Today |
 |---|---|---|
-| List devices | `GET /v1/admin/devices` | `/devices` (`device_pair.rs:44`) |
-| Revoke a device | `DELETE /v1/admin/devices/{id}` | `revoke` at `device_pair.rs:414` |
+| List devices | `GET /api/admin/devices` | `/devices` (`device_pair.rs:44`) |
+| Revoke a device | `DELETE /api/admin/devices/{id}` | `revoke` at `device_pair.rs:414` |
 | Transfer a pairing to another browser session | none in v1 | `transfer` at `device_pair.rs:458`; dropped, since the flow is now the device grant |
-| Approve a device for certificate access | `POST /v1/admin/devices/{id}/approve` | New (section 4, step 8) |
-| Device approval policy | `GET /v1/admin/devices/policy`, change `device_policy.set` | New |
+| Approve a device for certificate access | `POST /api/admin/devices/{id}/approve` | New (section 4, step 8) |
+| Device approval policy | `GET /api/admin/devices/policy`, change `device_policy.set` | New |
 
 ### 7.8 Emergency access
 
@@ -724,11 +726,11 @@ A9 and B13: access without SSO for a quorum of custody passkeys. Nothing
 like it exists today: the custody console disables local auth (`lib.rs:106`,
 from the code survey, not re-read).
 
-- Request. `POST /v1/emergency/requests` is unauthenticated and rate limited
+- Request. `POST /api/emergency/requests` is unauthenticated and rate limited
   (section 11). It returns an emergency change to sign: canonical bytes
   with `tenant_id`, the requester's DPoP `jkt`, `not_after` (now plus 30
   minutes), a server `nonce`, `proposal_id`, and a single-use flag. Assertions
-  are `POST /v1/emergency/requests/{id}/approvals`.
+  are `POST /api/emergency/requests/{id}/approvals`.
 - Quorum. The same N of M distinct custody passkeys as for changes, each an
   assertion over `SHA-256` of those bytes, so an assertion captured by a
   compromised ingress cannot be replayed on another tenant, key or time.
@@ -753,7 +755,7 @@ the operator API issues it after domain proof by DNS (a TXT record, ADR
 
 - The token is at least 256 bits, stored only as a hash, and valid for 24
   hours (proposed). It authorizes only the setup calls below, and dies at
-  `POST /v1/setup/complete` or at expiry, whichever comes first. It is sent
+  `POST /api/setup/complete` or at expiry, whichever comes first. It is sent
   as `Authorization: Setup <token>`. Failed attempts are rate limited.
 - First administrator binding. Whoever holds the setup token is the root of
   trust for a new tenant. In addition, the creator names the first
@@ -761,12 +763,12 @@ the operator API issues it after domain proof by DNS (a TXT record, ADR
   `sinete init` or in the operator's create-tenant request. Setup completes
   only through an SSO login whose verified claim matches it. Residual risk:
   the token holder still chooses the identity provider.
-- In the setup state the tenant accepts only `PUT /v1/setup/sso` (the SSO
+- In the setup state the tenant accepts only `PUT /api/setup/sso` (the SSO
   configuration, validated by a test login) and the enrolment of the first
-  quorum (`POST /v1/setup/passkeys/options`, `POST /v1/setup/passkeys`). These
+  quorum (`POST /api/setup/passkeys/options`, `POST /api/setup/passkeys`). These
   passkey calls need the setup token plus an SSO session that satisfies the
   binding above (a fresh login whose verified claim matches).
-  `POST /v1/setup/complete` succeeds when SSO works and the quorum has
+  `POST /api/setup/complete` succeeds when SSO works and the quorum has
   enough passkeys. It accepts no certificate, import or portal session.
 - After completion enrolment follows section 7.3.
 
@@ -790,10 +792,10 @@ WebSocket tunnel and one stream.
 
 ### 8.2 Opening a tunnel
 
-1. The client calls `POST /v1/portal-sessions` (section 6) and receives a
+1. The client calls `POST /api/portal-sessions` (section 6) and receives a
    `ticket`.
 2. The client opens `GET {tunnel.endpoint}` with `Upgrade: websocket`,
-   `Sec-WebSocket-Protocol: sinete.tunnel.v1`, `Authorization: DPoP …`, a
+   `Sec-WebSocket-Protocol: sinete.tunnel`, `Authorization: DPoP …`, a
    `DPoP` proof and the header `Sinete-Ticket: <ticket>`. Today the
    equivalent is TLS with the device certificate and
    `Proxy-Authorization: Bearer <token>` on each `CONNECT`
@@ -1052,7 +1054,7 @@ Proposed flow, for a certificate whose summary says
    `authorization_granted`, or closes the stream with
    `holder_authorization_denied` or the WebSocket code 4408 on expiry.
 4. A site or agent may also read the state with
-   `GET /v1/portal-sessions/{id}/authorizations/{authorization_id}`.
+   `GET /api/portal-sessions/{id}/authorizations/{authorization_id}`.
 5. A grant covers exactly one signature unless the provider says it covers a
    session. The ledger records the attempt before the provider is called and
    the outcome after (B14). A signature is never retried automatically.
@@ -1103,7 +1105,7 @@ Status: Needs design (numbers).
 - The shared counters need a store all replicas see (Postgres, through the
   key part). Needs design.
 - Also limited per source address: wrong user codes, setup token attempts,
-  `POST /v1/emergency/requests`, and unauthenticated requests to a suspended
+  `POST /api/emergency/requests`, and unauthenticated requests to a suspended
   or unknown host.
 
 ## 12. Conformance test suite
@@ -1115,7 +1117,7 @@ portal. Minimum coverage:
 
 Conventions and errors
 - Every error is `application/problem+json` with a `code` from the table.
-- Unknown fields are ignored; unknown versions give `404`.
+- Unknown fields are ignored; a client that is not current gets `426` `update_required`.
 - `Idempotency-Key` repeats return the first response; a changed body gives
   `idempotency_key_reuse`.
 - `If-Match` stale gives `revision_stale`.
@@ -1188,7 +1190,7 @@ Admin and changes
   or post-completion setup token is refused; setup completes only with an SSO
   login whose verified claim matches the named e-mail address or domain; the
   passkey enrolment calls need the setup token and that SSO session.
-- Routing: `/vault/device`, `/vault/authorize`, `/v1/` and `/.well-known/` all
+- Routing: `/vault/device`, `/vault/authorize`, `/api/` and `/.well-known/` all
   reach the exposed part and `/` reaches the site, on the default routes.
 
 Tunnel
@@ -1284,6 +1286,6 @@ are merged on `main`; the alpha.5 file still says AGPL-3.0-only at
   `crates/sinete-custody-console/src/inventory.rs:29-35`,
   `crates/sinete/src/admin.rs:121-126`,
   `crates/sinete-tasks/src/checkpoint.rs:294`,
-  `proto/sinete/v1/vault.proto:8-135`, `crates/sinete-proto/Cargo.toml:4`.
+  `proto/sinete/vault.proto:8-135`, `crates/sinete-proto/Cargo.toml:4`.
   The citation `docs/adr/0006-login.md` ranges were read in the first draft
   only (not re-read in this revision).

@@ -1,5 +1,3 @@
-use std::net::SocketAddr;
-
 use aws_lc_rs::{
     digest::{SHA256, digest},
     rand::{SecureRandom, SystemRandom},
@@ -23,21 +21,23 @@ pub enum AuthError {
     /// The configured application pack is unreadable or invalid.
     #[error("invalid console application pack")]
     ApplicationPack,
-    /// The public origin is absent, invalid or unsafe for the listener.
-    #[error(
-        "configure a canonical HTTPS console origin or explicitly enable localhost development"
-    )]
+    /// The public origin is absent or is not a canonical HTTPS origin.
+    #[error("configure public_origin as a canonical HTTPS origin")]
     Origin,
     /// The custody gateway URLs or mutual TLS configuration are invalid or missing.
     #[error(
-        "configure console.custody_gateway with delete_url and session_url (private HTTPS URLs ending in /a1/delete and /internal/login/v1/session), ca_path, cert_path and key_path (the CA bundle and the client identity)"
+        "configure console.custody_gateway with delete_url and session_url (private HTTPS URLs ending in /a1/delete and /internal/login/session), ca_path, cert_path and key_path (the CA bundle and the client identity)"
     )]
     CustodyGateway,
-    /// The custody gateway needs a single exact HTTPS public origin for both services.
-    #[error(
-        "console.custody_gateway requires an HTTPS console.origin and a matching or omitted console.vault_origin"
-    )]
-    CustodyGatewayOrigin,
+    /// `console.release_cache_dir` is not an absolute path to an existing directory.
+    #[error("console.release_cache_dir must be an absolute path to an existing directory")]
+    ReleaseCacheDir,
+    /// `console.application_ids` names an application the pack lacks, or twice.
+    #[error("console.application_ids must name each application of console.application_pack once")]
+    ApplicationIds,
+    /// The approval quorum is outside the range every process shares.
+    #[error("console.usage_approval_quorum must be between 1 and 10")]
+    ApprovalQuorum,
     /// A request field did not meet the input rules.
     #[error("invalid input")]
     Input,
@@ -129,35 +129,22 @@ pub(crate) fn fetch_site_allows(headers: &HeaderMap) -> bool {
 pub(crate) struct Origin {
     pub(crate) value: String,
     pub(crate) rp_id: String,
-    secure: bool,
 }
 
 impl Origin {
-    pub(crate) fn is_secure(&self) -> bool {
-        self.secure
-    }
-
     pub(crate) fn from_config(config: &Config) -> Result<Self, AuthError> {
         let value = config.origin.as_deref().ok_or(AuthError::Origin)?;
         let uri = value.parse::<Uri>().map_err(|_| AuthError::Origin)?;
         let authority = uri.authority().ok_or(AuthError::Origin)?;
         let host = authority.host();
-        let scheme = uri.scheme_str().ok_or(AuthError::Origin)?;
-        let secure = scheme == "https";
         let port = authority.port_u16();
-        let default_port = if secure { 443 } else { 80 };
         let canonical = match port {
-            Some(port) if port != default_port => format!("{scheme}://{host}:{port}"),
-            _ => format!("{scheme}://{host}"),
+            Some(port) if port != 443 => format!("https://{host}:{port}"),
+            _ => format!("https://{host}"),
         };
-        if value != canonical || matches!(port, Some(0)) {
-            return Err(AuthError::Origin);
-        }
-        if host == "localhost" {
-            if !local_origin_allowed(config.listen, scheme, port, config.allow_insecure_loopback) {
-                return Err(AuthError::Origin);
-            }
-        } else if !secure
+        if uri.scheme_str() != Some("https")
+            || value != canonical
+            || matches!(port, Some(0))
             || !is_dns_name(host)
             || (host.ends_with(".localhost") && config.tls.is_none())
         {
@@ -166,7 +153,6 @@ impl Origin {
         Ok(Self {
             value: value.to_owned(),
             rp_id: host.to_owned(),
-            secure,
         })
     }
 
@@ -199,15 +185,6 @@ impl Origin {
         }
         proof_hash(value).ok()
     }
-}
-
-fn local_origin_allowed(
-    listen: SocketAddr,
-    scheme: &str,
-    port: Option<u16>,
-    enabled: bool,
-) -> bool {
-    enabled && scheme == "http" && listen.ip().is_loopback() && port.unwrap_or(80) == listen.port()
 }
 
 fn is_dns_name(host: &str) -> bool {
@@ -256,27 +233,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn requires_an_explicit_loopback_origin_and_listener() {
-        let mut config = Config {
-            origin: Some("http://localhost:7403".to_owned()),
+    fn the_origin_is_a_canonical_https_origin_and_plain_http_is_refused() {
+        for bad in [
+            "http://localhost:7403",
+            "http://console.example.test",
+            "https://localhost:7403",
+            "https://console.example.test/",
+            "https://console.example.test:443",
+        ] {
+            let config = Config {
+                origin: Some(bad.to_owned()),
+                ..Config::default()
+            };
+            assert!(
+                matches!(Origin::from_config(&config), Err(AuthError::Origin)),
+                "{bad}"
+            );
+        }
+        let config = Config {
+            origin: Some("https://console.example.test:7443".to_owned()),
             ..Config::default()
         };
-        assert!(matches!(
-            Origin::from_config(&config),
-            Err(AuthError::Origin)
-        ));
-        config.allow_insecure_loopback = true;
         assert!(Origin::from_config(&config).is_ok());
-        config.listen.set_port(7404);
-        assert!(matches!(
-            Origin::from_config(&config),
-            Err(AuthError::Origin)
-        ));
-        config.listen = "0.0.0.0:7403".parse().unwrap();
-        assert!(matches!(
-            Origin::from_config(&config),
-            Err(AuthError::Origin)
-        ));
     }
 
     #[test]
@@ -373,22 +351,5 @@ mod tests {
             assert!(origin.cookie_hash(&with(cookie)).is_none(), "case {case}");
         }
         assert!(origin.cookie_hash(&HeaderMap::new()).is_none());
-
-        let insecure = Origin::from_config(&Config {
-            origin: Some("http://localhost:7403".to_owned()),
-            allow_insecure_loopback: true,
-            ..Config::default()
-        })
-        .unwrap();
-        // The Vault sets one cookie name; no origin has another.
-        assert_eq!(
-            insecure.cookie_hash(&with(format!("__Host-sinete-session={value}"))),
-            Some(proof_hash(&value).unwrap())
-        );
-        assert!(
-            insecure
-                .cookie_hash(&with(format!("sinete-dev-session={value}")))
-                .is_none()
-        );
     }
 }

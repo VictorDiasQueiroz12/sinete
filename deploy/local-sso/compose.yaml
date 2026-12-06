@@ -121,8 +121,6 @@ services:
   vault:
     image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
     command: [--config, /etc/sinete/vault.toml, vault]
-    environment:
-      SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV: "true"
     # Keycloak's namespace, like the Console: the Vault's own requests to the
     # provider (login, callback) use the same localhost issuer as the browser.
     network_mode: service:keycloak
@@ -147,12 +145,50 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
+  # Activates the policy in oidc.toml for the revision the database holds: run
+  # `lab.sh compose run --rm policy` once after the first start (revision 0), and
+  # again after every change to oidc.toml with SINETE_LOCAL_SSO_POLICY_REVISION
+  # set to the revision `policy-status` prints. The Vault serves no sign-in until
+  # its policy is the active one.
+  policy:
+    profiles: [maintenance]
+    image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
+    command:
+      - --config
+      - /etc/sinete/vault.toml
+      - activate-policy
+      - --disable-tls-for-local-dev
+      - --database-url-file
+      - /run/secrets/migration_db_url
+      - --operator
+      - lab
+      - --expected-revision
+      - "${SINETE_LOCAL_SSO_POLICY_REVISION:-0}"
+    # Keycloak's namespace, like the Vault: the issuer is https://localhost:7444.
+    network_mode: service:keycloak
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    secrets:
+      - migration_db_url
+    volumes:
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/custody-gateway/vault.toml:/etc/sinete/vault.toml:ro
+      - ./oidc.toml:/etc/sinete/oidc.toml:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/ca.pem:/etc/sinete/ca.pem:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
   gateway:
     extends:
       file: ../custody-gateway/gateway.compose.yaml
       service: gateway
     depends_on: [console, vault]
     environment:
+      # The host and the authority of public_origin in console.toml and in the
+      # Vault's generated vault.toml: https://console.localhost:7443.
       PUBLIC_HOST: console.localhost
       PUBLIC_AUTHORITY: console.localhost:7443
       CONSOLE_UPSTREAM: keycloak:7443
@@ -176,8 +212,6 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    environment:
-      SINETE_RELEASE_CACHE_DIR: /var/lib/sinete/releases
     secrets:
       - console_db_url
     volumes:

@@ -124,7 +124,7 @@ struct ProviderConfig {
     /// Set to true when supported. Otherwise each issuer must have its own
     /// registered callback URI, and the handler must enforce which URI was hit.
     require_response_issuer: bool,
-    admin: Option<AdminPolicy>,
+    admin: AdminPolicy,
     ca_pem: Option<Vec<u8>>,
 }
 
@@ -178,27 +178,26 @@ impl AdminPolicy {
 }
 
 /// Supported token endpoint client authentication methods.
-#[derive(Deserialize)]
-#[serde(tag = "method", rename_all = "snake_case", deny_unknown_fields)]
 enum ClientAuthentication {
     /// An explicitly registered public client using PKCE.
     Public,
-    /// A confidential client registered for OAuth `client_secret_basic`.
+    /// A confidential client registered for OAuth `client_secret_basic`. The
+    /// secret is read from the file the policy names, never inline.
     ClientSecretBasic { client_secret: SecretString },
 }
 
 /// Where the operator's OIDC inputs are: the policy file and, optionally, a CA
-/// bundle for the identity provider. They come from the Vault's own settings
-/// (see [`crate::CustodyConfig`]), never from the console's variables.
+/// bundle for the identity provider. They come from the top-level `[login]`
+/// table (see [`crate::LoginConfig`]) and from nothing else.
 #[derive(Clone, Debug)]
 pub(crate) struct OidcFiles {
-    /// The policy file (legacy provider or policy version 1).
+    /// The policy file.
     pub(crate) policy: PathBuf,
     /// PEM bundle that is the only trust for the provider's TLS certificate.
     pub(crate) ca: Option<PathBuf>,
 }
 
-/// Loads the operator's OIDC registration and discovers endpoints for v1.
+/// Loads the operator's OIDC registration and discovers the provider's endpoints.
 ///
 /// The policy file and the CA bundle are the ones named by `files`. The client
 /// seals pending logins with `pending_key` and sends every request through
@@ -211,11 +210,21 @@ pub(crate) struct OidcFiles {
 pub(crate) async fn configured(
     files: &OidcFiles,
     origin: &Origin,
-    sso_only: bool,
     pending_key: LoginPendingKey,
     fetch: &FetchGuard,
-) -> Result<Option<OidcClient>, OidcError> {
-    settings::configured(files, origin, sso_only, pending_key, fetch).await
+) -> Result<OidcClient, OidcError> {
+    settings::configured(files, origin, pending_key, fetch).await
+}
+
+/// Checks the inputs that need no network: the policy file is the current
+/// format and valid, and the client-secret file it names and the CA bundle can
+/// be read.
+///
+/// # Errors
+///
+/// Returns the category of the first input that is missing or invalid.
+pub(crate) fn preflight(files: &OidcFiles) -> Result<(), OidcError> {
+    settings::preflight(files)
 }
 
 /// A reusable client for one administrator-configured provider registration.
@@ -263,7 +272,7 @@ impl Flow {
 }
 
 /// Fixed tag at the start of the associated data of a sealed pending login.
-const PENDING_AAD_TAG: &[u8] = b"sinete login pending aad v1";
+const PENDING_AAD_TAG: &[u8] = b"sinete login pending aad";
 
 /// The associated data of a sealed pending login: the concatenation, each part
 /// preceded by its length as eight big-endian bytes, of the fixed
@@ -536,6 +545,15 @@ pub(crate) enum OidcError {
     /// The operator's discovery document could not be trusted.
     #[error("invalid OIDC discovery metadata")]
     InvalidDiscovery,
+    /// The policy file cannot be read or is too large.
+    #[error("login.policy_file cannot be read or is too large")]
+    PolicyFile,
+    /// The CA bundle cannot be read or is too large.
+    #[error("login.ca_file cannot be read or is too large")]
+    CaFile,
+    /// The file named by `oidc.authentication.client_secret_file` cannot be read.
+    #[error("the file named by oidc.authentication.client_secret_file cannot be read")]
+    ClientSecretFile,
     /// The valid token does not contain the configured admission permission.
     #[error("OIDC admission denied")]
     AdmissionDenied(VerifiedObservation),
@@ -574,11 +592,8 @@ impl OidcClient {
         let authorization_endpoint = fetch_url(&config.authorization_endpoint)?;
         let token_endpoint = fetch_url(&config.token_endpoint)?;
         let jwks_uri = fetch_url(&config.jwks_uri)?;
-        if let Some(admin) = &config.admin {
-            admin.validate()?;
-        }
-
-        config.policy.validate(config.admin.as_ref())?;
+        config.admin.validate()?;
+        config.policy.validate(&config.admin)?;
         let registration = registration(&config);
 
         let http = guarded_client(fetch, config.ca_pem.as_deref())?;
@@ -621,14 +636,7 @@ impl OidcClient {
         url.query_pairs_mut().extend_pairs([
             ("response_type", "code"),
             ("response_mode", "query"),
-            (
-                "scope",
-                if self.config.admin.is_some() {
-                    "openid profile"
-                } else {
-                    "openid"
-                },
-            ),
+            ("scope", "openid profile"),
         ]);
         if self.config.policy.login_requires_mfa() || require_fresh_auth {
             let acr_values = self.config.policy.accepted_acr().join(" ");
@@ -663,12 +671,6 @@ impl OidcClient {
         self.registration = effective;
     }
 
-    /// Whether this client uses an explicitly versioned policy.
-    #[must_use]
-    pub(crate) fn is_versioned(&self) -> bool {
-        matches!(self.config.policy, AssurancePolicy::V1 { .. })
-    }
-
     /// Whether administrative or audit access requires fresh MFA.
     #[must_use]
     pub(crate) fn privileged_requires_mfa(&self) -> bool {
@@ -685,16 +687,16 @@ impl OidcClient {
     #[must_use]
     pub(crate) fn policy_summary(&self) -> PolicySummary<'_> {
         let admission = self.config.policy.admission();
-        let admin = self.config.admin.as_ref();
+        let admin = &self.config.admin;
         PolicySummary {
             issuer: &self.config.issuer,
             client_id: &self.config.client_id,
-            organization: admin.map(|settings| settings.organization.as_str()),
-            admission_claim: admission.map(|settings| settings.claim.as_str()),
-            admission_values: admission.map_or(&[], |settings| &settings.any_of),
-            role_claim: admin.map(|settings| settings.role_claim.as_str()),
-            admin_roles: admin.map_or(&[], |settings| &settings.admin_roles),
-            auditor_roles: admin.map_or(&[], |settings| &settings.auditor_roles),
+            organization: admin.organization.as_str(),
+            admission_claim: admission.claim.as_str(),
+            admission_values: &admission.any_of,
+            role_claim: admin.role_claim.as_str(),
+            admin_roles: &admin.admin_roles,
+            auditor_roles: &admin.auditor_roles,
             login_requires_mfa: self.config.policy.login_requires_mfa(),
             privileged_requires_mfa: self.privileged_requires_mfa(),
             accepted_acr: self.config.policy.accepted_acr(),
@@ -710,8 +712,8 @@ impl OidcClient {
 
     /// The mapping from the provider's role claim to local privileges.
     #[must_use]
-    pub(crate) fn admin_policy(&self) -> Option<&AdminPolicy> {
-        self.config.admin.as_ref()
+    pub(crate) fn admin_policy(&self) -> &AdminPolicy {
+        &self.config.admin
     }
 
     /// Protects the transaction before it is stored. The key derives from the
@@ -806,7 +808,7 @@ impl OidcClient {
             &pending.nonce,
             now,
             pending.requested_at(),
-            require_fresh_auth || (self.is_versioned() && pending.require_fresh_auth),
+            require_fresh_auth || pending.require_fresh_auth,
         )
     }
 
@@ -1004,7 +1006,7 @@ fn verify_id_token(
         || claims.exp <= now
         || claims.iat >= claims.exp
         || claims.iat > now.saturating_add(60)
-        || (config.policy.admission().is_some() && !recent_issuance(claims.iat, requested_at))
+        || !recent_issuance(claims.iat, requested_at)
         || claims.sub.is_empty()
         || claims.sub.len() > 255
         || !claims.sub.is_ascii()
@@ -1016,17 +1018,12 @@ fn verify_id_token(
     }
 
     let issued_at = i64::try_from(claims.iat).map_err(|_| OidcError::InvalidIdToken)?;
-    if let Some(admission) = config.policy.admission()
-        && !admission.admits(&claims.extra)
-    {
+    if !config.policy.admission().admits(&claims.extra) {
         return Err(OidcError::AdmissionDenied(
             VerifiedObservation::from_claims(&claims, requested_at)?,
         ));
     }
-    let role = match &config.admin {
-        Some(admin) => admin.role(&claims.extra)?,
-        None => FederatedRole::Member,
-    };
+    let role = config.admin.role(&claims.extra)?;
     let confirmed_until = confirmation_lease(
         &claims,
         &config.policy,
@@ -1042,11 +1039,6 @@ fn verify_id_token(
         }
         _ => Some(PrivilegedLease::ProviderSession),
     };
-    let use_confirmed_until = if config.policy.admission().is_some() {
-        confirmed_until
-    } else {
-        None
-    };
     let display_name = ["name", "preferred_username"]
         .iter()
         .filter_map(|claim| claims.extra.get(*claim)?.as_str())
@@ -1059,7 +1051,7 @@ fn verify_id_token(
         issued_at,
         role,
         privilege,
-        use_confirmed_until,
+        use_confirmed_until: confirmed_until,
     })
 }
 
@@ -1071,13 +1063,13 @@ pub(crate) struct PolicySummary<'a> {
     /// Configured OAuth client identifier.
     pub(crate) client_id: &'a str,
     /// The local organization label used at setup.
-    pub(crate) organization: Option<&'a str>,
+    pub(crate) organization: &'a str,
     /// The ID token claim required for admission.
-    pub(crate) admission_claim: Option<&'a str>,
+    pub(crate) admission_claim: &'a str,
     /// A token needs at least one of these values in the admission claim.
     pub(crate) admission_values: &'a [String],
     /// The ID token claim which maps to local roles.
-    pub(crate) role_claim: Option<&'a str>,
+    pub(crate) role_claim: &'a str,
     /// Claim values granting the administrator role.
     pub(crate) admin_roles: &'a [String],
     /// Claim values granting the auditor role.
@@ -1100,21 +1092,14 @@ fn confirmation_lease(
     requested_at: u64,
     require_fresh_auth: bool,
 ) -> Result<Option<i64>, OidcError> {
-    let versioned = matches!(policy, AssurancePolicy::V1 { .. });
-    let proof_error = || {
-        if versioned {
-            match VerifiedObservation::from_claims(claims, requested_at) {
-                Ok(observation) => OidcError::AssuranceRequired { observation, role },
-                Err(error) => error,
-            }
-        } else {
-            OidcError::InvalidIdToken
-        }
+    let proof_error = || match VerifiedObservation::from_claims(claims, requested_at) {
+        Ok(observation) => OidcError::AssuranceRequired { observation, role },
+        Err(error) => error,
     };
     let privileged_role = matches!(role, FederatedRole::Administrator | FederatedRole::Auditor);
     // An admitted identity may have lost its privileged role since its earlier
     // login. Return that observation so the caller can demote the basic session.
-    let requires_fresh_proof = require_fresh_auth && (!versioned || privileged_role);
+    let requires_fresh_proof = require_fresh_auth && privileged_role;
     let requires_proof = policy.login_requires_mfa() || requires_fresh_proof;
     let accepted_acr = claims
         .acr
@@ -1125,16 +1110,15 @@ fn confirmation_lease(
     }
 
     // Explicit elevate/bootstrap requests bind the evidence to this login.
-    // Legacy clients retain their existing opportunity to exercise a fresh lease.
     let authenticated_at = claims.auth_time.filter(|authenticated_at| {
         *authenticated_at >= requested_at.saturating_sub(5)
             && *authenticated_at <= claims.iat
-            && (!versioned || *authenticated_at <= now.saturating_add(5))
+            && *authenticated_at <= now.saturating_add(5)
     });
     if requires_fresh_proof && authenticated_at.is_none() {
         return Err(proof_error());
     }
-    if !accepted_acr || (versioned && !require_fresh_auth) || (!versioned && !privileged_role) {
+    if !accepted_acr || !require_fresh_auth {
         return Ok(None);
     }
     let Some(authenticated_at) = authenticated_at else {
@@ -1144,7 +1128,7 @@ fn confirmation_lease(
         .exp
         .min(now.min(authenticated_at).saturating_add(policy.max_age()));
     if expires_at <= now {
-        if versioned && !privileged_role {
+        if !privileged_role {
             return Ok(None);
         }
         return Err(proof_error());
@@ -1154,6 +1138,12 @@ fn confirmation_lease(
     ))
 }
 
+/// The registration fingerprint of a policy: what pending logins and sessions
+/// are bound to, and what `activate-policy` records.
+///
+/// The byte sequence is fixed: an installation's active registration was
+/// computed from it, and the golden vector in the tests pins it. The domain
+/// label below is a constant of the computation, not a selectable version.
 fn registration(config: &ProviderConfig) -> [u8; 32] {
     fn field(binding: &mut digest::Context, value: &str) {
         binding.update(value.as_bytes());
@@ -1167,12 +1157,10 @@ fn registration(config: &ProviderConfig) -> [u8; 32] {
         }
     }
 
-    // Alpha.2 installations depend on the original byte sequence and can keep
-    // their sessions through the upgrade. V1 has an independent binding domain.
     let mut binding = digest::Context::new(&digest::SHA256);
-    if matches!(config.policy, AssurancePolicy::V1 { .. }) {
-        binding.update(b"sinete:oidc:registration:v1\0");
-    }
+    // Fixed hash inputs, not versions: stored registration fingerprints include
+    // this label and the `privileged-session:v2` one below.
+    binding.update(b"sinete:oidc:registration:v1\0");
     for value in [
         &config.issuer,
         &config.authorization_endpoint,
@@ -1183,24 +1171,15 @@ fn registration(config: &ProviderConfig) -> [u8; 32] {
     ] {
         field(&mut binding, value);
     }
-    match &config.policy {
-        AssurancePolicy::Legacy(acr) => field(&mut binding, acr),
-        AssurancePolicy::V1 {
-            admission,
-            accepted_acr,
-            max_age_seconds,
-            ..
-        } => {
-            field(&mut binding, &admission.claim);
-            fields(&mut binding, &admission.any_of);
-            binding.update(&[u8::from(config.policy.login_requires_mfa())]);
-            fields(&mut binding, accepted_acr);
-            binding.update(&max_age_seconds.to_be_bytes());
-            if !config.policy.privileged_requires_mfa() {
-                // Keep already activated verified_mfa policies byte-for-byte compatible.
-                binding.update(b"sinete:oidc:privileged-provider-session\0");
-            }
-        }
+    let policy = &config.policy;
+    field(&mut binding, &policy.admission.claim);
+    fields(&mut binding, &policy.admission.any_of);
+    binding.update(&[u8::from(policy.login_requires_mfa())]);
+    fields(&mut binding, &policy.accepted_acr);
+    binding.update(&policy.max_age_seconds.to_be_bytes());
+    if !policy.privileged_requires_mfa() {
+        // Keep already activated verified_mfa policies byte-for-byte compatible.
+        binding.update(b"sinete:oidc:privileged-provider-session\0");
     }
     binding.update(&[
         u8::from(config.require_response_issuer),
@@ -1209,27 +1188,13 @@ fn registration(config: &ProviderConfig) -> [u8; 32] {
             ClientAuthentication::Public
         )),
     ]);
-    if let Some(admin) = &config.admin {
-        binding.update(b"sinete:oidc:admin\0");
-        binding.update(b"sinete:oidc:privileged-session:v2\0");
-        field(&mut binding, &admin.organization);
-        field(&mut binding, &admin.role_claim);
-        match config.policy {
-            AssurancePolicy::Legacy(_) => {
-                for role in &admin.admin_roles {
-                    field(&mut binding, role);
-                }
-                if let Some(auditor) = admin.auditor_roles.first() {
-                    binding.update(b"sinete:oidc:auditor\0");
-                    field(&mut binding, auditor);
-                }
-            }
-            AssurancePolicy::V1 { .. } => {
-                fields(&mut binding, &admin.admin_roles);
-                fields(&mut binding, &admin.auditor_roles);
-            }
-        }
-    }
+    let admin = &config.admin;
+    binding.update(b"sinete:oidc:admin\0");
+    binding.update(b"sinete:oidc:privileged-session:v2\0");
+    field(&mut binding, &admin.organization);
+    field(&mut binding, &admin.role_claim);
+    fields(&mut binding, &admin.admin_roles);
+    fields(&mut binding, &admin.auditor_roles);
     if let Some(pem) = &config.ca_pem {
         binding.update(b"sinete:oidc:ca\0");
         binding.update(digest::digest(&digest::SHA256, pem).as_ref());
@@ -1420,74 +1385,69 @@ mod tests {
             token_endpoint: format!("{ISSUER}/token"),
             jwks_uri: format!("{ISSUER}/jwks"),
             client_id: CLIENT_ID.into(),
-            policy: AssurancePolicy::Legacy(TRUSTED_ACR.into()),
-            redirect_uri: REDIRECT.into(),
-            authentication: ClientAuthentication::Public,
-            require_response_issuer: true,
-            admin: None,
-            ca_pem: None,
-        }
-    }
-
-    fn versioned_config(login: settings::LoginAssurance) -> ProviderConfig {
-        ProviderConfig {
-            policy: AssurancePolicy::V1 {
+            policy: AssurancePolicy {
                 admission: settings::AdmissionPolicy {
                     claim: "sinete_roles".into(),
                     any_of: vec!["sinete-access".into()],
                 },
-                login,
+                login: settings::LoginAssurance::VerifiedMfa,
                 privileged: settings::PrivilegedAssurance::VerifiedMfa,
-                accepted_acr: vec![TRUSTED_ACR.into(), "urn:example:stronger".into()],
+                accepted_acr: vec![TRUSTED_ACR.into()],
                 max_age_seconds: 120,
             },
-            admin: Some(AdminPolicy {
+            redirect_uri: REDIRECT.into(),
+            authentication: ClientAuthentication::Public,
+            require_response_issuer: true,
+            admin: AdminPolicy {
                 role_claim: "sinete_roles".into(),
                 admin_roles: vec!["sinete-admin".into()],
                 auditor_roles: vec!["sinete-auditor".into()],
                 organization: "Sample Org".into(),
-            }),
-            ..config()
+            },
+            ca_pem: None,
         }
     }
 
+    /// A policy with two accepted ACR values and the given login assurance.
+    fn policy_config(login: settings::LoginAssurance) -> ProviderConfig {
+        let mut config = config();
+        config.policy.login = login;
+        config
+            .policy
+            .accepted_acr
+            .push("urn:example:stronger".into());
+        config
+    }
+
+    /// The registration of `policy_config(ProviderSession)`, computed by the
+    /// release that still had the `version` key. An installation's active
+    /// registration is this kind of value; it must never change for the same
+    /// policy content.
+    pub(super) const GOLDEN_REGISTRATION: [u8; 32] = [
+        0x43, 0x37, 0x11, 0xec, 0x06, 0xe9, 0x52, 0x8b, 0xc5, 0x19, 0x72, 0xec, 0xde, 0x7e, 0x4f,
+        0x4b, 0x79, 0x54, 0xa4, 0x78, 0xd7, 0x7b, 0x44, 0x85, 0xb3, 0x02, 0x89, 0x59, 0xcc, 0x18,
+        0x9d, 0x8e,
+    ];
+
     #[test]
-    fn preserves_legacy_registration_and_binds_versioned_policy() {
-        let expected = [
-            0x84, 0xc9, 0xb8, 0xcf, 0x5b, 0x50, 0x52, 0x65, 0x4d, 0xe1, 0x42, 0x06, 0x17, 0x8a,
-            0xd9, 0x65, 0xf6, 0xaa, 0x5b, 0x3b, 0x63, 0xad, 0x03, 0x1d, 0x82, 0x42, 0x21, 0x03,
-            0x3b, 0xe3, 0x57, 0xb8,
-        ];
-        let mut config = versioned_config(settings::LoginAssurance::ProviderSession);
+    fn registers_the_golden_fingerprint_and_binds_the_policy() {
+        let mut config = policy_config(settings::LoginAssurance::ProviderSession);
         let original = registration(&config);
-        assert_eq!(
-            original,
-            [
-                0x43, 0x37, 0x11, 0xec, 0x06, 0xe9, 0x52, 0x8b, 0xc5, 0x19, 0x72, 0xec, 0xde, 0x7e,
-                0x4f, 0x4b, 0x79, 0x54, 0xa4, 0x78, 0xd7, 0x7b, 0x44, 0x85, 0xb3, 0x02, 0x89, 0x59,
-                0xcc, 0x18, 0x9d, 0x8e,
-            ]
-        );
+        assert_eq!(original, GOLDEN_REGISTRATION);
         assert_ne!(
             original,
-            registration(&versioned_config(settings::LoginAssurance::VerifiedMfa))
+            registration(&policy_config(settings::LoginAssurance::VerifiedMfa))
         );
-        let mut provider = versioned_config(settings::LoginAssurance::ProviderSession);
-        if let AssurancePolicy::V1 { privileged, .. } = &mut provider.policy {
-            *privileged = settings::PrivilegedAssurance::ProviderSession;
-        }
+        let mut provider = policy_config(settings::LoginAssurance::ProviderSession);
+        provider.policy.privileged = settings::PrivilegedAssurance::ProviderSession;
         assert_ne!(original, registration(&provider));
-        if let AssurancePolicy::V1 { admission, .. } = &mut config.policy {
-            admission.any_of.push("extra-group".into());
-        }
+        config.policy.admission.any_of.push("extra-group".into());
         assert_ne!(original, registration(&config));
-        config.policy = AssurancePolicy::Legacy(TRUSTED_ACR.into());
-        assert_eq!(registration(&config), expected);
     }
 
     #[test]
-    fn versioned_login_requests_and_seals_the_required_assurance() {
-        let client = new_client(versioned_config(settings::LoginAssurance::ProviderSession));
+    fn login_requests_and_seals_the_required_assurance() {
+        let client = new_client(policy_config(settings::LoginAssurance::ProviderSession));
         let login = client.begin(false, false).unwrap();
         let location = Url::parse(login.location.expose_secret()).unwrap();
         assert!(
@@ -1520,7 +1480,7 @@ mod tests {
             .unwrap();
         assert!(restored.require_fresh_auth);
 
-        let strict = new_client(versioned_config(settings::LoginAssurance::VerifiedMfa));
+        let strict = new_client(policy_config(settings::LoginAssurance::VerifiedMfa));
         let login = strict.begin(false, false).unwrap();
         let location = Url::parse(login.location.expose_secret()).unwrap();
         assert!(location.query_pairs().any(|(key, _)| key == "acr_values"));
@@ -1585,7 +1545,7 @@ mod tests {
         let params: std::collections::HashMap<_, _> = location.query_pairs().collect();
         assert_eq!(params["response_type"], "code");
         assert_eq!(params["response_mode"], "query");
-        assert_eq!(params["scope"], "openid");
+        assert_eq!(params["scope"], "openid profile");
         assert_eq!(params["acr_values"], TRUSTED_ACR);
         assert!(!params.contains_key("prompt"));
         assert!(!params.contains_key("max_age"));
@@ -1690,7 +1650,7 @@ mod tests {
             Err(OidcError::InvalidTransaction)
         ));
         let mut changed = config();
-        changed.policy = AssurancePolicy::Legacy("urn:example:new-policy".into());
+        changed.policy.accepted_acr = vec!["urn:example:new-policy".into()];
         let changed = new_client(changed);
         assert!(matches!(
             changed.check_callback(REDIRECT, &pending, &callback, now),
@@ -1789,7 +1749,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "admission and confirmation boundaries reuse a single RSA fixture"
     )]
-    fn checks_versioned_admission_before_granting_any_role_or_session() {
+    fn checks_admission_before_granting_any_role_or_session() {
         let nonce = random_value().unwrap();
         let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
         let public = pair.public_key();
@@ -1815,8 +1775,8 @@ mod tests {
                 fresh,
             )
         };
-        let versioned = versioned_config(settings::LoginAssurance::ProviderSession);
-        let Err(OidcError::AdmissionDenied(denial)) = verify(&versioned, &claims, false) else {
+        let policy = policy_config(settings::LoginAssurance::ProviderSession);
+        let Err(OidcError::AdmissionDenied(denial)) = verify(&policy, &claims, false) else {
             panic!("expected a verified rejection");
         };
         assert_eq!(denial.issuer, ISSUER);
@@ -1827,7 +1787,7 @@ mod tests {
             let mut stale_or_invalid = claims.clone();
             stale_or_invalid[field] = value;
             assert!(matches!(
-                verify(&versioned, &stale_or_invalid, false),
+                verify(&policy, &stale_or_invalid, false),
                 Err(OidcError::InvalidIdToken)
             ));
         }
@@ -1839,12 +1799,12 @@ mod tests {
         ] {
             claims["sinete_roles"] = role_claim;
             assert!(matches!(
-                verify(&versioned, &claims, false),
+                verify(&policy, &claims, false),
                 Err(OidcError::AdmissionDenied(_))
             ));
         }
 
-        let strict = versioned_config(settings::LoginAssurance::VerifiedMfa);
+        let strict = policy_config(settings::LoginAssurance::VerifiedMfa);
         claims["sinete_roles"] = json!(["sinete-access", "sinete-auditor"]);
         assert!(matches!(
             verify(&strict, &claims, true),
@@ -1854,7 +1814,7 @@ mod tests {
             })
         ));
         claims["sinete_roles"] = json!(["sinete-access", "sinete-admin"]);
-        let identity = verify(&versioned, &claims, false).unwrap();
+        let identity = verify(&policy, &claims, false).unwrap();
         assert!(matches!(identity.role, FederatedRole::Administrator));
         assert!(identity.privilege.is_none());
         assert!(identity.use_confirmed_until.is_none());
@@ -1863,7 +1823,7 @@ mod tests {
             Err(OidcError::AssuranceRequired { .. })
         ));
         assert!(matches!(
-            verify(&versioned, &claims, true),
+            verify(&policy, &claims, true),
             Err(OidcError::AssuranceRequired { .. })
         ));
 
@@ -1871,32 +1831,27 @@ mod tests {
         claims["auth_time"] = json!(now - 6);
         assert!(verify(&strict, &claims, false).unwrap().privilege.is_none());
         assert!(matches!(
-            verify(&versioned, &claims, true),
+            verify(&policy, &claims, true),
             Err(OidcError::AssuranceRequired { .. })
         ));
         claims["auth_time"] = json!(now);
         assert_eq!(
-            verify(&versioned, &claims, true).unwrap().privilege,
+            verify(&policy, &claims, true).unwrap().privilege,
             Some(PrivilegedLease::VerifiedUntil(
                 i64::try_from(now + 120).unwrap()
             ))
         );
-        assert!(
-            verify(&versioned, &claims, false)
-                .unwrap()
-                .privilege
-                .is_none()
-        );
+        assert!(verify(&policy, &claims, false).unwrap().privilege.is_none());
 
         claims["sinete_roles"] = json!(["sinete-access"]);
         claims.as_object_mut().unwrap().remove("acr");
-        let demoted = verify(&versioned, &claims, true).unwrap();
+        let demoted = verify(&policy, &claims, true).unwrap();
         assert!(matches!(demoted.role, FederatedRole::Member));
         assert!(demoted.privilege.is_none());
         assert!(demoted.use_confirmed_until.is_none());
 
         claims["acr"] = json!(TRUSTED_ACR);
-        let confirmed = verify(&versioned, &claims, true).unwrap();
+        let confirmed = verify(&policy, &claims, true).unwrap();
         assert!(matches!(confirmed.role, FederatedRole::Member));
         assert!(confirmed.privilege.is_none());
         assert_eq!(
@@ -1934,17 +1889,9 @@ mod tests {
             )
         };
 
-        let mut provider = versioned_config(settings::LoginAssurance::ProviderSession);
-        let AssurancePolicy::V1 {
-            privileged,
-            accepted_acr,
-            ..
-        } = &mut provider.policy
-        else {
-            panic!("expected versioned settings");
-        };
-        *privileged = settings::PrivilegedAssurance::ProviderSession;
-        let configured_acr = std::mem::take(accepted_acr);
+        let mut provider = policy_config(settings::LoginAssurance::ProviderSession);
+        provider.policy.privileged = settings::PrivilegedAssurance::ProviderSession;
+        let configured_acr = std::mem::take(&mut provider.policy.accepted_acr);
 
         let admin = verify(&provider, &claims, false).unwrap();
         assert_eq!(admin.role, FederatedRole::Administrator);
@@ -1977,10 +1924,7 @@ mod tests {
                 .use_confirmed_until
                 .is_none()
         );
-        let AssurancePolicy::V1 { accepted_acr, .. } = &mut provider.policy else {
-            panic!("expected versioned settings");
-        };
-        *accepted_acr = configured_acr;
+        provider.policy.accepted_acr = configured_acr;
         assert!(
             verify(&provider, &claims, false)
                 .unwrap()
@@ -2014,6 +1958,7 @@ mod tests {
         let claims = json!({
             "iss": ISSUER, "aud": [CLIENT_ID], "sub": "CaseSensitive-1",
             "iat": now, "exp": now + 300, "nonce": nonce, "acr": TRUSTED_ACR,
+            "sinete_roles": ["sinete-access"],
             "email": "ignored@example.test", "amr": ["mfa"]
         });
         let header = json!({"kid": "key-1", "alg": "RS256"});
@@ -2076,17 +2021,40 @@ mod tests {
         encryption_key["use"] = json!("enc");
         let keys = serde_json::from_value(json!({"keys": [encryption_key]})).unwrap();
         assert!(verification_key(&keys, Some("key-1")).is_err());
+    }
 
-        let mut config = config;
-        config.admin = Some(AdminPolicy {
-            role_claim: "sinete_roles".into(),
-            admin_roles: vec!["sinete-admin".into()],
-            auditor_roles: vec!["sinete-auditor".into()],
-            organization: "Sample Org".into(),
+    /// A policy whose role claim (`groups`) is not its admission claim
+    /// (`access`), so a test of the roles reads the role path and nothing else.
+    fn separate_claims_config() -> ProviderConfig {
+        let mut config = config();
+        config.policy.admission.claim = "access".into();
+        config.admin.role_claim = "groups".into();
+        config
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the role claim and the lease windows reuse one RSA fixture"
+    )]
+    fn the_role_claim_and_the_lease_windows_follow_the_signed_claims() {
+        let nonce = random_value().unwrap();
+        let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
+        let public = pair.public_key();
+        let key = DecodingKey::from_rsa_components(
+            &URL_SAFE_NO_PAD.encode(public.modulus().big_endian_without_leading_zero()),
+            &URL_SAFE_NO_PAD.encode(public.exponent().big_endian_without_leading_zero()),
+        )
+        .unwrap();
+        let now = unix_now().unwrap();
+        let header = json!({"kid": "key-1", "alg": "RS256"});
+        let mut claims = json!({
+            "iss": ISSUER, "aud": CLIENT_ID, "sub": "CaseSensitive-1",
+            "iat": now, "exp": now + 300, "nonce": nonce, "acr": TRUSTED_ACR,
+            "auth_time": now, "access": ["sinete-access"]
         });
-        let mut claims = claims;
-        claims["auth_time"] = json!(now);
-        let verify = |claims: &Value| {
+        let config = separate_claims_config();
+        let verify = |claims: &Value, fresh: bool| {
             verify_id_token(
                 &sign(claims, &header, &pair),
                 &key,
@@ -2094,63 +2062,83 @@ mod tests {
                 &nonce,
                 now,
                 now,
-                false,
+                fresh,
             )
         };
-        assert!(verify(&claims).unwrap().privilege.is_none());
-        let verify_reauth = |claims: &Value| {
-            verify_id_token(
-                &sign(claims, &header, &pair),
-                &key,
-                &config,
-                &nonce,
-                now,
-                now,
-                true,
-            )
-        };
-        assert!(matches!(
-            verify_reauth(&claims).unwrap().role,
-            FederatedRole::Member
-        ));
-        claims["auth_time"] = json!(now - 6);
-        assert!(verify_reauth(&claims).is_err());
-        claims["auth_time"] = json!(now);
-        claims["sinete_roles"] = json!(["Sinete-Admin"]);
-        assert!(verify(&claims).unwrap().privilege.is_none());
-        claims["sinete_roles"] = json!(["sinete-auditor"]);
-        let auditor = verify(&claims).unwrap();
-        assert!(matches!(auditor.role, FederatedRole::Auditor));
-        assert_eq!(
-            auditor.privilege,
+        let lease = |until: u64| {
             Some(PrivilegedLease::VerifiedUntil(
-                i64::try_from(now + PRIVILEGED_TTL).unwrap()
+                i64::try_from(until).unwrap(),
             ))
+        };
+
+        // No role claim, or roles in the admission claim: a member.
+        assert_eq!(verify(&claims, false).unwrap().role, FederatedRole::Member);
+        claims["access"] = json!(["sinete-access", "sinete-admin", "sinete-auditor"]);
+        let member = verify(&claims, true).unwrap();
+        assert_eq!(member.role, FederatedRole::Member);
+        assert!(member.privilege.is_none());
+        claims["access"] = json!(["sinete-access"]);
+
+        // The role claim must be an array of strings.
+        claims["groups"] = json!("sinete-admin");
+        assert!(matches!(
+            verify(&claims, false),
+            Err(OidcError::InvalidIdToken)
+        ));
+        claims["groups"] = json!(["sinete-admin", 0]);
+        assert!(matches!(
+            verify(&claims, false),
+            Err(OidcError::InvalidIdToken)
+        ));
+
+        // Values match exactly, and the administrator role wins.
+        claims["groups"] = json!(["Sinete-Admin"]);
+        assert_eq!(verify(&claims, false).unwrap().role, FederatedRole::Member);
+        claims["groups"] = json!(["sinete-auditor"]);
+        assert_eq!(verify(&claims, false).unwrap().role, FederatedRole::Auditor);
+        claims["groups"] = json!(["sinete-auditor", "sinete-admin"]);
+        assert_eq!(
+            verify(&claims, false).unwrap().role,
+            FederatedRole::Administrator
         );
+
+        // A privileged lease starts at `auth_time` and never outlives the token
+        // or the policy's maximum age; a re-authentication needs a recent one.
+        claims["groups"] = json!(["sinete-auditor"]);
+        assert!(verify(&claims, false).unwrap().privilege.is_none());
+        assert_eq!(verify(&claims, true).unwrap().privilege, lease(now + 120));
         claims["auth_time"] = json!(now - 3);
         assert_eq!(
-            verify(&claims).unwrap().privilege,
-            Some(PrivilegedLease::VerifiedUntil(
-                i64::try_from(now - 3 + PRIVILEGED_TTL).unwrap()
-            ))
+            verify(&claims, true).unwrap().privilege,
+            lease(now - 3 + 120)
         );
-        claims["auth_time"] = json!(now - 6);
-        assert!(verify(&claims).unwrap().privilege.is_none());
-        assert!(verify_reauth(&claims).is_err());
         claims["auth_time"] = json!(now);
-        claims["sinete_roles"] = json!(["sinete-auditor", "sinete-admin"]);
+        claims["exp"] = json!(now + 10);
+        assert_eq!(verify(&claims, true).unwrap().privilege, lease(now + 10));
+        claims["exp"] = json!(now + 300);
+        for auth_time in [now - 6, now + 1] {
+            claims["auth_time"] = json!(auth_time);
+            assert!(verify(&claims, false).unwrap().privilege.is_none());
+            assert!(matches!(
+                verify(&claims, true),
+                Err(OidcError::AssuranceRequired {
+                    role: FederatedRole::Auditor,
+                    ..
+                })
+            ));
+        }
+        claims.as_object_mut().unwrap().remove("auth_time");
         assert!(matches!(
-            verify(&claims).unwrap().role,
-            FederatedRole::Administrator
+            verify(&claims, true),
+            Err(OidcError::AssuranceRequired { .. })
         ));
-        claims["sinete_roles"] = json!("sinete-admin");
-        assert!(verify(&claims).is_err());
-        claims["sinete_roles"] = json!(["sinete-admin", 0]);
-        assert!(verify(&claims).is_err());
-        claims["sinete_roles"] = json!(["sinete-admin"]);
+
+        // A member needs no fresh authentication time.
+        claims["groups"] = json!(["Sinete-Admin"]);
         claims["auth_time"] = json!(now - 6);
-        assert!(verify(&claims).unwrap().privilege.is_none());
-        assert!(verify_reauth(&claims).is_err());
+        let member = verify(&claims, true).unwrap();
+        assert_eq!(member.role, FederatedRole::Member);
+        assert!(member.privilege.is_none());
     }
 
     #[test]
@@ -2363,7 +2351,7 @@ mod tests {
     fn the_private_address_setting_is_not_part_of_the_registration() {
         let kek = TestKek::new();
         let builders: [fn() -> ProviderConfig; 2] = [config, || {
-            versioned_config(settings::LoginAssurance::VerifiedMfa)
+            policy_config(settings::LoginAssurance::VerifiedMfa)
         }];
         for build in builders {
             let closed =

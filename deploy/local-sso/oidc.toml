@@ -1,18 +1,26 @@
-enabled = true
+# The OIDC policy of the local Keycloak realm (realm.json): one format, no
+# version key. The Vault reads it through the [login] table of its generated
+# vault.toml. Keycloak's level 1 is single-factor password authentication in
+# this lab, so neither sign-in nor the administrator role asks for MFA.
 
-[provider]
+[oidc]
 issuer = "https://localhost:7444/realms/sinete-local"
-authorization_endpoint = "https://localhost:7444/realms/sinete-local/protocol/openid-connect/auth"
-token_endpoint = "https://localhost:7444/realms/sinete-local/protocol/openid-connect/token"
-jwks_uri = "https://localhost:7444/realms/sinete-local/protocol/openid-connect/certs"
 client_id = "sinete"
-# Keycloak's level 1 is single-factor password authentication in this lab.
-trusted_acr = "1"
-require_response_issuer = true
 organization = "Sinete Local"
-role_claim = "sinete_roles"
-admin_role = "sinete-admin"
-auditor_role = "sinete-auditor"
 
-[provider.authentication]
-method = "public"
+# Every account that may use Sinete holds the sinete-user client role of the
+# realm; the administrator also holds sinete-admin.
+[admission]
+claim = "sinete_roles"
+any_of = ["sinete-user"]
+
+[roles]
+claim = "sinete_roles"
+admin = ["sinete-admin"]
+auditor = ["sinete-auditor"]
+
+[assurance]
+login = "provider_session"
+privileged = "provider_session"
+accepted_acr = []
+max_age_seconds = 300

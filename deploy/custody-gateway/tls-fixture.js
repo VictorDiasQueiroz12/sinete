@@ -52,11 +52,11 @@ tls.createServer({
   ca: pem("issuer.crt"),
   requestCert: true,
   rejectUnauthorized: true,
-  ALPNProtocols: ["sinete-edge/1"],
+  ALPNProtocols: ["sinete-edge"],
 }, (connection) => {
   if (!connection.authorized ||
       connection.getPeerCertificate().subjectaltname !== "URI:urn:sinete:device:test-pc" ||
-      connection.alpnProtocol !== "sinete-edge/1") {
+      connection.alpnProtocol !== "sinete-edge") {
     connection.destroy();
     return;
   }
