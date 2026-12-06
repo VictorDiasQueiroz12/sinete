@@ -41,11 +41,13 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete-db", "sinete-core"),
     ("sinete-edge", "sinete-core"),
     ("sinete-edge", "sinete-db"),
+    ("sinete-edge", "sinete-packs"),
     ("sinete-edge", "sinete-proto"),
     ("sinete-tasks", "sinete-core"),
     ("sinete-tasks", "sinete-db"),
     ("sinete-vault", "sinete-core"),
     ("sinete-vault", "sinete-db"),
+    ("sinete-vault", "sinete-packs"),
     ("sinete-vault", "sinete-proto"),
     ("sinete-vault", "sinete-rc2-ffi"),
 ];

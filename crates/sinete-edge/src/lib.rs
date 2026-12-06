@@ -19,7 +19,6 @@
 //! [`EdgeServer::serve`] runs the process with its production parts
 //! ([`EdgeDeps::production`]).
 
-pub mod apps;
 pub mod ca;
 pub mod config;
 pub mod content;
@@ -45,6 +44,7 @@ use tonic::codegen::{Body, Bytes, StdError};
 
 pub use config::{Config, DEFAULT_PORT};
 pub use packs::ApplicationPack;
+pub use sinete_packs::apps;
 
 use grpc::{
     CertificateChains, GrpcRemoteSigner, PemDirectoryChains, StaticChains, VaultClientOptions,
