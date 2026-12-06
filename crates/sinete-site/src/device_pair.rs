@@ -6,7 +6,7 @@ use std::sync::Arc;
 use aws_lc_rs::{constant_time::verify_slices_are_equal, digest, rand};
 use axum::{
     Form, Json, Router,
-    extract::{DefaultBodyLimit, State},
+    extract::{DefaultBodyLimit, RawQuery, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -21,10 +21,11 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::{
-    auth::AuthError,
+    auth::{AuthError, CookieKind},
     http::{Console, ConsoleState, read_session, read_session_in_tx},
     oidc::OidcClient,
     policy_revision,
+    session_source::SessionSource,
     store::{Session, audit, user_event},
     ui::{self, WorkspacePage},
 };
@@ -254,12 +255,70 @@ async fn issue(
     .await?)
 }
 
-async fn index(State(state): ConsoleState, headers: HeaderMap) -> Result<Markup, AuthError> {
+const NOTICE_APPROVED: &str = "Pareamento autorizado. Volte ao agente para concluir.";
+const NOTICE_REVOKED: &str = "Acesso do dispositivo revogado.";
+const NOTICE_INVALID: &str = "Código inválido ou expirado.";
+
+/// The notice the Vault's `303` after a form names
+/// (`docs/protocol/internal-devices-v1.md`). Unknown keys are ignored. The
+/// query carries nothing else: no code, no pairing.
+fn page_notice(query: Option<&str>) -> Option<&'static str> {
+    let mut notice = None;
+    for (name, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
+        match (&*name, &*value) {
+            ("notice", "approved") => notice = Some(NOTICE_APPROVED),
+            ("notice", "revoked") => notice = Some(NOTICE_REVOKED),
+            ("notice", "invalid") => notice = Some(NOTICE_INVALID),
+            _ => {}
+        }
+    }
+    notice
+}
+
+async fn index(
+    State(state): ConsoleState,
+    headers: HeaderMap,
+    RawQuery(query): RawQuery,
+) -> Result<Markup, AuthError> {
     let client = provider(&state)?;
     let (session, _) = read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    page(&state, client, &session, None, None).await
+    let devices = devices_view(&state, client, &session, &headers).await?;
+    Ok(render(
+        &session,
+        &devices,
+        None,
+        page_notice(query.as_deref()),
+    ))
+}
+
+/// The devices the page lists, from the configured source: the Vault's devices
+/// endpoint, or today's query.
+async fn devices_view(
+    state: &Console,
+    client: &OidcClient,
+    session: &Session,
+    headers: &HeaderMap,
+) -> Result<Vec<String>, AuthError> {
+    match &state.sessions {
+        SessionSource::Database => database_devices(state, client, session).await,
+        SessionSource::Vault(vault) => {
+            let proof = state
+                .origin
+                .cookie_hash(headers, CookieKind::Session)
+                .ok_or(AuthError::Unauthorized)?;
+            let list = vault
+                .devices(&proof)
+                .await?
+                .ok_or(AuthError::Unauthorized)?;
+            let mut devices = list.devices;
+            devices.extend(list.pending);
+            devices.sort();
+            devices.dedup();
+            Ok(devices)
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -323,28 +382,16 @@ async fn manage(
                     }),
                     None,
                 ),
-                None => (
-                    StatusCode::NOT_FOUND,
-                    None,
-                    Some("Código inválido ou expirado."),
-                ),
+                None => (StatusCode::NOT_FOUND, None, Some(NOTICE_INVALID)),
             }
         }
         Action::Approve => {
             let pair_id = form.pair_id.ok_or(AuthError::Input)?;
             let hash = code_hash(form.code.as_deref().ok_or(AuthError::Input)?)?;
             if approve(&mut tx, &session, client, pair_id, hash.as_ref()).await? {
-                (
-                    StatusCode::OK,
-                    None,
-                    Some("Pareamento autorizado. Volte ao agente para concluir."),
-                )
+                (StatusCode::OK, None, Some(NOTICE_APPROVED))
             } else {
-                (
-                    StatusCode::NOT_FOUND,
-                    None,
-                    Some("Código inválido ou expirado."),
-                )
+                (StatusCode::NOT_FOUND, None, Some(NOTICE_INVALID))
             }
         }
         Action::Revoke => {
@@ -354,18 +401,12 @@ async fn manage(
                 .filter(|id| valid_device_id(id))
                 .ok_or(AuthError::Input)?;
             revoke(&mut tx, &session, device).await?;
-            (
-                StatusCode::OK,
-                None,
-                Some("Acesso do dispositivo revogado."),
-            )
+            (StatusCode::OK, None, Some(NOTICE_REVOKED))
         }
     };
     tx.commit().await?;
-    Ok((
-        status,
-        page(&state, client, &session, review.as_ref(), notice).await?,
-    ))
+    let devices = database_devices(&state, client, &session).await?;
+    Ok((status, render(&session, &devices, review.as_ref(), notice)))
 }
 
 async fn approve(
@@ -475,14 +516,13 @@ pub(crate) async fn transfer(
     Ok(())
 }
 
-async fn page(
+/// The console's own query for the devices the page lists.
+async fn database_devices(
     state: &Console,
     client: &OidcClient,
     session: &Session,
-    review: Option<&Review>,
-    notice: Option<&str>,
-) -> Result<Markup, AuthError> {
-    let devices: Vec<String> = sqlx::query_scalar(
+) -> Result<Vec<String>, AuthError> {
+    Ok(sqlx::query_scalar(
         "SELECT a.device_id FROM custody.agent_sessions AS a
          JOIN custody.console_sessions AS s ON s.id = a.session_id
          WHERE s.user_id = $1 AND a.registration = $2 AND a.expires_at > clock_timestamp()
@@ -497,8 +537,16 @@ async fn page(
     .bind(session.user_id)
     .bind(client.registration())
     .fetch_all(&state.pool)
-    .await?;
-    Ok(ui::workspace(
+    .await?)
+}
+
+fn render(
+    session: &Session,
+    devices: &[String],
+    review: Option<&Review>,
+    notice: Option<&str>,
+) -> Markup {
+    ui::workspace(
         session,
         WorkspacePage::Devices,
         &html! {
@@ -557,7 +605,7 @@ async fn page(
                 }
             }
         },
-    ))
+    )
 }
 
 fn valid_device_id(value: &str) -> bool {
@@ -618,6 +666,37 @@ fn code_hash(code: &str) -> Result<digest::Digest, AuthError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_query_carries_a_notice_and_never_a_code() {
+        assert_eq!(page_notice(Some("notice=approved")), Some(NOTICE_APPROVED));
+        assert_eq!(page_notice(Some("notice=revoked")), Some(NOTICE_REVOKED));
+        assert_eq!(page_notice(Some("notice=invalid")), Some(NOTICE_INVALID));
+        assert_eq!(page_notice(Some("notice=other")), None);
+        assert_eq!(page_notice(Some("review=ABCDE-FGHJK")), None);
+        assert_eq!(page_notice(None), None);
+        // Without a pairing to review, the page has no confirmation form, so a
+        // link cannot carry one (database source: the same `render`).
+        let session = Session {
+            id: Uuid::now_v7(),
+            user_id: Uuid::now_v7(),
+            organization_id: Uuid::now_v7(),
+            is_admin: false,
+            is_auditor: false,
+            oidc_registration: None,
+            oidc_admin_issued_at: None,
+            oidc_auditor_issued_at: None,
+            expires_at: 0,
+            oidc_privileged_until: None,
+            display_name: String::new(),
+            organization_name: String::new(),
+        };
+        let page = render(&session, &[], None, page_notice(Some("review=ABCDE-FGHJK")));
+        let page = page.into_string();
+        assert!(!page.contains("Confirmar dispositivo"));
+        assert!(!page.contains("value=\"approve\""));
+        assert!(!page.contains("ABCDE-FGHJK"));
+    }
 
     #[test]
     fn verification_values_have_distinct_formats() {

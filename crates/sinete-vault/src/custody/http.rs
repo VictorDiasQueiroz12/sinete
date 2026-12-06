@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use uuid::Uuid;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::{Custody, login_http, login_passkeys_http, store, tls::Peer};
+use super::{Custody, login_http, login_pairing_http, login_passkeys_http, store, tls::Peer};
 use sinete_keys::a1::{A1Error, CertificateContext};
 
 const MAX_BUNDLE: usize = 1024 * 1024;
@@ -99,6 +99,7 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
             // headers wrap the peer check, so its refusals carry them too.
             .merge(
                 login_http::internal_routes()
+                    .merge(login_pairing_http::internal_routes())
                     .merge(login_passkeys_http::internal_routes())
                     .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer))
                     .layer(from_fn(login_http::no_store)),
@@ -110,6 +111,15 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
                     .merge(login_passkeys_http::browser_routes(&state))
                     .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
                     .layer(from_fn(login_http::harden)),
+            )
+            // Device pairing (plan 0003, L9): the agent's machine endpoints and
+            // the page's form, for the same peer and with the same headers.
+            .merge(
+                login_pairing_http::routes(&state)
+                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
+                    .layer(from_fn(login_http::harden))
+                    // Outside `harden`: the confirmation page has a form.
+                    .layer(from_fn(login_pairing_http::form_headers)),
             )
         } else {
             routes
@@ -315,7 +325,10 @@ async fn mutate(
     Ok(())
 }
 
-async fn read_body(body: &mut Body, limit: usize) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
+pub(super) async fn read_body(
+    body: &mut Body,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
     let mut raw = Zeroizing::new(Vec::with_capacity(limit));
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;

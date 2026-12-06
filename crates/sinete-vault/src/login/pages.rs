@@ -235,6 +235,38 @@ impl AccessPage {
     }
 }
 
+/// The confirmation a person sees after typing a pairing code: the device and
+/// the code to compare with the agent's screen, and the form that approves it.
+///
+/// The Vault renders it because the pairing must not travel in an address: the
+/// page exists only as the answer to the `POST` that carried the typed code.
+/// Every value is escaped; the page carries the only form of these pages, so
+/// its route gives it a `form-action 'self'` policy.
+pub(crate) fn device_review(session_id: &str, pair_id: &str, device: &str, code: &str) -> Markup {
+    access_page(
+        "Confira o dispositivo",
+        "Compare o código e o identificador com os dados que aparecem no agente.",
+        &html! {
+            dl {
+                dt { "Identificador do dispositivo" }
+                dd { code { (device) } }
+                dt { "Código de pareamento" }
+                dd { code { (code) } }
+            }
+            form method="post" action="/devices" {
+                input type="hidden" name="action" value="approve";
+                input type="hidden" name="session_id" value=(session_id);
+                input type="hidden" name="pair_id" value=(pair_id);
+                input type="hidden" name="code" value=(code);
+                div class="access-actions" {
+                    button type="submit" class="primary-action" { "Confirmar dispositivo" }
+                    a class="secondary-action" href="/devices" { "Cancelar" }
+                }
+            }
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,6 +322,24 @@ mod tests {
             assert!(page.contains("src=\"/assets/console.js\""));
             assert!(page.contains("<h1>"));
         }
+    }
+
+    #[test]
+    fn the_device_review_is_static_and_escapes_every_value() {
+        let page = device_review(
+            "00000000-0000-0000-0000-000000000000",
+            "11111111-1111-1111-1111-111111111111",
+            "<b onmouseover=x>\"&",
+            "ABCDE-FGHJK",
+        )
+        .into_string();
+        assert_static(&page);
+        assert!(!page.contains("<b onmouseover"));
+        assert!(page.contains("&lt;b onmouseover=x&gt;&quot;&amp;"));
+        assert!(page.contains("name=\"action\" value=\"approve\""));
+        assert!(page.contains("action=\"/devices\""));
+        assert!(page.contains("href=\"/devices\""));
+        assert!(page.contains("ABCDE-FGHJK"));
     }
 
     #[test]
