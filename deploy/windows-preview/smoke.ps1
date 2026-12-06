@@ -19,6 +19,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$Archive = (Resolve-Path -LiteralPath $Archive).Path
 $out = New-Item -Force -ItemType Directory -Path $OutputDirectory
 $work = Join-Path ([System.IO.Path]::GetTempPath()) "sinete-smoke-$([guid]::NewGuid())"
 $logFile = Join-Path $env:LOCALAPPDATA 'Sinete\agent-ui.log'
@@ -117,7 +118,7 @@ try {
     $bundle = Join-Path $work 'Sinete Preview'
     Push-Location $bundle
     try {
-        & (Join-Path $bundle 'verify.ps1') -Archive (Resolve-Path -LiteralPath $Archive).Path | Out-Host
+        & (Join-Path $bundle 'verify.ps1') -Archive $Archive | Out-Host
     }
     finally {
         Pop-Location
