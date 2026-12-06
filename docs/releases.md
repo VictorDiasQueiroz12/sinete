@@ -17,6 +17,10 @@ macOS launcher also opens the app on a real agent profile when started with
 `--real`; without it the launcher still shows the simulated UI. The desktop
 archives ship without publisher signing or macOS notarization.
 
+An operator upgrading a Custody installation follows [upgrade.md](upgrade.md):
+the order of operations, the keys that changed and the rollback limits. Each
+release that changes configuration or the database adds its steps there.
+
 A pull request that touches a build input or a manual run of the **release**
 workflow validates and uploads the archives to that workflow run.
 
