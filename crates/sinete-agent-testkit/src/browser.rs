@@ -52,12 +52,13 @@ pub struct FakeBrowser {
     executable: PathBuf,
 }
 
-/// Builds the helper once per test binary and returns its path. A nested
-/// `cargo build` of a crate without dependencies: it takes a moment and
-/// does not disturb the features of the build that runs the tests.
-fn helper() -> &'static Path {
-    static HELPER: OnceLock<PathBuf> = OnceLock::new();
-    HELPER.get_or_init(|| {
+/// Builds the helper crate once per test binary and returns the directory
+/// that holds its executables. A nested `cargo build` of a crate without
+/// dependencies: it takes a moment and does not disturb the features of the
+/// build that runs the tests.
+fn helpers() -> &'static Path {
+    static HELPERS: OnceLock<PathBuf> = OnceLock::new();
+    HELPERS.get_or_init(|| {
         // target/<profile>/deps/<test binary>
         let test_binary = std::env::current_exe().unwrap();
         let profile_dir = test_binary
@@ -83,17 +84,36 @@ fn helper() -> &'static Path {
         }
         let status = build.status().unwrap();
         assert!(status.success(), "cannot build sinete-agent-fake-browser");
-        let path = profile_dir.join(format!("sinete-agent-fake-browser{EXE_SUFFIX}"));
-        assert!(path.is_file(), "{} was not built", path.display());
-        path
+        profile_dir
     })
+}
+
+/// The path of one of the helper crate's executables, built.
+pub(crate) fn helper(name: &str) -> PathBuf {
+    let path = helpers().join(format!("{name}{EXE_SUFFIX}"));
+    assert!(path.is_file(), "{} was not built", path.display());
+    path
+}
+
+/// Waits for the helper in `dir` to publish `pid` (last) and reads what it
+/// wrote: its arguments, one per line, and its process id.
+pub(crate) async fn started_in(dir: &Path) -> Started {
+    let pid = dir.join("pid");
+    wait::until("the browser to start", || pid.is_file()).await;
+    let pid = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+    let arguments = fs::read_to_string(dir.join("argv"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    Started { arguments, pid }
 }
 
 impl FakeBrowser {
     /// Copies the helper into `dir` (which must exist) and configures it.
     pub fn install(dir: &Path, behavior: Behavior) -> Self {
         let executable = dir.join(format!("browser{EXE_SUFFIX}"));
-        fs::copy(helper(), &executable).unwrap();
+        fs::copy(helper("sinete-agent-fake-browser"), &executable).unwrap();
         let flags: Vec<&str> = [
             (behavior.hold_profile_file, "hold"),
             (behavior.late_write, "late"),
@@ -122,15 +142,7 @@ impl FakeBrowser {
     /// Waits for the browser to start and returns what it was started
     /// with.
     pub async fn started(&self) -> Started {
-        let pid = self.dir.join("pid");
-        wait::until("the fake browser to start", || pid.is_file()).await;
-        let pid = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
-        let arguments = fs::read_to_string(self.dir.join("argv"))
-            .unwrap()
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        Started { arguments, pid }
+        started_in(&self.dir).await
     }
 
     /// Whether the browser process is alive: it holds an exclusive lock on

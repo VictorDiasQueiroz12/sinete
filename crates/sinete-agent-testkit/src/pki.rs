@@ -9,7 +9,7 @@ use rcgen::{
     PublicKeyData, SanType,
 };
 use rustls::{ServerConfig, crypto::aws_lc_rs::default_provider};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
 
 /// Device id in the device certificate's `urn:sinete:device:<id>` URI SAN.
 pub const DEVICE_ID: &str = "pc-test-1";
@@ -156,6 +156,23 @@ impl Pki {
     /// CA: the base64 SHA-256 of its `SubjectPublicKeyInfo`.
     pub fn portal_ca_pin(&self) -> String {
         STANDARD.encode(digest(&SHA256, &self.portal_ca_spki))
+    }
+
+    /// The portal's TLS configuration: its certificate followed by the
+    /// portal CA's, as the real Edge presents it, so that a browser that
+    /// pins the CA's key (`--ignore-certificate-errors-spki-list`) finds it
+    /// in the chain. HTTP/1.1 only.
+    pub fn portal_server_config(&self) -> ServerConfig {
+        let ca = CertificateDer::from_pem_slice(self.portal_ca_pem.as_bytes()).unwrap();
+        ServerConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![self.portal.cert_der.clone(), ca],
+                self.portal.key_der.clone_key(),
+            )
+            .unwrap()
     }
 
     /// A TLS server configuration with the server certificate, no client

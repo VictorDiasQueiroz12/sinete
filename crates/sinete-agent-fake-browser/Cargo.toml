@@ -12,6 +12,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[[bin]]
+name = "sinete-agent-fake-browser"
+path = "src/main.rs"
+
+# Runs a real browser headless for the real-browser test; see its docs.
+[[bin]]
+name = "sinete-agent-browser-wrapper"
+path = "src/wrapper.rs"
+
 # No dependencies on purpose: the tests build this crate on demand with a
 # nested `cargo build`, which must stay quick and independent of the features
 # the rest of the workspace turns on.
