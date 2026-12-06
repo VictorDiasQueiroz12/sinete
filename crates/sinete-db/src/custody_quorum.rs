@@ -41,9 +41,16 @@ impl From<sqlx::Error> for Error {
 /// Callers must use the exact registered OIDC issuer and subject. The account
 /// must already have signed in to Custody. Adding membership also requires the
 /// identity to currently be observed as an admitted, enabled SSO administrator.
-/// The account still enrolls its own passkey through Workspace `/account`.
-/// Returns true for an applied change and false when already in the desired
-/// state.
+/// The account enrolls its own passkey through Workspace `/account`; a passkey
+/// registered through a session does not count toward a quorum
+/// (`console_webauthn_credentials.counts`). This command is the owner path that
+/// makes it count: granting membership marks every passkey the account holds
+/// in the same transaction, and running it again for a current member marks
+/// the passkeys registered since (first member, recovery). Revoking membership
+/// clears the mark. Passkeys of members who are already in the quorum are
+/// enrolled by an approved `custody.passkey.enrol` change instead.
+/// Returns true for an applied change (membership or passkeys) and false when
+/// already in the desired state.
 ///
 /// # Errors
 ///
@@ -97,7 +104,7 @@ pub async fn set_membership(
         .await?
         .ok_or(Error::Ineligible)?;
     let group = format!("custody-quorum-{browser_org}");
-    let changed = if enabled {
+    let membership = if enabled {
         sqlx::query(
             "INSERT INTO public.console_groups (id, org_id, name, admin)
              VALUES ($1, $2, 'Custody approval administrators', TRUE) ON CONFLICT DO NOTHING",
@@ -137,7 +144,18 @@ pub async fn set_membership(
         .execute(&mut *tx)
         .await?
     };
-    if changed.rows_affected() == 0 {
+    // Same transaction as the membership: this is the owner's decision that
+    // the account's passkeys count (or, on revoke, no longer count).
+    let marked = sqlx::query(
+        "UPDATE public.console_webauthn_credentials SET counts = $2
+         WHERE user_id = $1 AND counts <> $2",
+    )
+    .bind(&workspace_user)
+    .bind(enabled)
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if membership.rows_affected() == 0 && marked == 0 {
         tx.rollback().await?;
         return Ok(false);
     }
@@ -149,7 +167,8 @@ pub async fn set_membership(
     let event = AuditEvent::new(EventKind::RuleChanged, operator.clone())
         .with("action", action)
         .with("organization_id", browser_org.to_string())
-        .with("user_id", browser_user.to_string());
+        .with("user_id", browser_user.to_string())
+        .with("passkeys_marked", marked.to_string());
     custody_ledger::append(&mut tx, &event)
         .await
         .map_err(|_| Error::Audit)?;
