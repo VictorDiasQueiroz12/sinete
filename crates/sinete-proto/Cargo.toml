@@ -1,7 +1,7 @@
 [package]
 name = "sinete-proto"
 description = "Internal gRPC contracts between the Sinete processes, generated from the proto directory"
-license = "AGPL-3.0-only"
+license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

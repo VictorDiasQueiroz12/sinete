@@ -4,7 +4,7 @@ own in its Cargo.toml.
 AGPL-3.0-only (LICENSES/AGPL-3.0-only.txt)
   The server: crates/sinete, crates/sinete-vault, crates/sinete-edge,
   crates/sinete-console, crates/sinete-custody-console, crates/sinete-db,
-  crates/sinete-rc2-ffi, crates/sinete-tasks, crates/sinete-proto.
+  crates/sinete-rc2-ffi, crates/sinete-tasks.
   It is also the license of every file in this repository that is not listed
   under Apache-2.0 below, such as documentation, deployment files and country
   packs.
@@ -12,10 +12,12 @@ AGPL-3.0-only (LICENSES/AGPL-3.0-only.txt)
 Apache-2.0 (LICENSES/Apache-2.0.txt)
   Shared and PC-side code: crates/sinete-core, crates/sinete-agent,
   crates/sinete-agent-ui, crates/sinete-ksp, crates/sinete-pkcs11.
+  The wire contracts: proto/ and crates/sinete-proto.
 
 Anyone who offers a modified Sinete server as a network service must publish
-those changes. The parts that run on users' PCs, and the core types they
-share with the server, stay easy to integrate.
+those changes. The parts that run on users' PCs, the core types they share
+with the server and the wire contracts stay easy to integrate, so anyone can
+write a client.
 
 Contributions
   Contributions from outside Ryro are accepted under the contributor license

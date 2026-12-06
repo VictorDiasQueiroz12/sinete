@@ -19,9 +19,13 @@ policy and commercial licenses.
 
 Keep the licenses of ADR 0007 and add the pieces that were missing.
 
-- **Default license.** A file that is not in an Apache-2.0 crate is
-  AGPL-3.0-only. This covers documentation, deployment files and country
-  packs, which had no stated license.
+- **Default license.** A file that is not in an Apache-2.0 crate or in
+  `proto/` is AGPL-3.0-only. This covers documentation, deployment files and
+  country packs, which had no stated license.
+- **Wire contracts.** `proto/` and `sinete-proto` move from AGPL-3.0-only to
+  Apache-2.0. A client written by someone else can use the contracts and the
+  generated code without becoming AGPL. Ryro wrote all of this code, so no
+  one else has to agree to the change.
 - **Contributor license agreement.** A contribution from outside Ryro is
   merged only after its author agrees to `CLA.md`. The author keeps the
   copyright and gives Ryro a license that includes the right to sublicense.
@@ -40,6 +44,8 @@ No license that restricts hosting is adopted.
   and billing, outside this repository. This holds while every outside
   contribution comes with the agreement, so the agreement has to be in place
   before the first one.
+- `sinete-proto` depends only on permissively licensed crates, and the rule
+  that Apache-2.0 crates never depend on AGPL-3.0 crates now applies to it.
 - Third-party dependencies stay permissive (`deny.toml`), so none of them
   limits how Ryro licenses the server.
 - Agreement is recorded by a checkbox in the pull request. A tool that blocks

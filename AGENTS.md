@@ -17,7 +17,7 @@ the commit fails, the action does not happen.
 |---|---|---|
 | `sinete-core` | Domain types, `audit`, `ledger` chain, crypto primitives. No network, no database. | Apache-2.0 |
 | `sinete-db` | sqlx migrations, per-process roles, ledger store, queues | AGPL-3.0-only |
-| `sinete-proto` | Generated gRPC code from `proto/` | AGPL-3.0-only |
+| `sinete-proto` | Generated gRPC code from `proto/` | Apache-2.0 |
 | `sinete-vault` / `sinete-edge` / `sinete-console` | One process each | AGPL-3.0-only |
 | `sinete` | The binary and CLI | AGPL-3.0-only |
 | `sinete-agent*`, `sinete-ksp`, `sinete-pkcs11` | PC side | Apache-2.0 |
