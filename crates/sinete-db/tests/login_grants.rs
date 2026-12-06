@@ -491,3 +491,257 @@ async fn sso_policy_lock_runs_under_the_vault_role(pool: PgPool) -> TestResult {
     tx.rollback().await?;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Plan 0003, L8: the Vault registers passkeys and moves their counters through
+// two definer functions. No table grant changed: the matrix above and
+// `vault_stores.rs` still hold, and the Vault still cannot update the credential
+// table or read the user table directly.
+// ---------------------------------------------------------------------------
+
+const APPROVER: &str = "custody.vault_approver(uuid, uuid, uuid, text)";
+const ADVANCE: &str = "custody.vault_advance_passkey_counter(bytea, text, bigint, bigint)";
+
+async fn can_execute(pool: &PgPool, role: &str, function: &str) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT has_function_privilege($1::name, $2::regprocedure, 'EXECUTE')")
+        .bind(role)
+        .bind(function)
+        .fetch_one(pool)
+        .await
+}
+
+/// A Workspace user with one passkey whose counter is `count`.
+async fn passkey(pool: &PgPool, id: &str, count: i64) -> Result<Vec<u8>, sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO public.console_organizations (id, name) VALUES ('org-passkey', 'Passkeys')
+         ON CONFLICT DO NOTHING",
+    )
+    .execute(pool)
+    .await?;
+    let email = format!("{}@example.invalid", id.replace(':', "-"));
+    sqlx::query(
+        "INSERT INTO public.console_users
+             (id, org_id, email, display_name, origin, webauthn_user_handle)
+         VALUES ($1, 'org-passkey', $2, 'Passkey user', 'sso', sha256(convert_to($1::text, 'UTF8')))",
+    )
+    .bind(id)
+    .bind(email)
+    .execute(pool)
+    .await?;
+    let credential = sqlx::query_scalar(
+        "INSERT INTO public.console_webauthn_credentials
+             (credential_id, user_id, public_key_cose, public_key_sec1, sign_count, aaguid, label)
+         VALUES (sha256(convert_to('c' || $1::text, 'UTF8')), $1, decode(repeat('01', 64), 'hex'),
+                 decode(repeat('02', 65), 'hex'), $2, decode(repeat('00', 16), 'hex'), 'Key')
+         RETURNING credential_id",
+    )
+    .bind(id)
+    .bind(count)
+    .fetch_one(pool)
+    .await?;
+    Ok(credential)
+}
+
+async fn advance(
+    pool: &PgPool,
+    credential: &[u8],
+    user: &str,
+    expected: i64,
+    new: i64,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4)")
+        .bind(credential)
+        .bind(user)
+        .bind(expected)
+        .bind(new)
+        .fetch_one(pool)
+        .await
+}
+
+async fn counter(pool: &PgPool, credential: &[u8]) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT sign_count FROM public.console_webauthn_credentials WHERE credential_id = $1",
+    )
+    .bind(credential)
+    .fetch_one(pool)
+    .await
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn only_the_vault_executes_the_passkey_functions(pool: PgPool) -> TestResult {
+    for function in [APPROVER, ADVANCE] {
+        assert!(
+            can_execute(&pool, "sinete_vault", function).await?,
+            "{function}"
+        );
+        for role in ["sinete_console", "sinete_edge"] {
+            assert!(
+                !can_execute(&pool, role, function).await?,
+                "{role} {function}"
+            );
+        }
+        // No grant to PUBLIC either.
+        let public: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_proc AS p, aclexplode(p.proacl) AS acl
+                            WHERE p.oid = $1::regprocedure AND acl.grantee = 0)",
+        )
+        .bind(function)
+        .fetch_one(&pool)
+        .await?;
+        assert!(!public, "{function} is granted to PUBLIC");
+    }
+    for role in ["sinete_console", "sinete_edge"] {
+        for sql in [
+            "SELECT * FROM custody.vault_approver(gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'x')",
+            "SELECT custody.vault_advance_passkey_counter(decode('00', 'hex'), 'user:x', 0, 1)",
+        ] {
+            assert_eq!(
+                sqlstate_as(&pool, role, sql).await?.as_deref(),
+                Some(INSUFFICIENT_PRIVILEGE),
+                "{role} {sql}"
+            );
+        }
+    }
+    // The functions replace a grant: the Vault still cannot do these directly.
+    for sql in [
+        "UPDATE public.console_webauthn_credentials SET sign_count = 99",
+        "SELECT webauthn_user_handle FROM public.console_users",
+        "SELECT 1 FROM custody.primary_users",
+        "SELECT custody.a1_usage_proposer(gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'x')",
+    ] {
+        assert_eq!(
+            sqlstate_as(&pool, "sinete_vault", sql).await?.as_deref(),
+            Some(INSUFFICIENT_PRIVILEGE),
+            "{sql}"
+        );
+    }
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_approver_function_finds_nobody_for_a_session_that_does_not_exist(
+    pool: PgPool,
+) -> TestResult {
+    let vault = pool_as(&pool, "sinete_vault").await?;
+    let rows: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM custody.vault_approver(
+             gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 'https://idp.example.invalid')",
+    )
+    .fetch_one(&vault)
+    .await?;
+    assert_eq!(rows, 0);
+    vault.close().await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_counter_function_moves_only_the_counter_and_only_forward(pool: PgPool) -> TestResult {
+    let credential = passkey(&pool, "user:advance", 5).await?;
+    let vault = pool_as(&pool, "sinete_vault").await?;
+    let row = || {
+        sqlx::query_scalar::<_, String>(
+            "SELECT (to_jsonb(c) - 'sign_count' - 'last_used_at')::text
+             FROM public.console_webauthn_credentials AS c WHERE credential_id = $1",
+        )
+        .bind(credential.clone())
+        .fetch_one(&pool)
+    };
+    let others = row().await?;
+
+    // A stale `expected` changes nothing.
+    assert!(!advance(&vault, &credential, "user:advance", 4, 6).await?);
+    assert!(!advance(&vault, &credential, "user:advance", 6, 7).await?);
+    // A counter that does not advance changes nothing.
+    for new in [5, 4, 0] {
+        assert!(
+            !advance(&vault, &credential, "user:advance", 5, new).await?,
+            "{new}"
+        );
+    }
+    // Neither does a value the column cannot hold, or another owner, or another id.
+    for new in [-1, 4_294_967_296] {
+        assert!(
+            !advance(&vault, &credential, "user:advance", 5, new).await?,
+            "{new}"
+        );
+    }
+    assert!(!advance(&vault, &credential, "user:other", 5, 6).await?);
+    assert!(!advance(&vault, b"unknown-credential", "user:advance", 5, 6).await?);
+    assert_eq!(counter(&pool, &credential).await?, 5);
+    let touched: bool = sqlx::query_scalar(
+        "SELECT last_used_at IS NOT NULL FROM public.console_webauthn_credentials
+         WHERE credential_id = $1",
+    )
+    .bind(&credential)
+    .fetch_one(&pool)
+    .await?;
+    assert!(!touched);
+
+    // A valid call changes exactly `sign_count` and `last_used_at`.
+    assert!(advance(&vault, &credential, "user:advance", 5, 9).await?);
+    assert_eq!(counter(&pool, &credential).await?, 9);
+    let touched: bool = sqlx::query_scalar(
+        "SELECT last_used_at IS NOT NULL FROM public.console_webauthn_credentials
+         WHERE credential_id = $1",
+    )
+    .bind(&credential)
+    .fetch_one(&pool)
+    .await?;
+    assert!(touched);
+    assert_eq!(row().await?, others, "another column changed");
+    // The same call again is stale.
+    assert!(!advance(&vault, &credential, "user:advance", 5, 9).await?);
+
+    // An authenticator with no counter: zero to zero is accepted, as WebAuthn allows.
+    let synced = passkey(&pool, "user:synced", 0).await?;
+    assert!(advance(&vault, &synced, "user:synced", 0, 0).await?);
+    assert!(advance(&vault, &synced, "user:synced", 0, 1).await?);
+    assert!(!advance(&vault, &synced, "user:synced", 1, 0).await?);
+    vault.close().await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn two_calls_with_the_same_expected_counter_let_exactly_one_succeed(
+    pool: PgPool,
+) -> TestResult {
+    let credential = passkey(&pool, "user:race", 1).await?;
+    let vault = pool_as(&pool, "sinete_vault").await?;
+    let (first, second) = tokio::join!(
+        advance(&vault, &credential, "user:race", 1, 2),
+        advance(&vault, &credential, "user:race", 1, 3),
+    );
+    let outcomes = [first?, second?];
+    assert_eq!(
+        outcomes.iter().filter(|won| **won).count(),
+        1,
+        "{outcomes:?}"
+    );
+    let stored = counter(&pool, &credential).await?;
+    assert_eq!(stored, if outcomes[0] { 2 } else { 3 });
+
+    // A call that waits on the row lock of an open transaction re-reads the
+    // row once it commits, and finds the counter moved.
+    let mut open = vault.begin().await?;
+    let won: bool =
+        sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4)")
+            .bind(&credential)
+            .bind("user:race")
+            .bind(stored)
+            .bind(stored + 1)
+            .fetch_one(&mut *open)
+            .await?;
+    assert!(won);
+    let waiter = {
+        let (vault, credential) = (vault.clone(), credential.clone());
+        tokio::spawn(
+            async move { advance(&vault, &credential, "user:race", stored, stored + 2).await },
+        )
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    open.commit().await?;
+    assert!(!waiter.await??);
+    assert_eq!(counter(&pool, &credential).await?, stored + 1);
+    vault.close().await;
+    Ok(())
+}
