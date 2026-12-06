@@ -1132,4 +1132,121 @@ mod tests {
         ));
         tx.rollback().await.unwrap();
     }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn rotation_by_an_identity_linked_to_another_account_is_a_mismatch(pool: PgPool) {
+        let vault = vault_pool(&pool).await;
+        let (proof, _, _) = log_in(&vault, &administrator(100)).await;
+        let previous = session(&vault, ORIGIN, &proof, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .id;
+        let mut stranger = administrator(200);
+        stranger.subject = "subject-2".to_owned();
+
+        let mut tx = vault.begin().await.unwrap();
+        let replacement = new_proof().unwrap();
+        assert!(matches!(
+            rotate_session(
+                &mut tx,
+                ORIGIN,
+                &REGISTRATION,
+                previous,
+                &stranger,
+                &replacement
+            )
+            .await,
+            Err(LoginError::AccountMismatch)
+        ));
+        tx.rollback().await.unwrap();
+        // The session is untouched and nothing replaced it.
+        assert!(
+            session(&vault, ORIGIN, &proof, false)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            session(&vault, ORIGIN, &replacement, false)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    async fn roles(vault: &PgPool, user: Uuid) -> (bool, bool) {
+        sqlx::query_as(
+            "SELECT last_oidc_admin, last_oidc_auditor FROM custody.console_oidc_links
+             WHERE user_id = $1",
+        )
+        .bind(user)
+        .fetch_one(vault)
+        .await
+        .unwrap()
+    }
+
+    async fn restricted(
+        vault: &PgPool,
+        origin: &str,
+        confirming: Option<Uuid>,
+        issued_at: i64,
+        restriction: Restriction,
+    ) -> bool {
+        let mut tx = vault.begin().await.unwrap();
+        let changed = restrict(
+            &mut tx,
+            origin,
+            confirming,
+            &observation(&administrator(issued_at)),
+            restriction,
+        )
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        changed
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn restrict_reduces_a_role_step_by_step_and_ignores_other_origins_and_accounts(
+        pool: PgPool,
+    ) {
+        let vault = vault_pool(&pool).await;
+        let (_, user, _) = log_in(&vault, &administrator(100)).await;
+        assert_eq!(roles(&vault, user).await, (true, false));
+        let member = Restriction::Role(FederatedRole::Member);
+        let auditor = Restriction::Role(FederatedRole::Auditor);
+
+        // An administrator observation restricts nothing, and neither does one
+        // for another origin or another account.
+        assert!(
+            !restricted(
+                &vault,
+                ORIGIN,
+                None,
+                200,
+                Restriction::Role(FederatedRole::Administrator)
+            )
+            .await
+        );
+        assert!(!restricted(&vault, "https://other.example.invalid", None, 200, member).await);
+        assert!(!restricted(&vault, ORIGIN, Some(Uuid::now_v7()), 200, member).await);
+        assert_eq!(roles(&vault, user).await, (true, false));
+
+        // Administrator to auditor, then auditor to member; each step once.
+        assert!(restricted(&vault, ORIGIN, Some(user), 200, auditor).await);
+        assert_eq!(roles(&vault, user).await, (false, true));
+        assert!(!restricted(&vault, ORIGIN, None, 200, auditor).await);
+        assert!(restricted(&vault, ORIGIN, None, 300, member).await);
+        assert_eq!(roles(&vault, user).await, (false, false));
+        assert!(!restricted(&vault, ORIGIN, None, 300, member).await);
+
+        // Each reduction wrote its ledger entry in its own transaction.
+        let reductions: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM public.ledger_entries WHERE chain = 'main'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(reductions, 3, "bootstrap and two reductions");
+    }
 }
