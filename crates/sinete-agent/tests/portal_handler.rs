@@ -22,9 +22,10 @@ use hyper::{Request, Response, StatusCode, body::Incoming, service::service_fn};
 use hyper_util::rt::TokioIo;
 use rustls::pki_types::PrivateKeyDer;
 use secrecy::ExposeSecret;
+#[cfg(unix)]
+use sinete_agent::ipc::protocol::SessionEndReason;
 use sinete_agent::ipc::protocol::{
     ErrorCode, Event, ProxyCredential, Request as AgentRequest, Response as AgentResponse,
-    SessionEndReason,
 };
 use sinete_agent::portal::Portal;
 use sinete_agent::service::{Handler, PortalHandler};
@@ -48,6 +49,10 @@ impl Drop for Files {
 struct Pki {
     ca_pem: String,
     /// The CA's `SubjectPublicKeyInfo` (DER), as rcgen encodes it.
+    #[cfg_attr(
+        not(unix),
+        allow(dead_code, reason = "used only by the Unix-only browser test")
+    )]
     ca_spki: Vec<u8>,
     server_cert: rustls::pki_types::CertificateDer<'static>,
     server_key: PrivateKeyDer<'static>,
@@ -250,6 +255,10 @@ async fn start_login_returns_the_console_code_and_reports_completion() {
 
 /// Edge answers to successive `CONNECT`s: an ordinary refusal, the MFA
 /// challenge, then the invalid-session marker.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "used only by the Unix-only browser test")
+)]
 const EDGE_ANSWERS: [&[u8]; 3] = [
     b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n",
     b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: assurance-required\r\n\r\n",
@@ -258,6 +267,10 @@ const EDGE_ANSWERS: [&[u8]; 3] = [
 
 /// A fake Edge (TLS with the Edge ALPN) that answers each `CONNECT` with the
 /// next of `answers` and reports the request heads.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "used only by the Unix-only browser test")
+)]
 async fn edge(
     pki: &Pki,
     answers: &'static [&'static [u8]],
@@ -322,6 +335,10 @@ exec sleep 60
 }
 
 /// Waits for the fake browser to start; returns its arguments and process id.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "used only by the Unix-only browser test")
+)]
 async fn started_browser(dir: &Path) -> (Vec<String>, String) {
     for _ in 0..200 {
         if let Ok(pid) = std::fs::read_to_string(dir.join("pid")) {
@@ -349,6 +366,10 @@ fn running(pid: &str) -> bool {
 
 /// What the isolated browser does: `CONNECT` to the portal through the
 /// loopback proxy with its credentials. Returns the status line.
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "used only by the Unix-only browser test")
+)]
 async fn connect_through(proxy: &ProxyCredential) -> String {
     let mut tcp = TcpStream::connect(&proxy.proxy_address).await.unwrap();
     let basic = STANDARD.encode(format!(
@@ -373,6 +394,10 @@ async fn connect_through(proxy: &ProxyCredential) -> String {
     head.lines().next().unwrap().to_owned()
 }
 
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "used only by the Unix-only browser test")
+)]
 async fn next(received: &mut broadcast::Receiver<Event>) -> Event {
     tokio::time::timeout(Duration::from_secs(20), received.recv())
         .await
@@ -380,6 +405,10 @@ async fn next(received: &mut broadcast::Receiver<Event>) -> Event {
         .unwrap()
 }
 
+#[cfg_attr(
+    not(unix),
+    allow(dead_code, reason = "used only by the Unix-only browser test")
+)]
 async fn status(handler: &PortalHandler) -> sinete_agent::ipc::protocol::StatusInfo {
     let AgentResponse::Status(status) = handler.handle(AgentRequest::Status).await else {
         panic!("expected a status reply");

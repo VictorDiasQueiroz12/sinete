@@ -380,6 +380,7 @@ fn response(status: StatusCode) -> Response<Empty<Bytes>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::portal::Session;
 
     #[test]
