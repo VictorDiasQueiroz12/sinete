@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use uuid::Uuid;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::{Custody, store, tls::Peer};
+use super::{Custody, login_http, store, tls::Peer};
 use sinete_keys::a1::{A1Error, CertificateContext};
 
 const MAX_BUNDLE: usize = 1024 * 1024;
@@ -83,7 +83,7 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
         .route("/a1/upload.css", get(upload_css))
         .route("/a1/upload.js", get(upload_script));
     let routes = if state.gateway_mode {
-        health
+        let routes = health
             .route_layer(from_fn_with_state(None::<Peer>, authorize_peer))
             .merge(
                 uploads
@@ -95,6 +95,20 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
                     .route("/a1/delete", post(remove))
                     .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
             )
+            // The console's session and readiness lookups (plan 0003, L3).
+            .merge(
+                login_http::internal_routes()
+                    .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
+            );
+        // The login routes exist only when the operator configured a policy.
+        if state.login.is_some() {
+            routes.merge(
+                login_http::browser_routes(&state)
+                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
+            )
+        } else {
+            routes
+        }
     } else {
         health
             .merge(uploads)

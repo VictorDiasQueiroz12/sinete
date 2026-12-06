@@ -29,6 +29,7 @@ http.workspace = true
 hyper = { workspace = true, features = ["http2", "server", "client"] }
 hyper-util = { workspace = true, features = ["tokio", "server", "http2", "server-graceful"] }
 jsonwebtoken = { workspace = true, features = ["aws_lc_rs"] }
+maud.workspace = true
 reqwest = { workspace = true, features = ["rustls", "form"] }
 rustls.workspace = true
 rustls-pki-types = { workspace = true, features = ["std"] }

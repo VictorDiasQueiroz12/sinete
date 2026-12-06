@@ -43,6 +43,60 @@ empty body. All three operations write an event to the main ledger in the
 same transaction as the inventory change. A replacement encrypts a new version
 under its own context. The listener returns HTTP status only.
 
+## Login endpoints (not routed yet)
+
+With an OIDC policy file the custody listener also carries the console's login
+(plan 0003, slice L3). The gateway does not send traffic here until slice L6,
+and until then the console keeps serving its own login. Login needs the
+single-origin gateway mode (`gateway_client_ca`); with a policy file and two
+origins the listener refuses to start.
+
+Where the Vault takes its OIDC inputs, in order of precedence:
+
+- the policy file: `oidc_config_file` in `[vault.custody]`, else the environment
+  variable `SINETE_VAULT_OIDC_CONFIG`;
+- the CA bundle that is the only trust for the identity provider's TLS
+  certificate: `oidc_ca_file`, else `SINETE_VAULT_OIDC_CA_FILE`; without either
+  the system roots apply.
+
+The Vault never reads the console's `SINETE_CONSOLE_OIDC_CONFIG` and
+`SINETE_CONSOLE_OIDC_CA_FILE`, so a Pod that mounts both keeps the two
+processes' inputs apart. The file has the same formats as the console's. The
+Vault builds the OIDC client in the background, retrying every 30 seconds until
+the provider's discovery works and the policy's fingerprint is the active
+revision (`activate-policy` writes it). It keeps that registration for its
+lifetime: after another activation, restart it.
+
+Routes, by the certificate SAN of the peer (`sinete-custody-gateway` or
+`sinete-custody-console`; any other peer, or none, is refused with `403`):
+
+| Peer | Route | Served when |
+|---|---|---|
+| gateway | `POST /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/oidc/reauth`, `POST /auth/logout` | a policy file is configured (`503` until the client is built, `404` otherwise) |
+| console | `POST /internal/login/v1/session`, `GET /internal/login/v1/ready` | always (`503` while login is unavailable) |
+
+The browser routes keep the console's guards: an exact single `Origin` equal to
+`console_origin` and a `Sec-Fetch-Site` of `same-origin` (a request without the
+header passes, as the console's does) on every `POST`, a 32 KiB body limit, a
+budget of 120 sign-in starts per minute per process, `no-store`, a content
+policy with `frame-ancestors 'none'`, and `__Host-` cookies. The session cookie
+is `__Host-sinete-session` (`Strict`, 8 hours); the cookie that binds a sign-in
+to its browser is `__Host-sinete-oidc` (`Lax`, 5 minutes). The pending state of
+a sign-in is sealed with a key derived from the KEK; its associated data binds
+the state, the hash of the binding cookie and the flow, so a row whose unsealed
+columns were rewritten does not open.
+
+The two internal routes are the transitional contract in
+`docs/protocol/internal-session-v1.md`: the console sends the SHA-256 of its
+session cookie, never the cookie, and the Vault answers from its own database
+transaction. `ready` answers `200` only when this Vault carries the login
+routes and the policy file it built them from is still the active revision.
+
+`database_max_connections` (default 10, at most 100) sizes the custody
+database pool. It was 3 when the pool served only uploads and removals; every
+console page will cost one session lookup on it, so measure on a deployed pair
+before relying on 10.
+
 ## Operator KEK
 
 Provision a cryptographically random 32-byte KEK and a stable UUID for that
