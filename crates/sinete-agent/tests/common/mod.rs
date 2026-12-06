@@ -23,10 +23,18 @@ pub(crate) fn spec() -> LabSpec {
 
 /// The handler for the lab's `agent.toml`, with its event receiver.
 pub(crate) fn handler(lab: &Lab) -> (PortalHandler, broadcast::Receiver<Event>) {
+    handler_with(lab, lab.browser.path())
+}
+
+/// The handler for the lab's `agent.toml` that starts `browser`.
+pub(crate) fn handler_with(
+    lab: &Lab,
+    browser: &std::path::Path,
+) -> (PortalHandler, broadcast::Receiver<Event>) {
     let (events, received) = broadcast::channel(32);
     let handler = PortalHandler::new(
         Portal::load(&lab.config).unwrap(),
-        Some(lab.browser.path().to_path_buf()),
+        Some(browser.to_path_buf()),
         events,
     );
     (handler, received)
