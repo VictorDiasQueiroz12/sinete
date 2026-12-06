@@ -771,10 +771,13 @@ fn a_jwt_library_or_an_oidc_client_in_the_console_fails() {
 // Rule 6: the environment the server processes read.
 // ---------------------------------------------------------------------------
 
-/// The PC-side crates. They read the desktop's environment (`XDG_RUNTIME_DIR`,
-/// `TMPDIR`, browser profile locations) and are not server processes.
+/// The PC-side crates and their test support. They read the desktop's
+/// environment (`XDG_RUNTIME_DIR`, `TMPDIR`, browser profile locations, the
+/// `CARGO` of the build that runs the tests) and are not server processes.
 const PC_CRATES: &[&str] = &[
     "crates/sinete-agent/",
+    "crates/sinete-agent-fake-browser/",
+    "crates/sinete-agent-testkit/",
     "crates/sinete-agent-ui/",
     "crates/sinete-ksp/",
     "crates/sinete-pkcs11/",
