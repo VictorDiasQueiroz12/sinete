@@ -2089,4 +2089,5 @@ async fn the_session_endpoint_derives_each_case_from_the_rows(pool: PgPool) {
 }
 
 mod admin_tests;
+mod pairing;
 mod passkey_tests;

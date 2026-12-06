@@ -147,13 +147,11 @@ def verify_http_routes(port, context):
     proposal = str(uuid4())
     passkey = "A" * 22
     allowed = [
-        ("GET", "/devices"), ("HEAD", "/devices"), ("POST", "/devices"),
+        ("GET", "/devices"), ("HEAD", "/devices"),
         ("GET", "/approvals"), ("POST", f"/approvals/{proposal}/approve"),
         ("POST", f"/approvals/{proposal}/apply"), ("GET", "/account"),
-        ("POST", "/account/passkeys/start"), ("POST", "/account/passkeys"),
         ("POST", f"/account/passkeys/{passkey}/proposals"),
         ("GET", "/assets/custody-passkeys.js"),
-        ("POST", "/agent/pair/start"), ("POST", "/agent/pair/token"),
     ]
     for method, path in allowed:
         content_type = "application/x-www-form-urlencoded" if path == "/devices" else "application/json"
@@ -220,12 +218,30 @@ FORGED_HEADERS = [
     "X-Real-IP: 203.0.113.9", "Authorization: Bearer forged", "X-Sinete-Auth-Result: forged",
 ]
 # Moved to the Vault: method, exact URI, Content-Type of the request.
+USER_ID = str(uuid4())
+FORM = "application/x-www-form-urlencoded"
 LOGIN_ROUTES = [
     ("POST", "/auth/oidc/login", "application/x-www-form-urlencoded"),
     ("GET", "/auth/oidc/callback?code=one-time&state=opaque", None),
     ("POST", "/auth/oidc/reauth", "application/json"),
     ("POST", "/auth/logout", "application/x-www-form-urlencoded"),
+    # Slices L7 and L8, and the browser half of L9.
+    ("POST", f"/admin/users/{USER_ID}/disable", FORM),
+    ("POST", f"/admin/users/{USER_ID.upper()}/disable", FORM),
+    ("POST", "/account/passkeys/start", "application/json"),
+    ("POST", "/account/passkeys", "application/json"),
+    ("POST", "/devices", FORM),
 ]
+# The agent's pairing calls (slice L9): JSON, no browser headers.
+MACHINE_ROUTES = [
+    ("POST", "/agent/pair/start", "application/json"),
+    ("POST", "/agent/pair/token", "application/json"),
+]
+ALL_MOVED = LOGIN_ROUTES + MACHINE_ROUTES
+MACHINE_FORWARDED = {
+    "host", "connection", "content-length", "transfer-encoding", "content-type", "origin",
+    "sec-fetch-site", "accept",
+}
 LOGIN_FORWARDED = {
     "host", "connection", "content-length", "transfer-encoding", "content-type", "origin",
     "cookie", "sec-fetch-site", "accept",
@@ -259,22 +275,29 @@ NEAR_MISSES = [
     ("GET", "/auth/oidc/reauth"), ("POST", "/auth/oidc/callback"),
     ("HEAD", "/auth/oidc/callback"), ("GET", "/auth/logout"), ("POST", "/auth/logout/"),
     ("PUT", "/auth/oidc/login"), ("DELETE", "/auth/logout"),
+    ("POST", f"/admin/users/{USER_ID}/disable/"), ("POST", f"/admin/users/{USER_ID}/disable?x=1"),
+    ("POST", f"/admin/users/{USER_ID}%2Fdisable"), ("GET", f"/admin/users/{USER_ID}/disable"),
+    ("POST", "/admin/users/not-a-uuid!/disable"), ("POST", "/admin/users//disable"),
+    ("POST", "/admin/users/zz/disable"),
+    ("POST", "/account/passkeys/"), ("POST", "/account/passkeys/start/"),
+    ("POST", "/account/passkeys?x=1"), ("POST", "/account/passkeys/start?x=1"),
+    ("POST", "/account%2Fpasskeys"), ("GET", "/account/passkeys"), ("PUT", "/account/passkeys"),
+    ("POST", "/devices/"), ("POST", "/devices?x=1"), ("POST", "/devices%2F"), ("PUT", "/devices"),
+    ("POST", "/agent/pair/start/"), ("POST", "/agent/pair/start?x=1"),
+    ("POST", "/agent/pair%2Fstart"), ("POST", "/agent/pair/Token"), ("GET", "/agent/pair/start"),
+    ("GET", "/agent/pair/token"), ("PUT", "/agent/pair/token"), ("POST", "/agent/pair/unknown"),
     # Reserved for the protocol step (plan 0003, 4.1): nothing is routed under /vault/.
     ("GET", "/vault/"), ("POST", "/vault/"), ("POST", "/vault/auth/oidc/login"),
     ("GET", "/vault/auth/oidc/callback?code=x"),
 ]
-# Routes of later slices that stay with the Console in this change.
+# Pages and routes that stay with the Console.
 STAYS_WITH_CONSOLE = [
     ("POST", "/auth/oidc/link", "application/x-www-form-urlencoded"),
     ("POST", "/auth/login/start", "application/json"),
     ("GET", "/auth/reauth", None), ("GET", "/auth/session-status", None),
-    ("GET", "/devices", None), ("POST", "/devices", "application/x-www-form-urlencoded"),
-    ("POST", "/account/passkeys", "application/json"),
-    ("POST", "/agent/pair/start", "application/json"),
-    (
-        "POST", "/admin/users/" + str(uuid4()) + "/disable",
-        "application/x-www-form-urlencoded",
-    ),
+    ("GET", "/devices", None), ("HEAD", "/devices", None), ("GET", "/account", None),
+    ("GET", "/admin/users", None), ("GET", "/admin/sso", None),
+    ("GET", "/assets/custody-passkeys.js", None),
 ]
 
 
@@ -346,20 +369,66 @@ def verify_login_to_vault(port, context, fixture):
     # Routes of later slices still go to the Console.
     for method, path, content_type in STAYS_WITH_CONSOLE:
         status, _, raw = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
-        check(status == 200 and raw == f"console fixture {method} {path}".encode("ascii"),
-              method, path, status, raw)
+        expected = b"" if method == "HEAD" else f"console fixture {method} {path}".encode("ascii")
+        check(status == 200 and raw == expected, method, path, status, raw)
 
+    verify_machine_to_vault(port, context, fixture)
     seen = hits(fixture)
-    for method, path, _ in LOGIN_ROUTES:
+    for method, path, _ in ALL_MOVED:
         check(f"vault {method} {path}" in seen, method, path)
         check(f"console {method} {path}" not in seen, method, path)
     for method, path in NEAR_MISSES:
         check(not any(line.endswith(f"{method} {path}") for line in seen), method, path)
 
 
+def verify_machine_to_vault(port, context, fixture):
+    """The agent's pairing calls: no Cookie ever, browser-originated calls reach the Vault to be refused."""
+    for method, path, content_type in MACHINE_ROUTES:
+        headers = [
+            "Origin: https://" + HOST, "Sec-Fetch-Site: cross-site", "Accept: application/json",
+            "User-Agent: routing-test", "Referer: https://" + HOST + "/devices",
+        ] + FORGED_HEADERS
+        status, response, raw = exchange(port, context, method, path, headers, content_type)
+        check(status == 200, method, path, status)
+        body = json.loads(raw)
+        check(body["fixture"] == "vault" and (body["method"], body["url"]) == (method, path), body)
+        check(body["peer"] == "DNS:sinete-custody-gateway", body)
+        sent = received_headers(body)
+        check(set(sent) <= MACHINE_FORWARDED, method, path, sorted(set(sent) - MACHINE_FORWARDED))
+        check(sent["host"] == HOST and sent["content-type"] == content_type, sent)
+        # Origin and a cross-site fetch arrive as sent, so the Vault can refuse them.
+        check(sent["origin"] == "https://" + HOST, sent)
+        check(sent["sec-fetch-site"] == "cross-site", sent)
+        check(sent["accept"] == "application/json", sent)
+        check(not {"cookie", "authorization", "forwarded", "x-forwarded-for", "x-real-ip",
+                   "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+                   "x-sinete-auth-result", "user-agent", "referer"} & set(sent), sent)
+        # Nothing here sets a cookie, and an upstream one is hidden.
+        check(response.get_all("Set-Cookie") is None, method, path, response.get_all("Set-Cookie"))
+
+        # What the shipped agent sends: a JSON body and nothing else.
+        status, _, raw = exchange(port, context, method, path, ["Accept: */*"], content_type, b"{}")
+        check(status == 200, method, path, status)
+        sent = received_headers(json.loads(raw))
+        check(set(sent) <= {"host", "connection", "content-length", "content-type", "accept"}, sent)
+
+        # A request with a Cookie is refused by the gateway and reaches no upstream.
+        before = len(hits(fixture))
+        for cookie in ("Cookie: __Host-sinete-session=abc", "Cookie: a=b; c=d"):
+            status, _, _ = exchange(port, context, method, path, [cookie], content_type)
+            check(status == 403, method, path, cookie, status)
+        check(len(hits(fixture)) == before, method, path)
+
+        for other in ("text/plain", FORM, "application/octet-stream"):
+            status, _, _ = exchange(port, context, method, path, [], other)
+            check(status == 415, method, path, other, status)
+        status, _, _ = exchange(port, context, method, path, [], None)
+        check(status == 415, method, path, status)
+
+
 def verify_login_to_console(port, context, fixture, before):
     """The rollback: LOGIN_UPSTREAM=console serves the four routes as before the switch."""
-    for method, path, content_type in LOGIN_ROUTES + [("HEAD", "/auth/oidc/callback", None)]:
+    for method, path, content_type in ALL_MOVED + [("HEAD", "/auth/oidc/callback", None)]:
         status, _, raw = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
         check(status == 200, method, path, status)
         if method != "HEAD":
@@ -370,15 +439,18 @@ def verify_login_to_console(port, context, fixture, before):
         check(status == 404, method, path, status)
     status, _, raw = exchange(port, context, "GET", "/a1/upload", BROWSER_HEADERS)
     check(status == 200 and json.loads(raw)["fixture"] == "vault", status)
+    for method, path, content_type in STAYS_WITH_CONSOLE:
+        status, _, _ = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
+        check(status == 200, method, path, status)
     seen = hits(fixture)[len(before):]
-    for method, path, _ in LOGIN_ROUTES:
+    for method, path, _ in ALL_MOVED:
         check(f"console {method} {path}" in seen, method, path)
         check(f"vault {method} {path}" not in seen, method, path)
 
 
 def verify_login_unknown_upstream(port, context):
     """Any other value routes no login request (fail closed) and leaves the rest alone."""
-    for method, path, content_type in LOGIN_ROUTES + [("HEAD", "/auth/oidc/callback", None)]:
+    for method, path, content_type in ALL_MOVED + [("HEAD", "/auth/oidc/callback", None)]:
         status, _, _ = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
         check(status == 404, method, path, status)
     status, _, raw = exchange(port, context, "GET", "/login", BROWSER_HEADERS)

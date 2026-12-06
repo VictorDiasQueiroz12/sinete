@@ -43,6 +43,8 @@ pub(crate) struct CustodyGateway {
 pub(crate) const SESSION_PATH: &str = "/internal/login/v1/session";
 /// Path of the Vault's internal login readiness probe.
 pub(crate) const READY_PATH: &str = "/internal/login/v1/ready";
+/// Path of the Vault's internal devices lookup (contract `internal-devices-v1`).
+pub(crate) const DEVICES_PATH: &str = "/internal/login/v1/devices";
 /// Path of the Vault's internal approval verification (contract
 /// `internal-approval-v1`), on the same authority as the session lookup.
 pub(crate) const APPROVAL_PATH: &str = "/internal/login/v1/approval";

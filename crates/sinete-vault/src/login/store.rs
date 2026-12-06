@@ -802,7 +802,7 @@ pub(crate) async fn rotate_session(
 
 /// Moves the device pairings and agent sessions of a session to its
 /// replacement.
-async fn transfer_pairings(
+pub(crate) async fn transfer_pairings(
     tx: &mut Transaction<'_, Postgres>,
     previous: Uuid,
     replacement: Uuid,

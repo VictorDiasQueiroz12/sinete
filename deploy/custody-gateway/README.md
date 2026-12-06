@@ -19,6 +19,20 @@ certificate and a fixed header set: `Host`, `Content-Type`, `Origin`, `Cookie`,
 Bodies are limited to 32 KiB, forms and JSON only. Nothing is routed under
 `/vault/`; that prefix is reserved.
 
+The same browser location and header set also serve `POST /admin/users/{id}/disable`
+(`id` as hexadecimal digits and hyphens, as the Console's map matched it),
+`POST /account/passkeys/start`, `POST /account/passkeys` and `POST /devices`.
+Forms are url-encoded, the passkey routes are JSON. The pages (`GET /devices`,
+`/account`, `/admin/users`) stay with the Console.
+
+The agent's `POST /agent/pair/start` and `POST /agent/pair/token` have their own
+location. The Vault refuses these when the request carries `Origin`, `Cookie` or
+a cross-site `Sec-Fetch-Site`. The gateway never forwards `Cookie` and answers
+`403` itself to a request that has one, forwards `Host`, `Content-Type`,
+`Origin`, `Sec-Fetch-Site` and `Accept` (so the Vault can refuse a browser-
+originated call), hides `Set-Cookie`, accepts JSON only and bodies up to 1 KiB.
+Agents in the field keep the same URLs and need no change.
+
 `LOGIN_UPSTREAM` (Compose: `SINETE_CUSTODY_LOGIN_UPSTREAM`, default `vault`)
 selects the target. `console` is the rollback: the gateway serves the four
 routes from the Console as before. Any other value routes none of them.
@@ -38,10 +52,11 @@ routes from the Console as before. Any other value routes none of them.
   the gateway. The Console's login code is still in place.
 - Two-origin mode (a separate `vault_origin` host) is not supported with login in
   the Vault: the `__Host-` session cookie belongs to one host.
-- Routes to add later (`POST /devices`, `/account/passkeys*`, `/agent/pair/*`,
-  `POST /admin/users/{id}/disable`) go in as one line in the
-  `$vault_login_route` map of `default.conf.template`, removed from
-  `$console_route`.
+- `LOGIN_UPSTREAM=console` sends every moved route back to the Console, the
+  agent's pairing calls included; any other value routes none of them.
+- A further browser route goes in as one line in the `$vault_login_route` map
+  (plus its media rule and its rollback line in `$console_login_route`),
+  removed from `$console_route`.
 
 ## Local SSO lab
 

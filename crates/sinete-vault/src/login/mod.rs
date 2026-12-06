@@ -14,6 +14,7 @@
 //! - `pages`: the pages the login routes render.
 //! - `admin`: disabling a user, and the operator's policy commands.
 //! - `prune`: deleting expired sessions and pending logins.
+//! - `pairing`: device pairing and the agent session token.
 //! - `passkeys`, `approval` and `webauthn`: passkey registration, approval
 //!   assertions with the passkey counter, and the registration verifier.
 
@@ -24,6 +25,7 @@ mod approval_tests;
 pub(crate) mod fetch;
 pub(crate) mod oidc;
 pub(crate) mod pages;
+pub(crate) mod pairing;
 pub(crate) mod passkeys;
 pub(crate) mod prune;
 pub(crate) mod session;

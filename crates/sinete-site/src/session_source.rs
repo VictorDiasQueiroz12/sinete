@@ -43,7 +43,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, CookieKind, Origin},
-    custody_gateway::{APPROVAL_PATH, CustodyGateway, READY_PATH},
+    custody_gateway::{APPROVAL_PATH, CustodyGateway, DEVICES_PATH, READY_PATH},
     http::{Console, check_workspace_context, required_cookie},
     store::{self, Session},
     webauthn::{Assertion, b64},
@@ -147,9 +147,34 @@ pub(crate) struct VaultSessions {
     http: Client,
     session_url: Url,
     ready_url: Url,
+    devices_url: Url,
     approval_url: Url,
     origin: String,
     timeout: Duration,
+}
+
+/// What the Vault's devices endpoint says the `/devices` page shows.
+pub(crate) struct DeviceList {
+    /// Device ids with a live agent session.
+    pub(crate) devices: Vec<String>,
+    /// Device ids with an approved pairing no machine redeemed yet.
+    pub(crate) pending: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct DevicesRequest<'a> {
+    proof: &'a str,
+    origin: &'a str,
+}
+
+// Unknown fields are ignored on purpose: the contract allows adding fields.
+#[derive(Deserialize)]
+struct DevicesReply {
+    status: WireStatus,
+    #[serde(default)]
+    devices: Vec<String>,
+    #[serde(default)]
+    pending: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -248,12 +273,15 @@ impl VaultSessions {
     pub(crate) fn new(http: Client, session_url: Url, origin: String, timeout: Duration) -> Self {
         let mut ready_url = session_url.clone();
         ready_url.set_path(READY_PATH);
+        let mut devices_url = session_url.clone();
+        devices_url.set_path(DEVICES_PATH);
         let mut approval_url = session_url.clone();
         approval_url.set_path(APPROVAL_PATH);
         Self {
             http,
             session_url,
             ready_url,
+            devices_url,
             approval_url,
             origin,
             timeout,
@@ -308,6 +336,45 @@ impl VaultSessions {
             })),
             (WireStatus::Active, None) => Err(AuthError::Unavailable),
         }
+    }
+
+    /// Asks the Vault what the `/devices` page shows for one cookie hash
+    /// (contract `internal-devices-v1`).
+    ///
+    /// `Ok(None)` is the Vault's `none` answer. Failures are as for
+    /// [`lookup`](Self::lookup).
+    pub(crate) async fn devices(&self, proof: &[u8]) -> Result<Option<DeviceList>, AuthError> {
+        let proof = URL_SAFE_NO_PAD.encode(proof);
+        let body = serde_json::to_vec(&DevicesRequest {
+            proof: &proof,
+            origin: &self.origin,
+        })
+        .map_err(|_| AuthError::Data)?;
+        let response = self
+            .http
+            .post(self.devices_url.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .timeout(self.timeout)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::BAD_REQUEST => return Err(AuthError::Data),
+            _ => return Err(AuthError::Unavailable),
+        }
+        let bytes = read_capped(response).await?;
+        let reply: DevicesReply =
+            serde_json::from_slice(&bytes).map_err(|_| AuthError::Unavailable)?;
+        Ok(match reply.status {
+            WireStatus::None => None,
+            WireStatus::Active => Some(DeviceList {
+                devices: reply.devices,
+                pending: reply.pending,
+            }),
+        })
     }
 
     /// Has the Vault verify an approval assertion and advance the passkey's
@@ -1554,5 +1621,146 @@ session_source = "database"
                 assert_eq!(response.status(), expected, "ready answered {ready}");
             }
         }
+    }
+
+    /// A stub of the Vault's devices endpoint: records the request and answers
+    /// with `reply`.
+    async fn devices_stub(reply: Value) -> (SocketAddr, Arc<Mutex<Vec<Value>>>) {
+        async fn route(
+            State((reply, seen)): State<(Value, Arc<Mutex<Vec<Value>>>)>,
+            Json(request): Json<Value>,
+        ) -> impl IntoResponse {
+            seen.lock().unwrap().push(request);
+            Json(reply)
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let address = serve(
+            Router::new()
+                .route(DEVICES_PATH, post(route))
+                .with_state((reply, Arc::clone(&seen))),
+        )
+        .await;
+        (address, seen)
+    }
+
+    #[tokio::test]
+    async fn the_devices_are_asked_with_the_hash_only_and_read_back() {
+        let (address, seen) = devices_stub(json!({
+            "status": "active",
+            "devices": ["PC-1"],
+            "pending": ["PC-2"],
+            "added_later": true,
+        }))
+        .await;
+        let sessions = sessions_at(address, Duration::from_secs(5));
+        let list = sessions.devices(&[7; 32]).await.unwrap().unwrap();
+        assert_eq!(list.devices, ["PC-1"]);
+        assert_eq!(list.pending, ["PC-2"]);
+        let sent = seen.lock().unwrap();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["proof"], URL_SAFE_NO_PAD.encode([7; 32]).as_str());
+        assert_eq!(sent[0]["origin"], ORIGIN);
+        assert_eq!(sent[0].as_object().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn no_session_and_a_failing_vault_are_not_the_same_for_devices() {
+        let (address, _) = devices_stub(json!({ "status": "none" })).await;
+        let sessions = sessions_at(address, Duration::from_secs(5));
+        assert!(sessions.devices(&[7; 32]).await.unwrap().is_none());
+
+        let closed = closed_address().await;
+        let sessions = sessions_at(closed, Duration::from_secs(1));
+        assert!(matches!(
+            sessions.devices(&[7; 32]).await,
+            Err(AuthError::Unavailable)
+        ));
+    }
+
+    /// The page with the Vault source: a Vault that answers the session and
+    /// the devices endpoints, and the body of `GET /devices` + `query`.
+    async fn devices_page(query: &str) -> (StatusCode, String, Arc<Mutex<Vec<Value>>>) {
+        let origin = origin();
+        let client = oidc::tests::versioned_sso_client(&origin);
+        let session = active(client.registration(), false, false);
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let record = Arc::clone(&seen);
+        let address = serve(
+            Router::new()
+                .route(
+                    SESSION_PATH,
+                    post(move || {
+                        let session = session.clone();
+                        async move { Json(session) }
+                    }),
+                )
+                .route(
+                    DEVICES_PATH,
+                    post(move |Json(request): Json<Value>| {
+                        let record = Arc::clone(&record);
+                        async move {
+                            record.lock().unwrap().push(request);
+                            Json(json!({
+                                "status": "active",
+                                "devices": ["PC-1"],
+                                "pending": [],
+                            }))
+                        }
+                    }),
+                ),
+        )
+        .await;
+        let sessions = SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(5))));
+        let app = console_router(
+            new_console(
+                lazy_pool(),
+                origin,
+                true,
+                Some(client),
+                None,
+                None,
+                sessions,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        let (_, cookie) = cookie();
+        let response = app
+            .oneshot(
+                Request::get(format!("/devices{query}"))
+                    .header(header::COOKIE, cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&body).into_owned(), seen)
+    }
+
+    #[tokio::test]
+    async fn a_code_in_the_address_never_renders_a_confirmation() {
+        // A link carrying a valid-looking pending code is only the page.
+        let (status, body, seen) = devices_page("?review=ABCDE-FGHJK").await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body.contains("Dispositivos autorizados"));
+        assert!(body.contains("PC-1"));
+        assert!(!body.contains("Confirmar dispositivo"));
+        assert!(!body.contains("value=\"approve\""));
+        assert!(!body.contains("ABCDE-FGHJK"));
+        // The Vault is not asked about the code.
+        {
+            let sent = seen.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].get("review_code").is_none());
+        }
+
+        // The notices the Vault's redirect names are worded; others are not.
+        let (_, body, _) = devices_page("?notice=approved").await;
+        assert!(body.contains("Pareamento autorizado"));
+        let (_, body, _) = devices_page("?notice=anything").await;
+        assert!(!body.contains("Pareamento autorizado"));
     }
 }

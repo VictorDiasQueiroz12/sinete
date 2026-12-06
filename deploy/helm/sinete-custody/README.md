@@ -18,7 +18,8 @@ The [Workspace chart](../sinete/) is a separate installation profile.
 The gateway runs the shared route allowlist and strips browser cookies
 on the Vault proxy path for the upload. The four login routes
 (`POST /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/oidc/reauth`,
-`POST /auth/logout`) go to the Vault with their own header set: `Cookie`,
+`POST /auth/logout`), user disable, passkey registration, device approval and the
+agent pairing calls go to the Vault with their own header set: `Cookie`,
 `Sec-Fetch-Site` and `Accept` are forwarded and the Vault's `Set-Cookie` reaches
 the browser (`gateway.loginUpstream`, below). The Vault verifies distinct gateway and Console
 client identities. Health endpoints are private. The chart creates no
@@ -269,8 +270,12 @@ the four login routes. The identity provider's redirect URI is unchanged
    Console's login code and mounts are still present, so no data needs repair.
    Sign-ins in flight at the rollback also start again.
 
-Any other value fails to render. Routes of later slices (user disable, passkeys,
-pairing, `POST /devices`) stay with the Console until a later change moves them.
+Any other value fails to render. The same value also moves `POST /admin/users/{id}/disable`,
+`POST /account/passkeys/start`, `POST /account/passkeys` and `POST /devices` (the
+pages stay with the Console) and the agent's `POST /agent/pair/start` and
+`POST /agent/pair/token`. The agent keeps the same URLs, so agents in the field
+need no change. The gateway never forwards `Cookie` on the pairing calls and answers
+`403` to a request that carries one.
 
 The kubelet probes the Console over HTTPS and the Vault over HTTP on a
 dedicated pod port (7401). With the agent profile, the Vault startup probe
