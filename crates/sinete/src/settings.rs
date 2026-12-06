@@ -222,11 +222,14 @@ impl Config {
         let table: toml::Table = toml::from_str(text)?;
         let removed = removed_keys(&table);
         if !removed.is_empty() {
-            let lines: String = removed
+            let lines: Vec<String> = removed
                 .iter()
-                .map(|(key, replacement)| format!("\n  {key}: {replacement}"))
+                .map(|(key, replacement)| format!("{key}: {replacement}"))
                 .collect();
-            bail!("the file has keys that were removed:{lines}");
+            bail!(
+                "the file has keys that were removed:\n  {}",
+                lines.join("\n  ")
+            );
         }
         let mut config: Self = toml::from_str(text)?;
         config.finish(&table)?;
