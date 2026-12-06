@@ -74,7 +74,7 @@ fn every_key_is_commented_and_the_sample_parses_once_uncommented() {
     assert!(Config::load(&shipped).is_err());
 
     let path = scratch_file(&uncommented());
-    let config = Config::load_relative_to_file(&path).expect("the uncommented sample parses");
+    let config = Config::load(&path).expect("the uncommented sample parses");
     assert_eq!(
         config.browser(),
         Some(Path::new(

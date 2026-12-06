@@ -22,6 +22,9 @@ foreach ($exe in 'chrome.exe', 'msedge.exe') {
         }
     }
 }
+foreach ($path in $registry) {
+    Write-Host "registry App Paths names: $path"
+}
 foreach ($path in ($fixed + $registry | Select-Object -Unique)) {
     if (Test-Path -LiteralPath $path -PathType Leaf) {
         $version = (Get-Item -LiteralPath $path).VersionInfo.ProductVersion
@@ -29,3 +32,5 @@ foreach ($path in ($fixed + $registry | Select-Object -Unique)) {
         Write-Host "found: $path (version $version, $source)"
     }
 }
+# A failed reg.exe query (key absent) must not fail this step.
+exit 0
