@@ -27,10 +27,6 @@ struct Queued {
     status: String,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "one linear sequence of checks and writes, clearer unsplit"
-)]
 pub(super) async fn ready_proposal(
     state: &Console,
     id: Uuid,
