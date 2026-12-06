@@ -33,9 +33,8 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use secrecy::SecretString;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
-pub use sinete_packs::apps::CertificateId;
+use sinete_packs::apps::{AppId, CertificateId};
 
-use crate::apps::AppId;
 use crate::identity::DeviceIdentity;
 use crate::recorder::SessionId;
 

@@ -22,6 +22,7 @@ use sinete_core::crypto::{self, LocalKekProvider};
 use sinete_core::policy::{EXAMPLE_POLICIES, PolicyEngine};
 use sinete_core::signing::KeyAlgorithm;
 use sinete_core::webauthn::{AdminCredential, RelyingParty, base64url};
+use sinete_keys::kek::KekSlot;
 use sinete_proto::v1::WebAuthnAssertion;
 use sinete_proto::v1::vault_server::Vault;
 use sinete_proto::v1::{
@@ -30,7 +31,6 @@ use sinete_proto::v1::{
 };
 use sinete_vault::audit::{AuditError, AuditSink, InMemoryAuditSink};
 use sinete_vault::changes::{ApprovalSettings, InMemoryChangeStore};
-use sinete_vault::kek::KekSlot;
 use sinete_vault::policy::PolicyHandle;
 use sinete_vault::service::{Clock, GeoIp, Parts, VaultService};
 use sinete_vault::session::{InMemorySessions, Session, SessionError, SessionVerifier};

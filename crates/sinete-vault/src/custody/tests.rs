@@ -308,7 +308,7 @@ async fn custody_gateway_imports_real_pkcs12_once_and_records_the_ledger(pool: s
     use sinete_core::audit::{EventKind, decode};
     use tower::ServiceExt as _;
 
-    use crate::a1::{CertificateContext, SignRequest, SignatureScheme, synthetic_pkcs12};
+    use sinete_keys::a1::{CertificateContext, SignRequest, SignatureScheme, synthetic_pkcs12};
     use store::tests::{seed_create_grant, vault_pool};
 
     let mounts = TestMount::new();

@@ -70,7 +70,7 @@ fn pfx(cn: &str) -> Vec<u8> {
 }
 
 /// What the vault does before calling the repository: parse the file and
-/// seal its key (same steps as `sinete_vault::import::parse_and_seal`).
+/// seal its key (same steps as `sinete_keys::import::parse_and_seal`).
 fn seal(
     kek: &dyn KekProvider,
     pfx: &[u8],

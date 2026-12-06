@@ -35,7 +35,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-pub use sinete_packs::config::{AppConfig, PackRef};
+use sinete_packs::config::{AppConfig, PackRef};
 
 /// Default port of the `edge` process (health endpoints).
 pub const DEFAULT_PORT: u16 = 7402;

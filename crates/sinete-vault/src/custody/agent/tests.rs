@@ -5,7 +5,7 @@ use sinete_db::custody_sso;
 use tonic::Code;
 use zeroize::Zeroizing;
 
-use crate::a1::{A1Error, SealedA1};
+use sinete_keys::a1::{A1Error, SealedA1};
 
 use super::*;
 
@@ -152,7 +152,7 @@ fn seal_version(
     organization: Uuid,
     version: Uuid,
 ) -> Result<SealedA1, A1Error> {
-    let (bundle, password) = crate::a1::synthetic_pkcs12();
+    let (bundle, password) = sinete_keys::a1::synthetic_pkcs12();
     vault.import_pkcs12(
         CertificateContext {
             organization_id: organization,

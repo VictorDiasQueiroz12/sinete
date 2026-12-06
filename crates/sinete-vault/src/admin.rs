@@ -27,7 +27,7 @@ use tonic::{Request, Response, Status};
 use zeroize::Zeroizing;
 
 use crate::audit::AuditSink;
-use crate::kek::{KekError, KekSlot};
+use sinete_keys::kek::{KekError, KekSlot};
 
 /// A successful import.
 #[derive(Clone, Debug, PartialEq, Eq)]

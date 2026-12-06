@@ -6,7 +6,7 @@ use sinete_core::{
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::a1::{CertificateContext, LocalA1Vault, SealedA1};
+use sinete_keys::a1::{CertificateContext, LocalA1Vault, SealedA1};
 
 #[derive(sqlx::FromRow)]
 struct KekWitness {
@@ -396,7 +396,8 @@ pub(super) mod tests {
     use zeroize::Zeroizing;
 
     use super::*;
-    use crate::{a1::synthetic_pkcs12, custody::tests::TestMount};
+    use crate::custody::tests::TestMount;
+    use sinete_keys::a1::synthetic_pkcs12;
 
     const ISSUER: &str = "https://sso.example.test";
     const PROOF_HASH: [u8; 32] = [1; 32];

@@ -31,9 +31,9 @@ use bytes::Bytes;
 use http::HeaderMap;
 use uuid::Uuid;
 
-use crate::apps::AppId;
 use crate::identity::DeviceIdentity;
-use crate::signer::{BoxFuture, CertificateId};
+use crate::signer::BoxFuture;
+use sinete_packs::apps::{AppId, CertificateId};
 
 /// Headers whose values are recorded only as a SHA-256.
 pub const SENSITIVE_HEADERS: &[&str] = &[

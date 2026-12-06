@@ -17,7 +17,7 @@ use uuid::Uuid;
 use zeroize::{Zeroize as _, Zeroizing};
 
 use super::{Custody, store, tls::Peer};
-use crate::a1::{A1Error, CertificateContext};
+use sinete_keys::a1::{A1Error, CertificateContext};
 
 const MAX_BUNDLE: usize = 1024 * 1024;
 const MAX_PASSWORD: usize = 1024;

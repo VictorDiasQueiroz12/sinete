@@ -7,15 +7,15 @@
 //!   `ApplySignedChange` with `WebAuthn` quorum verification.
 //! - [`admin`] implements `VaultAdmin` for operators: unseal, import,
 //!   revoke, KEK rotation.
-//! - [`kek`] is the KEK slot, which starts sealed; [`policy`] holds the
-//!   policies and reloads them on `NOTIFY`.
+//! - [`policy`] holds the policies and reloads them on `NOTIFY`; the KEK
+//!   slot (starts sealed) lives in `sinete_keys::kek`.
 //! - [`store`], [`audit`], [`session`] and [`changes`] define what the
 //!   services need, with in-memory implementations for tests; [`pg`] has
 //!   the Postgres implementations over `sinete-db`.
 //! - [`server`] runs everything: gRPC over mTLS ([`server::VaultServer`])
 //!   plus `/livez` and `/readyz`. [`client`] connects to it.
-//! - [`a1`] (re-exported from `sinete-keys`) and the optional custody HTTPS listener isolate local PKCS#12
-//!   intake and store encrypted credentials pending release.
+//! - The optional custody HTTPS listener isolates local PKCS#12 intake
+//!   (`sinete_keys::a1`) and stores encrypted credentials pending release.
 
 pub mod admin;
 pub mod audit;
@@ -23,8 +23,6 @@ pub mod changes;
 pub mod client;
 mod config;
 mod custody;
-pub use sinete_keys::kek;
-pub use sinete_keys::{a1, import};
 pub mod pg;
 pub mod policy;
 pub mod server;

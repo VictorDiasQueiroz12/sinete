@@ -4,9 +4,6 @@
 //! Modules:
 //!
 //! - [`config`]: the `[edge]` table of `sinete.toml`.
-//! - [`apps`]: portal host to application resolution (exact hosts only),
-//!   and observation mode.
-//! - [`packs`]: country packs (`packs/*/pack.toml`) loaded into the apps.
 //! - [`identity`]: device mTLS and session tokens on the proxy listener.
 //! - [`ca`]: the company CA that mints leaf certificates for portal hosts.
 //! - [`signer`]: remote signing of TLS client handshakes by the vault.
@@ -15,6 +12,9 @@
 //! - [`content`]: encryption of recorded bodies.
 //! - [`ledger`]: the production recorder (ledger + `content_staging`).
 //! - [`proxy`]: the `CONNECT` proxy that ties them together.
+//!
+//! Host-to-application resolution, observation mode and the country packs
+//! live in `sinete-packs`.
 //!
 //! [`EdgeServer::serve`] runs the process with its production parts
 //! ([`EdgeDeps::production`]).
@@ -25,7 +25,6 @@ pub mod content;
 pub mod grpc;
 pub mod identity;
 pub mod ledger;
-pub mod packs;
 pub mod proxy;
 pub mod recorder;
 pub mod signer;
@@ -43,15 +42,13 @@ use tonic::client::GrpcService;
 use tonic::codegen::{Body, Bytes, StdError};
 
 pub use config::{Config, DEFAULT_PORT};
-pub use packs::ApplicationPack;
-pub use sinete_packs::apps;
 
 use grpc::{
     CertificateChains, GrpcRemoteSigner, PemDirectoryChains, StaticChains, VaultClientOptions,
 };
 use ledger::PostgresRecorder;
-use packs::PackError;
 use proxy::{Proxy, ProxyDeps, ProxyError};
+use sinete_packs::packs::{ApplicationPack, PackError};
 
 /// HTTP routes of the process.
 pub fn router() -> Router {

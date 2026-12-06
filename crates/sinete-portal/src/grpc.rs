@@ -68,9 +68,10 @@ use crate::config::VaultConfig;
 use crate::identity::{SessionError, SessionQuery, SessionVerifier, VerifiedSession};
 use crate::recorder::{SessionId, sha256_hex};
 use crate::signer::{
-    AllowedCertificate, BoxFuture, CertificateId, Denial, RemoteCertificate, RemoteSigner,
-    SignError, SignRequest, SigningContext,
+    AllowedCertificate, BoxFuture, Denial, RemoteCertificate, RemoteSigner, SignError, SignRequest,
+    SigningContext,
 };
+use sinete_packs::apps::CertificateId;
 
 /// Binary metadata key: block page headline of a denial.
 pub const DENIAL_TITLE_KEY: &str = "sinete-denial-title-bin";

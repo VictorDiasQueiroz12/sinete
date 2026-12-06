@@ -5,7 +5,7 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 
 use super::store;
-use crate::a1::LocalA1Vault;
+use sinete_keys::a1::LocalA1Vault;
 
 pub(super) async fn status(db: &PgPool, vault: &LocalA1Vault, agent_mode: bool) -> StatusCode {
     if matches!(store::ready(db, vault, agent_mode).await, Ok(true)) {
