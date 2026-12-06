@@ -41,6 +41,7 @@ advisories) and on demand.
 | `typos` | spell check (`typos.toml`) |
 | `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, the test support crates `sinete-agent-testkit` and `sinete-agent-fake-browser`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
 | `pc (windows)` | clippy and tests for the PC-side crates on Windows (the tunnel, the loopback proxy and the browser launch run end to end against fakes on loopback; the fake browser is a Rust program, not a script), plus a release build of the KSP and PKCS#11 DLLs |
+| `smoke (end to end)` | `crates/sinete-agent/tests/portal-smoke.mjs`: the Vault (login, passkeys, device pairing, A1 upload), the Console, the Edge, a real NGINX from `deploy/custody-gateway` and the real agent, on one public origin, against a disposable `postgres:18` |
 | `ci-ok` | passes only when every job above passed; the one check to require |
 
 Notes:
@@ -48,6 +49,16 @@ Notes:
 - `SQLX_OFFLINE=true` everywhere: compiling never needs a database. If the
   sqlx query macros are used, commit the `.sqlx/` directory
   (`cargo sqlx prepare --workspace`); CI fails when it is stale or missing.
+- `smoke` builds `sinete` and `sinete-agent` (debug, `--locked`), appends
+  `127.0.0.1 console.localhost idp.localhost` to `/etc/hosts` (the agent and
+  the Vault resolve names with the system resolver), starts `postgres:18` on
+  `127.0.0.1:35432` and runs the script. The gateway is the image pinned in
+  `deploy/custody-gateway/gateway.compose.yaml`, started with `docker run` on the
+  host network because its template fixes TCP 8443 and 8444. Everything runs on
+  the runner: the identity provider, the portal and the Postgres are local
+  fixtures, and every key is generated per run. To run it by hand, read the
+  header of the script: it needs Docker, `psql`, OpenSSL 3, Node.js 20 and those
+  two names in `/etc/hosts`. Nothing of it is skipped on the runner.
 - The Postgres service image is pinned by digest in `ci.yml`. Dependabot does
   not update service containers; bump it by hand together with
   `compose.yaml`.

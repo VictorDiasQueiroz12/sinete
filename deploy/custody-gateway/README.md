@@ -66,8 +66,8 @@ The lab in [`deploy/local-sso`](../local-sso/README.md) runs in this layout:
 Keycloak, the Console and the Vault behind this gateway at one origin,
 `https://console.localhost:7443`. The Vault answers the login routes and has
 `[unsafe] private_idp_addresses = true`, because the lab's identity provider is
-on a loopback address. The lab is not run by CI; only the gateway template, the chart and the
-Compose profile are.
+on a loopback address. The lab itself is not run by CI. CI does run the gateway template
+end to end in the job `smoke` (see `docs/ci.md`), and the chart and the Compose profile render.
 
 Requires Bash, Python 3.9+, OpenSSL with `req -addext`, Docker Compose 2.24.4+
 and a Sinete image built from a revision that serves the Vault login routes.
@@ -466,5 +466,8 @@ process at start as an unknown field; the table says what replaced it.
 The Console no longer mounts the OIDC policy file or CA and has no need to reach
 the identity provider; only the Vault does. Rolling back means the previous
 release's binaries and its configuration files. The Compose files and the local
-lab in this directory and in `deploy/local-sso` are not run by CI; only the
-gateway template, the chart and the Compose profile render are.
+lab in this directory and in `deploy/local-sso` are not run by CI; the chart and
+the Compose profile are rendered, and the gateway template is exercised by
+`test-startup.py` and, with the Vault, the Console, the Edge and the real agent
+behind it, by the end-to-end smoke test (`crates/sinete-agent/tests/portal-smoke.mjs`,
+CI job `smoke`).

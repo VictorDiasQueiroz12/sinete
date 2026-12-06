@@ -61,7 +61,9 @@ own. The [Keycloak admin console](https://localhost:7444/admin/) stays on its
 own port. The registered redirect URI is unchanged. The Console has no
 login handler and no OIDC input: the identity provider is configured on the
 Vault only. A lab state carried over from an earlier release is not read; see
-Upgrading below. This lab is not run by CI.
+Upgrading below. This lab is not run by CI; the same layout (gateway, Vault, Console
+and Edge on one origin) is run end to end by the smoke test of CI, which does not use
+Keycloak (see `docs/ci.md`).
 
 The lab's origin, `https://console.localhost:7443`, is written once as
 `public_origin` in `console.toml` and in the Vault's generated
