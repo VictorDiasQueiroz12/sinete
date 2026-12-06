@@ -15,7 +15,7 @@ use sinete_core::{
     audit::EventKind,
     change::{A1UsageConfirmation, PasskeyChange, hex_lower},
 };
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{

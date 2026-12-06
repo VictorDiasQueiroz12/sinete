@@ -1310,10 +1310,11 @@ mod hardening_tests {
         Request::get(path).body(Body::empty()).unwrap()
     }
 
-    /// A write the console still serves, with a body it accepts and no session.
-    /// Without a cookie it answers 401 before it touches the database.
+    /// A write the console still serves: an approval whose fields are not valid
+    /// base64url. A request that passes the origin checks reaches the handler,
+    /// which answers 400 before it touches the database.
     fn write(origin: Option<&str>, fetch_site: Option<&str>) -> Request<Body> {
-        let mut request = Request::post("/certificates/a1/grant")
+        let mut request = Request::post("/approvals/00000000-0000-0000-0000-000000000001/approve")
             .header(header::CONTENT_TYPE, "application/json");
         if let Some(origin) = origin {
             request = request.header(header::ORIGIN, origin);
@@ -1323,7 +1324,7 @@ mod hardening_tests {
         }
         request
             .body(Body::from(
-                r#"{"operation":"delete","id":"00000000-0000-0000-0000-000000000001","version_id":"00000000-0000-0000-0000-000000000002"}"#,
+                r#"{"credential_id":"!","authenticator_data":"!","client_data_json":"!","signature":"!","user_handle":null}"#,
             ))
             .unwrap()
     }
@@ -1513,14 +1514,10 @@ mod hardening_tests {
     #[tokio::test]
     async fn a_same_origin_post_passes_with_or_without_fetch_metadata() {
         let app = sso_router();
-        // A write without a cookie needs no database and answers 401.
+        // A write that reaches its handler needs no database here and answers 400.
         for fetch_site in [Some("same-origin"), None] {
             let response = send(&app, write(Some(ORIGIN), fetch_site)).await;
-            assert_eq!(
-                response.status(),
-                StatusCode::UNAUTHORIZED,
-                "{fetch_site:?}"
-            );
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{fetch_site:?}");
         }
     }
 

@@ -146,7 +146,6 @@ mod database {
     /// roles the way the Vault does: an administrator or auditor only while the
     /// session's lease is current and the person's link last observed that role.
     pub(crate) async fn database_backed(pool: sqlx::PgPool) -> VaultSessions {
-
         #[derive(Deserialize)]
         struct Request {
             proof: String,
@@ -169,7 +168,10 @@ mod database {
             current_auditor: bool,
         }
 
-        async fn answer(State(pool): State<sqlx::PgPool>, Json(request): Json<Request>) -> Json<Value> {
+        async fn answer(
+            State(pool): State<sqlx::PgPool>,
+            Json(request): Json<Request>,
+        ) -> Json<Value> {
             let proof = URL_SAFE_NO_PAD.decode(&request.proof).unwrap();
             let found: Option<Found> = sqlx::query_as(
                 "SELECT s.id, u.id AS user_id, u.organization_id, u.display_name,
