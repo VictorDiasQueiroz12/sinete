@@ -13,7 +13,7 @@ The [Workspace chart](../sinete/) is a separate installation profile.
 | Gateway | Vault ClusterIP | mTLS for the upload form, its assets and import |
 | Console | Vault ClusterIP | mTLS for the private `POST /a1/delete` |
 | Console, Vault, migration and policy Jobs | PostgreSQL 18 | TLS with CA and hostname verification |
-| Console and policy Job | OIDC provider | Verified HTTPS |
+| Console, Vault and policy Job | OIDC provider | Verified HTTPS |
 
 The gateway runs the shared route allowlist and strips browser cookies
 on the Vault proxy path. The Vault verifies distinct gateway and Console
@@ -21,7 +21,8 @@ client identities. Health endpoints are private. The chart creates no
 Ingress or Secrets. It uses per-workload NetworkPolicies, non-root pods
 and projected secret files. The Vault alone receives the wrapping key.
 There is one Console replica because the OIDC pending-login key lives
-in-process. A Console rollout recreates the pod, briefly interrupts
+in-process. The Vault runs two replicas by default: its login state is shared
+through the database and a key derived from the wrapping key. A Console rollout recreates the pod, briefly interrupts
 access and invalidates in-flight logins.
 
 ## Prepare the cluster and database
@@ -96,10 +97,23 @@ and Authorization Code with PKCE S256. Copy the [shared v1 TOML
 sample](files/oidc-v1.toml), replace the example settings, and store it as
 the `oidc.toml` key of `secrets.consoleOidc`. The chart projects the file
 and sets `SINETE_CONSOLE_OIDC_CONFIG` for both Console and the policy Job.
-Set `networkPolicy.oidcEgress` so both can reach the provider's HTTPS
+The Vault Pod mounts the same file, client secret and CA at the same paths and
+reads them through `[vault.custody] oidc_config_file` and `oidc_ca_file`; it
+never reads the `SINETE_CONSOLE_OIDC_*` variables. Set
+`networkPolicy.oidcEgress` so the Console, the Vault and the policy Job can reach the provider's HTTPS
 discovery, token and JWKS endpoints. Discovered endpoints must share the
 origin of the configured HTTPS issuer. For a private CA use
 `secrets.consoleOidcCa`.
+
+By default the Vault refuses provider addresses that are loopback or private.
+For an identity provider inside the cluster or on a private network, set
+`vault.oidcAllowPrivateAddresses: true`. This is an installation operator
+setting, never a tenant setting. It lets the Vault's provider requests reach
+loopback and private ranges (10/8, 172.16/12, 192.168/16, CGNAT, IPv6
+unique-local); link-local addresses (cloud metadata) and the other refused
+ranges stay refused. With it on, `networkPolicy.oidcEgress` is what bounds
+where the Vault can connect, so name the provider narrowly (the selector form
+or a /32), not a wide CIDR. The Console config never gets this key.
 
 For a confidential v1 client, set `secrets.consoleOidcClientSecret` and
 configure `[oidc.authentication]` with `method = "client_secret_basic"`
@@ -225,6 +239,15 @@ helm template sinete-policy deploy/helm/sinete-custody \
   --set stage=policy --set-string policy.operator=alice-ops \
   --set-string policy.expectedRevision=0
 ```
+
+The Console reads browser sessions from the Vault by default
+(`console.sessionSource: vault`, `session_url` on the Vault's custody listener,
+with the Console's existing client certificate). Its `/readyz` then also needs
+the Vault's `GET /internal/login/v1/ready`, so a new Console stays unready
+until the Vault Pods carry the login endpoints; upgrade both in one release.
+To roll back, set `console.sessionSource: database`. `vault.databaseMaxConnections`
+(default 10, 1 to 100) sizes the Vault's custody database pool; measure it on
+a deployed pair.
 
 The kubelet probes the Console over HTTPS and the Vault over HTTP on a
 dedicated pod port (7401). With the agent profile, the Vault startup probe

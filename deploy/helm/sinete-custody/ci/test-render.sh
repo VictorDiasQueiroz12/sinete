@@ -10,10 +10,20 @@ render() {
     "$helm_bin" template sinete "$chart" --namespace custody "$@"
 }
 
+yaml_to_json() {
+    ruby -ryaml -rjson -e 'puts JSON.generate(YAML.load_stream(STDIN.read))'
+}
+
+# check_login <rendered manifests> <session_source> <max connections> <with|without> <cidr|selector>
+check_login() {
+    printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" login "${@:2}"
+}
+
 base=$(render --values "$here/values.yaml")
 [[ "$base" == *'name: EDGE_UPSTREAM, value: "127.0.0.1:1"'* ]]
 [[ "$base" != *'name: sinete-custody-edge'* ]]
 [[ "$base" != *'custody_rpc_only = true'* ]]
+check_login "$base" vault 10 with cidr
 
 agent=$(render --values "$here/agent-values.yaml")
 [[ "$agent" == *'name: sinete-custody-edge'* ]]
@@ -24,6 +34,21 @@ agent=$(render --values "$here/agent-values.yaml")
 [[ "$agent" == *'cidr: "192.0.2.40/32"'* ]]
 printf '%s\n' "$agent" | ruby -ryaml -rjson -e 'puts JSON.generate(YAML.load_stream(STDIN.read))' \
     | python3 "$here/test-rendered-config.py" helm
+check_login "$agent" vault 10 with cidr
+
+# The login wiring: the rollback value, the pool value, optional Secrets unset, in-cluster provider.
+check_login "$(render --values "$here/values.yaml" --set console.sessionSource=database)" database 10 with cidr
+check_login "$(render --values "$here/values.yaml" --set vault.databaseMaxConnections=25)" vault 25 with cidr
+check_login "$(render --values "$here/values.yaml" --set-string secrets.consoleOidcCa= --set-string secrets.consoleOidcClientSecret=)" vault 10 without cidr
+check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" vault 10 with selector private
+check_login "$(render --values "$here/values.yaml" --set vault.oidcAllowPrivateAddresses=true)" vault 10 with cidr private
+
+for bad in vault.oidcAllowPrivateAddresses=yes vault.oidcAllowPrivateAddresses=true console.sessionSource=file vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
+    if render --values "$here/values.yaml" --set-string "$bad" >/dev/null 2>&1; then
+        printf 'Rendered with the invalid value %s.\n' "$bad" >&2
+        exit 1
+    fi
+done
 
 if render --values "$here/agent-values.yaml" --set-json 'networkPolicy.portalEgress=[]' >/dev/null 2>&1; then
     printf 'Agent deployment rendered without a portal egress policy.\n' >&2

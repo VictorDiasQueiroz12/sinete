@@ -31,6 +31,10 @@ gateway:
     limits: {memory: 128Mi}
 
 console:
+  # Where the Console reads browser sessions from: "vault" asks the Vault's
+  # /internal/login/v1/session (the default); "database" is the rollback and
+  # reads the tables directly. Removed in a later slice.
+  sessionSource: vault
   # Optional existing PVC with a populated release catalog, mounted read-only.
   releaseCacheClaim: ""
   # Rollout marker for updates to externally managed Secrets.
@@ -44,6 +48,17 @@ vault:
   secretRevision: ""
   # UUID of the mounted, backed-up wrapping key. Keep stable across releases.
   kekId: ""
+  # Size of the Vault's custody database pool ([vault.custody]
+  # database_max_connections), 1 to 100. Every Console page costs one lookup.
+  databaseMaxConnections: 10
+  # Installation operator setting for an identity provider inside the cluster
+  # or on a private network. When true the Vault's provider requests may reach
+  # loopback and private ranges (10/8, 172.16/12, 192.168/16, CGNAT, IPv6
+  # unique-local); link-local (cloud metadata) and the other refused ranges stay
+  # refused. Never a tenant setting. With it on, networkPolicy.oidcEgress is
+  # what bounds where the Vault connects: name the provider narrowly (the
+  # selector form or a /32), not a wide CIDR.
+  oidcAllowPrivateAddresses: false
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
@@ -106,6 +121,7 @@ networkPolicy:
       k8s-app: kube-dns
     port: 53
   # Required for runtime and policy. Allow access to OIDC discovery, token and JWKS.
+  # Applies to the Console, the Vault and the policy Job.
   oidcEgress: []
   # Required when the agent is enabled. Keep CIDRs scoped to approved
   # portals and reconcile them with DNS changes.
