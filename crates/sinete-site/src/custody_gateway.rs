@@ -44,6 +44,9 @@ pub(crate) const SESSION_PATH: &str = "/internal/login/v1/session";
 pub(crate) const READY_PATH: &str = "/internal/login/v1/ready";
 /// Path of the Vault's internal devices lookup (contract `internal-devices-v1`).
 pub(crate) const DEVICES_PATH: &str = "/internal/login/v1/devices";
+/// Path of the Vault's internal policy facts (contract `internal-policy`), on the
+/// same authority as the session lookup.
+pub(crate) const POLICY_PATH: &str = "/internal/login/policy";
 /// Path of the Vault's internal approval verification (contract
 /// `internal-approval-v1`), on the same authority as the session lookup.
 pub(crate) const APPROVAL_PATH: &str = "/internal/login/v1/approval";

@@ -8,19 +8,29 @@
 //! role a session has. The Vault applies the active registration and the role
 //! lease before it answers.
 //!
-//! # Check-then-write is not atomic (decision D6)
+//! # The check is made before the transaction, and is not atomic (decision D6)
 //!
-//! The check happens in the Vault's own transaction, which has ended before the
+//! A handler that writes calls [`require_admin`] (or [`read_session`]) first and
+//! only then opens its database transaction: the call is an HTTP request to the
+//! Vault of up to [`VAULT_TIMEOUT`], and no pooled connection is held while it
+//! runs, and an anonymous request costs no `BEGIN`. The one exception is the
+//! approval path (`review/actions.rs`, `approve`): it begins its transaction
+//! first and then holds the proposal row locked across the Vault's
+//! verification (`VaultSessions::approve`), because the challenge is computed
+//! from that row.
+//!
+//! The Vault's check happens in its own transaction, which has ended before the
 //! caller writes, and the caller's transaction holds none of the policy, user or
 //! session row locks. The callers that write after [`require_admin`] are:
 //!
 //! - `inventory.rs`: the five certificate inventory writes;
 //! - `usage.rs`: the two usage draft writes;
-//! - `http.rs`: the user list;
-//! - `policy_admin.rs`: the policy page;
-//! - `approval_keys.rs`: the account page and passkey proposals;
+//! - `approval_keys.rs`: the passkey proposals (the account page reads);
+//! - `review/actions.rs`: `approve` (its `scope` call opens inside the
+//!   transaction) and `retry`;
 //!
-//! and `history.rs` after [`read_session`].
+//! and `history.rs` after [`read_session`]. `http.rs` (the user list) and
+//! `policy_admin.rs` only read.
 //!
 //! The window is the time between the Vault's answer and the caller's commit.
 //! What bounds it: the Vault re-checks at the moments that matter
@@ -28,6 +38,9 @@
 //! session revoked inside the window can leave a stale draft, proposal or
 //! inventory row, with the actor named in the ledger, and cannot make the Vault
 //! apply a change or accept an upload.
+//!
+//! The issuer a query binds is [`Session::issuer`], the Vault's answer, never a
+//! value the console derives from the person's link rows.
 
 use std::time::Duration;
 
@@ -39,7 +52,7 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, Origin},
-    custody_gateway::{APPROVAL_PATH, CustodyGateway, DEVICES_PATH, READY_PATH},
+    custody_gateway::{APPROVAL_PATH, CustodyGateway, DEVICES_PATH, POLICY_PATH, READY_PATH},
     http::{Console, check_workspace_context, required_cookie},
     store::Session,
     webauthn::{Assertion, b64},
@@ -99,8 +112,43 @@ pub(crate) struct VaultSessions {
     ready_url: Url,
     devices_url: Url,
     approval_url: Url,
+    policy_url: Url,
     origin: String,
     timeout: Duration,
+}
+
+/// The facts of the active SSO policy, as the Vault's policy endpoint answers
+/// them (`docs/protocol/internal-policy.md`). None of it is a secret.
+// Unknown fields are ignored on purpose: the contract allows adding fields.
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+pub(crate) struct PolicyFacts {
+    /// The active revision number.
+    pub(crate) revision: i64,
+    /// The provider's exact issuer.
+    pub(crate) issuer: String,
+    /// The OAuth client identifier.
+    pub(crate) client_id: String,
+    /// The organization label the policy sets up.
+    pub(crate) organization: Option<String>,
+    /// The ID token claim a person needs to be admitted (none for a legacy
+    /// policy).
+    pub(crate) admission_claim: Option<String>,
+    /// One of these values in the admission claim admits the person.
+    pub(crate) admission_values: Vec<String>,
+    /// The claim that maps to roles.
+    pub(crate) role_claim: Option<String>,
+    /// Claim values that grant the administrator role.
+    pub(crate) admin_roles: Vec<String>,
+    /// Claim values that grant the auditor role.
+    pub(crate) auditor_roles: Vec<String>,
+    /// An ordinary sign-in needs proven MFA.
+    pub(crate) login_requires_mfa: bool,
+    /// Administrator and auditor access needs fresh MFA.
+    pub(crate) privileged_requires_mfa: bool,
+    /// The authentication context classes accepted as MFA evidence.
+    pub(crate) accepted_acr: Vec<String>,
+    /// How long fresh MFA lasts, in seconds.
+    pub(crate) max_age_seconds: u64,
 }
 
 /// What the Vault's devices endpoint says the `/devices` page shows.
@@ -181,6 +229,9 @@ struct WireReply {
 
 #[derive(Deserialize)]
 struct WireSession {
+    /// Required: an answer without it is refused, never completed from the
+    /// person's link rows.
+    issuer: String,
     id: Uuid,
     user_id: Uuid,
     organization_id: Uuid,
@@ -197,12 +248,16 @@ struct WireSession {
 
 impl WireSession {
     fn into_session(self) -> Result<Session, AuthError> {
+        if self.issuer.is_empty() {
+            return Err(AuthError::Unavailable);
+        }
         let oidc_registration = self
             .oidc_registration
             .map(|value| URL_SAFE_NO_PAD.decode(value))
             .transpose()
             .map_err(|_| AuthError::Unavailable)?;
         Ok(Session {
+            issuer: self.issuer,
             id: self.id,
             user_id: self.user_id,
             organization_id: self.organization_id,
@@ -246,12 +301,15 @@ impl VaultSessions {
         devices_url.set_path(DEVICES_PATH);
         let mut approval_url = session_url.clone();
         approval_url.set_path(APPROVAL_PATH);
+        let mut policy_url = session_url.clone();
+        policy_url.set_path(POLICY_PATH);
         Self {
             http,
             session_url,
             ready_url,
             devices_url,
             approval_url,
+            policy_url,
             origin,
             timeout,
         }
@@ -403,6 +461,29 @@ impl VaultSessions {
             return Err(AuthError::Forbidden);
         }
         Ok(approved.sign_count)
+    }
+
+    /// Asks the Vault for the facts of the active policy
+    /// (`docs/protocol/internal-policy.md`).
+    ///
+    /// A timeout, a connection or TLS failure, a non-200 answer (a Vault that
+    /// is not ready answers 503) or an answer that cannot be read is
+    /// [`AuthError::Unavailable`]: the page shows nothing rather than stale
+    /// facts.
+    pub(crate) async fn policy(&self) -> Result<PolicyFacts, AuthError> {
+        let response = self
+            .http
+            .get(self.policy_url.clone())
+            .header(header::ACCEPT, "application/json")
+            .timeout(self.timeout)
+            .send()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        if response.status() != StatusCode::OK {
+            return Err(AuthError::Unavailable);
+        }
+        let bytes = read_capped(response).await?;
+        serde_json::from_slice(&bytes).map_err(|_| AuthError::Unavailable)
     }
 
     /// True only when `ready` answers 200. A 404 (a Vault without the login

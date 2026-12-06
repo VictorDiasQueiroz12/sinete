@@ -591,6 +591,7 @@ pub(crate) mod tests {
 
     pub(crate) fn sample_session(display_name: &str, organization_name: &str) -> Session {
         Session {
+            issuer: "https://sso.example.test".to_owned(),
             id: Uuid::nil(),
             user_id: Uuid::nil(),
             organization_id: Uuid::nil(),
@@ -754,6 +755,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn downloads_distinguishes_a_failed_sync_from_an_empty_release_catalog() {
         let session = Session {
+            issuer: "https://sso.example.test".to_owned(),
             id: Uuid::nil(),
             user_id: Uuid::nil(),
             organization_id: Uuid::nil(),

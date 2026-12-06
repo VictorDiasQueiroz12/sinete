@@ -22,7 +22,7 @@ use crate::{
     custody_gateway::CustodyGateway,
     device_pair, downloads, review,
     session_source::VaultSessions,
-    store::{Session, session_issuer},
+    store::Session,
     ui,
 };
 
@@ -491,7 +491,6 @@ async fn admin_users(
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
     let admin = require_admin(&state, &headers).await?;
-    let issuer = session_issuer(&state.pool, &admin).await?;
     let users = sqlx::query_as::<_, ListedUser>(
         "SELECT u.id, u.username, u.display_name,
                 COALESCE(l.last_oidc_admin, FALSE) AS is_admin,
@@ -502,7 +501,7 @@ async fn admin_users(
          WHERE u.organization_id = $1 ORDER BY u.username",
     )
     .bind(admin.organization_id)
-    .bind(issuer)
+    .bind(&admin.issuer)
     .fetch_all(&state.pool)
     .await?;
     Ok(ui::admin_users(
@@ -1005,6 +1004,127 @@ mod protection_tests {
             StatusCode::FORBIDDEN
         );
         assert_eq!(get("/downloads").await.unwrap().status(), StatusCode::OK);
+    }
+
+    /// A person with a second link row for another issuer, with the same
+    /// timestamp as the first, gets the answers they get without it: every query
+    /// binds the issuer the Vault named for the session, never one the console
+    /// picks from the rows (the old pick fell back to the alphabetically first
+    /// issuer on a tie, which is the extra row here).
+    #[cfg(sinete_db_tests)]
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn a_second_link_row_for_another_issuer_changes_no_answer(pool: PgPool) {
+        let origin = Origin::from_config(&Config {
+            origin: Some("https://console.example.test".to_owned()),
+            ..Config::default()
+        })
+        .unwrap();
+        let (session, cookie) = review_data(&pool, &origin).await;
+        sqlx::query(
+            "INSERT INTO public.console_group_members (group_id, user_id, source)
+             SELECT 'reviewers', u.primary_id, 'local' FROM custody.primary_users u
+             JOIN custody.console_sessions s ON s.user_id = u.custody_id WHERE s.id = $1",
+        )
+        .bind(session)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let user: Uuid =
+            sqlx::query_scalar("SELECT user_id FROM custody.console_sessions WHERE id = $1")
+                .bind(session)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let sessions = database_backed(pool.clone()).await;
+        let app = console_router(
+            new_console(
+                pool.clone(),
+                origin.clone(),
+                Some("https://vault.example.test".to_owned()),
+                None,
+                sessions,
+                None,
+                Some(Publication {
+                    vault: None,
+                    quorum: Some(1),
+                    applications: crate::usage::applications(None, None).unwrap(),
+                }),
+            )
+            .unwrap(),
+        );
+        let get = |path: String| {
+            let app = app.clone();
+            let cookie = cookie.clone();
+            async move {
+                let response = app
+                    .oneshot(
+                        Request::get(path)
+                            .header(header::COOKIE, cookie)
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                let status = response.status();
+                let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+                (status, String::from_utf8_lossy(&body).into_owned())
+            }
+        };
+        let usage = format!("/admin/users/{user}/certificate-usage");
+        // Each page, with something only a correct issuer lets it show.
+        let check = || async {
+            let (status, home) = get("/".to_owned()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(home.contains("href=\"/approvals\""), "can_read");
+            let (status, approvals) = get(review::PATH.to_owned()).await;
+            assert_eq!(status, StatusCode::OK, "approval_keys::approver, review");
+            assert!(approvals.contains("Proposal &lt;inside&gt;"));
+            let (status, _) = get(approval_keys::PATH.to_owned()).await;
+            assert_eq!(status, StatusCode::OK, "approval_keys::approver, account");
+            let (status, users) = get("/admin/users".to_owned()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(users.contains("Reviewer"), "admin_users");
+            let (status, page) = get(usage.clone()).await;
+            assert_eq!(status, StatusCode::OK);
+            assert!(
+                !page.contains("peça ao operador que habilite sua conta"),
+                "usage::index finds the proposer"
+            );
+        };
+        check().await;
+
+        // The extra link: another issuer that sorts first, same timestamp.
+        sqlx::query(
+            "INSERT INTO custody.console_oidc_links
+             (issuer, subject, user_id, last_oidc_issued_at, last_oidc_admin)
+             VALUES ('https://a-other.example.test', 'reviewer-elsewhere', $1, 1, TRUE)",
+        )
+        .bind(user)
+        .execute(&pool)
+        .await
+        .unwrap();
+        check().await;
+
+        // The grant records the issuer of the answer, too.
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/certificates/a1/grant")
+                    .header(header::COOKIE, &cookie)
+                    .header(header::ORIGIN, origin.value.as_str())
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(r#"{"operation":"create","label":"Fiscal"}"#))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let issuers: Vec<String> =
+            sqlx::query_scalar("SELECT actor_issuer FROM custody.vault_a1_grants")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(issuers, [ISSUER]);
     }
 
     /// A certificate use event with the attributes the Vault records for a

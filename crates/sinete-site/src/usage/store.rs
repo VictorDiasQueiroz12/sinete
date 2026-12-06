@@ -574,6 +574,7 @@ mod tests {
         .unwrap();
         Fixture {
             actor: Session {
+                issuer: "https://sso.example.test".to_owned(),
                 id: Uuid::now_v7(),
                 user_id: admin,
                 organization_id: organization,

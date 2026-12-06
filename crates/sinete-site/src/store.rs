@@ -28,6 +28,10 @@ pub(crate) fn user_event(kind: EventKind, user: Uuid, organization: Uuid) -> Aud
 
 /// The session facts the Vault answers for a cookie hash.
 pub(crate) struct Session {
+    /// The issuer of the identity provider behind the session, as the Vault's
+    /// answer names it: the configured client's issuer, never one the console
+    /// picked from the person's link rows.
+    pub(crate) issuer: String,
     pub(crate) id: Uuid,
     pub(crate) user_id: Uuid,
     pub(crate) organization_id: Uuid,
@@ -46,33 +50,4 @@ impl Session {
     pub(crate) fn can_read_history(&self) -> bool {
         self.is_admin || self.is_auditor
     }
-}
-
-/// The issuer of the identity behind `session`.
-///
-/// The console no longer reads the policy file, so it cannot name the issuer
-/// itself. It takes it from the person's link: the one observed at the
-/// session's privileged sign-in when there is one, otherwise the latest. An
-/// installation has one issuer at a time, so a person has one link and the
-/// choice is only a tie-break.
-pub(crate) async fn session_issuer<'e>(
-    db: impl sqlx::PgExecutor<'e>,
-    session: &Session,
-) -> Result<String, AuthError> {
-    sqlx::query_scalar(
-        "SELECT issuer FROM custody.console_oidc_links
-         WHERE user_id = $1
-         ORDER BY (last_oidc_issued_at IS NOT DISTINCT FROM $2) DESC,
-                  last_oidc_issued_at DESC NULLS LAST, issuer
-         LIMIT 1",
-    )
-    .bind(session.user_id)
-    .bind(
-        session
-            .oidc_admin_issued_at
-            .or(session.oidc_auditor_issued_at),
-    )
-    .fetch_optional(db)
-    .await?
-    .ok_or(AuthError::Unauthorized)
 }
