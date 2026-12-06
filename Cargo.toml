@@ -11,6 +11,7 @@ default-members = [
     "crates/sinete-vault",
     "crates/sinete-edge",
     "crates/sinete-packs",
+    "crates/sinete-keys",
     "crates/sinete-console",
     "crates/sinete-custody-console",
     "crates/sinete-tasks",
@@ -32,6 +33,7 @@ sinete-proto = { path = "crates/sinete-proto" }
 sinete-vault = { path = "crates/sinete-vault" }
 sinete-edge = { path = "crates/sinete-edge" }
 sinete-packs = { path = "crates/sinete-packs" }
+sinete-keys = { path = "crates/sinete-keys" }
 sinete-console = { path = "crates/sinete-console" }
 sinete-custody-console = { path = "crates/sinete-custody-console" }
 sinete-tasks = { path = "crates/sinete-tasks" }

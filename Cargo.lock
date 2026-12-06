@@ -5524,6 +5524,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sinete-keys"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "aws-lc-rs",
+ "secrecy",
+ "sinete-core",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "sinete-ksp"
 version = "0.1.0-alpha.5"
 
@@ -5618,6 +5628,7 @@ dependencies = [
  "serde",
  "sinete-core",
  "sinete-db",
+ "sinete-keys",
  "sinete-packs",
  "sinete-proto",
  "sinete-rc2-ffi",

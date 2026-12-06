@@ -24,7 +24,7 @@ pub mod changes;
 pub mod client;
 mod config;
 mod custody;
-pub mod kek;
+pub use sinete_keys::kek;
 pub mod pg;
 pub mod policy;
 pub mod server;

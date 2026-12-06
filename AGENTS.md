@@ -22,6 +22,7 @@ the commit fails, the action does not happen.
 | `sinete-custody-console` | Console pieces for custody (built on `sinete-console`) | AGPL-3.0-only |
 | `sinete-packs` | Country pack data loaders and the application registry (moved out of `sinete-edge`; vault has its own parser module) | AGPL-3.0-only |
 | `sinete-tasks` | Background tasks (upload, checkpoints, export, verify) | AGPL-3.0-only |
+| `sinete-keys` | Server-side key providers: the vault KEK slot (`kek`, moved out of `sinete-vault`) | AGPL-3.0-only |
 | `sinete-rc2-ffi` | RC2-40 compatibility for legacy PKCS#12 imports (FFI) | AGPL-3.0-only |
 | `sinete` | The binary and CLI | AGPL-3.0-only |
 | `sinete-agent*`, `sinete-ksp`, `sinete-pkcs11` | PC side | Apache-2.0 |
