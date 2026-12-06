@@ -4,7 +4,7 @@
 //! to add to it. A test hands the agent a copy of this executable as the
 //! `browser`; the copy starts the real browser with the agent's arguments,
 //! unchanged, plus a fixed set that only makes it headless, lets a test
-//! reach it on a loopback DevTools port and keeps it from contacting the
+//! reach it on a loopback `DevTools` port and keeps it from contacting the
 //! network by itself. [`ADDED`] never touches certificates, proxy or
 //! profile, and a unit test below keeps it so.
 //!

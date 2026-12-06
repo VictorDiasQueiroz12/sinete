@@ -134,7 +134,7 @@ async fn text_messages_of_every_length_encoding_round_trip_masked() {
             Some(text.as_str())
         );
     }
-    let text = "caf\u{e9} \u{1f980} \u{4e2d}\u{6587}";
+    let text = "r\u{e9}sum\u{e9} \u{1f980} \u{4e2d}\u{6587}";
     socket.send_text(text).await.unwrap();
     assert_eq!(socket.receive_text().await.unwrap().as_deref(), Some(text));
     // The closing handshake: close, the server's close, then nothing.

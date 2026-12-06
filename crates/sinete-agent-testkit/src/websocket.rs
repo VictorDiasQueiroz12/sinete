@@ -1,4 +1,4 @@
-//! The client side of RFC 6455 that talking to a browser's DevTools
+//! The client side of RFC 6455 that talking to a browser's `DevTools`
 //! endpoint needs, on top of a plain loopback TCP stream: the opening
 //! handshake, text messages (fragmented or not), ping, pong and close.
 //!
@@ -20,7 +20,7 @@ use tokio::{
 
 /// Appended to the key before hashing, by RFC 6455 section 1.3.
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-/// The largest message accepted. The DevTools answers a test reads are
+/// The largest message accepted. The `DevTools` answers a test reads are
 /// small; a runaway peer must not exhaust memory.
 pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 const MAX_HEAD: usize = 16 * 1024;
@@ -189,12 +189,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> WebSocket<S> {
             Ok(short) if short < 126 => frame.push(0x80 | short),
             _ => {
                 if let Ok(medium) = u16::try_from(payload.len()) {
-                    frame.push(0x80 | 126);
+                    frame.push(0x80 | 0x7e);
                     frame.extend_from_slice(&medium.to_be_bytes());
                 } else {
                     let long =
                         u64::try_from(payload.len()).map_err(|_| invalid("a frame is too long"))?;
-                    frame.push(0x80 | 127);
+                    frame.push(0x80 | 0x7f);
                     frame.extend_from_slice(&long.to_be_bytes());
                 }
             }

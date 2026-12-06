@@ -1,4 +1,4 @@
-//! Just enough of the Chrome DevTools Protocol to drive a real browser from
+//! Just enough of the Chrome `DevTools` Protocol to drive a real browser from
 //! a test: find its debugging endpoint, open a WebSocket to a page or to
 //! the browser, call methods, read their results and answer the proxy's
 //! authentication challenge.
@@ -22,7 +22,7 @@ use crate::{wait, websocket::WebSocket};
 const PAGE_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
 
-/// Where a running browser listens for DevTools clients.
+/// Where a running browser listens for `DevTools` clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     /// The loopback port the browser chose.
@@ -122,7 +122,7 @@ async fn http_get(address: &str, path: &str) -> io::Result<String> {
         .ok_or_else(|| io::Error::other("no HTTP answer"))
 }
 
-/// A connection to one DevTools target (a page, or the browser).
+/// A connection to one `DevTools` target (a page, or the browser).
 ///
 /// If `credentials` is set, every `Fetch.authRequired` event (the proxy's
 /// challenge) is answered with them, wherever the session happens to be
