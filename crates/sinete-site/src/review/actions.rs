@@ -225,6 +225,12 @@ pub(super) async fn approve(
         // the counter before this transaction records the approval. If the insert
         // below fails, the counter has moved and the same assertion cannot be
         // replayed; the approver signs again.
+        //
+        // This transaction holds the proposal row (`open_proposal`, FOR UPDATE)
+        // across the call, because the challenge is computed from that row and the
+        // approval must be recorded against the same bytes. The hold is bounded by
+        // the Vault client's 2-second total timeout (`VAULT_TIMEOUT`, no retry); a
+        // timeout answers 503 and the transaction rolls back with the lock.
         SessionSource::Vault(vault) => {
             let proof = required_cookie(&state.origin, &headers, CookieKind::Session)?;
             vault
