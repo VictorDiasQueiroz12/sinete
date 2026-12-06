@@ -92,6 +92,25 @@ session cookie, never the cookie, and the Vault answers from its own database
 transaction. `ready` answers `200` only when this Vault carries the login
 routes and the policy file it built them from is still the active revision.
 
+Pressure on the database pool is bounded per process. Sign-in starters (login
+and reauth) share one budget of 120 requests per minute, the callback has its
+own, so a flood of one cannot deny the other; with two Vault replicas a client
+can get twice those budgets. Every browser route (login, callback, reauth,
+logout) also takes a permit before it opens a transaction. There are as many
+permits as half the pool (at least one); a route without a free permit answers
+`503` with `Retry-After: 1` at once, never queues, and so leaves connections to
+`/internal/login/v1/session`. Logout does not need the OIDC client: it ends the
+session, writes its ledger entry and clears the cookie even when login is not
+built.
+
+Readiness. `/readyz` of the Vault does not depend on login, so an identity
+provider outage does not take certificate operations down. Login readiness is
+`GET /internal/login/v1/ready`. The Vault binds the registration of the active
+revision when it builds the client and keeps it: after an activation, including
+a rollback to a previous fingerprint (which issues a new registration), restart
+the Vault before it serves login again. Until then its login routes and the
+session endpoint answer `503`.
+
 `database_max_connections` (default 10, at most 100) sizes the custody
 database pool. It was 3 when the pool served only uploads and removals; every
 console page will cost one session lookup on it, so measure on a deployed pair

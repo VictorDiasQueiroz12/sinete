@@ -136,6 +136,13 @@ fn oidc_files_from(
     Some(OidcFiles { policy, ca })
 }
 
+/// How many browser login requests may hold a database connection at once:
+/// half the pool, at least one, so the console's session lookups always find
+/// connections left.
+fn browser_permits(max_connections: u32) -> usize {
+    usize::try_from(max_connections / 2).map_or(1, |half| half.max(1))
+}
+
 /// The custody database pool's settings.
 fn pool_options(config: &CustodyConfig) -> PgPoolOptions {
     PgPoolOptions::new()
@@ -154,6 +161,9 @@ struct Custody {
     /// Login, when the operator configured an OIDC policy file. Empty until the
     /// client is built and its registration is the active one.
     login: Option<Arc<login_http::LoginSlot>>,
+    /// Permits for the browser login routes, half the pool: see
+    /// [`browser_permits`].
+    login_permits: Arc<Semaphore>,
 }
 
 pub(super) struct Storage {
@@ -276,6 +286,9 @@ async fn serve_intake(
     let health_address = config.health_listen;
     let oidc_files = config.oidc_files();
     let fetch = config.fetch_guard();
+    let login_permits = Arc::new(Semaphore::new(browser_permits(
+        config.database_max_connections,
+    )));
     if oidc_files.is_some() && !gateway_mode {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -328,6 +341,7 @@ async fn serve_intake(
         agent_mode,
         in_flight: Arc::new(Semaphore::new(2)),
         login,
+        login_permits,
     }));
     let listener = tokio::net::TcpListener::bind(address).await?;
     let serving = tls::serve(listener, tls, app, shutdown);

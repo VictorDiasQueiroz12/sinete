@@ -6,7 +6,7 @@ use axum::{
     body::Body,
     extract::{Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
-    middleware::{Next, from_fn_with_state},
+    middleware::{Next, from_fn, from_fn_with_state},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -95,16 +95,19 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
                     .route("/a1/delete", post(remove))
                     .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
             )
-            // The console's session and readiness lookups (plan 0003, L3).
+            // The console's session and readiness lookups (plan 0003, L3). The
+            // headers wrap the peer check, so its refusals carry them too.
             .merge(
                 login_http::internal_routes()
-                    .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
+                    .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer))
+                    .layer(from_fn(login_http::no_store)),
             );
         // The login routes exist only when the operator configured a policy.
         if state.login.is_some() {
             routes.merge(
                 login_http::browser_routes(&state)
-                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
+                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
+                    .layer(from_fn(login_http::harden)),
             )
         } else {
             routes

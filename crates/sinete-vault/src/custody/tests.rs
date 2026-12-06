@@ -63,6 +63,13 @@ fn the_database_pool_defaults_to_ten_connections_and_follows_the_setting() {
 }
 
 #[test]
+fn browser_login_routes_get_half_the_pool_and_at_least_one_connection() {
+    for (pool, permits) in [(1, 1), (2, 1), (3, 1), (10, 5), (11, 5), (100, 50)] {
+        assert_eq!(browser_permits(pool), permits, "{pool}");
+    }
+}
+
+#[test]
 fn oidc_inputs_come_from_the_settings_or_the_vaults_own_variables() {
     let paths = |files: Option<OidcFiles>| files.map(|files| (files.policy, files.ca));
     let unset = custody_config("");
@@ -231,6 +238,7 @@ fn test_state(path: &Path, gateway_mode: bool, db: sqlx::PgPool) -> Arc<Custody>
         agent_mode: false,
         in_flight: Arc::new(Semaphore::new(2)),
         login: None,
+        login_permits: Arc::new(Semaphore::new(1)),
     })
 }
 

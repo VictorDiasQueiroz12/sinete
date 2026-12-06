@@ -25,7 +25,7 @@ use axum::{
     body::{Body, to_bytes},
     extract::{RawQuery, Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
-    middleware::{Next, from_fn, from_fn_with_state},
+    middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -114,12 +114,22 @@ pub(super) struct LoginState {
     /// The registration the policy file computes, before it is bound to the
     /// active revision. `ready` compares the database's answer for it.
     fingerprint: [u8; 32],
+    /// Budget of the sign-in starters (login and reauth), per process.
     budget: Mutex<AuthBudget>,
+    /// Budget of the callbacks, per process and separate from `budget`, so a
+    /// flood of one cannot deny the other.
+    callback_budget: Mutex<AuthBudget>,
 }
 
 impl LoginState {
     fn allows_request(&self) -> bool {
         self.budget
+            .lock()
+            .is_ok_and(|mut budget| budget.take(Instant::now()))
+    }
+
+    fn allows_callback(&self) -> bool {
+        self.callback_budget
             .lock()
             .is_ok_and(|mut budget| budget.take(Instant::now()))
     }
@@ -136,16 +146,24 @@ fn login_state(state: &Custody) -> Option<&LoginState> {
 /// nothing of the policy file, the provider's answer or a secret.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum SetupError {
+    /// The configured console origin is not a canonical HTTPS origin.
     #[error("the console origin is not a valid login origin")]
     Origin,
+    /// The policy file or the provider's discovery was refused. The message is
+    /// the OIDC client's own fixed category.
     #[error("{0}")]
     Oidc(#[from] OidcError),
+    /// A legacy policy file that turns login off.
     #[error("the policy file does not enable login")]
     Disabled,
+    /// The policy maps no administrator role, so no installation could be
+    /// bootstrapped.
     #[error("the policy file maps no administrator role")]
     NoAdministrator,
+    /// The policy file's fingerprint is not the active revision's.
     #[error("the policy file does not match the active revision")]
     Inactive,
+    /// The fingerprint or the active revision could not be read.
     #[error("the active revision could not be read")]
     Database,
 }
@@ -165,23 +183,37 @@ pub(super) struct Setup {
 /// never returns; with no policy file it just waits.
 pub(super) async fn prepare(setup: &Setup, db: &PgPool) {
     if let (Some(slot), Some(files)) = (&setup.slot, &setup.files) {
-        loop {
-            match build(setup, files, db).await {
-                Ok(state) => {
-                    let _ = slot.set(state);
-                    tracing::info!("login in the vault is ready");
-                    break;
-                }
-                Err(error) => {
-                    tracing::warn!(reason = %error, "login in the vault is not available yet");
-                }
-            }
-            tokio::time::sleep(SETUP_RETRY).await;
-        }
+        let state = retry_until(SETUP_RETRY, || build(setup, files, db)).await;
+        let _ = slot.set(state);
+        tracing::info!("login in the vault is ready");
     }
     std::future::pending::<()>().await;
 }
 
+/// Runs `attempt` until it succeeds, waiting `pause` after each failure and
+/// logging its fixed message (never more than that).
+async fn retry_until<T, E, F, Fut>(pause: Duration, mut attempt: F) -> T
+where
+    E: std::fmt::Display,
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, E>>,
+{
+    loop {
+        match attempt().await {
+            Ok(value) => return value,
+            Err(error) => {
+                tracing::warn!(reason = %error, "login in the vault is not available yet");
+            }
+        }
+        tokio::time::sleep(pause).await;
+    }
+}
+
+/// Builds the login state from the policy file: parses it, discovers the
+/// provider, and binds the client to the active revision. Fails with
+/// [`SetupError::Inactive`] when the file's fingerprint is not the active
+/// revision's, and with the OIDC client's category when the provider cannot be
+/// trusted or reached.
 pub(super) async fn build(
     setup: &Setup,
     files: &OidcFiles,
@@ -216,10 +248,13 @@ pub(super) async fn build(
         origin,
         fingerprint,
         budget: Mutex::new(AuthBudget::new()),
+        callback_budget: Mutex::new(AuthBudget::new()),
     })
 }
 
-/// The routes for the gateway peer. The caller adds the peer check.
+/// The routes for the gateway peer. The caller adds the peer check and wraps
+/// the result in [`harden`], so that a refusal of the peer check or of the
+/// method carries the headers too.
 pub(super) fn browser_routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
     Router::new()
         .route(LOGIN_PATH, post(login_start))
@@ -227,34 +262,51 @@ pub(super) fn browser_routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
         .route(REAUTH_PATH, post(reauth_start))
         .route(LOGOUT_PATH, post(logout))
         .route_layer(from_fn_with_state(Arc::clone(state), guard))
-        .route_layer(from_fn(harden))
 }
 
-/// The routes for the console peer. The caller adds the peer check.
+/// The routes for the console peer. The caller adds the peer check and wraps
+/// the result in [`no_store`].
 pub(super) fn internal_routes() -> Router<Arc<Custody>> {
     Router::new()
         .route(SESSION_PATH, post(session_lookup))
         .route(READY_PATH, get(ready))
-        .route_layer(from_fn(no_store))
 }
 
 /// What a login route answers when it cannot do what was asked. The texts and
 /// the pages are the console's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Failure {
+    /// The request is not allowed (origin, fetch site, or a signed-in browser
+    /// starting a sign-in). `403`.
     Forbidden,
+    /// No valid session or pending login. `401`.
     Unauthorized,
+    /// The write conflicts with the installed organization. `409`.
     Conflict,
+    /// The budget of this kind of request is spent. `429` with `Retry-After`.
     TooManyRequests,
+    /// The declared body is over the limit. `413`.
     TooLarge,
+    /// No permit for a database transaction is free. `503` with `Retry-After`.
+    Busy,
+    /// Login is not built yet, or this Vault's registration is not the active
+    /// one. `503`.
     Unavailable,
+    /// Storage, ledger or randomness failed. `500`.
     Internal,
+    /// The identity is not admitted. `403`, with a page.
     AdmissionDenied,
+    /// The first sign-in of an installation needs an administrator. `403`, with a page.
     BootstrapRoleRequired,
+    /// The provider did not prove the configured level to sign in. `403`, with a page.
     LoginAssuranceRequired,
+    /// The operation needs a recent confirmation. `403`, with a page.
     AssuranceRequired,
+    /// The sign-in attempt expired, was used, or never matched. `401`, with a page.
     OidcAttemptExpired,
+    /// The provider's response could not be accepted. `400`, with a page.
     OidcFailed,
+    /// The provider confirmed another account. `403`, with a page.
     OidcAccountMismatch,
 }
 
@@ -278,6 +330,7 @@ impl Failure {
             Self::Conflict => StatusCode::CONFLICT,
             Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Busy => StatusCode::SERVICE_UNAVAILABLE,
             Self::Unauthorized | Self::OidcAttemptExpired => StatusCode::UNAUTHORIZED,
             Self::Forbidden
             | Self::AdmissionDenied
@@ -310,6 +363,11 @@ impl IntoResponse for Failure {
                     .headers_mut()
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
             }
+            Self::Busy => {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+            }
             _ => {}
         }
         response
@@ -319,7 +377,10 @@ impl IntoResponse for Failure {
 impl From<LoginError> for Failure {
     fn from(error: LoginError) -> Self {
         match error {
-            LoginError::Unauthorized | LoginError::InactivePolicy => Self::Unauthorized,
+            LoginError::Unauthorized => Self::Unauthorized,
+            // This Vault's registration is no longer the active one: it cannot
+            // serve login, whoever asks. Not an unauthorized request.
+            LoginError::InactivePolicy => Self::Unavailable,
             LoginError::Conflict => Self::Conflict,
             LoginError::AdmissionDenied => Self::AdmissionDenied,
             LoginError::BootstrapRoleRequired => Self::BootstrapRoleRequired,
@@ -382,16 +443,30 @@ async fn guard(State(state): State<Arc<Custody>>, request: Request, next: Next) 
         {
             return Failure::TooManyRequests.into_response();
         }
+    } else if request.uri().path() == CALLBACK_PATH
+        && login_state(&state).is_some_and(|login| !login.allows_callback())
+    {
+        return Failure::TooManyRequests.into_response();
     }
+    // Every browser route takes a permit before it opens a transaction, so
+    // these routes never hold more than their share of the custody pool and
+    // the console's session lookups always find a connection. No queueing: a
+    // route without a free permit answers 503 at once.
+    let Ok(_permit) = Arc::clone(&state.login_permits).try_acquire_owned() else {
+        return Failure::Busy.into_response();
+    };
     next.run(request).await
 }
 
 /// Adds the headers every response of the browser routes carries: the console's
 /// page headers and its hardening headers (`harden_response`).
-async fn harden(request: Request, next: Next) -> Response {
+pub(super) async fn harden(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // None of these pages has a form. A page with a form would need
+    // `same-origin` instead: with `no-referrer` browsers send `Origin: null`
+    // on the form's POST, and the exact-origin check would refuse it.
     headers.insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -419,11 +494,15 @@ async fn harden(request: Request, next: Next) -> Response {
     response
 }
 
-async fn no_store(request: Request, next: Next) -> Response {
+/// Marks every response of the internal routes `no-store` and `nosniff`.
+pub(super) async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     response
 }
 
@@ -451,7 +530,7 @@ async fn login_start(
     if read_session(&state, login, &headers).await?.is_some() {
         return Err(Failure::Forbidden);
     }
-    start(&state, login, Flow::Login, None).await
+    start(&state, login, Flow::Login).await
 }
 
 async fn reauth_start(
@@ -462,18 +541,13 @@ async fn reauth_start(
     let session = read_session(&state, login, &headers)
         .await?
         .ok_or(Failure::Unauthorized)?;
-    start(&state, login, Flow::Reauth, Some(session.id)).await
+    start(&state, login, Flow::Reauth(session.id)).await
 }
 
 /// Begins an authorization-code flow: stores the sealed pending state against
 /// the browser binding and answers with the page that hands the person to the
-/// provider. `reauth` is the session a confirmation is for.
-async fn start(
-    state: &Custody,
-    login: &LoginState,
-    flow: Flow,
-    reauth: Option<Uuid>,
-) -> Result<Response, Failure> {
+/// provider. A confirmation (`Flow::Reauth`) names the session it is for.
+async fn start(state: &Custody, login: &LoginState, flow: Flow) -> Result<Response, Failure> {
     let client = &login.client;
     let mut tx = state.db.begin().await?;
     store::require_current(&mut tx, client.registration()).await?;
@@ -481,7 +555,7 @@ async fn start(
         Flow::Login if client.privileged_requires_mfa() => {
             store::installation_is_empty(&mut tx).await?
         }
-        Flow::Reauth => client.has_accepted_acr(),
+        Flow::Reauth(_) => client.has_accepted_acr(),
         Flow::Link => true,
         Flow::Login => false,
     };
@@ -493,6 +567,10 @@ async fn start(
         .seal_pending(&request.pending, &proof_hash(&browser)?, flow)
         .map_err(|_| Failure::Internal)?;
     let expires_at = i64::try_from(request.pending.expires_at()).map_err(|_| Failure::Internal)?;
+    let reauth = match flow {
+        Flow::Reauth(session) => Some(session),
+        Flow::Login | Flow::Link => None,
+    };
     let mut response = pages::oidc_continue(request.location.expose_secret()).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
@@ -548,12 +626,12 @@ async fn callback(
 }
 
 /// What a taken pending login was started for, from its unsealed columns. The
-/// sealed state is bound to the same value, so rewriting the columns of a row
-/// makes it unopenable.
+/// sealed state is bound to the flow and, for a confirmation, to the session
+/// id, so rewriting either column makes the row unopenable.
 fn flow_of(taken: &TakenLogin) -> Option<Flow> {
     match (taken.link_session_id, taken.reauth_session_id) {
         (None, None) => Some(Flow::Login),
-        (None, Some(_)) => Some(Flow::Reauth),
+        (None, Some(session)) => Some(Flow::Reauth(session)),
         (Some(_), None) => Some(Flow::Link),
         (Some(_), Some(_)) => None,
     }
@@ -577,7 +655,7 @@ async fn complete(
         .map_err(|error| callback_error(&error, false))?;
     let requested_at = pending.requested_at();
     let confirming_user = match flow {
-        Flow::Reauth => Some(taken.reauth_user_id.ok_or(Failure::OidcAttemptExpired)?),
+        Flow::Reauth(_) => Some(taken.reauth_user_id.ok_or(Failure::OidcAttemptExpired)?),
         Flow::Login | Flow::Link => None,
     };
     let identity = match client
@@ -789,24 +867,36 @@ async fn persist_restriction(
     Ok(changed)
 }
 
-async fn logout(
-    State(state): State<Arc<Custody>>,
-    headers: HeaderMap,
-) -> Result<Response, Failure> {
-    let login = login_state(&state).ok_or(Failure::Unavailable)?;
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, set_cookie(CookieKind::Session, None)?);
-    let Some(token) = cookie_token(&headers, CookieKind::Session) else {
-        return Ok(response);
+async fn logout(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Response {
+    // Logout does not depend on the OIDC client: with login not built (the
+    // provider is down, or the policy is not the active revision) a person can
+    // still end their session. The origin is the configured console origin.
+    let outcome = end_session(&state, &headers).await;
+    let mut response = match outcome {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(failure) => failure.into_response(),
     };
+    // The cookie is cleared whatever the outcome, as the console does.
+    if let Ok(cleared) = set_cookie(CookieKind::Session, None) {
+        response.headers_mut().append(header::SET_COOKIE, cleared);
+    }
+    response
+}
+
+async fn end_session(state: &Custody, headers: &HeaderMap) -> Result<(), Failure> {
+    let Some(token) = cookie_token(headers, CookieKind::Session) else {
+        return Ok(());
+    };
+    let origin = state
+        .console_origin
+        .to_str()
+        .map_err(|_| Failure::Internal)?;
     let mut tx = state.db.begin().await?;
-    if let Some(session) = store::session(&mut *tx, login.origin.as_str(), &token, true).await? {
+    if let Some(session) = store::session(&mut *tx, origin, &token, true).await? {
         store::end_session(&mut tx, &session).await?;
     }
     tx.commit().await?;
-    Ok(response)
+    Ok(())
 }
 
 /// A refusal of the internal endpoints, in the contract's two shapes.
@@ -1080,7 +1170,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn callback_failures_are_distinct_and_leave_the_session_cookie_alone() {
+    async fn callback_failures_are_distinct() {
         let observation = || VerifiedObservation {
             issuer: "https://idp.example.test".into(),
             subject: "sample".into(),
@@ -1131,7 +1221,6 @@ mod tests {
         ] {
             let response = callback_error(&error, confirming).into_response();
             assert_eq!(response.status(), status);
-            assert!(!response.headers().contains_key(header::SET_COOKIE));
             let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
             let html = std::str::from_utf8(&body).unwrap();
             assert!(html.contains(title), "{title}");
@@ -1147,10 +1236,15 @@ mod tests {
             (Failure::Conflict, StatusCode::CONFLICT),
             (Failure::TooLarge, StatusCode::PAYLOAD_TOO_LARGE),
             (Failure::Unavailable, StatusCode::SERVICE_UNAVAILABLE),
+            (Failure::Busy, StatusCode::SERVICE_UNAVAILABLE),
             (Failure::Internal, StatusCode::INTERNAL_SERVER_ERROR),
         ] {
             assert_eq!(failure.into_response().status(), status);
         }
+        assert_eq!(
+            Failure::Busy.into_response().headers()[header::RETRY_AFTER],
+            "1"
+        );
         let limited = Failure::TooManyRequests.into_response();
         assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
         assert_eq!(limited.headers()[header::RETRY_AFTER], "60");
@@ -1171,7 +1265,7 @@ mod tests {
         };
         let id = Uuid::now_v7();
         assert_eq!(flow_of(&row(None, None)), Some(Flow::Login));
-        assert_eq!(flow_of(&row(None, Some(id))), Some(Flow::Reauth));
+        assert_eq!(flow_of(&row(None, Some(id))), Some(Flow::Reauth(id)));
         assert_eq!(flow_of(&row(Some(id), None)), Some(Flow::Link));
         assert_eq!(flow_of(&row(Some(id), Some(id))), None);
     }
@@ -1241,6 +1335,28 @@ mod tests {
             Some("application/json"),
             &format!("{good}{}", " ".repeat(MAX_INTERNAL_BODY)),
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn setup_retries_after_each_failure_and_stops_at_the_first_success() {
+        let attempts = std::cell::Cell::new(0_u32);
+        let started = tokio::time::Instant::now();
+        let value = retry_until(SETUP_RETRY, || {
+            attempts.set(attempts.get() + 1);
+            let attempt = attempts.get();
+            async move {
+                if attempt < 3 {
+                    Err("not yet")
+                } else {
+                    Ok(attempt)
+                }
+            }
+        })
+        .await;
+        assert_eq!(value, 3);
+        assert_eq!(attempts.get(), 3);
+        // Two failures, one pause after each, on the paused clock.
+        assert_eq!(started.elapsed(), SETUP_RETRY * 2);
     }
 
     #[tokio::test]

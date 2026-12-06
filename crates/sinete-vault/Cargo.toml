@@ -53,5 +53,5 @@ zeroize.workspace = true
 [dev-dependencies]
 sinete-keys = { workspace = true, features = ["test-support"] }
 rcgen.workspace = true
-tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "sync", "time", "io-util"] }
+tokio = { workspace = true, features = ["net", "macros", "rt-multi-thread", "sync", "time", "io-util", "test-util"] }
 tracing-subscriber.workspace = true

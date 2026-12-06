@@ -379,7 +379,7 @@ impl Idp {
         format!("https://{HOST}:{}", self.port)
     }
 
-    fn policy(&self) -> String {
+    fn policy(&self, privileged: &str) -> String {
         format!(
             r#"version = 1
 [oidc]
@@ -395,11 +395,11 @@ admin = ["sinete-admin"]
 auditor = ["sinete-auditor"]
 [assurance]
 login = "provider_session"
-privileged = "provider_session"
+privileged = "{privileged}"
 accepted_acr = ["urn:fixture:mfa"]
 max_age_seconds = 300
 "#,
-            self.issuer()
+            self.issuer(),
         )
     }
 
@@ -585,6 +585,7 @@ fn call(
 /// The Vault as one replica serves it: the custody router in gateway mode.
 struct Replica {
     app: Router,
+    state: Arc<Custody>,
 }
 
 impl Replica {
@@ -598,6 +599,51 @@ impl Replica {
             body: String::from_utf8_lossy(&bytes).into_owned(),
         }
     }
+}
+
+/// The registration a seeded session carries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Registration {
+    Current,
+    Other,
+    Missing,
+}
+
+/// A role a link last observed, or a session holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Nobody,
+    Admin,
+    Auditor,
+}
+
+/// What a seeded session looks like. `expires` and `lease` are SQL intervals
+/// from now; an empty `lease` means no privileged lease.
+struct Seed {
+    registration: Registration,
+    expires: &'static str,
+    disabled: bool,
+    session_role: Held,
+    link_role: Held,
+    lease: &'static str,
+}
+
+impl Seed {
+    fn new() -> Self {
+        Self {
+            registration: Registration::Current,
+            expires: "8 hours",
+            disabled: false,
+            session_role: Held::Nobody,
+            link_role: Held::Nobody,
+            lease: "",
+        }
+    }
+}
+
+struct Seeded {
+    cookie: String,
+    id: Uuid,
 }
 
 struct Harness {
@@ -616,10 +662,16 @@ struct Harness {
 impl Harness {
     /// With `activate`, the policy the file describes is the active revision.
     async fn new(pool: PgPool, activate: bool) -> Self {
+        Self::new_with(pool, activate, "provider_session").await
+    }
+
+    /// As [`new`](Self::new), with the policy's privileged assurance
+    /// (`provider_session` or `verified_mfa`).
+    async fn new_with(pool: PgPool, activate: bool, privileged: &str) -> Self {
         let mount = TestMount::new();
         let idp = Idp::start().await;
         let policy = mount.0.join("policy.toml");
-        fs::write(&policy, idp.policy()).unwrap();
+        fs::write(&policy, idp.policy(privileged)).unwrap();
         let ca = mount.0.join("idp-ca.pem");
         fs::write(&ca, &idp.ca_pem).unwrap();
         let files = OidcFiles {
@@ -669,7 +721,7 @@ impl Harness {
         .unwrap();
     }
 
-    fn custody(&self, login: Option<Arc<LoginSlot>>) -> Arc<Custody> {
+    fn custody(&self, login: Option<Arc<LoginSlot>>, permits: usize) -> Arc<Custody> {
         Arc::new(Custody {
             db: self.vault.clone(),
             vault: Arc::new(LocalA1Vault::from_mounted_kek(self.kek_id, &self.kek_path).unwrap()),
@@ -679,6 +731,7 @@ impl Harness {
             agent_mode: false,
             in_flight: Arc::new(Semaphore::new(2)),
             login,
+            login_permits: Arc::new(Semaphore::new(permits)),
         })
     }
 
@@ -686,8 +739,14 @@ impl Harness {
     /// setup task does; if the policy is not the active revision the slot
     /// stays empty.
     async fn replica(&self) -> Replica {
+        self.replica_with_permits(5).await
+    }
+
+    /// As [`replica`](Self::replica), with this many permits for the browser
+    /// routes.
+    async fn replica_with_permits(&self, permits: usize) -> Replica {
         let slot = Arc::new(LoginSlot::default());
-        let state = self.custody(Some(Arc::clone(&slot)));
+        let state = self.custody(Some(Arc::clone(&slot)), permits);
         let setup = Setup {
             slot: Some(Arc::clone(&slot)),
             files: Some(self.files.clone()),
@@ -699,14 +758,17 @@ impl Harness {
             assert!(slot.set(login).is_ok());
         }
         Replica {
-            app: super::http::router(state),
+            app: super::http::router(Arc::clone(&state)),
+            state,
         }
     }
 
     /// A replica whose operator configured no policy file.
     fn replica_without_login(&self) -> Replica {
+        let state = self.custody(None, 5);
         Replica {
-            app: super::http::router(self.custody(None)),
+            app: super::http::router(Arc::clone(&state)),
+            state,
         }
     }
 
@@ -771,6 +833,160 @@ impl Harness {
             &body,
         ))
         .await
+    }
+
+    /// A request to the callback route from a browser that holds this binding
+    /// cookie and brings a well-formed but unknown `state`.
+    fn stray_callback(&self, binding: &str) -> Request<Body> {
+        let cookie = format!("{OIDC_COOKIE}={binding}");
+        let uri = format!("/auth/oidc/callback?state={}&code=x", "A".repeat(43));
+        call(
+            "GET",
+            &uri,
+            Some(&self.gateway),
+            &[("cookie", cookie.as_str())],
+            "",
+        )
+    }
+
+    async fn registration(&self) -> Vec<u8> {
+        sqlx::query_scalar("SELECT registration FROM custody.sso_policy WHERE singleton")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    /// A pairing and an agent session of the administrator, on `session`.
+    async fn seed_device(&self, session: Uuid) {
+        let registration = self.registration().await;
+        let random = || digest(&SHA256, random_token().as_bytes()).as_ref().to_vec();
+        sqlx::query(
+            "INSERT INTO custody.agent_pairings
+             (id, device_id, challenge, user_code_hash, expires_at, session_id, issuer, subject,
+              registration)
+             VALUES ($1, 'device-a', $2, $3, clock_timestamp() + interval '4 minutes', $4, $5, $6, $7)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(random())
+        .bind(random())
+        .bind(session)
+        .bind(self.idp.issuer())
+        .bind(ADMIN_SUBJECT)
+        .bind(&registration)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.agent_sessions
+             (proof_hash, device_id, session_id, issuer, subject, registration, expires_at)
+             VALUES ($1, 'device-a', $2, $3, $4, $5, clock_timestamp() + interval '1 hour')",
+        )
+        .bind(random())
+        .bind(session)
+        .bind(self.idp.issuer())
+        .bind(ADMIN_SUBJECT)
+        .bind(&registration)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn seed_organization(&self) -> Uuid {
+        let existing: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM custody.console_organizations WHERE origin = $1")
+                .bind(ORIGIN)
+                .fetch_optional(&self.pool)
+                .await
+                .unwrap();
+        if let Some(id) = existing {
+            return id;
+        }
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO custody.console_organizations (id, name, origin) VALUES ($1, $2, $3)",
+        )
+        .bind(id)
+        .bind(ORGANIZATION)
+        .bind(ORIGIN)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE custody.console_installation SET organization_id = $1 WHERE singleton")
+            .bind(id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        id
+    }
+
+    /// Writes an account, its link and a session straight into the tables.
+    async fn seed(&self, seed: &Seed) -> Seeded {
+        let organization = self.seed_organization().await;
+        let user = Uuid::now_v7();
+        let subject = format!("seed-{}", user.simple());
+        sqlx::query(
+            "INSERT INTO custody.console_users
+             (id, organization_id, username, display_name, is_admin, disabled_at)
+             VALUES ($1, $2, $3, 'Seeded', FALSE, CASE WHEN $4 THEN clock_timestamp() END)",
+        )
+        .bind(user)
+        .bind(organization)
+        .bind(format!("oidc-{}", user.simple()))
+        .bind(seed.disabled)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_oidc_links
+             (issuer, subject, user_id, last_oidc_issued_at, last_oidc_admin, last_oidc_auditor,
+              last_oidc_admitted)
+             VALUES ($1, $2, $3, 100, $4, $5, TRUE)",
+        )
+        .bind(self.idp.issuer())
+        .bind(&subject)
+        .bind(user)
+        .bind(seed.link_role == Held::Admin)
+        .bind(seed.link_role == Held::Auditor)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        let registration = match seed.registration {
+            Registration::Current => Some(self.registration().await),
+            Registration::Other => {
+                // The trigger that fences stale writers would refuse the row.
+                sqlx::query(
+                    "ALTER TABLE custody.console_sessions DISABLE TRIGGER sso_policy_bind_session",
+                )
+                .execute(&self.pool)
+                .await
+                .unwrap();
+                Some(digest(&SHA256, random_token().as_bytes()).as_ref().to_vec())
+            }
+            Registration::Missing => None,
+        };
+        let token = new_proof().unwrap();
+        let cookie = token.expose_secret().to_owned();
+        let id = Uuid::now_v7();
+        sqlx::query(
+            "INSERT INTO custody.console_sessions
+             (proof_hash, id, user_id, expires_at, oidc_registration, oidc_admin_issued_at,
+              oidc_auditor_issued_at, oidc_privileged_until)
+             VALUES ($1, $2, $3, clock_timestamp() + $4::text::interval, $5, $6, $7,
+                     CASE WHEN $8::text = '' THEN NULL
+                          ELSE clock_timestamp() + $8::text::interval END)",
+        )
+        .bind(digest(&SHA256, cookie.as_bytes()).as_ref())
+        .bind(id)
+        .bind(user)
+        .bind(seed.expires)
+        .bind(registration)
+        .bind((seed.session_role == Held::Admin).then_some(100_i64))
+        .bind((seed.session_role == Held::Auditor).then_some(100_i64))
+        .bind(seed.lease)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        Seeded { cookie, id }
     }
 
     async fn count(&self, table: &str) -> i64 {
@@ -1006,6 +1222,8 @@ async fn an_identity_without_admission_gets_no_session(pool: PgPool) {
     let reply = harness.callback(&app, &mut jar, &target).await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert_eq!(reply.title(), "Acesso ao Sinete recusado");
+    // The callback spent the binding cookie even though the sign-in failed.
+    assert!(jar.value(OIDC_COOKIE).is_none());
     assert!(jar.value(SESSION_COOKIE).is_none());
     assert_eq!(harness.count("custody.console_sessions").await, 0);
     assert_eq!(harness.count("custody.console_users").await, 0);
@@ -1049,7 +1267,12 @@ async fn browser_posts_need_the_exact_origin_and_a_same_origin_fetch_site(pool: 
         let app = &app;
         async move { app.send(request).await.status }
     };
-    for (path, allowed) in [(LOGIN, StatusCode::OK), (LOGOUT, StatusCode::NO_CONTENT)] {
+    for (path, allowed) in [
+        (LOGIN, StatusCode::OK),
+        (LOGOUT, StatusCode::NO_CONTENT),
+        // Past the guard a confirmation without a session is unauthorized.
+        (REAUTH, StatusCode::UNAUTHORIZED),
+    ] {
         for headers in [
             vec![],
             vec![("origin", "https://evil.example.test")],
@@ -1116,6 +1339,59 @@ async fn every_browser_response_carries_the_console_headers(pool: PgPool) {
         assert!(headers.contains_key("permissions-policy"));
         assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
     }
+
+    // The peer check is outermost, and its refusals carry the headers too, as
+    // do a refused method and an error page.
+    let wrong_peer = app
+        .send(call(
+            "POST",
+            LOGIN,
+            Some(&harness.console),
+            &[("origin", ORIGIN)],
+            "",
+        ))
+        .await;
+    let no_peer = app.send(call("POST", LOGIN, None, &[], "")).await;
+    let method = app
+        .send(call("GET", LOGIN, Some(&harness.gateway), &[], ""))
+        .await;
+    let page = app
+        .send(call(
+            "GET",
+            "/auth/oidc/callback",
+            Some(&harness.gateway),
+            &[],
+            "",
+        ))
+        .await;
+    assert_eq!(wrong_peer.status, StatusCode::FORBIDDEN);
+    assert_eq!(no_peer.status, StatusCode::FORBIDDEN);
+    assert_eq!(method.status, StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(page.status, StatusCode::UNAUTHORIZED);
+    assert!(page.body.contains("<h1>"));
+    for reply in [&wrong_peer, &no_peer, &method, &page] {
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(reply.headers.contains_key(header::CONTENT_SECURITY_POLICY));
+    }
+
+    // The internal routes: the answer, a wrong peer and a wrong method.
+    let ready = app
+        .send(call("GET", READY, Some(&harness.console), &[], ""))
+        .await;
+    let other_peer = app
+        .send(call("GET", READY, Some(&harness.gateway), &[], ""))
+        .await;
+    let session_method = app
+        .send(call("GET", SESSION, Some(&harness.console), &[], ""))
+        .await;
+    assert_eq!(ready.status, StatusCode::OK);
+    assert_eq!(other_peer.status, StatusCode::FORBIDDEN);
+    assert_eq!(session_method.status, StatusCode::METHOD_NOT_ALLOWED);
+    for reply in [&ready, &other_peer, &session_method] {
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(reply.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
@@ -1160,7 +1436,9 @@ async fn a_confirmation_replaces_the_session_and_moves_nothing_else(pool: PgPool
     let mut jar = Jar::default();
     harness.sign_in(&app, &mut jar).await;
     let before = jar.value(SESSION_COOKIE).unwrap();
-    let expires: i64 = harness.session_row(&before).await.unwrap().expires_at;
+    let previous = harness.session_row(&before).await.unwrap();
+    let expires: i64 = previous.expires_at;
+    harness.seed_device(previous.id).await;
 
     let (target, authorization) = harness.begin(&app, &mut jar, REAUTH).await;
     // The provider is asked to authenticate again and to prove it.
@@ -1180,6 +1458,16 @@ async fn a_confirmation_replaces_the_session_and_moves_nothing_else(pool: PgPool
     // A confirmation never extends the session.
     assert_eq!(row.expires_at, expires);
     assert_eq!(harness.count("custody.console_sessions").await, 1);
+    // The pairing and the agent session moved to the new session.
+    for table in ["custody.agent_pairings", "custody.agent_sessions"] {
+        let owners: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            "SELECT session_id FROM {table}"
+        )))
+        .fetch_all(&harness.pool)
+        .await
+        .unwrap();
+        assert_eq!(owners, vec![row.id], "{table}");
+    }
     assert_eq!(harness.login_events("oidc.reauth").await, 1);
     let body = harness.lookup(&app, &after, ORIGIN).await.json();
     assert_eq!(body["session"]["is_admin"], true);
@@ -1425,6 +1713,32 @@ async fn a_policy_file_that_is_not_the_active_revision_mounts_login_but_serves_n
     let login = harness.post(&app, LOGIN, &Jar::default()).await;
     assert_eq!(login.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(harness.count("custody.console_oidc_pending").await, 0);
+    // The callback and the confirmation are refused the same way.
+    let token = new_proof().unwrap();
+    let callback = app
+        .send(harness.stray_callback(token.expose_secret()))
+        .await;
+    assert_eq!(callback.status, StatusCode::SERVICE_UNAVAILABLE);
+    let session = format!("{SESSION_COOKIE}={}", token.expose_secret());
+    let reauth = app
+        .send(call(
+            "POST",
+            REAUTH,
+            Some(&harness.gateway),
+            &[("origin", ORIGIN), ("cookie", session.as_str())],
+            "",
+        ))
+        .await;
+    assert_eq!(reauth.status, StatusCode::SERVICE_UNAVAILABLE);
+    // Logout does not need the client: it answers and clears the cookie.
+    let logout = harness.post(&app, LOGOUT, &Jar::default()).await;
+    assert_eq!(logout.status, StatusCode::NO_CONTENT);
+    assert!(
+        logout.headers[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
@@ -1460,4 +1774,311 @@ async fn without_a_policy_file_the_login_routes_do_not_exist(pool: PgPool) {
         .send(call("GET", "/livez", Some(&harness.gateway), &[], ""))
         .await;
     assert_eq!(live.status, StatusCode::OK);
+}
+
+// ---------------------------------------------------------------------------
+// Logout without a client, a stale registration, budgets and permits.
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn logout_ends_the_session_when_the_client_was_never_built(pool: PgPool) {
+    // The policy file is not the active revision, so the slot stays empty.
+    let harness = Harness::new(pool, false).await;
+    let app = harness.replica().await;
+    let seeded = harness
+        .seed(&Seed {
+            registration: Registration::Missing,
+            ..Seed::new()
+        })
+        .await;
+    let cookie = format!("{SESSION_COOKIE}={}", seeded.cookie);
+    let logout = app
+        .send(call(
+            "POST",
+            LOGOUT,
+            Some(&harness.gateway),
+            &[("origin", ORIGIN), ("cookie", cookie.as_str())],
+            "",
+        ))
+        .await;
+    assert_eq!(logout.status, StatusCode::NO_CONTENT);
+    let mut jar = Jar::default();
+    jar.cookies.push((
+        SESSION_COOKIE.to_owned(),
+        seeded.cookie.clone(),
+        Site::Strict,
+    ));
+    jar.store(&logout.headers);
+    assert!(jar.value(SESSION_COOKIE).is_none(), "the cookie is cleared");
+    let remaining: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM custody.console_sessions WHERE id = $1")
+            .bind(seeded.id)
+            .fetch_one(&harness.pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, 0);
+    // The ledger entry was written in the same transaction.
+    let logouts = harness
+        .events()
+        .await
+        .iter()
+        .filter(|event| event.get("action") == Some("console.logout"))
+        .count();
+    assert_eq!(logouts, 1);
+    // Login is still unavailable on this Vault.
+    assert_eq!(
+        harness.post(&app, LOGIN, &Jar::default()).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn after_a_reactivation_a_built_client_refuses_every_browser_route(pool: PgPool) {
+    let harness = Harness::new(pool, true).await;
+    let app = harness.replica().await;
+    Harness::activate(&harness.pool, &harness.fingerprint, 1).await;
+
+    // An inactive registration is "unavailable", not "unauthorized".
+    let login = harness.post(&app, LOGIN, &Jar::default()).await;
+    assert_eq!(login.status, StatusCode::SERVICE_UNAVAILABLE);
+    let token = new_proof().unwrap();
+    let session = format!("{SESSION_COOKIE}={}", token.expose_secret());
+    let reauth = app
+        .send(call(
+            "POST",
+            REAUTH,
+            Some(&harness.gateway),
+            &[("origin", ORIGIN), ("cookie", session.as_str())],
+            "",
+        ))
+        .await;
+    assert_eq!(reauth.status, StatusCode::SERVICE_UNAVAILABLE);
+    let callback = app
+        .send(harness.stray_callback(token.expose_secret()))
+        .await;
+    assert_eq!(callback.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(harness.count("custody.console_oidc_pending").await, 0);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn callbacks_and_sign_in_starts_have_separate_budgets(pool: PgPool) {
+    let harness = Harness::new(pool, true).await;
+    let binding = new_proof().unwrap();
+    let binding = binding.expose_secret();
+
+    // A flood of callbacks spends the callback budget and nothing else.
+    let callbacks = harness.replica().await;
+    for _ in 0..120 {
+        let reply = callbacks.send(harness.stray_callback(binding)).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    }
+    let limited = callbacks.send(harness.stray_callback(binding)).await;
+    assert_eq!(limited.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limited.headers[header::RETRY_AFTER], "60");
+    assert_eq!(
+        harness
+            .post(&callbacks, LOGIN, &Jar::default())
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    // And a flood of sign-in starts leaves the callbacks alone.
+    let starts = harness.replica().await;
+    for _ in 0..120 {
+        let reply = harness.post(&starts, LOGIN, &Jar::default()).await;
+        assert_eq!(reply.status, StatusCode::OK);
+    }
+    assert_eq!(
+        harness.post(&starts, LOGIN, &Jar::default()).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let reply = starts.send(harness.stray_callback(binding)).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn browser_routes_without_a_free_permit_answer_503_and_spare_the_session_endpoint(
+    pool: PgPool,
+) {
+    let harness = Harness::new(pool, true).await;
+    let app = harness.replica_with_permits(1).await;
+    let held = Arc::clone(&app.state.login_permits)
+        .try_acquire_owned()
+        .unwrap();
+    let binding = new_proof().unwrap();
+    let jar = Jar::default();
+    for reply in [
+        harness.post(&app, LOGIN, &jar).await,
+        harness.post(&app, REAUTH, &jar).await,
+        harness.post(&app, LOGOUT, &jar).await,
+        app.send(harness.stray_callback(binding.expose_secret()))
+            .await,
+    ] {
+        assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(reply.headers[header::RETRY_AFTER], "1");
+    }
+    assert_eq!(harness.count("custody.console_oidc_pending").await, 0);
+    // The console's lookups do not wait for those permits.
+    let lookup = harness.lookup(&app, binding.expose_secret(), ORIGIN).await;
+    assert_eq!(lookup.json(), json!({"status": "none"}));
+
+    drop(held);
+    assert_eq!(harness.post(&app, LOGIN, &jar).await.status, StatusCode::OK);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_confirmation_row_pointed_at_another_session_does_not_open(pool: PgPool) {
+    let harness = Harness::new(pool, true).await;
+    let app = harness.replica().await;
+    let mut first = Jar::default();
+    let mut second = Jar::default();
+    harness.sign_in(&app, &mut first).await;
+    harness.sign_in(&app, &mut second).await;
+    let other = harness
+        .session_row(&second.value(SESSION_COOKIE).unwrap())
+        .await
+        .unwrap();
+
+    // The first browser begins a confirmation of its own session; the row is
+    // then pointed at the second browser's live session of the same account.
+    let (target, _) = harness.begin(&app, &mut first, REAUTH).await;
+    let rewritten = sqlx::query("UPDATE custody.console_oidc_pending SET reauth_session_id = $1")
+        .bind(other.id)
+        .execute(&harness.pool)
+        .await
+        .unwrap();
+    assert_eq!(rewritten.rows_affected(), 1);
+    let reply = harness.callback(&app, &mut first, &target).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.title(), "Tentativa de login expirada");
+    assert_eq!(harness.count("custody.console_sessions").await, 2);
+    assert_eq!(harness.login_events("oidc.reauth").await, 0);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn readyz_does_not_depend_on_the_login_slot(pool: PgPool) {
+    let harness = Harness::new(pool, false).await;
+    let unbuilt = harness.replica().await;
+    let absent = harness.replica_without_login();
+    let ask = |replica: &Replica| {
+        let request = call("GET", "/readyz", Some(&harness.gateway), &[], "");
+        async move { replica.send(request).await.status }
+    };
+    // Whatever the database says about certificate operations, an inactive
+    // login changes nothing about it.
+    assert_eq!(ask(&unbuilt).await, ask(&absent).await);
+}
+
+// ---------------------------------------------------------------------------
+// The session endpoint derives its answer from the rows.
+// ---------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_session_endpoint_derives_each_case_from_the_rows(pool: PgPool) {
+    // Privileged access needs MFA here, so eligibility can be true.
+    let harness = Harness::new_with(pool, true, "verified_mfa").await;
+    let app = harness.replica().await;
+    let none = json!({"status": "none"});
+    let lookup = |seeded: Seeded| {
+        let harness = &harness;
+        let app = &app;
+        async move {
+            let reply = harness.lookup(app, &seeded.cookie, ORIGIN).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            reply.json()
+        }
+    };
+
+    // Each of these is "no session", and the answer does not say why.
+    for seed in [
+        Seed {
+            expires: "-1 minute",
+            ..Seed::new()
+        },
+        Seed {
+            disabled: true,
+            ..Seed::new()
+        },
+        Seed {
+            registration: Registration::Other,
+            ..Seed::new()
+        },
+        Seed {
+            registration: Registration::Missing,
+            ..Seed::new()
+        },
+    ] {
+        assert_eq!(lookup(harness.seed(&seed).await).await, none);
+    }
+
+    // An administrator within a current lease.
+    let admin = lookup(
+        harness
+            .seed(&Seed {
+                session_role: Held::Admin,
+                link_role: Held::Admin,
+                lease: "5 minutes",
+                ..Seed::new()
+            })
+            .await,
+    )
+    .await;
+    assert_eq!(admin["status"], "active");
+    assert_eq!(admin["session"]["is_admin"], true);
+    assert_eq!(admin["session"]["is_auditor"], false);
+    assert!(admin["session"]["oidc_privileged_until"].is_i64());
+    assert_eq!(admin["local"], false);
+
+    // The same session once its lease has ended: no role, no deadline.
+    let lapsed = lookup(
+        harness
+            .seed(&Seed {
+                session_role: Held::Admin,
+                link_role: Held::Admin,
+                lease: "-1 minute",
+                ..Seed::new()
+            })
+            .await,
+    )
+    .await;
+    assert_eq!(lapsed["session"]["is_admin"], false);
+    assert_eq!(lapsed["session"]["is_auditor"], false);
+    assert!(lapsed["session"]["oidc_privileged_until"].is_null());
+
+    // An auditor within a current lease.
+    let auditor = lookup(
+        harness
+            .seed(&Seed {
+                session_role: Held::Auditor,
+                link_role: Held::Auditor,
+                lease: "5 minutes",
+                ..Seed::new()
+            })
+            .await,
+    )
+    .await;
+    assert_eq!(auditor["session"]["is_auditor"], true);
+    assert_eq!(auditor["session"]["is_admin"], false);
+
+    // Without a lease, what the account may be raised to depends on what its
+    // link last observed.
+    for (link_role, elevate, elevate_admin) in [
+        (Held::Admin, true, true),
+        (Held::Auditor, true, false),
+        (Held::Nobody, false, false),
+    ] {
+        let body = lookup(
+            harness
+                .seed(&Seed {
+                    link_role,
+                    ..Seed::new()
+                })
+                .await,
+        )
+        .await;
+        assert_eq!(body["session"]["is_admin"], false);
+        assert_eq!(body["may_elevate"], elevate);
+        assert_eq!(body["may_elevate_admin"], elevate_admin);
+    }
 }

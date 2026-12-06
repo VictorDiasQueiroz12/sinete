@@ -33,6 +33,7 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sinete_keys::a1::LoginPendingKey;
 use url::{Host, form_urlencoded::byte_serialize};
+use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
 use super::fetch::{FetchError, FetchGuard, GuardedClient};
@@ -234,8 +235,9 @@ pub(crate) struct OidcClient {
 pub(crate) enum Flow {
     /// A person signs in.
     Login,
-    /// A signed-in person confirms their identity again.
-    Reauth,
+    /// A signed-in person confirms their identity again, in the session with
+    /// this id. The id is bound into the sealed state.
+    Reauth(Uuid),
     /// A signed-in person links an external account. The Vault does not serve
     /// it (the console's link route is dead in custody); the tag exists so the
     /// layout is the one the plan fixes.
@@ -246,8 +248,16 @@ impl Flow {
     fn tag(self) -> &'static [u8] {
         match self {
             Self::Login => b"login",
-            Self::Reauth => b"reauth",
+            Self::Reauth(_) => b"reauth",
             Self::Link => b"link",
+        }
+    }
+
+    /// The session a confirmation is for: the fifth part of the associated data.
+    fn session(self) -> Option<Uuid> {
+        match self {
+            Self::Reauth(session) => Some(session),
+            Self::Login | Self::Link => None,
         }
     }
 }
@@ -258,9 +268,21 @@ const PENDING_AAD_TAG: &[u8] = b"sinete login pending aad v1";
 /// The associated data of a sealed pending login: the concatenation, each part
 /// preceded by its length as eight big-endian bytes, of the fixed
 /// [`PENDING_AAD_TAG`], the OAuth `state`, the SHA-256 hash of the
-/// browser-binding cookie, and the [`Flow`] tag.
+/// browser-binding cookie, the [`Flow`] tag and, for a confirmation, the 16
+/// bytes of the session it is for (an empty part for the other flows). A row
+/// whose browser hash, flow or confirmed session was rewritten does not open.
+/// Not bound: the pending row's `link_session_id`, because the Vault serves no
+/// link flow and refuses a row that has one.
 fn pending_aad(state: &str, browser_hash: &[u8], flow: Flow) -> Vec<u8> {
-    let parts: [&[u8]; 4] = [PENDING_AAD_TAG, state.as_bytes(), browser_hash, flow.tag()];
+    let session = flow.session();
+    let session: &[u8] = session.as_ref().map_or(&[], |id| id.as_bytes().as_slice());
+    let parts: [&[u8]; 5] = [
+        PENDING_AAD_TAG,
+        state.as_bytes(),
+        browser_hash,
+        flow.tag(),
+        session,
+    ];
     let mut aad = Vec::with_capacity(parts.iter().map(|part| 8 + part.len()).sum());
     for part in parts {
         aad.extend_from_slice(&(part.len() as u64).to_be_bytes());
@@ -699,8 +721,9 @@ impl OidcClient {
     /// Protects the transaction before it is stored. The key derives from the
     /// mounted wrapping key, so any replica that holds the same key can resume
     /// the transaction. The associated data binds the state, the hash of the
-    /// browser-binding cookie and the kind of flow (see [`pending_aad`]), so a
-    /// row whose unsealed columns were rewritten no longer opens.
+    /// browser-binding cookie, the kind of flow and, for a confirmation, the
+    /// session it is for (see [`pending_aad`]), so a row whose browser hash or
+    /// session columns were rewritten no longer opens.
     ///
     /// # Errors
     ///
@@ -1342,8 +1365,6 @@ mod tests {
     use serde_json::{Value, json};
     use sinete_keys::a1::LocalA1Vault;
     use url::form_urlencoded::{Serializer, parse};
-    use uuid::Uuid;
-
     const ISSUER: &str = "https://idp.example.test";
     const REDIRECT: &str = "https://console.example.test/oidc/example";
     const CLIENT_ID: &str = "console";
@@ -1489,11 +1510,17 @@ mod tests {
         );
         assert_eq!(params["max_age"], "0");
         let browser = browser_hash();
+        let session = Uuid::now_v7();
         let sealed = client
-            .seal_pending(&reauth.pending, &browser, Flow::Reauth)
+            .seal_pending(&reauth.pending, &browser, Flow::Reauth(session))
             .unwrap();
         let restored = client
-            .open_pending(reauth.pending.state(), &browser, Flow::Reauth, sealed)
+            .open_pending(
+                reauth.pending.state(),
+                &browser,
+                Flow::Reauth(session),
+                sealed,
+            )
             .unwrap();
         assert!(restored.require_fresh_auth);
 
@@ -2138,12 +2165,13 @@ mod tests {
         let login = first.begin(false, true).unwrap();
         let state = login.pending.state();
         let browser = browser_hash();
+        let session = Uuid::now_v7();
         let sealed = first
-            .seal_pending(&login.pending, &browser, Flow::Reauth)
+            .seal_pending(&login.pending, &browser, Flow::Reauth(session))
             .unwrap();
 
         let restored = second
-            .open_pending(state, &browser, Flow::Reauth, sealed)
+            .open_pending(state, &browser, Flow::Reauth(session), sealed)
             .unwrap();
         assert!(verify_slices_are_equal(restored.state().as_bytes(), state.as_bytes()).is_ok());
         assert!(restored.require_fresh_auth);
@@ -2249,7 +2277,7 @@ mod tests {
             sealed.clone()
         )));
         // A row whose flow columns were rewritten: login as reauth or link.
-        for flow in [Flow::Reauth, Flow::Link] {
+        for flow in [Flow::Reauth(Uuid::now_v7()), Flow::Link] {
             assert!(refused(client.open_pending(
                 state,
                 &browser,
@@ -2258,11 +2286,12 @@ mod tests {
             )));
         }
         // The same holds for every sealed flow against the others.
+        let session = Uuid::now_v7();
         for (sealed_for, opened_as) in [
-            (Flow::Reauth, Flow::Login),
-            (Flow::Reauth, Flow::Link),
+            (Flow::Reauth(session), Flow::Login),
+            (Flow::Reauth(session), Flow::Link),
             (Flow::Link, Flow::Login),
-            (Flow::Link, Flow::Reauth),
+            (Flow::Link, Flow::Reauth(session)),
         ] {
             let sealed = client
                 .seal_pending(&login.pending, &browser, sealed_for)
@@ -2279,20 +2308,50 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmation_state_does_not_open_for_another_session() {
+        let client = new_client(config());
+        let login = client.begin(false, true).unwrap();
+        let state = login.pending.state();
+        let browser = browser_hash();
+        let session = Uuid::now_v7();
+        let sealed = client
+            .seal_pending(&login.pending, &browser, Flow::Reauth(session))
+            .unwrap();
+        assert!(matches!(
+            client.open_pending(
+                state,
+                &browser,
+                Flow::Reauth(Uuid::now_v7()),
+                sealed.clone()
+            ),
+            Err(OidcError::InvalidTransaction)
+        ));
+        assert!(
+            client
+                .open_pending(state, &browser, Flow::Reauth(session), sealed)
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn pending_aad_prefixes_every_part_with_its_length() {
         let browser = [1_u8, 2, 3];
-        let aad = pending_aad("state", &browser, Flow::Reauth);
+        let session = Uuid::now_v7();
+        let aad = pending_aad("state", &browser, Flow::Reauth(session));
         let mut expected = Vec::new();
         for part in [
             PENDING_AAD_TAG,
             b"state".as_slice(),
             browser.as_slice(),
             b"reauth".as_slice(),
+            session.as_bytes().as_slice(),
         ] {
             expected.extend_from_slice(&(part.len() as u64).to_be_bytes());
             expected.extend_from_slice(part);
         }
         assert_eq!(aad, expected);
+        // The other flows carry an empty fifth part.
+        assert!(pending_aad("state", &browser, Flow::Login).ends_with(&[0; 8]));
         // Moving a byte between neighbouring parts changes the layout.
         assert_ne!(
             pending_aad("state", &[1, 2, 3], Flow::Login),
