@@ -91,7 +91,8 @@ impl std::fmt::Debug for KekSlot {
 
 impl KekSlot {
     /// A permanently unavailable Workspace KEK for the isolated Custody RPC mode.
-    pub(crate) fn unconfigured() -> Self {
+    #[must_use]
+    pub fn unconfigured() -> Self {
         Self {
             inner: RwLock::new(Inner {
                 state: State::Unconfigured,
