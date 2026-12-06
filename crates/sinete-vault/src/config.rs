@@ -453,30 +453,30 @@ mod tests {
     }
 
     #[test]
-    fn removed_keys_and_the_top_level_settings_are_not_read_from_the_vault_table() {
-        for removed in [
-            "[approvals]\nrp_id = \"sinete.example.com\"",
-            "[approvals]\norigins = [\"https://sinete.example.com\"]",
-            "[database]\ndisable_tls_for_local_dev = true",
+    fn the_top_level_settings_are_not_read_from_the_vault_table() {
+        for misplaced in [
             "public_origin = \"https://sinete.example.com\"",
             "unsafe = { database_tls_disabled = true }",
             "[installation]\npublic_origin = \"https://sinete.example.com\"",
         ] {
-            let error = toml::from_str::<Config>(removed).unwrap_err().to_string();
-            assert!(error.contains("unknown field"), "{removed}: {error}");
+            let error = toml::from_str::<Config>(misplaced).unwrap_err().to_string();
+            assert!(error.contains("unknown field"), "{misplaced}: {error}");
         }
-        for removed in [
-            "console_origin = \"https://sinete.example.test\"",
-            "public_origin = \"https://sinete.example.test\"",
-            "disable_database_tls_for_local_dev = true",
-            "allow_private_addresses = true",
-            "oidc_config_file = \"/policy.toml\"",
-            "oidc_ca_file = \"/ca.pem\"",
+    }
+
+    #[test]
+    fn an_unknown_key_is_refused_in_every_table() {
+        for text in [
+            "unknown_key = 1".to_owned(),
+            "[approvals]\nunknown_key = 1".to_owned(),
+            "[database]\nunknown_key = 1".to_owned(),
+            "[tls]\nunknown_key = 1".to_owned(),
+            "[kek]\nunknown_key = 1".to_owned(),
+            custody_table("unknown_key = 1"),
         ] {
-            let error = toml::from_str::<Config>(&custody_table(removed))
-                .unwrap_err()
-                .to_string();
-            assert!(error.contains("unknown field"), "{removed}: {error}");
+            let error = toml::from_str::<Config>(&text).unwrap_err().to_string();
+            assert!(error.contains("unknown field"), "{text}: {error}");
+            assert!(error.contains("unknown_key"), "{text}: {error}");
         }
     }
 

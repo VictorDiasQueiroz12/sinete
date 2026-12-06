@@ -129,14 +129,13 @@ pub(crate) struct PolicyFacts {
     /// The OAuth client identifier.
     pub(crate) client_id: String,
     /// The organization label the policy sets up.
-    pub(crate) organization: Option<String>,
-    /// The ID token claim a person needs to be admitted (none for a legacy
-    /// policy).
-    pub(crate) admission_claim: Option<String>,
+    pub(crate) organization: String,
+    /// The ID token claim a person needs to be admitted.
+    pub(crate) admission_claim: String,
     /// One of these values in the admission claim admits the person.
     pub(crate) admission_values: Vec<String>,
     /// The claim that maps to roles.
-    pub(crate) role_claim: Option<String>,
+    pub(crate) role_claim: String,
     /// Claim values that grant the administrator role.
     pub(crate) admin_roles: Vec<String>,
     /// Claim values that grant the auditor role.

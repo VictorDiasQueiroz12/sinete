@@ -71,23 +71,6 @@ EOF
 prepare_vault() (
     local destination=$1
     if [[ -f $destination/vault/kek-id ]]; then return; fi
-    if [[ -f $destination/vault/config.toml ]]; then
-        # State prepared before the single-origin configuration kept the key id
-        # in the Vault's old configuration file. The identifier is data the
-        # database is bound to, so it moves to its own file; the old file is
-        # never read again and is removed.
-        local id
-        id=$(sed -n 's/^kek_id = "\([0-9a-fA-F-]*\)"$/\1/p' "$destination/vault/config.toml")
-        if [[ -z $id ]]; then
-            printf 'The old Vault configuration %s holds no key id; restore it or start from a new state directory.\n' \
-                "$destination/vault/config.toml" >&2
-            return 1
-        fi
-        printf '%s\n' "$id" > "$destination/vault/kek-id"
-        chmod 0444 "$destination/vault/kek-id"
-        rm -- "$destination/vault/config.toml"
-        return
-    fi
     local staging vault_password vault_key_id
     staging=$(mktemp -d "$destination/.sinete-vault.XXXXXX")
     trap 'find "$staging" -depth -delete' EXIT

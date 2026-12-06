@@ -323,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_tls_is_not_a_key_of_an_application() {
+    fn an_unknown_key_of_an_application_is_refused() {
         let text = format!(
             r#"
             ca = {{ cert = "ca.pem", key = "ca.key" }}
@@ -332,14 +332,14 @@ mod tests {
             [[apps]]
             host = "portal.example"
             id = "br/example"
-            legacy_tls = false
+            unknown_key = false
         "#
         );
         let error = toml::from_str::<ProxyConfig>(&text)
             .unwrap_err()
             .to_string();
         assert!(
-            error.contains("unknown field") && error.contains("legacy_tls"),
+            error.contains("unknown field") && error.contains("unknown_key"),
             "{error}"
         );
     }

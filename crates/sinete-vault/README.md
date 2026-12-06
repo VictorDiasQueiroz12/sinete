@@ -143,8 +143,8 @@ The login code's requests to the identity provider accept only
 `https` to a host name, resolve the name once per request, connect only to
 public addresses, follow no redirect and log one line per request with the host
 and the outcome. The lab, whose provider runs on a local host, can set
-`allow_private_addresses = true` in `[vault.custody]` to let loopback and
-private addresses through; link-local (the cloud metadata address) and the
+`private_idp_addresses = true` in the top-level `[unsafe]` table to let loopback
+and private addresses through; link-local (the cloud metadata address) and the
 other refused ranges stay refused. The setting is read only from `sinete.toml`,
 never from the OIDC policy file, the database or tenant data. Set the
 platform's metadata hop limit on the nodes as well: the address rule is the

@@ -2,6 +2,10 @@
 
 Status: proposed
 
+Note, 2026-12-06: the hidden `sinete init` stub that the text below calls
+"today" was removed from the binary. `sinete init` here is a planned command
+that does not exist yet.
+
 Checked against: v0.1.0-alpha.5. Paths are relative to the repo root.
 Citations were re-read against that checkout unless marked "(from the code survey, not
 re-read)". Everything below is design; none of it is implemented or measured.

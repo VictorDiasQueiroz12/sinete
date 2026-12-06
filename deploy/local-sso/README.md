@@ -60,9 +60,8 @@ sign-in routes (`/auth/oidc/login`, `/auth/oidc/callback`, `/auth/oidc/reauth`,
 own. The [Keycloak admin console](https://localhost:7444/admin/) stays on its
 own port. The registered redirect URI is unchanged. The Console has no
 login handler and no OIDC input: the identity provider is configured on the
-Vault only. `SINETE_LOCAL_SSO_LOGIN_UPSTREAM`, `console.sso_only` and
-`console.session_source` no longer exist; remove them from a lab state you
-carried over from the previous release. This lab is not run by CI.
+Vault only. A lab state carried over from an earlier release is not read; see
+Upgrading below. This lab is not run by CI.
 
 The lab's origin, `https://console.localhost:7443`, is written once as
 `public_origin` in `console.toml` and in the Vault's generated
@@ -151,11 +150,11 @@ renamed:
 | `vault.custody.oidc_config_file`, `oidc_ca_file` | `[login] policy_file`, `ca_file` |
 | env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` |
 | `oidc.toml` in the `[provider]` format (static endpoints, `trusted_acr`) | the one policy format; the realm needs the `sinete-user` role |
-| `vault/config.toml` in the lab state | `vault/kek-id` (`prepare` moves the identifier and deletes the file; the key id is data the database is bound to) |
+| `vault/config.toml` in the lab state | `vault/kek-id`; a lab state that still has `vault/config.toml` is not migrated, start from a new state directory |
 
-Run `lab.sh prepare` again after pulling this release: it keeps the vault state,
-rewrites the Vault's configuration and moves the key id. Then activate the
-policy as above.
+Run `lab.sh prepare` again after pulling this release: it keeps the Vault state and
+rewrites the Vault's configuration. Then activate the policy as above. A state
+directory from before this release is not migrated: start from a new one.
 
 ## Certificates and history
 

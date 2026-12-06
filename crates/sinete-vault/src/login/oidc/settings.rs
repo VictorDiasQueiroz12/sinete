@@ -9,7 +9,7 @@ use std::{
 
 use reqwest::Url;
 use secrecy::SecretString;
-use serde::{Deserialize, de::IgnoredAny};
+use serde::Deserialize;
 use serde_json::Value;
 use sinete_keys::a1::LoginPendingKey;
 use zeroize::Zeroizing;
@@ -23,15 +23,6 @@ use super::{
 const MAX_CONFIG_FILE_BYTES: usize = 32 * 1024;
 const MAX_POLICY_VALUES: usize = 64;
 
-/// The keys of formats this file no longer has. They are probed without being
-/// stored, so an inline secret of the removed format is never held.
-#[derive(Deserialize)]
-struct RemovedKeys {
-    version: Option<IgnoredAny>,
-    enabled: Option<IgnoredAny>,
-    provider: Option<IgnoredAny>,
-}
-
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Settings {
@@ -43,13 +34,6 @@ struct Settings {
 
 impl Settings {
     fn parse(input: &str) -> Result<Self, OidcError> {
-        let removed: RemovedKeys = toml::from_str(input).map_err(|_| OidcError::InvalidConfig)?;
-        if removed.version.is_some() {
-            return Err(OidcError::PolicyVersionKey);
-        }
-        if removed.enabled.is_some() || removed.provider.is_some() {
-            return Err(OidcError::PolicyLegacyFormat);
-        }
         toml::from_str(input).map_err(|_| OidcError::InvalidConfig)
     }
 }
@@ -492,38 +476,6 @@ mod tests {
     }
 
     #[test]
-    fn the_version_key_and_the_removed_provider_format_fail_with_a_clear_error() {
-        // The key of the format this file had until now.
-        let error = Settings::parse(&format!("version = 1\n{POLICY}")).err();
-        assert!(matches!(error, Some(OidcError::PolicyVersionKey)));
-        let message = OidcError::PolicyVersionKey.to_string();
-        assert!(message.contains("`version`"), "{message}");
-        // Any version value is refused the same way, not only `1`.
-        for version in ["version = 2", "version = \"1\""] {
-            assert!(matches!(
-                Settings::parse(&format!("{version}\n{POLICY}")).err(),
-                Some(OidcError::PolicyVersionKey)
-            ));
-        }
-        // The removed format: a `[provider]` table, with or without `enabled`.
-        for legacy in [
-            "enabled = false",
-            "enabled = true\n[provider]\nissuer = \"https://login.example.test\"",
-            "[provider]\nissuer = \"https://login.example.test\"",
-        ] {
-            assert!(
-                matches!(
-                    Settings::parse(legacy).err(),
-                    Some(OidcError::PolicyLegacyFormat)
-                ),
-                "{legacy}"
-            );
-        }
-        let message = OidcError::PolicyLegacyFormat.to_string();
-        assert!(message.contains("[provider]"), "{message}");
-    }
-
-    #[test]
     fn empty_acr_requires_provider_session_for_both_modes() {
         let settings = Settings::parse(
             &POLICY
@@ -755,24 +707,21 @@ mod tests {
         let message = OidcError::CaFile.to_string();
         assert!(message.contains("login.ca_file"), "{message}");
 
-        let versioned = TempFile::new(format!("version = 1\n{POLICY}").as_bytes());
+        let unknown_key = TempFile::new(format!("unknown_key = 1\n{POLICY}").as_bytes());
         let files = OidcFiles {
-            policy: versioned.0.clone(),
+            policy: unknown_key.0.clone(),
             ca: None,
         };
-        assert!(matches!(
-            preflight(&files),
-            Err(OidcError::PolicyVersionKey)
-        ));
+        assert!(matches!(preflight(&files), Err(OidcError::InvalidConfig)));
     }
 
-    /// The fingerprint of an installation's active registration must survive
-    /// the removal of the `version` key. This is the policy the golden vector
-    /// of `preserves_legacy_registration_and_binds_versioned_policy` (in
-    /// `oidc.rs`) was computed from, written without the key: the registration
-    /// must be the same bytes.
+    /// The fingerprint of an installation's active registration must not
+    /// change when the policy file is rewritten without its removed `version`
+    /// key. This is the policy the golden vector of
+    /// `registers_the_golden_fingerprint_and_binds_the_policy` (in `oidc.rs`)
+    /// was computed from: the registration must be the same bytes.
     #[test]
-    fn a_policy_without_the_version_key_registers_as_the_activated_installation_did() {
+    fn the_policy_of_the_golden_vector_registers_as_the_activated_installation_did() {
         const ISSUER: &str = "https://idp.example.test";
         let text = r#"
             [oidc]

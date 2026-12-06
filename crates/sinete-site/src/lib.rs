@@ -257,27 +257,16 @@ mod tests {
     }
 
     #[test]
-    fn the_removed_keys_and_a_missing_session_url_fail_at_parse_time() {
+    fn an_unknown_key_and_a_missing_session_url_fail_at_parse_time() {
         let valid = "listen = \"127.0.0.1:7403\"";
         assert!(toml::from_str::<Config>(valid).is_ok());
-        for removed in [
-            "sso_only = true",
-            "sso_only = false",
-            "session_source = \"vault\"",
-            "session_source = \"database\"",
-            "origin = \"https://console.example.test\"",
-            "allow_insecure_loopback = true",
-            "vault_origin = \"https://vault.example.test\"",
-        ] {
-            let error = toml::from_str::<Config>(&format!("{valid}\n{removed}"))
-                .unwrap_err()
-                .to_string();
-            let key = removed.split(' ').next().unwrap();
-            assert!(
-                error.contains("unknown field") && error.contains(key),
-                "{error}"
-            );
-        }
+        let error = toml::from_str::<Config>(&format!("{valid}\nunknown_key = 1"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown field") && error.contains("unknown_key"),
+            "{error}"
+        );
         let gateway = "[custody_gateway]\ndelete_url = \"https://vault.example.test/a1/delete\"\nca_path = \"ca.pem\"\ncert_path = \"cert.pem\"\nkey_path = \"key.pem\"";
         let error = toml::from_str::<Config>(&format!("{valid}\n{gateway}"))
             .unwrap_err()

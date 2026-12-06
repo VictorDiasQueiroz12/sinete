@@ -438,11 +438,10 @@ async fn edge_gets_none_of_the_new_grants(pool: PgPool) -> TestResult {
 async fn sso_binding_works_under_the_vault_role(pool: PgPool) -> TestResult {
     let vault = pool_as(&pool, "sinete_vault").await?;
 
-    // Revision zero: a legacy configuration binds to its own fingerprint.
+    // Revision zero: no fingerprint is active, so there is no binding.
     assert_eq!(custody_sso::active_revision(&vault).await?, 0);
-    assert_eq!(custody_sso::binding(&vault, &FIRST, false).await?, FIRST);
     assert!(matches!(
-        custody_sso::binding(&vault, &FIRST, true).await,
+        custody_sso::binding(&vault, &FIRST).await,
         Err(Error::Inactive)
     ));
 
@@ -469,8 +468,8 @@ async fn sso_binding_works_under_the_vault_role(pool: PgPool) -> TestResult {
     .await?;
     assert_eq!(revision, 1);
     assert_eq!(custody_sso::active_revision(&vault).await?, 1);
-    let owner_view = custody_sso::binding(&pool, &FIRST, true).await?;
-    let vault_view = custody_sso::binding(&vault, &FIRST, true).await?;
+    let owner_view = custody_sso::binding(&pool, &FIRST).await?;
+    let vault_view = custody_sso::binding(&vault, &FIRST).await?;
     assert_eq!(vault_view, owner_view);
     assert_ne!(vault_view, FIRST);
     vault.close().await;

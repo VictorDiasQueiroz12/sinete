@@ -233,14 +233,15 @@ pub(super) async fn build(
         .registration()
         .try_into()
         .map_err(|_| SetupError::Database)?;
-    // The policy format has no legacy variant: the registration must be the
+    // The policy file has one format: the registration must be the
     // activated one, even at revision zero.
-    let registration = custody_sso::binding(db, &fingerprint, true)
-        .await
-        .map_err(|error| match error {
-            custody_sso::Error::Inactive => SetupError::Inactive,
-            _ => SetupError::Database,
-        })?;
+    let registration =
+        custody_sso::binding(db, &fingerprint)
+            .await
+            .map_err(|error| match error {
+                custody_sso::Error::Inactive => SetupError::Inactive,
+                _ => SetupError::Database,
+            })?;
     client.bind_registration(registration);
     Ok(LoginState {
         client,
@@ -1161,7 +1162,7 @@ async fn is_ready(state: &Custody) -> bool {
     };
     // Resolve the fingerprint again, not to rebind the process but to notice
     // that the active revision is no longer the one this process serves.
-    custody_sso::binding(&state.db, &login.fingerprint, true)
+    custody_sso::binding(&state.db, &login.fingerprint)
         .await
         .is_ok_and(|registration| registration.as_slice() == login.client.registration())
 }

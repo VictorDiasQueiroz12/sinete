@@ -54,10 +54,9 @@ release" below.
   `/internal/login/ready`.
 - Sign-ins in flight at an upgrade or a rollback must start again.
 - `[console.custody_gateway] session_url` is required.
-- There is one origin. The two-hostname mode (a separate `vault_origin` host)
-  is gone: the `__Host-` session cookie belongs to one host, and the one
-  `public_origin` of the configuration files is also what `PUBLIC_HOST` and
-  `PUBLIC_AUTHORITY` of the gateway are derived from.
+- There is one origin: the `__Host-` session cookie belongs to one host, and
+  the one `public_origin` of the configuration files is also what
+  `PUBLIC_HOST` and `PUBLIC_AUTHORITY` of the gateway are derived from.
 - A further browser route goes in as one line in the `$vault_login_route` map
   (plus its media rule), removed from `$console_route`.
 

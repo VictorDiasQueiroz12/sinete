@@ -58,12 +58,9 @@ check_login "$(render --values "$here/values.yaml" --set unsafe.privateIdpAddres
 check_gateway "$agent"
 
 # values.schema.json refuses every value the chart does not have, in every stage:
-# the ones removed in earlier releases and a misspelled one. The failure names the
+# one unknown value at the top level and one inside a table. The failure names the
 # value (its parent and its name, as the schema reports them).
-for removed in gateway.loginUpstream=vault console.sessionSource=vault secrets.consoleOidc=x \
-    secrets.consoleOidcCa=x secrets.consoleOidcClientSecret=x vault.oidcAllowPrivateAddresses=true \
-    vault.replicaz=2 unsafe.privateIdpAddress=true publicHostt=x agent.enabld=true \
-    networkPolicy.oidcEgres=x; do
+for removed in publicHostt=x vault.replicaz=2; do
     for stage in runtime migration policy; do
         if message=$(render --values "$here/values.yaml" --set stage="$stage" \
             --set-string policy.operator=fixture --set-string policy.expectedRevision=0 \

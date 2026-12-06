@@ -9,7 +9,7 @@ const vm = require("node:vm");
 const script = fs.readFileSync(path.join(__dirname, "../src/inventory.js"), "utf8");
 const proof = "a".repeat(64);
 const consoleOrigin = "https://console.example.test";
-const legacyVaultOrigin = "https://vault.example.test";
+const distinctVaultOrigin = "https://vault.example.test";
 
 function harness(viaConsole, responses) {
     const events = new Map();
@@ -30,7 +30,7 @@ function harness(viaConsole, responses) {
     }
     const inventory = {
         dataset: {
-            vaultOrigin: viaConsole ? consoleOrigin : legacyVaultOrigin,
+            vaultOrigin: viaConsole ? consoleOrigin : distinctVaultOrigin,
             ...(viaConsole ? { a1DeleteViaConsole: "true" } : {}),
         },
         addEventListener(name, handler) { events.set(name, handler); },
@@ -101,13 +101,13 @@ test("shared origin never posts a browser grant to Vault on an unexpected respon
     }
 });
 
-test("legacy mode still deletes through the distinct Vault URL with omitted credentials", async () => {
+test("without the console flag the page deletes through the distinct Vault URL with omitted credentials", async () => {
     const ui = harness(false, [201, 204]);
     await ui.submit();
 
     assert.equal(ui.requests.length, 2);
     const [, request] = ui.requests;
-    assert.equal(request.url, legacyVaultOrigin + "/a1");
+    assert.equal(request.url, distinctVaultOrigin + "/a1");
     assert.equal(request.method, "POST");
     assert.equal(request.credentials, "omit");
     assert.equal(request.redirect, "error");
