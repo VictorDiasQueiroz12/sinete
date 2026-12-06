@@ -144,9 +144,7 @@ async fn main() -> Result<()> {
             "local administrator enrollment is disabled; configure OIDC and sign in through SSO"
         ),
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
-        Cmd::CheckPolicy => {
-            Ok(sinete_site::check_sso_policy(admin::custody(config.console.as_ref())?).await?)
-        }
+        Cmd::CheckPolicy => admin::check_policy(config.console.as_ref(), &config.vault).await,
         Cmd::ActivatePolicy {
             database,
             expected_revision,
@@ -154,6 +152,7 @@ async fn main() -> Result<()> {
         } => {
             admin::activate_policy(
                 config.console.as_ref(),
+                &config.vault,
                 &database,
                 expected_revision,
                 &operator,

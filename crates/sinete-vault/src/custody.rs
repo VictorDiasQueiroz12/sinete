@@ -1,6 +1,7 @@
 pub(crate) mod agent;
 mod health;
 mod http;
+mod login_admin_http;
 mod login_http;
 mod login_passkeys_http;
 mod store;
@@ -323,6 +324,7 @@ async fn serve_intake(
         ));
     }
     let probe_vault = Arc::clone(&vault);
+    let login_enabled = oidc_files.is_some();
     let login = oidc_files
         .as_ref()
         .map(|_| Arc::new(login_http::LoginSlot::default()));
@@ -360,6 +362,17 @@ async fn serve_intake(
         result = health::serve(health_address, db.clone(), probe_vault, agent_mode) => result,
         () = cleanup => Ok(()),
         () = login_http::prepare(&setup, &db) => Ok(()),
+        () = prune_login(db.clone(), login_enabled) => Ok(()),
+    }
+}
+
+/// Prunes expired sessions and pending logins while login is configured; with
+/// no policy file the Vault owns no live login rows and this never returns.
+async fn prune_login(db: sqlx::PgPool, enabled: bool) {
+    if enabled {
+        crate::login::prune::run(db, crate::login::prune::PRUNE_PERIOD).await;
+    } else {
+        std::future::pending::<()>().await;
     }
 }
 

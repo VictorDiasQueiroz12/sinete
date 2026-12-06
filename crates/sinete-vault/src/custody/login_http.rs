@@ -261,6 +261,7 @@ pub(super) fn browser_routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
         .route(CALLBACK_PATH, get(callback))
         .route(REAUTH_PATH, post(reauth_start))
         .route(LOGOUT_PATH, post(logout))
+        .merge(super::login_admin_http::routes())
         .route_layer(from_fn_with_state(Arc::clone(state), guard))
 }
 

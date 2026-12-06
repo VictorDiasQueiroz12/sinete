@@ -161,7 +161,7 @@ pub(crate) async fn resolve(
 /// another registration is refused, and the administrator or auditor role
 /// counts only while the account's last observation still grants it and the
 /// lease has not ended.
-async fn access<'e>(
+pub(crate) async fn access<'e>(
     db: impl PgExecutor<'e>,
     client: &OidcClient,
     mut session: store::Session,
@@ -199,7 +199,7 @@ async fn access<'e>(
 /// Whether a fresh confirmation could raise `session` to a privileged role:
 /// the policy requires MFA for privileged access, the session is bound to this
 /// registration, and its account may still hold the role.
-async fn eligible<'e>(
+pub(crate) async fn eligible<'e>(
     db: impl PgExecutor<'e>,
     client: &OidcClient,
     session: &store::Session,
