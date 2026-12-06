@@ -47,6 +47,8 @@ use tokio::{sync::Mutex, time::sleep};
 /// Headless browsers are heavy: one at a time, whatever the test threads.
 static ONE_AT_A_TIME: Mutex<()> = Mutex::const_new(());
 /// How long after the session ends a process of the browser may linger.
+/// How long a browser may take to open its `DevTools` port and a page.
+const STARTUP: Duration = Duration::from_secs(30);
 const LINGER: Duration = Duration::from_secs(15);
 
 fn portal_url() -> String {
@@ -161,9 +163,22 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
     secrets.push(credentials.1.clone());
     secrets::assert_absent("the browser's arguments", &passed.join("\n"), &secrets);
 
-    let endpoint = Endpoint::read(&profile).await;
-    let path = endpoint.page_path().await;
-    let mut page = endpoint.connect(&path, Some(credentials.clone())).await;
+    // A browser that cannot start (a sandbox, a missing library) must fail
+    // here, quickly, with what it said.
+    let why = |error: String, what: &str| -> ! {
+        panic!("{what}: {error}\nbrowser log:\n{}", wrapper.log());
+    };
+    let endpoint = Endpoint::read(&profile, STARTUP)
+        .await
+        .unwrap_or_else(|error| why(error, "the browser did not start"));
+    let path = endpoint
+        .page_path(STARTUP)
+        .await
+        .unwrap_or_else(|error| why(error, "the browser has no page"));
+    let mut page = endpoint
+        .connect(&path, Some(credentials.clone()))
+        .await
+        .unwrap_or_else(|error| why(error, "cannot connect to the page"));
     page.call("Page.enable", json!({})).await.unwrap();
     // Without a person to type the password, answer the challenge here.
     page.call(
@@ -316,7 +331,11 @@ async fn loads_the_page(kind: Kind) {
     assert_eq!(run.lab.portal.connections(), tunnels.1);
 
     // Closing the browser through the protocol ends the session.
-    let mut browser = run.endpoint.connect(&run.endpoint.browser_path, None).await;
+    let mut browser = run
+        .endpoint
+        .connect(&run.endpoint.browser_path, None)
+        .await
+        .unwrap();
     // The browser may go away before it answers.
     let _ = browser.call("Browser.close", json!({})).await;
     run.assert_ended(SessionEndReason::BrowserClosed).await;

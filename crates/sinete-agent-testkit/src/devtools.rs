@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
-    time::{Instant, sleep},
+    time::{Instant, sleep, timeout},
 };
 
 use crate::{wait, websocket::WebSocket};
@@ -21,6 +21,9 @@ use crate::{wait, websocket::WebSocket};
 /// How long [`Session::wait_for_text`] waits for a page to show its text.
 const PAGE_WAIT: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(100);
+/// How long one HTTP exchange or WebSocket handshake with the browser may
+/// take.
+const STEP: Duration = Duration::from_secs(5);
 
 /// Where a running browser listens for `DevTools` clients.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,30 +35,31 @@ pub struct Endpoint {
 }
 
 impl Endpoint {
-    /// Waits for the browser to write `DevToolsActivePort` in `profile`
-    /// and reads it: the port on the first line, the browser WebSocket's
-    /// path on the second.
-    pub async fn read(profile: &Path) -> Self {
+    /// Waits (for `within` at most) for the browser to write
+    /// `DevToolsActivePort` in `profile` and reads it: the port on the
+    /// first line, the browser WebSocket's path on the second.
+    pub async fn read(profile: &Path, within: Duration) -> Result<Self, String> {
         let file = profile.join("DevToolsActivePort");
-        let parse = move || {
-            let text = fs::read_to_string(&file).ok()?;
-            let mut lines = text.lines();
-            let port = lines.next()?.trim().parse().ok()?;
-            let browser_path = lines.next()?.trim().to_owned();
-            browser_path
-                .starts_with('/')
-                .then_some(Self { port, browser_path })
-        };
-        let deadline = Instant::now() + wait::PATIENCE;
+        let deadline = Instant::now() + within;
         loop {
-            if let Some(endpoint) = parse() {
-                return endpoint;
+            if let Ok(text) = fs::read_to_string(&file) {
+                let mut lines = text.lines();
+                if let (Some(port), Some(path)) = (lines.next(), lines.next())
+                    && let Ok(port) = port.trim().parse()
+                    && path.trim().starts_with('/')
+                {
+                    return Ok(Self {
+                        port,
+                        browser_path: path.trim().to_owned(),
+                    });
+                }
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for DevToolsActivePort in {}",
-                profile.display()
-            );
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "no DevToolsActivePort in {} after {within:?}",
+                    profile.display()
+                ));
+            }
             sleep(POLL).await;
         }
     }
@@ -64,62 +68,94 @@ impl Endpoint {
         format!("127.0.0.1:{}", self.port)
     }
 
-    /// The path of the first page's WebSocket, once the browser has one.
-    pub async fn page_path(&self) -> String {
-        let deadline = Instant::now() + wait::PATIENCE;
+    /// The path of the first page's WebSocket, once the browser has one
+    /// (waits for `within` at most).
+    pub async fn page_path(&self, within: Duration) -> Result<String, String> {
+        let deadline = Instant::now() + within;
+        let mut last = String::from("no answer");
         loop {
-            if let Ok(body) = http_get(&self.address(), "/json/list").await
-                && let Ok(Value::Array(targets)) = serde_json::from_str::<Value>(&body)
-                && let Some(url) = targets.iter().find_map(|target| {
-                    (target["type"] == "page")
-                        .then(|| target["webSocketDebuggerUrl"].as_str())
-                        .flatten()
-                })
-            {
-                // ws://127.0.0.1:<port>/devtools/page/<id>
-                if let Some((_, path)) = url
-                    .strip_prefix("ws://")
-                    .and_then(|rest| rest.split_once('/'))
-                {
-                    return format!("/{path}");
+            match http_get(&self.address(), "/json/list").await {
+                Ok(body) => {
+                    let targets: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
+                    let url = targets.as_array().and_then(|targets| {
+                        targets.iter().find_map(|target| {
+                            (target["type"] == "page")
+                                .then(|| target["webSocketDebuggerUrl"].as_str())
+                                .flatten()
+                        })
+                    });
+                    // ws://127.0.0.1:<port>/devtools/page/<id>
+                    if let Some((_, path)) = url
+                        .and_then(|url| url.strip_prefix("ws://"))
+                        .and_then(|rest| rest.split_once('/'))
+                    {
+                        return Ok(format!("/{path}"));
+                    }
+                    last = format!("targets: {body}");
                 }
+                Err(error) => last = error.to_string(),
             }
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for a page target"
-            );
+            if Instant::now() >= deadline {
+                return Err(format!("no page target after {within:?}: {last}"));
+            }
             sleep(POLL).await;
         }
     }
 
     /// Connects to the WebSocket on `path`.
-    pub async fn connect(&self, path: &str, credentials: Option<(String, String)>) -> Session {
-        let socket = WebSocket::connect(&self.address(), path).await.unwrap();
-        Session {
+    pub async fn connect(
+        &self,
+        path: &str,
+        credentials: Option<(String, String)>,
+    ) -> Result<Session, String> {
+        let socket = timeout(STEP, WebSocket::connect(&self.address(), path))
+            .await
+            .map_err(|_| format!("no WebSocket handshake within {STEP:?}"))?
+            .map_err(|error| format!("WebSocket to {}{path}: {error}", self.address()))?;
+        Ok(Session {
             socket,
             next_id: 0,
             credentials,
             events: VecDeque::new(),
-        }
+        })
     }
 }
 
-/// A plain `GET` over HTTP/1.1 on loopback; the body of the answer.
+/// A plain `GET` over HTTP/1.1 on loopback; the body of the answer. Reads
+/// as many bytes as `Content-Length` announces and gives up after [`STEP`].
 async fn http_get(address: &str, path: &str) -> io::Result<String> {
-    let mut stream = TcpStream::connect(address).await?;
-    stream
-        .write_all(
-            format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")
-                .as_bytes(),
-        )
-        .await?;
-    let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).await?;
-    let answer = String::from_utf8_lossy(&answer);
-    answer
-        .split_once("\r\n\r\n")
-        .map(|(_, body)| body.to_owned())
-        .ok_or_else(|| io::Error::other("no HTTP answer"))
+    let exchange = async {
+        let mut stream = TcpStream::connect(address).await?;
+        stream
+            .write_all(
+                format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")
+                    .as_bytes(),
+            )
+            .await?;
+        let mut answer = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        loop {
+            let read = stream.read(&mut chunk).await?;
+            answer.extend_from_slice(&chunk[..read]);
+            let text = String::from_utf8_lossy(&answer);
+            if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                let length = head.lines().find_map(|line| {
+                    let (name, value) = line.split_once(':')?;
+                    name.eq_ignore_ascii_case("content-length")
+                        .then(|| value.trim().parse::<usize>().ok())
+                        .flatten()
+                });
+                if read == 0 || length.is_some_and(|length| body.len() >= length) {
+                    return Ok(body.to_owned());
+                }
+            } else if read == 0 {
+                return Err(io::Error::other("no HTTP answer"));
+            }
+        }
+    };
+    timeout(STEP, exchange)
+        .await
+        .map_err(|_| io::Error::other(format!("no answer within {STEP:?}")))?
 }
 
 /// A connection to one `DevTools` target (a page, or the browser).
