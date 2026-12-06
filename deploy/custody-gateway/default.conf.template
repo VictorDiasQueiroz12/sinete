@@ -52,7 +52,7 @@ map "$request_method:$request_uri" $console_route {
     ~^(?:GET|HEAD|POST):/(?:certificates/[0-9A-Fa-f-]+/usage|admin/users/[0-9A-Fa-f-]+/certificate-usage)(?:\?.*)?$ 1;
     "~^POST:/approvals/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/(?:approve|apply)$" 1;
     "~^POST:/account/passkey-proposals/[A-Za-z0-9_-]{22,1400}$" 1;
-    ~^(?:GET|HEAD):/devices$ 1;
+    ~^(?:GET|HEAD):/devices(?:\?notice=(?:approved|revoked|invalid))?$ 1;
     ~^POST:/certificates/(?:a1/grant|a3)$ 1;
     ~^POST:/certificates/a3/[0-9A-Fa-f-]+/(?:update|delete)$ 1;
 }
