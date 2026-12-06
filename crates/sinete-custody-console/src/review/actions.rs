@@ -8,7 +8,6 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use serde::Deserialize;
-use sinete_console::auth::webauthn::{Assertion, Challenge, verify_assertion};
 use sinete_core::{
     audit::EventKind,
     change::{ApprovedChange, ChangeKind, challenge_of},
@@ -21,6 +20,7 @@ use crate::{
     auth::AuthError,
     http::{Console, ConsoleState},
     store::{Session, audit, user_event},
+    webauthn::{Assertion, Challenge, verify_assertion},
 };
 
 use super::apply;

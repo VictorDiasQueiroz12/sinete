@@ -12,9 +12,6 @@ use axum::{
 };
 use maud::{Markup, html};
 use serde::{Deserialize, Serialize};
-use sinete_console::auth::webauthn::{
-    Challenge, RegistrationResponse, RelyingParty, b64, unb64, verify_registration,
-};
 use sinete_core::audit::EventKind;
 use sqlx::{Postgres, Transaction};
 
@@ -23,6 +20,7 @@ use crate::{
     http::{Console, ConsoleState, require_admin},
     store::{Session, audit, user_event},
     ui::{self, WorkspacePage},
+    webauthn::{Challenge, RegistrationResponse, RelyingParty, b64, unb64, verify_registration},
 };
 
 pub(crate) const PATH: &str = "/account";

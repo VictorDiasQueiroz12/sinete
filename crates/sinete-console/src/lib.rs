@@ -40,7 +40,7 @@ pub mod auth;
 pub mod certificates;
 pub mod changes;
 pub mod demo;
-pub mod downloads;
+pub use sinete_custody_console::release_catalog as downloads;
 pub mod history;
 mod html;
 pub mod http_client;
@@ -56,7 +56,7 @@ mod server;
 pub mod session;
 pub mod store;
 mod text;
-pub mod vault;
+pub use sinete_custody_console::vault;
 
 use std::future::Future;
 use std::net::{Ipv4Addr, SocketAddr};

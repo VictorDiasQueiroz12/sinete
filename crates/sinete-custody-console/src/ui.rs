@@ -2,9 +2,12 @@ use axum::http::{StatusCode, header};
 use maud::{DOCTYPE, Markup, html};
 use uuid::Uuid;
 
-use sinete_console::downloads::{Catalog, Platform, RELEASES_URL};
-
-use crate::{oidc_routes, review, store::Session};
+use crate::{
+    oidc_routes,
+    release_catalog::{Catalog, Platform, RELEASES_URL},
+    review,
+    store::Session,
+};
 
 fn document(title: &str, content: &Markup, current: Option<WorkspacePage>) -> Markup {
     html! {

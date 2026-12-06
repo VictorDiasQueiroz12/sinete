@@ -1,10 +1,5 @@
 //! Applies a reviewed Custody proposal over the Console's private Vault channel.
 
-use sinete_console::{
-    approvals::SignedApproval,
-    auth::{UserId, webauthn::Assertion},
-    vault::Applied,
-};
 use sinete_core::{
     audit::EventKind,
     change::{ApprovedChange, CUSTODY_A1_USAGE_SET, ChangeKind, challenge_of},
@@ -14,9 +9,13 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::{
+    approvals::SignedApproval,
     auth::AuthError,
     http::Console,
     store::{Session, user_event},
+    user_id::UserId,
+    vault::Applied,
+    webauthn::Assertion,
 };
 
 #[derive(sqlx::FromRow)]

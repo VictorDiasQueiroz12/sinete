@@ -5,14 +5,15 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
-pub(crate) use sinete_console::downloads::{ASSET_ROUTE, configured_cache};
-use sinete_console::downloads::{open_asset, read_catalog};
 
 use crate::{
     auth::AuthError,
     http::{ConsoleState, read_session},
+    release_catalog::{open_asset, read_catalog},
     ui,
 };
+
+pub(crate) use crate::release_catalog::{ASSET_ROUTE, configured_cache};
 
 pub(crate) async fn index(
     State(state): ConsoleState,
@@ -51,7 +52,7 @@ pub(crate) mod tests {
 
     use std::{env, fs, path::PathBuf};
 
-    use sinete_console::downloads::{Catalog, read_catalog};
+    use crate::release_catalog::{Catalog, read_catalog};
 
     const REPOSITORY: &str = "ryro-hq/sinete";
     const PREVIEW_NAME: &str = "sinete-macos-arm64-preview.zip";

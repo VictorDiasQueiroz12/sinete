@@ -1,43 +1,13 @@
 //! Console users, as seen by the login flows.
 
-use std::fmt;
 use std::sync::{Mutex, RwLock};
 
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::id::ActorId;
 
 use crate::auth::password::PasswordHash;
 use crate::store::{BoxFuture, StoreError, fill_random};
 
-/// Stable id of a console user, such as `user:maria.souza`.
-#[derive(Clone, PartialEq, Eq, Hash)]
-pub struct UserId(String);
-
-impl UserId {
-    /// Wraps a user id.
-    #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    /// The id as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    /// The ledger actor for this user.
-    #[must_use]
-    pub fn to_actor(&self) -> ActorId {
-        ActorId::new(self.0.clone())
-    }
-}
-
-impl fmt::Debug for UserId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("UserId").field(&self.0).finish()
-    }
-}
+pub use sinete_custody_console::user_id::UserId;
 
 /// Where a user's identity comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

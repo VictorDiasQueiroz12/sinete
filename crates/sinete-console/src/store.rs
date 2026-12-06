@@ -4,12 +4,7 @@
 //! `UserDirectory`, `HistoryLog`, ...). `sinete-db` implements them with sqlx;
 //! this crate ships in-memory implementations for tests and development.
 
-use std::future::Future;
-use std::pin::Pin;
-
-/// A boxed, sendable future. Storage traits return it so they stay
-/// object safe and can be shared as `Arc<dyn Trait>`.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use sinete_custody_console::primitives::BoxFuture;
 
 /// A storage backend failed.
 ///
@@ -37,15 +32,8 @@ impl StoreError {
     }
 }
 
-/// Failure of the system random number generator.
-#[derive(Debug, thiserror::Error)]
-#[error("system random number generator failed")]
-pub struct RandomError;
-
-/// Fills `buf` with cryptographically secure random bytes.
-pub(crate) fn fill_random(buf: &mut [u8]) -> Result<(), RandomError> {
-    aws_lc_rs::rand::fill(buf).map_err(|_| RandomError)
-}
+pub use sinete_custody_console::primitives::RandomError;
+pub(crate) use sinete_custody_console::primitives::fill_random;
 
 /// Lower-case hexadecimal encoding.
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -58,18 +46,7 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
     out
 }
 
-/// SHA-256 of `bytes`.
-pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, bytes);
-    let mut out = [0u8; 32];
-    out.copy_from_slice(digest.as_ref());
-    out
-}
-
-/// Constant-time equality of two byte strings.
-pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    aws_lc_rs::constant_time::verify_slices_are_equal(a, b).is_ok()
-}
+pub(crate) use sinete_custody_console::primitives::{constant_time_eq, sha256};
 
 #[cfg(test)]
 mod tests {

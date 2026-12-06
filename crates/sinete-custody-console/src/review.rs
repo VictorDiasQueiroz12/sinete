@@ -10,7 +10,6 @@ use axum::{
     routing::{get, post},
 };
 use maud::{Markup, html};
-use sinete_console::auth::webauthn::b64;
 use sinete_core::{audit::EventKind, change::A1UsageConfirmation};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use uuid::Uuid;
@@ -21,6 +20,7 @@ use crate::{
     http::{Console, ConsoleState, required_cookie},
     store::{Session, audit, user_event},
     ui::{WorkspacePage, workspace},
+    webauthn::b64,
 };
 
 mod actions;

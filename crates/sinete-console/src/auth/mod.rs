@@ -9,7 +9,7 @@ pub mod password;
 pub mod rate_limit;
 pub mod second_factor;
 pub mod totp;
-pub mod webauthn;
+pub use sinete_custody_console::webauthn;
 
 pub use directory::{
     InMemoryUserDirectory, SsoProfile, UserDirectory, UserId, UserOrigin, UserRecord,
