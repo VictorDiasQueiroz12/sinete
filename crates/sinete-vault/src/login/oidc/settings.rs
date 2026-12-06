@@ -2,7 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    env, fs,
+    fs,
     io::Read,
     path::{Path, PathBuf},
 };
@@ -16,7 +16,7 @@ use zeroize::Zeroizing;
 
 use super::{
     AdminPolicy, CALLBACK_PATH, ClientAuthentication, FetchGuard, GuardedClient, MAX_CONFIG_BYTES,
-    MAX_ISSUER_BYTES, MAX_JWKS_BYTES, OidcClient, OidcError, Origin, PRIVILEGED_TTL,
+    MAX_ISSUER_BYTES, MAX_JWKS_BYTES, OidcClient, OidcError, OidcFiles, Origin, PRIVILEGED_TTL,
     ProviderConfig, fetch_json, fetch_url, guarded_client, valid_code,
 };
 
@@ -450,21 +450,21 @@ async fn versioned_client(
 }
 
 pub(super) async fn configured(
+    files: &OidcFiles,
     origin: &Origin,
     sso_only: bool,
     pending_key: LoginPendingKey,
     fetch: &FetchGuard,
 ) -> Result<Option<OidcClient>, OidcError> {
-    let Some(path) = env::var_os("SINETE_CONSOLE_OIDC_CONFIG") else {
-        return Ok(None);
-    };
-    let bytes = Zeroizing::new(read_file(path, MAX_CONFIG_FILE_BYTES)?);
+    let bytes = Zeroizing::new(read_file(&files.policy, MAX_CONFIG_FILE_BYTES)?);
     let input = std::str::from_utf8(&bytes).map_err(|_| OidcError::InvalidConfig)?;
     let settings = Settings::parse(input)?;
     if matches!(&settings, Settings::Legacy(legacy) if !legacy.enabled) {
         return Ok(None);
     }
-    let ca_pem = env::var_os("SINETE_CONSOLE_OIDC_CA_FILE")
+    let ca_pem = files
+        .ca
+        .as_ref()
         .map(|path| read_file(path, MAX_JWKS_BYTES))
         .transpose()?;
     let redirect_uri = format!("{}{CALLBACK_PATH}", origin.as_str());

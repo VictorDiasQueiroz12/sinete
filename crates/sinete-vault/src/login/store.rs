@@ -15,7 +15,11 @@ use sinete_db::custody_sso;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Identity, Lease, LoginError, Role, SESSION_SECONDS, proof_hash};
+use super::{
+    LoginError, SESSION_SECONDS,
+    oidc::{FederatedIdentity, FederatedRole, PrivilegedLease, VerifiedObservation},
+    proof_hash,
+};
 
 /// A live browser session with its user and organization.
 #[derive(sqlx::FromRow)]
@@ -110,6 +114,21 @@ pub(crate) async fn session<'e>(
     proof: &SecretString,
     lock: bool,
 ) -> Result<Option<Session>, LoginError> {
+    session_by_hash(db, origin, &proof_hash(proof)?, lock).await
+}
+
+/// Looks up the live session whose cookie hashes to `hash` (the SHA-256 of the
+/// cookie value), for the given origin. A session of another origin is not
+/// found.
+///
+/// # Errors
+/// Storage errors.
+pub(crate) async fn session_by_hash<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    origin: &str,
+    hash: &[u8],
+    lock: bool,
+) -> Result<Option<Session>, LoginError> {
     let sql = if lock {
         // OIDC role observations lock the user before updating its sessions.
         "WITH locked_user AS MATERIALIZED (
@@ -141,7 +160,7 @@ pub(crate) async fn session<'e>(
                  AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL"
     };
     Ok(sqlx::query_as(sql)
-        .bind(proof_hash(proof)?)
+        .bind(hash)
         .bind(origin)
         .fetch_optional(db)
         .await?)
@@ -178,7 +197,7 @@ pub(crate) async fn create_session(
 pub(crate) async fn issue_session(
     tx: &mut Transaction<'_, Postgres>,
     registration: &[u8],
-    identity: &Identity,
+    identity: &FederatedIdentity,
     user: Uuid,
     proof: &SecretString,
 ) -> Result<Uuid, LoginError> {
@@ -191,10 +210,10 @@ async fn set_federated_session(
     tx: &mut Transaction<'_, Postgres>,
     id: Uuid,
     registration: &[u8],
-    identity: &Identity,
+    identity: &FederatedIdentity,
 ) -> Result<(), LoginError> {
     let verified_until = match identity.privilege {
-        Some(Lease::VerifiedUntil(deadline)) => Some(deadline),
+        Some(PrivilegedLease::VerifiedUntil(deadline)) => Some(deadline),
         _ => None,
     };
     sqlx::query(
@@ -213,10 +232,10 @@ async fn set_federated_session(
     .bind(registration)
     .bind(id)
     .bind(verified_until)
-    .bind((identity.role == Role::Administrator).then_some(identity.issued_at))
-    .bind((identity.role == Role::Auditor).then_some(identity.issued_at))
+    .bind((identity.role == FederatedRole::Administrator).then_some(identity.issued_at))
+    .bind((identity.role == FederatedRole::Auditor).then_some(identity.issued_at))
     .bind(identity.use_confirmed_until)
-    .bind(identity.privilege == Some(Lease::ProviderSession))
+    .bind(identity.privilege == Some(PrivilegedLease::ProviderSession))
     .execute(&mut **tx)
     .await?;
     Ok(())
@@ -236,7 +255,7 @@ async fn set_federated_session(
 pub(crate) async fn observe_role(
     tx: &mut Transaction<'_, Postgres>,
     user: Uuid,
-    identity: &Identity,
+    identity: &FederatedIdentity,
 ) -> Result<(), LoginError> {
     let updated: bool = sqlx::query_scalar(
         "WITH previous_role AS (
@@ -270,10 +289,10 @@ pub(crate) async fn observe_role(
     .bind(&identity.issuer)
     .bind(&identity.subject)
     .bind(identity.issued_at)
-    .bind(identity.role == Role::Administrator)
-    .bind(identity.role == Role::Auditor)
+    .bind(identity.role == FederatedRole::Administrator)
+    .bind(identity.role == FederatedRole::Auditor)
     .bind(user)
-    .bind(identity.privilege == Some(Lease::ProviderSession))
+    .bind(identity.privilege == Some(PrivilegedLease::ProviderSession))
     .fetch_one(&mut **tx)
     .await?;
     if !updated {
@@ -284,14 +303,14 @@ pub(crate) async fn observe_role(
 
 async fn require_bootstrap_admin(
     tx: &mut Transaction<'_, Postgres>,
-    identity: &Identity,
+    identity: &FederatedIdentity,
 ) -> Result<(), LoginError> {
-    if identity.role != Role::Administrator {
+    if identity.role != FederatedRole::Administrator {
         return Err(LoginError::BootstrapRoleRequired);
     }
     let can_bootstrap = match identity.privilege {
-        Some(Lease::ProviderSession) => true,
-        Some(Lease::VerifiedUntil(deadline)) => {
+        Some(PrivilegedLease::ProviderSession) => true,
+        Some(PrivilegedLease::VerifiedUntil(deadline)) => {
             sqlx::query_scalar(
                 "SELECT to_timestamp($1::bigint::double precision) > clock_timestamp()",
             )
@@ -320,7 +339,7 @@ pub(crate) async fn provision_sso_account(
     tx: &mut Transaction<'_, Postgres>,
     origin: &str,
     organization_name: &str,
-    identity: &Identity,
+    identity: &FederatedIdentity,
 ) -> Result<(Uuid, Uuid), LoginError> {
     // Serialize the first login and concurrent session replacement. An earlier
     // token response must not reintroduce a privilege removed by a newer one.
@@ -491,7 +510,7 @@ pub(crate) async fn take_pending(
 /// Storage and audit errors.
 pub(crate) async fn revoke_admission(
     tx: &mut Transaction<'_, Postgres>,
-    identity: &Identity,
+    identity: &VerifiedObservation,
     user: Uuid,
     organization: Uuid,
 ) -> Result<bool, LoginError> {
@@ -531,6 +550,331 @@ pub(crate) async fn revoke_admission(
     Ok(true)
 }
 
+/// Whether the session's administrator or auditor role is still the one its
+/// link last observed, admitted and within its lease.
+///
+/// # Errors
+/// Storage errors.
+pub(crate) async fn oidc_role_is_current<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    session: Uuid,
+    issuer: &str,
+    issued_at: i64,
+    is_admin: bool,
+) -> Result<bool, LoginError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM custody.console_oidc_links l JOIN custody.console_sessions s ON l.user_id = s.user_id
+            WHERE s.id = $1 AND l.issuer = $2 AND l.last_oidc_issued_at = $3
+              AND CASE WHEN $4 THEN l.last_oidc_admin AND s.oidc_admin_issued_at = $3
+                       ELSE l.last_oidc_auditor AND s.oidc_auditor_issued_at = $3 END
+              AND s.expires_at > clock_timestamp()
+              AND l.last_oidc_admitted AND s.oidc_privileged_until > clock_timestamp()
+        )",
+    )
+    .bind(session)
+    .bind(issuer)
+    .bind(issued_at)
+    .bind(is_admin)
+    .fetch_one(db)
+    .await?)
+}
+
+/// Whether the session's account may still obtain an administrator role (or,
+/// unless `admin_only`, an auditor role) from the identity provider, so a
+/// fresh confirmation could raise the session.
+///
+/// # Errors
+/// Storage errors.
+pub(crate) async fn eligible_role<'e>(
+    db: impl sqlx::PgExecutor<'e>,
+    session: Uuid,
+    registration: &[u8],
+    issuer: &str,
+    admin_only: bool,
+) -> Result<bool, LoginError> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (
+            SELECT 1 FROM custody.console_sessions s
+            JOIN custody.console_users u ON u.id = s.user_id
+            JOIN custody.console_oidc_links l ON l.user_id = s.user_id
+            WHERE s.id = $1 AND s.oidc_registration = $2 AND l.issuer = $3
+              AND u.disabled_at IS NULL AND s.expires_at > clock_timestamp()
+              AND l.last_oidc_admitted AND (l.last_oidc_admin OR (NOT $4 AND l.last_oidc_auditor))
+        )",
+    )
+    .bind(session)
+    .bind(registration)
+    .bind(issuer)
+    .bind(admin_only)
+    .fetch_one(db)
+    .await?)
+}
+
+/// Whether no organization is installed yet, so the next login bootstraps one.
+///
+/// # Errors
+/// Storage errors.
+pub(crate) async fn installation_is_empty(
+    tx: &mut Transaction<'_, Postgres>,
+) -> Result<bool, LoginError> {
+    Ok(sqlx::query_scalar(
+        "SELECT organization_id IS NULL FROM custody.console_installation WHERE singleton",
+    )
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
+/// What a verified token takes away from an account.
+#[derive(Clone, Copy)]
+pub(crate) enum Restriction {
+    /// The identity is no longer admitted.
+    Admission,
+    /// The identity keeps its admission with this, more restricted, role.
+    Role(FederatedRole),
+}
+
+/// Records a verified restriction for the account linked to `identity` in the
+/// installed organization of `origin`, when `confirming_user` is the account
+/// (or none is required). Returns whether anything changed.
+///
+/// # Errors
+/// Storage and audit errors.
+pub(crate) async fn restrict(
+    tx: &mut Transaction<'_, Postgres>,
+    origin: &str,
+    confirming_user: Option<Uuid>,
+    identity: &VerifiedObservation,
+    restriction: Restriction,
+) -> Result<bool, LoginError> {
+    if matches!(restriction, Restriction::Role(FederatedRole::Administrator)) {
+        return Ok(false);
+    }
+    let Some(organization) = lock_installation(tx).await? else {
+        return Ok(false);
+    };
+    let Some(user) = sqlx::query_scalar::<_, Uuid>(
+        "SELECT u.id
+         FROM custody.console_oidc_links l JOIN custody.console_users u ON u.id = l.user_id
+         JOIN custody.console_organizations o ON o.id = u.organization_id
+         WHERE l.issuer = $1 AND l.subject = $2 AND u.organization_id = $3
+           AND o.origin = $4 AND u.disabled_at IS NULL
+           AND ($5::uuid IS NULL OR u.id = $5)
+         FOR UPDATE OF u",
+    )
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .bind(organization)
+    .bind(origin)
+    .bind(confirming_user)
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(false);
+    };
+    match restriction {
+        Restriction::Admission => revoke_admission(tx, identity, user, organization).await,
+        Restriction::Role(role) => reduce_role(tx, identity, user, organization, role).await,
+    }
+}
+
+async fn reduce_role(
+    tx: &mut Transaction<'_, Postgres>,
+    identity: &VerifiedObservation,
+    user: Uuid,
+    organization: Uuid,
+    role: FederatedRole,
+) -> Result<bool, LoginError> {
+    let auditor = role == FederatedRole::Auditor;
+    // Apply strict reductions even when the callback lacks MFA or cannot
+    // rotate its initiating session. Equal roles preserve earlier leases.
+    let reduced = sqlx::query(
+        "UPDATE custody.console_oidc_links
+         SET last_oidc_issued_at = $3, last_oidc_admin = FALSE, last_oidc_auditor = $5
+         WHERE issuer = $1 AND subject = $2 AND user_id = $4
+           AND last_oidc_admitted AND last_oidc_issued_at <= $3
+           AND (last_oidc_admin OR (last_oidc_auditor AND NOT $5))",
+    )
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .bind(identity.issued_at)
+    .bind(user)
+    .bind(auditor)
+    .execute(&mut **tx)
+    .await?;
+    if reduced.rows_affected() == 0 {
+        return Ok(false);
+    }
+
+    audit(
+        tx,
+        &user_event(EventKind::RuleChanged, user, organization)
+            .with("action", "console.oidc.role_reduced")
+            .with("role", if auditor { "auditor" } else { "member" }),
+    )
+    .await?;
+    Ok(true)
+}
+
+/// Replaces the federated session `previous` with a new one for the same
+/// account, keeping its expiry and moving its device pairings. The identity
+/// must already be linked to that account. Returns the new session id and
+/// whether `previous` held an administrator or auditor role.
+///
+/// # Errors
+/// [`LoginError::Unauthorized`] when the session is gone, expired, of another
+/// registration or organization; [`LoginError::AccountMismatch`] when the
+/// identity is linked to another account; storage and audit errors.
+pub(crate) async fn rotate_session(
+    tx: &mut Transaction<'_, Postgres>,
+    origin: &str,
+    registration: &[u8],
+    previous: Uuid,
+    identity: &FederatedIdentity,
+    proof: &SecretString,
+) -> Result<(Uuid, bool), LoginError> {
+    // The callback cannot rely on the Strict session cookie. Revalidate the
+    // initiating session from the same browser-bound pending flow and require
+    // that the signed identity is already linked to its exact user.
+    let organization = lock_installation(tx)
+        .await?
+        .ok_or(LoginError::Unauthorized)?;
+    let (user, same_account, had_privileged_role): (Uuid, bool, bool) = sqlx::query_as(
+        "WITH locked_user AS MATERIALIZED (
+             SELECT u.id FROM custody.console_sessions s
+             JOIN custody.console_users u ON u.id = s.user_id
+             JOIN custody.console_organizations o ON o.id = u.organization_id
+             WHERE s.id = $1 AND o.origin = $2 AND s.oidc_registration = $3
+               AND u.organization_id = $6
+               AND u.disabled_at IS NULL AND s.expires_at > clock_timestamp()
+             FOR UPDATE OF u
+         )
+         SELECT u.id, EXISTS (
+             SELECT 1 FROM custody.console_oidc_links l
+             WHERE l.user_id = u.id AND l.issuer = $4 AND l.subject = $5
+         ), (s.oidc_admin_issued_at IS NOT NULL OR s.oidc_auditor_issued_at IS NOT NULL)
+         FROM custody.console_sessions s JOIN locked_user u ON u.id = s.user_id
+         WHERE s.id = $1 AND s.oidc_registration = $3 AND s.expires_at > clock_timestamp()
+         FOR UPDATE OF s",
+    )
+    .bind(previous)
+    .bind(origin)
+    .bind(registration)
+    .bind(&identity.issuer)
+    .bind(&identity.subject)
+    .bind(organization)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(LoginError::Unauthorized)?;
+    if !same_account {
+        return Err(LoginError::AccountMismatch);
+    }
+    observe_role(tx, user, identity).await?;
+
+    let id = Uuid::now_v7();
+    let inserted = sqlx::query(
+        "INSERT INTO custody.console_sessions (proof_hash, id, user_id, expires_at)
+         SELECT $1, $2, user_id, expires_at FROM custody.console_sessions
+         WHERE id = $3 AND expires_at > clock_timestamp()",
+    )
+    .bind(proof_hash(proof)?)
+    .bind(id)
+    .bind(previous)
+    .execute(&mut **tx)
+    .await?;
+    if inserted.rows_affected() != 1 {
+        return Err(LoginError::Unauthorized);
+    }
+    set_federated_session(tx, id, registration, identity).await?;
+    transfer_pairings(tx, previous, id).await?;
+    let deleted = sqlx::query(
+        "DELETE FROM custody.console_sessions WHERE id = $1 AND expires_at > clock_timestamp()",
+    )
+    .bind(previous)
+    .execute(&mut **tx)
+    .await?;
+    if deleted.rows_affected() != 1 {
+        return Err(LoginError::Unauthorized);
+    }
+    record_session(tx, identity.role, user, organization, id, Some(previous)).await?;
+    Ok((id, had_privileged_role))
+}
+
+/// Moves the device pairings and agent sessions of a session to its
+/// replacement.
+async fn transfer_pairings(
+    tx: &mut Transaction<'_, Postgres>,
+    previous: Uuid,
+    replacement: Uuid,
+) -> Result<(), LoginError> {
+    for sql in [
+        "UPDATE custody.agent_pairings SET session_id = $2
+         WHERE session_id = $1 AND expires_at > clock_timestamp()",
+        "UPDATE custody.agent_sessions SET session_id = $2
+         WHERE session_id = $1 AND revoked_at IS NULL AND expires_at > clock_timestamp()",
+    ] {
+        sqlx::query(sql)
+            .bind(previous)
+            .bind(replacement)
+            .execute(&mut **tx)
+            .await?;
+    }
+    Ok(())
+}
+
+/// Links the `console.login` event of a new (or replacement) session into the
+/// ledger. Call it in the transaction that created the session.
+///
+/// # Errors
+/// [`LoginError::Audit`]; the caller must roll back.
+pub(crate) async fn record_session(
+    tx: &mut Transaction<'_, Postgres>,
+    role: FederatedRole,
+    user: Uuid,
+    organization: Uuid,
+    id: Uuid,
+    previous: Option<Uuid>,
+) -> Result<(), LoginError> {
+    let mut event = user_event(EventKind::ConsoleLogin, user, organization)
+        .with("outcome", "allowed")
+        .with("session_id", id.to_string())
+        .with("admin", (role == FederatedRole::Administrator).to_string())
+        .with("auditor", (role == FederatedRole::Auditor).to_string());
+    if let Some(previous) = previous {
+        event = event
+            .with("method", "oidc.reauth")
+            .with("previous_session_id", previous.to_string());
+    } else {
+        event = event.with("method", "oidc");
+    }
+    audit(tx, &event).await
+}
+
+/// Ends a session (logout) and links the event into the ledger.
+///
+/// # Errors
+/// Storage and audit errors.
+pub(crate) async fn end_session(
+    tx: &mut Transaction<'_, Postgres>,
+    session: &Session,
+) -> Result<(), LoginError> {
+    sqlx::query("DELETE FROM custody.console_sessions WHERE id = $1")
+        .bind(session.id)
+        .execute(&mut **tx)
+        .await?;
+    audit(
+        tx,
+        &user_event(
+            EventKind::ConsoleLogin,
+            session.user_id,
+            session.organization_id,
+        )
+        .with("action", "console.logout")
+        .with("session_id", session.id.to_string()),
+    )
+    .await
+}
+
 #[cfg(all(test, sinete_db_tests))]
 mod tests {
     use secrecy::SecretString;
@@ -561,19 +905,27 @@ mod tests {
             .unwrap()
     }
 
-    fn administrator(issued_at: i64) -> Identity {
-        Identity {
+    fn administrator(issued_at: i64) -> FederatedIdentity {
+        FederatedIdentity {
             issuer: "https://idp.example.invalid".to_owned(),
             subject: "subject-1".to_owned(),
             display_name: Some("Ana".to_owned()),
             issued_at,
-            role: Role::Administrator,
-            privilege: Some(Lease::ProviderSession),
+            role: FederatedRole::Administrator,
+            privilege: Some(PrivilegedLease::ProviderSession),
             use_confirmed_until: None,
         }
     }
 
-    async fn log_in(vault: &PgPool, identity: &Identity) -> (SecretString, Uuid, Uuid) {
+    fn observation(identity: &FederatedIdentity) -> VerifiedObservation {
+        VerifiedObservation {
+            issuer: identity.issuer.clone(),
+            subject: identity.subject.clone(),
+            issued_at: identity.issued_at,
+        }
+    }
+
+    async fn log_in(vault: &PgPool, identity: &FederatedIdentity) -> (SecretString, Uuid, Uuid) {
         let mut tx = vault.begin().await.unwrap();
         require_current(&mut tx, &REGISTRATION).await.unwrap();
         let (user, organization) = provision_sso_account(&mut tx, ORIGIN, ORGANIZATION, identity)
@@ -652,7 +1004,7 @@ mod tests {
     async fn bootstrap_needs_an_administrator_and_a_foreign_organization_conflicts(pool: PgPool) {
         let vault = vault_pool(&pool).await;
         let mut member = administrator(100);
-        member.role = Role::Member;
+        member.role = FederatedRole::Member;
         member.privilege = None;
         let mut tx = vault.begin().await.unwrap();
         assert!(matches!(
@@ -734,9 +1086,14 @@ mod tests {
 
         let mut tx = vault.begin().await.unwrap();
         assert!(
-            revoke_admission(&mut tx, &administrator(300), user, organization)
-                .await
-                .unwrap()
+            revoke_admission(
+                &mut tx,
+                &observation(&administrator(300)),
+                user,
+                organization
+            )
+            .await
+            .unwrap()
         );
         tx.commit().await.unwrap();
         assert!(
@@ -753,9 +1110,14 @@ mod tests {
         // The denial wins the tie: repeating it changes nothing.
         let mut tx = vault.begin().await.unwrap();
         assert!(
-            !revoke_admission(&mut tx, &administrator(300), user, organization)
-                .await
-                .unwrap()
+            !revoke_admission(
+                &mut tx,
+                &observation(&administrator(300)),
+                user,
+                organization
+            )
+            .await
+            .unwrap()
         );
         tx.rollback().await.unwrap();
     }

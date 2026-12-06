@@ -19,6 +19,7 @@
 use std::{
     collections::BTreeMap,
     fmt,
+    path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -41,11 +42,11 @@ mod settings;
 use settings::AssurancePolicy;
 
 /// Lifetime of a started login, in seconds.
-pub const LOGIN_TTL: u32 = 300;
+pub(crate) const LOGIN_TTL: u32 = 300;
 const AUTH_CLOCK_SKEW: u64 = 5;
 const PRIVILEGED_TTL: u64 = 300;
 /// Path of the callback route, appended to the origin to form the redirect URI.
-pub const CALLBACK_PATH: &str = "/auth/oidc/callback";
+pub(crate) const CALLBACK_PATH: &str = "/auth/oidc/callback";
 const MAX_QUERY_BYTES: usize = 16 * 1024;
 const MAX_TOKEN_BYTES: usize = 16 * 1024;
 const MAX_TOKEN_RESPONSE_BYTES: usize = 64 * 1024;
@@ -59,7 +60,7 @@ const SECRET_ENCODED_LEN: usize = 43;
 /// `https://vault.example.test`. The redirect URI registered with the identity
 /// provider is this origin followed by [`CALLBACK_PATH`].
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Origin {
+pub(crate) struct Origin {
     value: String,
 }
 
@@ -74,7 +75,7 @@ impl Origin {
     /// # Errors
     ///
     /// Returns [`OidcError::InvalidConfig`] for anything else.
-    pub fn parse(value: &str) -> Result<Self, OidcError> {
+    pub(crate) fn parse(value: &str) -> Result<Self, OidcError> {
         let url = Url::parse(value).map_err(|_| OidcError::InvalidConfig)?;
         let Some(Host::Domain(host)) = url.host() else {
             return Err(OidcError::InvalidConfig);
@@ -93,7 +94,7 @@ impl Origin {
 
     /// The origin as written, without a trailing slash.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.value
     }
 }
@@ -127,12 +128,12 @@ struct ProviderConfig {
 }
 
 /// Mapping from the provider's role claim to the privileges of one installation.
-pub struct AdminPolicy {
+pub(crate) struct AdminPolicy {
     role_claim: String,
     admin_roles: Vec<String>,
     auditor_roles: Vec<String>,
     /// The local organization label used at setup.
-    pub organization: String,
+    pub(crate) organization: String,
 }
 
 impl AdminPolicy {
@@ -185,28 +186,39 @@ enum ClientAuthentication {
     ClientSecretBasic { client_secret: SecretString },
 }
 
+/// Where the operator's OIDC inputs are: the policy file and, optionally, a CA
+/// bundle for the identity provider. They come from the Vault's own settings
+/// (see [`crate::CustodyConfig`]), never from the console's variables.
+#[derive(Clone, Debug)]
+pub(crate) struct OidcFiles {
+    /// The policy file (legacy provider or policy version 1).
+    pub(crate) policy: PathBuf,
+    /// PEM bundle that is the only trust for the provider's TLS certificate.
+    pub(crate) ca: Option<PathBuf>,
+}
+
 /// Loads the operator's OIDC registration and discovers endpoints for v1.
 ///
-/// The policy file and the CA bundle are named by `SINETE_CONSOLE_OIDC_CONFIG`
-/// and `SINETE_CONSOLE_OIDC_CA_FILE`, as for the console. The client seals
-/// pending logins with `pending_key` and sends every request through `fetch`,
-/// whose address rules the policy file cannot change.
+/// The policy file and the CA bundle are the ones named by `files`. The client
+/// seals pending logins with `pending_key` and sends every request through
+/// `fetch`, whose address rules the policy file cannot change.
 ///
 /// # Errors
 ///
 /// Returns an error for an unreadable or invalid file, a discovery document
 /// that cannot be trusted, or a failed fetch.
-pub async fn configured(
+pub(crate) async fn configured(
+    files: &OidcFiles,
     origin: &Origin,
     sso_only: bool,
     pending_key: LoginPendingKey,
     fetch: &FetchGuard,
 ) -> Result<Option<OidcClient>, OidcError> {
-    settings::configured(origin, sso_only, pending_key, fetch).await
+    settings::configured(files, origin, sso_only, pending_key, fetch).await
 }
 
 /// A reusable client for one administrator-configured provider registration.
-pub struct OidcClient {
+pub(crate) struct OidcClient {
     config: ProviderConfig,
     authorization_endpoint: Url,
     token_endpoint: Url,
@@ -217,18 +229,18 @@ pub struct OidcClient {
 }
 
 /// A prepared browser redirect and its associated server-side transaction.
-pub struct AuthorizationRequest {
+pub(crate) struct AuthorizationRequest {
     /// Redirect location containing state and nonce. Forward it without logging.
-    pub location: SecretString,
+    pub(crate) location: SecretString,
     /// Transaction to store against the initiating browser session and state.
-    pub pending: PendingLogin,
+    pub(crate) pending: PendingLogin,
 }
 
 /// A short-lived login transaction. Its serialized form contains secrets and
 /// belongs only in trusted server-side session storage, never in a cookie.
 /// Deserialization is for restoring trusted storage immediately after an atomic take.
 #[derive(Deserialize, Serialize, ZeroizeOnDrop)]
-pub struct PendingLogin {
+pub(crate) struct PendingLogin {
     state: String,
     nonce: String,
     verifier: String,
@@ -240,25 +252,25 @@ pub struct PendingLogin {
 impl PendingLogin {
     /// Opaque state to index within the initiating browser session.
     #[must_use]
-    pub fn state(&self) -> &str {
+    pub(crate) fn state(&self) -> &str {
         &self.state
     }
 
     /// Exclusive expiration time in seconds since the Unix epoch.
     #[must_use]
-    pub fn expires_at(&self) -> u64 {
+    pub(crate) fn expires_at(&self) -> u64 {
         self.expires_at
     }
 
     /// The time when the browser-bound authorization request was created.
     #[must_use]
-    pub fn requested_at(&self) -> u64 {
+    pub(crate) fn requested_at(&self) -> u64 {
         self.expires_at.saturating_sub(u64::from(LOGIN_TTL))
     }
 }
 
 /// Parsed authorization query. It carries an untrusted code and state.
-pub struct Callback {
+pub(crate) struct Callback {
     state: SecretString,
     code: Option<SecretString>,
     issuer: Option<String>,
@@ -271,7 +283,7 @@ impl Callback {
     ///
     /// Returns [`OidcError::InvalidCallback`] for oversized, duplicate or
     /// malformed protocol parameters.
-    pub fn parse(query: &str) -> Result<Self, OidcError> {
+    pub(crate) fn parse(query: &str) -> Result<Self, OidcError> {
         if query.len() > MAX_QUERY_BYTES
             || query
                 .bytes()
@@ -324,14 +336,14 @@ impl Callback {
 
     /// State used for the session-scoped atomic take of the pending login.
     #[must_use]
-    pub fn state(&self) -> &str {
+    pub(crate) fn state(&self) -> &str {
         self.state.expose_secret()
     }
 }
 
 /// The delegated role in a verified federated identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FederatedRole {
+pub(crate) enum FederatedRole {
     /// Admitted, without a delegated role.
     Member,
     /// May read the audit trail.
@@ -342,7 +354,7 @@ pub enum FederatedRole {
 
 /// Lifetime of an admitted identity's administrator or auditor access.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PrivilegedLease {
+pub(crate) enum PrivilegedLease {
     /// Access lasts through the locally authenticated session.
     ProviderSession,
     /// Access ends when fresh MFA evidence expires, within the local session.
@@ -350,28 +362,28 @@ pub enum PrivilegedLease {
 }
 
 /// Verified federated identity and its optional confirmation leases.
-pub struct FederatedIdentity {
+pub(crate) struct FederatedIdentity {
     /// Exact, verified issuer identifier.
-    pub issuer: String,
+    pub(crate) issuer: String,
     /// Verified case-sensitive subject within the issuer.
-    pub subject: String,
+    pub(crate) subject: String,
     /// A display name from the token, if it passes the local name rules.
-    pub display_name: Option<String>,
+    pub(crate) display_name: Option<String>,
     /// The ID token's issuance time, in seconds since the Unix epoch.
-    pub issued_at: i64,
+    pub(crate) issued_at: i64,
     /// The role the token's claims map to.
-    pub role: FederatedRole,
+    pub(crate) role: FederatedRole,
     /// Assurance verified for this identity's administrator or auditor role.
-    pub privilege: Option<PrivilegedLease>,
+    pub(crate) privilege: Option<PrivilegedLease>,
     /// V1 confirmation for certificate use, available independently of role.
-    pub use_confirmed_until: Option<i64>,
+    pub(crate) use_confirmed_until: Option<i64>,
 }
 
 impl FederatedIdentity {
     /// Returns a role observation only when the verified token is recent enough
     /// for this browser-bound request.
     #[must_use]
-    pub fn recent_observation(&self, requested_at: u64) -> Option<VerifiedObservation> {
+    pub(crate) fn recent_observation(&self, requested_at: u64) -> Option<VerifiedObservation> {
         let issued_at = u64::try_from(self.issued_at).ok()?;
         if !recent_issuance(issued_at, requested_at) {
             return None;
@@ -385,13 +397,13 @@ impl FederatedIdentity {
 }
 
 /// Evidence of a recently verified token for one exact federated identity.
-pub struct VerifiedObservation {
+pub(crate) struct VerifiedObservation {
     /// The verified OIDC issuer.
-    pub issuer: String,
+    pub(crate) issuer: String,
     /// The verified stable subject.
-    pub subject: String,
+    pub(crate) subject: String,
     /// The signed ID token's issuance timestamp.
-    pub issued_at: i64,
+    pub(crate) issued_at: i64,
 }
 
 impl fmt::Debug for VerifiedObservation {
@@ -424,7 +436,7 @@ fn recent_issuance(issued_at: u64, requested_at: u64) -> bool {
 /// Sanitized OIDC error categories. Provider text, response data and underlying
 /// errors are deliberately omitted from their display and debug formatting.
 #[derive(Debug, thiserror::Error)]
-pub enum OidcError {
+pub(crate) enum OidcError {
     /// The local provider registration is invalid.
     #[error("invalid OIDC registration")]
     InvalidConfig,
@@ -524,7 +536,7 @@ impl OidcClient {
     /// # Errors
     ///
     /// Returns an error if randomness or the clock is unavailable.
-    pub fn begin(
+    pub(crate) fn begin(
         &self,
         linking: bool,
         require_fresh_auth: bool,
@@ -579,36 +591,36 @@ impl OidcClient {
 
     /// The registration fingerprint pending logins and sessions are bound to.
     #[must_use]
-    pub fn registration(&self) -> &[u8] {
+    pub(crate) fn registration(&self) -> &[u8] {
         &self.registration
     }
 
     /// Binds pending requests and issued sessions to the active database revision.
-    pub fn bind_registration(&mut self, effective: [u8; 32]) {
+    pub(crate) fn bind_registration(&mut self, effective: [u8; 32]) {
         self.registration = effective;
     }
 
     /// Whether this client uses an explicitly versioned policy.
     #[must_use]
-    pub fn is_versioned(&self) -> bool {
+    pub(crate) fn is_versioned(&self) -> bool {
         matches!(self.config.policy, AssurancePolicy::V1 { .. })
     }
 
     /// Whether administrative or audit access requires fresh MFA.
     #[must_use]
-    pub fn privileged_requires_mfa(&self) -> bool {
+    pub(crate) fn privileged_requires_mfa(&self) -> bool {
         self.config.policy.privileged_requires_mfa()
     }
 
     /// Whether any MFA evidence is configured for this provider.
     #[must_use]
-    pub fn has_accepted_acr(&self) -> bool {
+    pub(crate) fn has_accepted_acr(&self) -> bool {
         !self.config.policy.accepted_acr().is_empty()
     }
 
     /// Returns non-secret operator settings for the Console.
     #[must_use]
-    pub fn policy_summary(&self) -> PolicySummary<'_> {
+    pub(crate) fn policy_summary(&self) -> PolicySummary<'_> {
         let admission = self.config.policy.admission();
         let admin = self.config.admin.as_ref();
         PolicySummary {
@@ -629,13 +641,13 @@ impl OidcClient {
 
     /// The exact issuer identifier.
     #[must_use]
-    pub fn issuer(&self) -> &str {
+    pub(crate) fn issuer(&self) -> &str {
         &self.config.issuer
     }
 
     /// The mapping from the provider's role claim to local privileges.
     #[must_use]
-    pub fn admin_policy(&self) -> Option<&AdminPolicy> {
+    pub(crate) fn admin_policy(&self) -> Option<&AdminPolicy> {
         self.config.admin.as_ref()
     }
 
@@ -678,7 +690,7 @@ impl OidcClient {
     /// # Errors
     ///
     /// Returns an error for invalid transactions, provider failures or invalid tokens.
-    pub async fn complete(
+    pub(crate) async fn complete(
         &self,
         callback_uri: &str,
         pending: PendingLogin,
@@ -972,31 +984,31 @@ fn verify_id_token(
 }
 
 /// A read-only view of the OIDC settings the operator can display.
-pub struct PolicySummary<'a> {
+pub(crate) struct PolicySummary<'a> {
     /// Exact OIDC issuer.
-    pub issuer: &'a str,
+    pub(crate) issuer: &'a str,
     /// Configured OAuth client identifier.
-    pub client_id: &'a str,
+    pub(crate) client_id: &'a str,
     /// The local organization label used at setup.
-    pub organization: Option<&'a str>,
+    pub(crate) organization: Option<&'a str>,
     /// The ID token claim required for admission.
-    pub admission_claim: Option<&'a str>,
+    pub(crate) admission_claim: Option<&'a str>,
     /// A token needs at least one of these values in the admission claim.
-    pub admission_values: &'a [String],
+    pub(crate) admission_values: &'a [String],
     /// The ID token claim which maps to local roles.
-    pub role_claim: Option<&'a str>,
+    pub(crate) role_claim: Option<&'a str>,
     /// Claim values granting the administrator role.
-    pub admin_roles: &'a [String],
+    pub(crate) admin_roles: &'a [String],
     /// Claim values granting the auditor role.
-    pub auditor_roles: &'a [String],
+    pub(crate) auditor_roles: &'a [String],
     /// Whether a normal Console login requires the configured MFA evidence.
-    pub login_requires_mfa: bool,
+    pub(crate) login_requires_mfa: bool,
     /// Whether administrative or audit access requires fresh MFA.
-    pub privileged_requires_mfa: bool,
+    pub(crate) privileged_requires_mfa: bool,
     /// Authentication context classes accepted from the configured issuer.
-    pub accepted_acr: &'a [String],
+    pub(crate) accepted_acr: &'a [String],
     /// Maximum age of fresh MFA in seconds.
-    pub max_age_seconds: u64,
+    pub(crate) max_age_seconds: u64,
 }
 
 fn confirmation_lease(
@@ -1259,7 +1271,6 @@ fn valid_code(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     use aws_lc_rs::{
         aead::NONCE_LEN,
