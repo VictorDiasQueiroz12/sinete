@@ -108,7 +108,7 @@ enum LedgerCmd {
 #[serde(deny_unknown_fields, default)]
 struct Config {
     vault: sinete_vault::Config,
-    edge: sinete_edge::Config,
+    edge: sinete_portal::Config,
     console: admin::ConsoleConfig,
     database: admin::DatabaseConfig,
     console_services: Option<admin::ProcessServices>,

@@ -74,7 +74,7 @@ crates/
   sinete-db        migrations, roles, ledger store            AGPL-3.0-only
   sinete-proto     internal gRPC contracts                    AGPL-3.0-only
   sinete-vault     vault process                              AGPL-3.0-only
-  sinete-edge      edge process                               AGPL-3.0-only
+  sinete-portal    edge process                               AGPL-3.0-only
   sinete-console   console process and shared downloads       AGPL-3.0-only
   sinete-custody-console  SSO custody console for the lab     AGPL-3.0-only
   sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only

@@ -1,6 +1,6 @@
 # Country pack: Mexico, SAT (Servicio de Administración Tributaria) and the
 # e.firma (formerly FIEL).
-# Data only, read by `sinete_edge::packs`. Nothing here is enabled by
+# Data only, read by `sinete_packs::packs`. Nothing here is enabled by
 # itself: `[[edge.proxy.packs]]` must name each application id.
 # See docs/packs.md.
 id = "mx-sat"

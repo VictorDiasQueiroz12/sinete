@@ -248,12 +248,12 @@ pub(super) async fn console(
 }
 
 pub(super) async fn edge(
-    config: sinete_edge::Config,
+    config: sinete_portal::Config,
     database: &DatabaseConfig,
     services: Option<EdgeServices>,
 ) -> Result<()> {
     if config.proxy.is_none() {
-        sinete_edge::run(config, super::shutdown_signal()).await?;
+        sinete_portal::run(config, super::shutdown_signal()).await?;
         return Ok(());
     }
     let services = services.context("edge_services is required when the Edge proxy is enabled")?;
@@ -268,8 +268,8 @@ pub(super) async fn edge(
     .await?;
     let channel = services.identity.channel(&services.vault_endpoint).await?;
     let kek = services.identity.kek("edge-audit").await?;
-    let deps = sinete_edge::EdgeDeps::production(channel, db, kek, &config)?;
-    sinete_edge::EdgeServer::serve(config, deps, super::shutdown_signal()).await?;
+    let deps = sinete_portal::EdgeDeps::production(channel, db, kek, &config)?;
+    sinete_portal::EdgeServer::serve(config, deps, super::shutdown_signal()).await?;
     Ok(())
 }
 

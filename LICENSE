@@ -2,7 +2,7 @@ Sinete is distributed under two open source licenses. Each crate declares its
 own in its Cargo.toml.
 
 AGPL-3.0-only (LICENSES/AGPL-3.0-only.txt)
-  The server: crates/sinete, crates/sinete-vault, crates/sinete-edge,
+  The server: crates/sinete, crates/sinete-vault, crates/sinete-portal,
   crates/sinete-console, crates/sinete-custody-console, crates/sinete-db,
   crates/sinete-rc2-ffi, crates/sinete-tasks, crates/sinete-packs,
   crates/sinete-keys.

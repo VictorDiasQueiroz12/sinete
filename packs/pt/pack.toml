@@ -1,6 +1,6 @@
 # Country pack: Portugal, Autoridade Tributária (Portal das Finanças) and
 # Autenticação.gov.
-# Data only, read by `sinete_edge::packs`. Nothing here is enabled by
+# Data only, read by `sinete_packs::packs`. Nothing here is enabled by
 # itself: `[[edge.proxy.packs]]` must name each application id.
 # See docs/packs.md.
 id = "pt"

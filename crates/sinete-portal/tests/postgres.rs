@@ -5,7 +5,7 @@
 //! Each `#[sqlx::test]` gets a fresh database with the `sinete-db`
 //! migrations applied; the `DATABASE_URL` user must be a superuser so that
 //! the pool can `SET ROLE sinete_edge`.
-#![cfg(sinete_edge_db_tests)]
+#![cfg(sinete_portal_db_tests)]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::sync::Arc;
@@ -15,11 +15,11 @@ use sinete_core::crypto::LocalKekProvider;
 use sinete_core::ledger::Head;
 use sinete_db::Db;
 use sinete_db::ledger::LedgerStore;
-use sinete_edge::apps::AppId;
-use sinete_edge::content::open_exchange;
-use sinete_edge::identity::DeviceIdentity;
-use sinete_edge::ledger::PostgresRecorder;
-use sinete_edge::recorder::{
+use sinete_portal::apps::AppId;
+use sinete_portal::content::open_exchange;
+use sinete_portal::identity::DeviceIdentity;
+use sinete_portal::ledger::PostgresRecorder;
+use sinete_portal::recorder::{
     RequestRecord, RequestRecorder, ResponseBodyRecord, ResponseRecord, SessionId, SessionInfo,
     SessionSummary, sha256_hex,
 };
