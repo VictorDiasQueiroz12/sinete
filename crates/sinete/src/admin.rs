@@ -9,8 +9,10 @@ use clap::Args;
 use rustls_pki_types::{CertificateDer, pem::PemObject};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
+use sinete_core::change::hex_lower;
 use sinete_core::crypto::LocalKekProvider;
 use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
+use sinete_db::custody_quorum::Passkeys;
 use sinete_db::{Db, DbConfig, Process, Tls};
 use zeroize::Zeroizing;
 
@@ -298,13 +300,33 @@ pub(super) struct EdgeServices {
     identity: ProcessServices,
 }
 
+/// What `sinete quorum-member` was asked to do.
+pub(super) struct QuorumMember<'a> {
+    pub(super) issuer: &'a str,
+    pub(super) subject: &'a str,
+    pub(super) enabled: bool,
+    /// Credential ids in lowercase hex.
+    pub(super) passkeys: &'a [String],
+    pub(super) all_passkeys: bool,
+    pub(super) operator: &'a str,
+}
+
+#[allow(
+    clippy::print_stdout,
+    reason = "The passkey list is CLI output for operators"
+)]
 pub(super) async fn quorum_member(
     database: &DatabaseArgs,
-    issuer: &str,
-    subject: &str,
-    enabled: bool,
-    operator: &str,
+    request: QuorumMember<'_>,
 ) -> Result<()> {
+    let QuorumMember {
+        issuer,
+        subject,
+        enabled,
+        passkeys,
+        all_passkeys,
+        operator,
+    } = request;
     if operator.is_empty()
         || operator.len() > 128
         || operator.trim() != operator
@@ -312,12 +334,57 @@ pub(super) async fn quorum_member(
     {
         bail!("invalid operator identifier");
     }
+    let marks = if all_passkeys {
+        Passkeys::All
+    } else if passkeys.is_empty() {
+        Passkeys::None
+    } else {
+        let mut ids = Vec::with_capacity(passkeys.len());
+        for text in passkeys {
+            match sinete_core::change::unhex_lower(text) {
+                Some(id) if (16..=1023).contains(&id.len()) => ids.push(id),
+                _ => bail!(
+                    "--passkey takes a credential id in lowercase hex, as this command prints it"
+                ),
+            }
+        }
+        Passkeys::Only(ids)
+    };
     let actor = sinete_core::id::ActorId::new(format!("operator:{operator}"));
     let db = database.connect(Process::Migrate).await?;
-    let changed =
-        sinete_db::custody_quorum::set_membership(db.pool(), issuer, subject, enabled, &actor)
-            .await?;
-    tracing::info!(changed, enabled, "Custody quorum membership checked");
+    let report = sinete_db::custody_quorum::set_membership_with_passkeys(
+        db.pool(),
+        issuer,
+        subject,
+        enabled,
+        &actor,
+        &marks,
+    )
+    .await?;
+    tracing::info!(
+        changed = report.changed,
+        enabled,
+        "Custody quorum membership checked"
+    );
+    println!("passkeys of this account: {}", report.passkeys.len());
+    for passkey in &report.passkeys {
+        let state = match (passkey.marked, passkey.unmarked, passkey.counts) {
+            (true, _, _) => "counts (marked by this run)",
+            (_, true, _) => "does not count (unmarked by this run)",
+            (_, _, true) => "counts",
+            _ => "does not count",
+        };
+        println!(
+            "  id={} key_sha256={} created_at={} aaguid={} {state}",
+            hex_lower(&passkey.credential_id),
+            hex_lower(&passkey.key_sha256),
+            passkey.created_at,
+            hex_lower(&passkey.aaguid),
+        );
+    }
+    if enabled && matches!(marks, Passkeys::None) && report.passkeys.iter().any(|p| !p.counts) {
+        println!("no passkey was marked; run again with --passkey <id> for each one you recognise");
+    }
     Ok(())
 }
 

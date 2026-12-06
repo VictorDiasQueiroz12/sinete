@@ -716,9 +716,10 @@ private_key_file = "${certificate('console-rpc.key')}"
     approvers.push(await adminCredential(reviewer));
   }
   // A passkey registered through a session does not count toward the quorum
-  // until the owner marks it. The first members do this once their passkeys exist.
+  // until the owner marks it. Each reviewer has registered exactly one passkey
+  // here, so the explicit flag for "everything this account holds" is enough.
   for (const subject of ['reviewer1','reviewer2']) {
-    await cmd(config,'quorum-member',...dbArgs,'--issuer',issuer.href,'--subject',subject,'--operator','synthetic-agent-smoke');
+    await cmd(config,'quorum-member',...dbArgs,'--issuer',issuer.href,'--subject',subject,'--all-passkeys','--operator','synthetic-agent-smoke');
   }
   assertSuccess(await admin.authenticate('admin-mfa',{reauth:true,stepUp:true}),200,'Administrator confirms MFA after restart');
   assert.equal((await admin.status()).role,'admin','Administrator approval lease is active');
