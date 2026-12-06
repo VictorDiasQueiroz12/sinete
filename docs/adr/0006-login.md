@@ -14,8 +14,9 @@ verifies the Workspace passkey quorum for changes that require approval.
 
 ### Custody OIDC policy in 0.1.0-alpha.3
 
-Custody uses one issuer and one client per installation. The Console reads
-the policy file named by `SINETE_CONSOLE_OIDC_CONFIG`. Version 1 defaults to
+Custody uses one issuer and one client per installation. The Vault reads
+the policy file named by `SINETE_VAULT_OIDC_CONFIG` (or `[vault.custody]
+oidc_config_file`); the Console does not read it. Version 1 defaults to
 a public client and uses verified HTTPS discovery. The discovery issuer
 must exactly match the configured issuer. The authorization, token and JWKS
 endpoints must share the issuer's HTTPS origin.

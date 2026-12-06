@@ -7,8 +7,8 @@ controls are the operator's responsibility and are not listed.
 | Control | Sinete support | Where |
 |---|---|---|
 | 5.15 Access control | Cedar policies, deny by default, per certificate and application | `sinete_core::policy`, ADR 0005 |
-| 5.16 Identity management | Console users, OIDC `(iss, sub)`, no identity by e-mail | `sinete_site::oidc`, `user_id.rs` |
-| 5.17 Authentication information | Passkeys for approvals; sign-in by the OIDC provider. Argon2id passwords and TOTP existed only in the removed workspace console and are no longer present | `sinete_site::webauthn` |
+| 5.16 Identity management | Console users, OIDC `(iss, sub)`, no identity by e-mail | `sinete_vault::login::oidc`, `user_id.rs` |
+| 5.17 Authentication information | Passkeys for approvals; sign-in by the OIDC provider. Argon2id passwords and TOTP existed only in the removed workspace console and are no longer present | `sinete_vault::login::webauthn` |
 | 5.18 Access rights | A1 usage proposals applied only with quorum approval. The generic approval of rule, certificate and content-access changes has no client since the workspace console was removed (the vault still enforces quorum on those change kinds) | `sinete_site::approvals`, `sinete_core::change` |
 | 5.28 Collection of evidence | Hash-chained ledger, TSA checkpoints, S3 Object Lock, offline verification | `sinete_core::ledger`, `sinete_tasks::checkpoint`, `verify`, `bundle` |
 | 5.33 Protection of records | Insert-only tables with triggers, Object Lock compliance mode | `crates/sinete-db/migrations/` |

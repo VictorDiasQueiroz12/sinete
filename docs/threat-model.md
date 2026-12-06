@@ -130,13 +130,25 @@ from a session that it created before revocation.
 | D | Floods of tunnels or large bodies | Body limits (413), vault timeouts, `Sign` never retried; HPA | No per-user rate limit on the edge yet |
 | E | A PC reaches portals outside the policy | Only listed hosts are tunneled with a certificate; observation mode records unlisted hosts without one | Observation mode tunnels unlisted hosts of the observed domains (no certificate) |
 
-### Console: browser security, OIDC and quorum (`sinete_site`)
+### Console: browser security, OIDC and quorum (`sinete_site`, `sinete_vault`)
 
 Server-side sessions (`__Host-` cookie, strict CSP), exact `Origin` and
 `Sec-Fetch-Site` checks on browser writes, OIDC with PKCE and MFA verified
 from the signed identity token (policy in the next section). Approval of A1
 usage proposals needs a quorum of administrators' passkey assertions over the
 canonical change bytes; the vault verifies them again.
+
+The console holds no login code (plan 0003, slice L11). Sign-in, the callback,
+step-up, sign-out, user disabling, passkey registration and device pairing are
+served by the Vault, and the console has no route for them or for the removed
+local passkey login (`/claim`, `/auth/enroll/*`, `/auth/login/*`,
+`/admin/invites*`). `local_login_disabled_when_sso_only` is therefore a
+statement about the router, not a setting: the test
+`the_moved_and_removed_paths_have_no_route_in_the_console` asserts that no such
+route exists, and `crates/sinete/tests/boundaries.rs` asserts that the console
+names no JWT library and builds no OIDC client. The console reads sessions from
+the Vault; it still holds a database role that can write the login tables until
+the contract release.
 
 The workspace console (`sinete_console`) was removed (ADR 0015). Its CSRF
 synchronizer token, idle session timeout, password and TOTP login with the
@@ -150,9 +162,9 @@ console submits them.
 | S | Phished credentials; rogue IdP | No password login. Require MFA from the configured issuer. Bind approval passkeys to the console origin | The custody console has no login rate limit of its own; it relies on the IdP |
 | T | A change altered between approval and application | Approvals sign SHA-256 of the canonical bytes; the vault re-verifies the quorum and the base version | — |
 | R | An admin denies approving | Each approval is a WebAuthn signature stored and recorded | — |
-| I | Session theft, XSS, cross-site writes | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script, exact `Origin` and `Sec-Fetch-Site` checks (`crates/sinete-site/src/http.rs`, `auth.rs`) | No CSRF synchronizer token and no idle session timeout: a session lives until its absolute expiry |
+| I | Session theft, XSS, cross-site writes | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script, exact `Origin` and `Sec-Fetch-Site` checks (`crates/sinete-site/src/http.rs`, `auth.rs`; the cookie is set by `crates/sinete-vault/src/login/session.rs`) | No CSRF synchronizer token and no idle session timeout: a session lives until its absolute expiry |
 | D | Login brute force locks users out | Sign-in is delegated to the OIDC provider | The old per-account window is gone |
-| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the approval passkeys that the vault reads.** A console compromise with its database role can add a passkey to an admin account and so manufacture approvals. The ledger records registrations, but nothing requires a quorum for them yet. Local admin groups (`20261128000030_vault_reads_console_admins.sql`) are still read by the vault, but only the removed console managed them |
+| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | The Vault, not the console, registers approval passkeys, and a registered passkey counts toward a quorum only after an applied quorum change (plan 0003, slice L10). Until the contract release the console's database role can still write the login and registry tables, so a console compromise with that role can add a passkey row; it does not count without the quorum change. Local admin groups (`20261128000030_vault_reads_console_admins.sql`) are still read by the vault, but only the removed console managed them |
 
 ### Custody Console: OIDC policy (`sinete_site`)
 

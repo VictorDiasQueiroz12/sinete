@@ -21,7 +21,7 @@ action does not happen.
 | `sinete-core` | Domain types, `audit`, `ledger` chain, crypto primitives. No network, no database. | Apache-2.0 |
 | `sinete-db` | sqlx migrations, per-process roles, ledger store, queues | AGPL-3.0-only |
 | `sinete-proto` | Generated gRPC code from `proto/` | Apache-2.0 |
-| `sinete-vault` / `sinete-portal` / `sinete-site` | One process each (`vault`, `edge`, `console`); the console also holds the release catalog, vault client and WebAuthn code | AGPL-3.0-only |
+| `sinete-vault` / `sinete-portal` / `sinete-site` | One process each (`vault`, `edge`, `console`); the console also holds the release catalog and the vault client; it holds no login code | AGPL-3.0-only |
 | `sinete-packs` | Country pack data loaders and the application registry; used by `sinete-portal` and `sinete-vault` | AGPL-3.0-only |
 | `sinete-tasks` | Background tasks (upload, checkpoints, export, verify); not run by any process yet | AGPL-3.0-only |
 | `sinete-keys` | The only server crate that loads or uses certificate private keys: the KEK slot (`kek`), imported A1 certificates (`a1`, `import`) and signing (`sign`) | AGPL-3.0-only |
