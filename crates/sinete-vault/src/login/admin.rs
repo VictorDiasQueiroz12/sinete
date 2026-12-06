@@ -7,7 +7,8 @@
 //!   not at all.
 //! - [`check_policy`] and [`activate_policy`]: the operator commands of the same
 //!   names, ported from `sinete-site` so the `sinete` binary no longer needs the
-//!   console for them. The command lines are unchanged.
+//!   console for them. `check_policy` also compares the mounted policy with the
+//!   active revision when it is given the database.
 
 use std::{ffi::OsString, path::PathBuf};
 
@@ -199,6 +200,10 @@ pub enum PolicyError {
     /// The installation's revision is not the one the operator expected.
     #[error("the custody SSO policy revision has changed")]
     Conflict,
+    /// The mounted policy is valid but is not the installation's active
+    /// revision, so a Vault started with it serves no login.
+    #[error("the mounted policy is not the active revision")]
+    NotActive,
     /// The origin or organization differs from the installation record.
     #[error("the custody SSO policy must use the installed console origin and organization name")]
     InstallationMismatch,
@@ -221,6 +226,7 @@ impl From<custody_sso::Error> for PolicyError {
     fn from(error: custody_sso::Error) -> Self {
         match error {
             custody_sso::Error::Conflict => Self::Conflict,
+            custody_sso::Error::Inactive => Self::NotActive,
             custody_sso::Error::InstallationMismatch => Self::InstallationMismatch,
             custody_sso::Error::Audit => Self::Audit,
             _ => Self::Storage,
@@ -263,13 +269,56 @@ impl PolicyInputs {
     }
 }
 
+/// What `check-policy` found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PolicyCheck {
+    /// The file and the provider are valid. No database was given, so the
+    /// policy was not compared with the active revision.
+    Valid,
+    /// The file and the provider are valid, and the mounted policy is the
+    /// installation's active revision, which is this one.
+    Active {
+        /// The active revision number.
+        revision: i64,
+    },
+}
+
 /// Checks the mounted policy file and the provider's metadata for `origin`,
-/// without modifying the installation (`check-policy`).
+/// without modifying the installation (`check-policy`). Given the
+/// database, it also compares the policy's registration with the active
+/// revision, the comparison the Vault makes when it starts.
 ///
 /// # Errors
-/// An invalid origin, policy file or provider.
-pub async fn check_policy(inputs: &PolicyInputs, origin: &str) -> Result<(), PolicyError> {
-    inputs.client(origin).await.map(|_| ())
+/// An invalid origin, policy file or provider; with `database`,
+/// [`PolicyError::NotActive`] when the mounted policy is not the active
+/// revision, and a storage error when the revision cannot be read.
+pub async fn check_policy(
+    inputs: &PolicyInputs,
+    origin: &str,
+    database: Option<&PgPool>,
+) -> Result<PolicyCheck, PolicyError> {
+    let client = inputs.client(origin).await?;
+    let Some(pool) = database else {
+        return Ok(PolicyCheck::Valid);
+    };
+    let fingerprint: &[u8; 32] = client
+        .registration()
+        .try_into()
+        .map_err(|_| PolicyError::Storage)?;
+    let revision = active_revision_of(pool, fingerprint, client.is_versioned()).await?;
+    Ok(PolicyCheck::Active { revision })
+}
+
+/// The active revision number, when the policy whose registration computes to
+/// `fingerprint` is that revision.
+async fn active_revision_of(
+    pool: &PgPool,
+    fingerprint: &[u8; 32],
+    versioned: bool,
+) -> Result<i64, PolicyError> {
+    let revision = custody_sso::active_revision(pool).await?;
+    custody_sso::binding(pool, fingerprint, versioned).await?;
+    Ok(revision)
 }
 
 /// Activates the mounted policy under the schema owner's authority
@@ -405,5 +454,60 @@ mod tests {
             PolicyError::from(custody_sso::Error::Exhausted),
             PolicyError::Storage
         ));
+        // An inactive registration is told apart from a storage failure: the
+        // operator needs to know the file is fine and the revision is not.
+        assert!(matches!(
+            PolicyError::from(custody_sso::Error::Inactive),
+            PolicyError::NotActive
+        ));
+        assert_eq!(
+            PolicyError::NotActive.to_string(),
+            "the mounted policy is not the active revision"
+        );
+    }
+}
+
+/// The comparison `check-policy` makes against the database.
+#[cfg(all(test, sinete_db_tests))]
+mod active_tests {
+    use super::*;
+
+    const ACTIVE: [u8; 32] = [3; 32];
+    const OTHER: [u8; 32] = [4; 32];
+
+    async fn activate(pool: &PgPool, revision: i64) {
+        sqlx::query(
+            "UPDATE custody.sso_policy SET revision = $2, fingerprint = $1, registration = $1
+             WHERE singleton",
+        )
+        .bind(&ACTIVE[..])
+        .bind(revision)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn the_mounted_policy_is_the_active_one_only_when_its_fingerprint_is(pool: PgPool) {
+        activate(&pool, 3).await;
+        assert_eq!(active_revision_of(&pool, &ACTIVE, true).await.unwrap(), 3);
+        assert!(matches!(
+            active_revision_of(&pool, &OTHER, true).await,
+            Err(PolicyError::NotActive)
+        ));
+        // The same file on a later revision still matches, and says which.
+        activate(&pool, 4).await;
+        assert_eq!(active_revision_of(&pool, &ACTIVE, true).await.unwrap(), 4);
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn an_installation_without_an_activation_has_no_active_versioned_policy(pool: PgPool) {
+        // Revision zero: a versioned policy was never activated, and only a
+        // legacy one is served.
+        assert!(matches!(
+            active_revision_of(&pool, &ACTIVE, true).await,
+            Err(PolicyError::NotActive)
+        ));
+        assert_eq!(active_revision_of(&pool, &ACTIVE, false).await.unwrap(), 0);
     }
 }

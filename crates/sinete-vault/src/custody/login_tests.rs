@@ -88,6 +88,7 @@ const REAUTH: &str = "/auth/oidc/reauth";
 const LOGOUT: &str = "/auth/logout";
 const SESSION: &str = "/internal/login/v1/session";
 const READY: &str = "/internal/login/v1/ready";
+const POLICY: &str = "/internal/login/policy";
 const SESSION_COOKIE: &str = "__Host-sinete-session";
 const OIDC_COOKIE: &str = "__Host-sinete-oidc";
 
@@ -1073,6 +1074,7 @@ async fn a_full_authorization_code_login_creates_a_session_the_stored_hash_finds
     assert_eq!(session["is_auditor"], false);
     assert_eq!(session["display_name"], "Ana Admin");
     assert_eq!(session["organization_name"], ORGANIZATION);
+    assert_eq!(session["issuer"], harness.idp.issuer());
     assert_eq!(session["id"], row.id.to_string());
     assert_eq!(session["expires_at"], row.expires_at);
     assert!(session["oidc_privileged_until"].is_i64());
@@ -1478,6 +1480,124 @@ async fn a_confirmation_replaces_the_session_and_moves_nothing_else(pool: PgPool
     );
 }
 
+/// The claims of the administrator once the provider has demoted them to
+/// auditor, answering a confirmation with an authentication context that no
+/// policy accepts.
+fn demoted_claims_without_mfa() -> Value {
+    json!({
+        "sub": ADMIN_SUBJECT,
+        "name": "Ana Admin",
+        "roles": ["sinete-access", "sinete-auditor"],
+        "acr": "urn:fixture:password",
+    })
+}
+
+/// The cookies a reply sets, by name.
+fn cookies_set(reply: &Reply) -> Vec<String> {
+    reply
+        .headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .map(|value| {
+            let text = value.to_str().unwrap();
+            text.split_once('=')
+                .map_or(text, |(name, _)| name)
+                .to_owned()
+        })
+        .collect()
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_confirmation_the_provider_answers_with_too_little_assurance_keeps_the_session(
+    pool: PgPool,
+) {
+    let harness = Harness::new(pool, true).await;
+    let app = harness.replica().await;
+    let mut jar = Jar::default();
+    harness.sign_in(&app, &mut jar).await;
+    let cookie = jar.value(SESSION_COOKIE).unwrap();
+    let before = harness.session_row(&cookie).await.unwrap();
+    let events = harness.login_events("oidc.reauth").await;
+
+    harness.idp.set_claims(demoted_claims_without_mfa());
+    let (target, _) = harness.begin(&app, &mut jar, REAUTH).await;
+    let reply = harness.callback(&app, &mut jar, &target).await;
+
+    // The demotion page, not the plain "confirm your identity" refusal.
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.title(), "Seu papel mudou");
+    assert!(!reply.headers.contains_key("x-sinete-auth-result"));
+    // Only the binding cookie is touched: no session cookie is set.
+    assert_eq!(cookies_set(&reply), vec![OIDC_COOKIE.to_owned()]);
+    assert_eq!(jar.value(SESSION_COOKIE).as_deref(), Some(cookie.as_str()));
+
+    // The session was neither rotated nor ended, and it still answers, now
+    // without the administrator role.
+    let after = harness.session_row(&cookie).await.unwrap();
+    assert_eq!(after.id, before.id);
+    assert_eq!(harness.count("custody.console_sessions").await, 1);
+    assert_eq!(harness.login_events("oidc.reauth").await, events);
+    let body = harness.lookup(&app, &cookie, ORIGIN).await.json();
+    assert_eq!(body["status"], "active");
+    assert_eq!(body["session"]["is_admin"], false);
+    assert_eq!(body["session"]["is_auditor"], false);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_demotion_that_outlives_the_confirming_session_still_shows_the_demotion_page(
+    pool: PgPool,
+) {
+    let harness = Harness::new(pool, true).await;
+    let app = harness.replica().await;
+    let mut jar = Jar::default();
+    harness.sign_in(&app, &mut jar).await;
+    let cookie = jar.value(SESSION_COOKIE).unwrap();
+
+    // The provider proves MFA but now says "auditor". Recording that demotion
+    // ends the person's sessions, as a concurrent callback replacing the
+    // session would, so the rotation that follows finds none.
+    sqlx::query(
+        "CREATE FUNCTION public.fixture_end_sessions() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             DELETE FROM custody.console_sessions WHERE user_id = NEW.user_id;
+             RETURN NEW;
+         END $$",
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "CREATE TRIGGER fixture_end_sessions AFTER UPDATE ON custody.console_oidc_links
+         FOR EACH ROW EXECUTE FUNCTION public.fixture_end_sessions()",
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    harness.idp.set_claims(json!({
+        "sub": ADMIN_SUBJECT,
+        "name": "Ana Admin",
+        "roles": ["sinete-access", "sinete-auditor"],
+    }));
+    let (target, _) = harness.begin(&app, &mut jar, REAUTH).await;
+    let reply = harness.callback(&app, &mut jar, &target).await;
+
+    // The demotion page, not a 401 for a session that is gone.
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_eq!(reply.title(), "Seu papel mudou");
+    assert_eq!(cookies_set(&reply), vec![OIDC_COOKIE.to_owned()]);
+    // The rotation rolled back: no new session, and the old one is gone.
+    assert_eq!(harness.count("custody.console_sessions").await, 0);
+    assert!(harness.session_row(&cookie).await.is_none());
+    assert_eq!(harness.login_events("oidc.reauth").await, 0);
+    // The demotion itself was recorded before the rotation was tried.
+    let (admin, auditor): (bool, bool) =
+        sqlx::query_as("SELECT last_oidc_admin, last_oidc_auditor FROM custody.console_oidc_links")
+            .fetch_one(&harness.pool)
+            .await
+            .unwrap();
+    assert_eq!((admin, auditor), (false, true));
+}
+
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn logout_ends_the_session_clears_the_cookie_and_writes_the_ledger(pool: PgPool) {
     let harness = Harness::new(pool, true).await;
@@ -1671,6 +1791,100 @@ async fn the_internal_endpoints_answer_only_the_console_peer(pool: PgPool) {
 // ---------------------------------------------------------------------------
 // When login is absent, inactive or stale.
 // ---------------------------------------------------------------------------
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_policy_endpoint_answers_only_the_console_peer(pool: PgPool) {
+    let harness = Harness::new(pool, true).await;
+    let app = harness.replica().await;
+    let other = peer("unrelated.example.test");
+    for (peer, status) in [
+        (Some(&harness.console), StatusCode::OK),
+        (Some(&harness.gateway), StatusCode::FORBIDDEN),
+        (Some(&other), StatusCode::FORBIDDEN),
+        (None, StatusCode::FORBIDDEN),
+    ] {
+        let reply = app.send(call("GET", POLICY, peer, &[], "")).await;
+        assert_eq!(reply.status, status);
+        assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
+    }
+    // Only GET: the contract has no other method, and HEAD is refused.
+    for method in ["POST", "PUT", "HEAD"] {
+        let reply = app
+            .send(call(method, POLICY, Some(&harness.console), &[], ""))
+            .await;
+        assert_eq!(reply.status, StatusCode::METHOD_NOT_ALLOWED, "{method}");
+    }
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_policy_endpoint_answers_the_facts_of_the_active_policy(pool: PgPool) {
+    let harness = Harness::new_with(pool, true, "verified_mfa").await;
+    let app = harness.replica().await;
+    let reply = app
+        .send(call("GET", POLICY, Some(&harness.console), &[], ""))
+        .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.headers[header::CONTENT_TYPE], "application/json");
+    let revision = custody_sso::active_revision(&harness.pool).await.unwrap();
+    assert!(revision > 0);
+    assert_eq!(
+        reply.json(),
+        json!({
+            "revision": revision,
+            "issuer": harness.idp.issuer(),
+            "client_id": CLIENT_ID,
+            "organization": ORGANIZATION,
+            "admission_claim": "roles",
+            "admission_values": ["sinete-access"],
+            "role_claim": "roles",
+            "admin_roles": ["sinete-admin"],
+            "auditor_roles": ["sinete-auditor"],
+            "login_requires_mfa": false,
+            "privileged_requires_mfa": true,
+            "accepted_acr": ["urn:fixture:mfa"],
+            "max_age_seconds": 300,
+        })
+    );
+    // Nothing of a secret or of the registration travels in it.
+    let text = reply.body.to_lowercase();
+    for word in ["secret", "registration", "fingerprint", "key"] {
+        assert!(!text.contains(word), "{word}");
+    }
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_policy_endpoint_is_unavailable_when_login_is_not_ready(pool: PgPool) {
+    let unavailable = json!({"error": "unavailable"});
+    let get = |harness: &Harness, app: Replica| {
+        let console = Arc::clone(&harness.console);
+        async move { app.send(call("GET", POLICY, Some(&console), &[], "")).await }
+    };
+
+    // The operator configured no policy file.
+    let harness = Harness::new(pool.clone(), true).await;
+    let reply = get(&harness, harness.replica_without_login()).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.json(), unavailable);
+
+    // The policy file is not the active revision, so the slot stays empty.
+    let inactive = Harness::new(pool.clone(), false).await;
+    let reply = get(&inactive, inactive.replica().await).await;
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(reply.json(), unavailable);
+
+    // A built process whose revision the operator has since replaced.
+    let app = harness.replica().await;
+    let before = app
+        .send(call("GET", POLICY, Some(&harness.console), &[], ""))
+        .await;
+    assert_eq!(before.status, StatusCode::OK);
+    Harness::activate(&harness.pool, &harness.fingerprint, 1).await;
+    let stale = app
+        .send(call("GET", POLICY, Some(&harness.console), &[], ""))
+        .await;
+    assert_eq!(stale.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(stale.json(), unavailable);
+}
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn ready_follows_the_policy_file_and_the_active_revision(pool: PgPool) {

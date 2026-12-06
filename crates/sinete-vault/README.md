@@ -89,6 +89,9 @@ The two internal routes are the transitional contract in
 session cookie, never the cookie, and the Vault answers from its own database
 transaction. `ready` answers `200` only when this Vault carries the login
 routes and the policy file it built them from is still the active revision.
+`GET /internal/login/policy` (`docs/protocol/internal-policy.md`) answers the
+display facts of that policy for the console's `/admin/sso` page, and `503`
+under the same condition as `ready`.
 
 Pressure on the database pool is bounded per process. Sign-in starters (login
 and reauth) share one budget of 120 requests per minute, the callback has its
