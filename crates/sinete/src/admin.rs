@@ -560,13 +560,18 @@ mod tests {
     #[tokio::test]
     async fn the_policy_commands_need_the_login_table_and_the_public_origin_not_the_console() {
         // No `[console]` table anywhere: only `public_origin` and `[login]`.
+        let args = CheckPolicyArgs {
+            database_url_file: None,
+            database_ca_file: None,
+            disable_tls_for_local_dev: false,
+        };
         let none = sinete_vault::Config::default();
-        let error = check_policy(&none).await.unwrap_err().to_string();
+        let error = check_policy(&none, &args).await.unwrap_err().to_string();
         assert_eq!(error, "public_origin is required");
 
         let mut vault = sinete_vault::Config::default();
         vault.installation.public_origin = Some("https://sinete.example.test".to_owned());
-        let error = check_policy(&vault).await.unwrap_err().to_string();
+        let error = check_policy(&vault, &args).await.unwrap_err().to_string();
         assert_eq!(error, "the [login] table with policy_file is required");
     }
 }

@@ -473,10 +473,7 @@ mod protection_tests {
     use tower::ServiceExt;
 
     use super::*;
-    use crate::{
-        Config,
-        session_source::test_support::{lazy_pool, router_with, unreachable_sessions},
-    };
+    use crate::session_source::test_support::{lazy_pool, router_with, unreachable_sessions};
     #[cfg(sinete_db_tests)]
     use crate::{
         auth::{new_proof, proof_hash},
