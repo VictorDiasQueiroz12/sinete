@@ -1,6 +1,6 @@
 //! Administration the Vault owns after login moved into it (plan 0003, slice L7).
 //!
-//! - [`require_admin`] and [`disable_user`]: the checks and the write behind
+//! - `require_admin` and `disable_user`: the checks and the write behind
 //!   `POST /admin/users/{id}/disable`, ported from the console's `require_admin`
 //!   and `store::disable_user`. The caller runs both in one transaction, so the
 //!   disablement, the deleted sessions and the ledger event commit together or

@@ -271,9 +271,7 @@ async fn only_a_session_with_a_current_administrator_lease_may_disable(pool: PgP
             harness
                 .seed(&Seed {
                     expires: "-1 minute",
-                    session_role: Held::Admin,
                     link_role: Held::Admin,
-                    lease: "5 minutes",
                     ..Seed::new()
                 })
                 .await,

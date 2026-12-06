@@ -3,17 +3,17 @@
 //!
 //! The Vault owns the tables behind browser sessions, OIDC links, pending
 //! logins and users, and talks to the identity provider itself. This module
-//! receives a `LoginPendingKey` and a [`fetch::FetchGuard`] and never names the
+//! receives a `LoginPendingKey` and a `fetch::FetchGuard` and never names the
 //! key slot or the key provider.
 //!
-//! - [`store`]: the SQL the console runs today, ported so the Vault runs it
+//! - `store`: the SQL the console runs today, ported so the Vault runs it
 //!   under its own database role.
-//! - [`oidc`]: the `OpenID` Connect client, policy settings and ID-token checks.
-//! - [`fetch`]: the guard on every outbound request to an identity provider.
-//! - [`session`]: cookies and the session facts the console reads.
-//! - [`pages`]: the pages the login routes render.
-//! - [`admin`]: disabling a user, and the operator's policy commands.
-//! - [`prune`]: deleting expired sessions and pending logins.
+//! - `oidc`: the `OpenID` Connect client, policy settings and ID-token checks.
+//! - `fetch`: the guard on every outbound request to an identity provider.
+//! - `session`: cookies and the session facts the console reads.
+//! - `pages`: the pages the login routes render.
+//! - `admin`: disabling a user, and the operator's policy commands.
+//! - `prune`: deleting expired sessions and pending logins.
 
 pub mod admin;
 pub(crate) mod fetch;
