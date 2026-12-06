@@ -32,6 +32,7 @@ use crate::recorder::SessionId;
 /// Magic and format version of a staged object.
 pub const MAGIC: &[u8; 4] = b"SNC1";
 
+// Fixed hash and AAD inputs of stored data, not versions: renaming them would stop existing data from verifying or opening.
 const DEK_AAD_DOMAIN: &[u8] = b"sinete.content.v1.dek";
 const DATA_AAD_DOMAIN: &[u8] = b"sinete.content.v1.data";
 

@@ -159,6 +159,7 @@ pub async fn activate(
     }
     let revision = current.checked_add(1).ok_or(Error::Exhausted)?;
     let mut hash = Context::new(&SHA256);
+    // A fixed hash input, not a version: active registrations were hashed with it.
     hash.update(b"sinete.custody.sso-registration.v1\0");
     hash.update(&revision.to_be_bytes());
     hash.update(fingerprint);

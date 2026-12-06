@@ -79,7 +79,7 @@ configs:
 
       [console.custody_gateway]
       delete_url = "https://vault:7445/a1/delete"
-      session_url = "https://vault:7445/internal/login/v1/session"
+      session_url = "https://vault:7445/internal/login/session"
       ca_path = "/run/sinete/vault-ca.crt"
       cert_path = "/run/sinete/client.crt"
       key_path = "/run/sinete/client.key"

@@ -12,7 +12,7 @@
 //! let channel = sinete_vault::client::connect(addr, tls).await?;
 //! let mut admin = sinete_vault::client::admin_client(channel);
 //! let status = admin
-//!     .seal_status(sinete_proto::v1::SealStatusRequest {})
+//!     .seal_status(sinete_proto::sinete::SealStatusRequest {})
 //!     .await?;
 //! # Ok(()) }
 //! ```
@@ -31,8 +31,8 @@ use hyper::client::conn::http2::SendRequest;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::ClientConfig;
 use sinete_core::pki::{self, Identity};
-use sinete_proto::v1::vault_admin_client::VaultAdminClient;
-use sinete_proto::v1::vault_client::VaultClient;
+use sinete_proto::sinete::vault_admin_client::VaultAdminClient;
+use sinete_proto::sinete::vault_client::VaultClient;
 use tokio::net::TcpStream;
 use tokio::sync::Mutex;
 use tokio_rustls::TlsConnector;

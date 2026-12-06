@@ -51,7 +51,7 @@ release" below.
   same table pointing at a file under `vault/`. Without `[login]` it answers `404`/`503` on these routes.
 - Start the Vault and the Console from this release together with the gateway
   configuration; the Console's `/readyz` asks the Vault's
-  `/internal/login/v1/ready`.
+  `/internal/login/ready`.
 - Sign-ins in flight at an upgrade or a rollback must start again.
 - `[console.custody_gateway] session_url` is required.
 - There is one origin. The two-hostname mode (a separate `vault_origin` host)
@@ -341,7 +341,7 @@ Set `NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1` and preserve the configured
 Start with `compose.yaml`, migrate the database, activate the policy, and
 complete the first administrator login. Then add `agent.compose.yaml` to
 the same Compose project. The agent uses the existing public hostname
-and TCP 443 with TLS ALPN `sinete-edge/1`. NGINX forwards that connection
+and TCP 443 with TLS ALPN `sinete-edge`. NGINX forwards that connection
 to Edge for device mTLS. Port 7404 stays on the Compose network, and Vault
 gRPC stays private at `vault:7411`.
 

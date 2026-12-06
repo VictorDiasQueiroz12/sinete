@@ -39,8 +39,8 @@ use secrecy::SecretSlice;
 use sinete_core::audit::EventKind;
 use sinete_core::crypto::LocalKekProvider;
 use sinete_core::signing::{KeyAlgorithm, SignatureAlgorithm, SigningKey};
-use sinete_proto::v1::vault_server::{Vault, VaultServer};
-use sinete_proto::v1::{
+use sinete_proto::sinete::vault_server::{Vault, VaultServer};
+use sinete_proto::sinete::{
     ApplySignedChangeRequest, ApplySignedChangeResponse, CertificateSummary,
     ListAllowedCertificatesRequest, ListAllowedCertificatesResponse, SignRequest, SignResponse,
 };

@@ -18,7 +18,7 @@ const SUBJECT: &str = "actor-fixture";
 const APP: &str = "test/portal";
 const HOST: &str = "portal.example.test";
 const DEVICE: &str = "device-fixture";
-const TOKEN: &str = "sat1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+const TOKEN: &str = "sat.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 const PACK: &str = r#"
     [[application]]
     id = "test/portal"

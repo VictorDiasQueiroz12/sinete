@@ -72,7 +72,7 @@ Routes, by the certificate SAN of the peer (`sinete-custody-gateway` or
 | Peer | Route | Served when |
 |---|---|---|
 | gateway | `POST /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/oidc/reauth`, `POST /auth/logout` | a policy file is configured (`503` until the client is built, `404` otherwise) |
-| console | `POST /internal/login/v1/session`, `GET /internal/login/v1/ready` | always (`503` while login is unavailable) |
+| console | `POST /internal/login/session`, `GET /internal/login/ready` | always (`503` while login is unavailable) |
 
 The browser routes keep the console's guards: an exact single `Origin` equal to
 `public_origin` and a `Sec-Fetch-Site` of `same-origin` (a request without the
@@ -86,7 +86,7 @@ the state, the hash of the binding cookie and the flow, so a row whose unsealed
 columns were rewritten does not open.
 
 The two internal routes are the transitional contract in
-`docs/protocol/internal-session-v1.md`: the console sends the SHA-256 of its
+`docs/protocol/internal-session.md`: the console sends the SHA-256 of its
 session cookie, never the cookie, and the Vault answers from its own database
 transaction. `ready` answers `200` only when this Vault carries the login
 routes and the policy file it built them from is still the active revision.
@@ -101,13 +101,13 @@ can get twice those budgets. Every browser route (login, callback, reauth,
 logout) also takes a permit before it opens a transaction. There are as many
 permits as half the pool (at least one); a route without a free permit answers
 `503` with `Retry-After: 1` at once, never queues, and so leaves connections to
-`/internal/login/v1/session`. Logout does not need the OIDC client: it ends the
+`/internal/login/session`. Logout does not need the OIDC client: it ends the
 session, writes its ledger entry and clears the cookie even when login is not
 built.
 
 Readiness. `/readyz` of the Vault does not depend on login, so an identity
 provider outage does not take certificate operations down. Login readiness is
-`GET /internal/login/v1/ready`. The Vault binds the registration of the active
+`GET /internal/login/ready`. The Vault binds the registration of the active
 revision when it builds the client and keeps it: after an activation, including
 a rollback to a previous fingerprint (which issues a new registration), restart
 the Vault before it serves login again. Until then its login routes and the
@@ -133,7 +133,7 @@ the database, and environment values.
 
 The same KEK file also yields the key that seals the pending state of sign-ins
 in flight (`LocalA1Vault::login_pending_key`, HKDF-SHA256 over the KEK with the
-label `sinete login pending v1` and the KEK UUID). Nothing stores that key, so
+label `sinete login pending` and the KEK UUID). Nothing stores that key, so
 Vault replicas holding the same KEK and UUID share it, and replacing the KEK or
 its UUID makes sign-ins that are in flight fail and start again.
 

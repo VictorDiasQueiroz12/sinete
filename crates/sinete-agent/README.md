@@ -34,7 +34,7 @@ portal_url = "https://portal.example.com/"
 the isolated browser; without it the app looks in a few standard install
 locations. The `portal` command ignores it and uses `--browser`.
 
-The Edge connection uses device mTLS and ALPN `sinete-edge/1`. An installation
+The Edge connection uses device mTLS and ALPN `sinete-edge`. An installation
 that uses a dedicated Edge address can configure it in `edge_address`. The
 Console uses ordinary HTTPS. When present, `console_ca` supplies its trust
 anchors in place of the operating system's roots.

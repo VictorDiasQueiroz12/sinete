@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn debug_never_shows_the_proxy_password_or_the_session_token() {
         let password = "proxy-password-that-must-not-leak";
-        let token = "sat1.session-token-that-must-not-leak";
+        let token = "sat.session-token-that-must-not-leak";
         let session = Session {
             token: Arc::new(String::from(token).into()),
             until: tokio::time::Instant::now() + Duration::from_secs(60),

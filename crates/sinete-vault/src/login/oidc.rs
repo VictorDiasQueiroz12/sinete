@@ -272,7 +272,7 @@ impl Flow {
 }
 
 /// Fixed tag at the start of the associated data of a sealed pending login.
-const PENDING_AAD_TAG: &[u8] = b"sinete login pending aad v1";
+const PENDING_AAD_TAG: &[u8] = b"sinete login pending aad";
 
 /// The associated data of a sealed pending login: the concatenation, each part
 /// preceded by its length as eight big-endian bytes, of the fixed
@@ -1168,6 +1168,8 @@ fn registration(config: &ProviderConfig) -> [u8; 32] {
     }
 
     let mut binding = digest::Context::new(&digest::SHA256);
+    // Fixed hash inputs, not versions: stored registration fingerprints include
+    // this label and the `privileged-session:v2` one below.
     binding.update(b"sinete:oidc:registration:v1\0");
     for value in [
         &config.issuer,

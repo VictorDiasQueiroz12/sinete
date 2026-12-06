@@ -1,6 +1,6 @@
 # Internal policy endpoint
 
-Specified by the follow-ups of plan 0003, slice L11. Transitional transport between the site (`sinete-site`, process `console`) and the Vault's custody listener, for the `/admin/sso` page. Replaced by the protocol API when the site becomes a protocol client. It sits next to `docs/protocol/internal-session-v1.md` and shares its transport.
+Specified by the follow-ups of plan 0003, slice L11. Transitional transport between the site (`sinete-site`, process `console`) and the Vault's custody listener, for the `/admin/sso` page. Replaced by the protocol API when the site becomes a protocol client. It sits next to `docs/protocol/internal-session.md` and shares its transport.
 
 The policy file belongs to the Vault, which reads it and talks to the identity provider. The site holds no copy of it. This endpoint tells the site what the active policy says, so the page can show it. It reads nothing about a person and writes nothing.
 
@@ -42,6 +42,6 @@ Response `503` with `{"error":"unavailable"}` when login is not built (no policy
 
 Any other peer: the listener's refusal. Any method other than `GET`: `405`.
 
-## Versioning
+## Releases
 
-The path carries no version. Adding a response field is allowed; the site ignores unknown fields. A field the site needs is never removed or renamed without changing the site in the same release.
+The console and the Vault are released together, and a change to a contract changes both.

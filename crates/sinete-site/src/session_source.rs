@@ -1,7 +1,7 @@
 //! Where the console reads browser sessions from: the Vault.
 //!
 //! The console asks the Vault's internal session endpoint
-//! (`docs/protocol/internal-session-v1.md`) over the custody gateway's mutual
+//! (`docs/protocol/internal-session.md`) over the custody gateway's mutual
 //! TLS client. Only the SHA-256 of the session cookie crosses that boundary,
 //! never the cookie value. The console holds no session code of its own: it
 //! neither creates, rotates nor deletes a session, and it does not decide which
@@ -362,7 +362,7 @@ impl VaultSessions {
     }
 
     /// Asks the Vault what the `/devices` page shows for one cookie hash
-    /// (contract `internal-devices-v1`).
+    /// (contract `internal-devices`).
     ///
     /// `Ok(None)` is the Vault's `none` answer. Failures are as for
     /// [`lookup`](Self::lookup).
@@ -401,7 +401,7 @@ impl VaultSessions {
     }
 
     /// Has the Vault verify an approval assertion and advance the passkey's
-    /// counter (`docs/protocol/internal-approval-v1.md`), and returns the new
+    /// counter (`docs/protocol/internal-approval.md`), and returns the new
     /// counter.
     ///
     /// `proof` is the session cookie's hash, `challenge` the proposal's challenge

@@ -14,7 +14,7 @@ use sinete_core::{
     id::ActorId,
 };
 use sinete_packs::vault_hosts::PortalHosts;
-use sinete_proto::v1::{
+use sinete_proto::sinete::{
     CertificateSummary, ListAllowedCertificatesResponse, RequestContext, SignPurpose, SignRequest,
     SignResponse,
 };
@@ -32,7 +32,7 @@ use sinete_keys::a1::{
 #[cfg(all(test, sinete_db_tests))]
 mod tests;
 
-pub(crate) const TOKEN_PREFIX: &str = "sat1.";
+pub(crate) const TOKEN_PREFIX: &str = "sat.";
 const CERTIFICATE_PREFIX: &str = "ca1.";
 const MAX_CERTIFICATES: usize = 128;
 const MAX_RESPONSE_CERTIFICATE_BYTES: usize = 3 * 1024 * 1024;

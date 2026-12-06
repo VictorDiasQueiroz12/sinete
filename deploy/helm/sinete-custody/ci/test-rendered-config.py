@@ -186,14 +186,14 @@ def check_login_wiring(data, max_connections, optional, oidc, private=False, rep
     check_no_removed_keys(console)
     assert "unsafe" not in console and "login" not in console
     gateway = console["console"]["custody_gateway"]
-    assert gateway["session_url"] == f"https://{vault_host}:7445/internal/login/v1/session"
+    assert gateway["session_url"] == f"https://{vault_host}:7445/internal/login/session"
     assert gateway["delete_url"] == f"https://{vault_host}:7445/a1/delete"
     assert gateway["ca_path"] == "/run/secrets/sinete/vault/ca.crt"
     assert gateway["cert_path"] == "/run/secrets/sinete/vault/tls.crt"
     assert gateway["key_path"] == "/run/secrets/sinete/vault/tls.key"
 
     # The Console's readiness is /readyz, which asks the
-    # Vault's /internal/login/v1/ready, so it does not go ready against an old Vault Pod.
+    # Vault's /internal/login/ready, so it does not go ready against an old Vault Pod.
     console_container = pod_of(resources, "console")["containers"][0]
     assert console_container["readinessProbe"]["httpGet"] == {"scheme": "HTTPS", "path": "/readyz", "port": "https"}
     assert console_container["startupProbe"]["httpGet"]["path"] == "/livez"
@@ -356,7 +356,7 @@ def check_compose(data, readme):
     # The Compose Vault carries the login endpoints: its [login] table names the
     # policy file and the Console reads sessions through it. The gateway sends the
     # login routes to the Vault; no other value of the variable routes them.
-    assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/v1/session"
+    assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/session"
     assert vault["login"]["policy_file"] == "/run/sinete-oidc/config.toml"
     # Compose provisions no release cache; the operator adds console.release_cache_dir with a mount.
     assert "release_cache_dir" not in console["console"]

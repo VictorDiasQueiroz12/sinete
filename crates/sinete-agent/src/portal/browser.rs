@@ -498,7 +498,7 @@ mod tests {
         .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
-        let token = "sat1.never-sent-in-this-test";
+        let token = "sat.never-sent-in-this-test";
         let edge = Edge {
             address: "127.0.0.1:9".into(),
             name: rustls::pki_types::ServerName::try_from("edge.example.test").unwrap(),

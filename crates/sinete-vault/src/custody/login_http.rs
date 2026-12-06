@@ -7,9 +7,9 @@
 //!   `POST /auth/oidc/reauth` and `POST /auth/logout`, with the guards of the
 //!   console's `protect` (exact `Origin`, `Sec-Fetch-Site`, body limit, rate
 //!   budget) and the console's response headers;
-//! - for the console peer: `POST /internal/login/v1/session` and
-//!   `GET /internal/login/v1/ready`, the transitional contract of
-//!   `docs/protocol/internal-session-v1.md`, and `GET /internal/login/policy`,
+//! - for the console peer: `POST /internal/login/session` and
+//!   `GET /internal/login/ready`, the transitional contract of
+//!   `docs/protocol/internal-session.md`, and `GET /internal/login/policy`,
 //!   the active policy's facts (`docs/protocol/internal-policy.md`).
 //!
 //! The handlers are ports of the console's (`sinete-site`, `oidc_routes.rs` and
@@ -56,8 +56,8 @@ use crate::login::{
 const LOGIN_PATH: &str = "/auth/oidc/login";
 const REAUTH_PATH: &str = "/auth/oidc/reauth";
 const LOGOUT_PATH: &str = "/auth/logout";
-const SESSION_PATH: &str = "/internal/login/v1/session";
-const READY_PATH: &str = "/internal/login/v1/ready";
+const SESSION_PATH: &str = "/internal/login/session";
+const READY_PATH: &str = "/internal/login/ready";
 const POLICY_PATH: &str = "/internal/login/policy";
 
 /// Largest declared body a browser route accepts. Only the passkey registration
@@ -1073,7 +1073,7 @@ impl From<session::Access> for ActiveBody {
     }
 }
 
-/// `POST /internal/login/v1/session`: what the Vault knows about the session
+/// `POST /internal/login/session`: what the Vault knows about the session
 /// whose cookie hashes to `proof`, in one transaction of its own. The proof is
 /// a hash of the cookie, never the cookie; neither it nor the session is logged.
 async fn session_lookup(State(state): State<Arc<Custody>>, request: Request) -> Response {
@@ -1105,7 +1105,7 @@ struct ReadyBody {
     ready: bool,
 }
 
-/// `GET /internal/login/v1/ready`: `200` only when this Vault carries the login
+/// `GET /internal/login/ready`: `200` only when this Vault carries the login
 /// handlers and the policy file it built them from is the active revision.
 async fn ready(State(state): State<Arc<Custody>>) -> Response {
     let ready = is_ready(&state).await;

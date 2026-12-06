@@ -271,7 +271,7 @@ helm template sinete-policy deploy/helm/sinete-custody \
 The Console always reads browser sessions from the Vault (`session_url` on
 the Vault's custody listener, required, with the Console's existing client
 certificate). Its `/readyz` also needs the Vault's
-`GET /internal/login/v1/ready`, so a new Console stays unready until the Vault
+`GET /internal/login/ready`, so a new Console stays unready until the Vault
 Pods carry the login endpoints. `vault.databaseMaxConnections`
 (default 10, 1 to 100) sizes the Vault's custody database pool; measure it on
 a deployed pair. `console.replicas` (default 1) sets the Console's Pod count.
@@ -308,7 +308,7 @@ Install the base profile and initialize the organization with an admitted
 SSO administrator first. Activate the SSO policy for pairing. Use the
 same installation origin and database when upgrading to the agent profile.
 
-The agent connects on public TCP 443 with the `sinete-edge/1` TLS ALPN.
+The agent connects on public TCP 443 with the `sinete-edge` TLS ALPN.
 The gateway passes that connection to Edge unchanged. Edge verifies the
 device's mTLS certificate and connects to Vault on the private gRPC service.
 Console uses a separate gRPC client identity for verified approvals.

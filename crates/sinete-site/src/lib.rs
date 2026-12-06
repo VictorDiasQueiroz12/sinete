@@ -285,7 +285,7 @@ mod tests {
         assert!(error.contains("session_url"), "{error}");
         assert!(
             toml::from_str::<Config>(&format!(
-                "{valid}\n{gateway}\nsession_url = \"https://vault.example.test/internal/login/v1/session\""
+                "{valid}\n{gateway}\nsession_url = \"https://vault.example.test/internal/login/session\""
             ))
             .is_ok()
         );

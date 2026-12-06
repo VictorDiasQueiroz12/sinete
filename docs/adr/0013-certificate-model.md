@@ -111,7 +111,7 @@ verified deadline.
   (`signer.rs:115-122`).
 - `SignRequest` in the edge carries the handshake `message`; "the signer
   hashes it per scheme" (`signer.rs:126-137`). The Vault's `Sign` RPC takes a
-  `digest` and an `algorithm` string (`proto/sinete/v1/vault.proto:84-91`),
+  `digest` and an `algorithm` string (`proto/sinete/vault.proto:84-91`),
   and the custody path accepts only a 32-byte SHA-256 digest and the two
   RSA schemes (`crates/sinete-vault/src/custody/agent.rs:309-336`), whatever
   the caller says the digest is a digest of. Unverified: where the edge
@@ -127,7 +127,7 @@ verified deadline.
 ### The Sign RPC and `SignPurpose`
 
 - `SignPurpose` has TLS client auth, token and document
-  (`proto/sinete/v1/vault.proto:71-76`). The workspace path maps them to
+  (`proto/sinete/vault.proto:71-76`). The workspace path maps them to
   policy actions (`crates/sinete-vault/src/service.rs:453-464`;
   `crates/sinete-core/src/policy.rs:32-41`; both from the code survey, not re-read).
 - The custody path rejects everything but `TlsClientAuth` and any
