@@ -581,8 +581,6 @@ mod tests {
                 is_admin: true,
                 is_auditor: false,
                 oidc_registration: None,
-                oidc_admin_issued_at: None,
-                oidc_auditor_issued_at: None,
                 expires_at: i64::MAX,
                 oidc_privileged_until: None,
                 display_name: "Admin".into(),

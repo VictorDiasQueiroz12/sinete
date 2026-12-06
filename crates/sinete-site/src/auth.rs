@@ -180,6 +180,10 @@ impl Origin {
 
     /// The SHA-256 of the session cookie of the request, if it carries exactly
     /// one well-formed one. The console never sets the cookie: the Vault does.
+    #[allow(
+        clippy::unused_self,
+        reason = "the cookie name no longer depends on the origin; callers keep asking it"
+    )]
     pub(crate) fn cookie_hash(&self, headers: &HeaderMap) -> Option<Vec<u8>> {
         let mut tokens = headers
             .get_all(header::COOKIE)

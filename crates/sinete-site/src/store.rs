@@ -38,8 +38,6 @@ pub(crate) struct Session {
     pub(crate) is_admin: bool,
     pub(crate) is_auditor: bool,
     pub(crate) oidc_registration: Option<Vec<u8>>,
-    pub(crate) oidc_admin_issued_at: Option<i64>,
-    pub(crate) oidc_auditor_issued_at: Option<i64>,
     pub(crate) expires_at: i64,
     pub(crate) oidc_privileged_until: Option<i64>,
     pub(crate) display_name: String,

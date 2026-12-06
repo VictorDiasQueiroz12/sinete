@@ -31,7 +31,6 @@ Response `200`, a session exists and is acceptable under the active registration
     "id": "<uuid>", "user_id": "<uuid>", "organization_id": "<uuid>",
     "is_admin": false, "is_auditor": false,
     "oidc_registration": "<base64url, no padding>" ,
-    "oidc_admin_issued_at": null, "oidc_auditor_issued_at": null,
     "expires_at": 0, "oidc_privileged_until": null,
     "display_name": "", "organization_name": "" },
   "local": false,

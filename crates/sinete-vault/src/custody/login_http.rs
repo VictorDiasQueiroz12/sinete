@@ -778,6 +778,10 @@ async fn sign_in(
 
 /// What a confirmation achieved, from what the token proved and what the
 /// session held before.
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "one flat decision table over independent facts; a struct would only rename them"
+)]
 fn reauth_outcome(
     versioned: bool,
     has_accepted_acr: bool,
@@ -1044,8 +1048,6 @@ struct SessionBody {
     is_admin: bool,
     is_auditor: bool,
     oidc_registration: Option<String>,
-    oidc_admin_issued_at: Option<i64>,
-    oidc_auditor_issued_at: Option<i64>,
     expires_at: i64,
     oidc_privileged_until: Option<i64>,
     display_name: String,
@@ -1083,8 +1085,6 @@ impl From<session::Access> for ActiveBody {
                     .oidc_registration
                     .as_deref()
                     .map(|registration| URL_SAFE_NO_PAD.encode(registration)),
-                oidc_admin_issued_at: session.oidc_admin_issued_at,
-                oidc_auditor_issued_at: session.oidc_auditor_issued_at,
                 expires_at: session.expires_at,
                 oidc_privileged_until: session.oidc_privileged_until,
                 display_name: session.display_name,

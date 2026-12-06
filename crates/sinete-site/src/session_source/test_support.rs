@@ -97,8 +97,6 @@ pub(crate) fn active(registration: &[u8], may_elevate: bool, is_admin: bool) -> 
             "is_admin": is_admin,
             "is_auditor": false,
             "oidc_registration": URL_SAFE_NO_PAD.encode(registration),
-            "oidc_admin_issued_at": null,
-            "oidc_auditor_issued_at": null,
             "expires_at": 4_102_444_800_i64,
             "oidc_privileged_until": null,
             "display_name": "Member",
@@ -166,8 +164,6 @@ mod database {
             display_name: String,
             organization_name: String,
             oidc_registration: Option<Vec<u8>>,
-            oidc_admin_issued_at: Option<i64>,
-            oidc_auditor_issued_at: Option<i64>,
             expires_at: i64,
             oidc_privileged_until: Option<i64>,
             current_admin: bool,
@@ -182,7 +178,6 @@ mod database {
             let found: Option<Found> = sqlx::query_as(
                 "SELECT s.id, u.id AS user_id, u.organization_id, u.display_name,
                         o.name AS organization_name, s.oidc_registration,
-                        s.oidc_admin_issued_at, s.oidc_auditor_issued_at,
                         trunc(extract(epoch FROM s.expires_at))::bigint AS expires_at,
                         trunc(extract(epoch FROM s.oidc_privileged_until))::bigint
                             AS oidc_privileged_until,
@@ -225,8 +220,6 @@ mod database {
                     "is_auditor": found.current_auditor,
                     "oidc_registration": found.oidc_registration.as_deref()
                         .map(|value| URL_SAFE_NO_PAD.encode(value)),
-                    "oidc_admin_issued_at": found.oidc_admin_issued_at,
-                    "oidc_auditor_issued_at": found.oidc_auditor_issued_at,
                     "expires_at": found.expires_at,
                     "oidc_privileged_until": found
                         .oidc_privileged_until
