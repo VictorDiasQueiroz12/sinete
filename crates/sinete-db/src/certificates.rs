@@ -1,10 +1,11 @@
 //! Certificates and their sealed private keys, in Postgres.
 //!
-//! [`CertificateRepo`] is used by the vault role: it imports PKCS#12 files
-//! (parse, seal with the current KEK, store, and record the import in the
-//! ledger, all in one transaction), reads active certificates with their
-//! envelopes, revokes, and rewraps every envelope to the current KEK after
-//! a rotation. [`CertificateRepo::list_metadata`] reads only the columns the
+//! [`CertificateRepo`] is used by the vault role: it stores an imported
+//! certificate that the vault already parsed and sealed (the insert and the
+//! import event in the ledger are one transaction), reads active
+//! certificates with their envelopes, revokes, and rewraps every envelope to
+//! the current KEK after a rotation. This crate never sees a PKCS#12 file or
+//! its password: the caller passes a [`SealedCertificate`]. [`CertificateRepo::list_metadata`] reads only the columns the
 //! console role is granted.
 //!
 //! The certificate id is a UUID v7; its hyphenated lowercase text form is
@@ -15,13 +16,13 @@
 //! task; the sealed-file provider is purely local.
 
 use aws_lc_rs::digest;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::crypto::{
     self, CryptoError, ENVELOPE_FORMAT, Envelope, KekProvider, KekRef, WrappedDek,
 };
 use sinete_core::id::ActorId;
-use sinete_core::pkcs12::{self, Pkcs12Error};
+use sinete_core::pkcs12::Pkcs12Error;
 use sinete_core::signing::KeyAlgorithm;
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
@@ -152,16 +153,69 @@ pub struct RewrapReport {
     pub last_ledger_seq: Option<u64>,
 }
 
-/// What a PKCS#12 import needs besides the file.
+/// An imported certificate, already parsed and sealed by the caller (the
+/// vault). The envelope's AAD is the hyphenated lowercase text of
+/// [`SealedCertificate::id`].
+pub struct SealedCertificate {
+    /// The new certificate id (UUID v7), also the envelope AAD.
+    pub id: Uuid,
+    /// Holder name.
+    pub holder_name: String,
+    /// Holder document (CPF/CNPJ digits) or empty.
+    pub holder_document: String,
+    /// Leaf subject common name.
+    pub common_name: String,
+    /// Serial number, lowercase hex.
+    pub serial: String,
+    /// `notAfter`.
+    pub not_after: OffsetDateTime,
+    /// Key type.
+    pub key_algorithm: KeyAlgorithm,
+    /// The leaf's public key.
+    pub public_key: Vec<u8>,
+    /// DER chain, leaf first.
+    pub chain: Vec<Vec<u8>>,
+    /// The sealed private key; its KEK reference is recorded with the row.
+    pub envelope: Envelope,
+}
+
+impl std::fmt::Debug for SealedCertificate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedCertificate")
+            .field("id", &self.id)
+            .field("serial", &self.serial)
+            .field("kek", &self.envelope.dek.kek)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Parses and seals the contents of an approved certificate import. The
+/// vault implements it; this crate only calls it from [`crate::changes::apply_change`],
+/// at the point where the change's effect is applied, so the order of
+/// operations inside the transaction does not change.
+pub trait ImportSealer: Send + Sync {
+    /// Parses the `.pfx` and seals its private key. Must not touch the
+    /// database and must drop the plaintext key before returning.
+    ///
+    /// # Errors
+    ///
+    /// [`CertificateError::Pkcs12`] for a bad file or password,
+    /// [`CertificateError::Crypto`] if sealing fails.
+    fn seal_import(
+        &self,
+        pfx: &[u8],
+        password: &SecretString,
+    ) -> Result<SealedCertificate, CertificateError>;
+}
+
+/// What an import needs besides the sealed certificate.
 pub struct ImportRequest<'a> {
     /// Organization.
     pub org: &'a str,
     /// Certificate groups to place it in.
     pub groups: &'a [String],
-    /// The `.pfx` bytes.
-    pub pfx: &'a [u8],
-    /// The `.pfx` password.
-    pub password: &'a SecretString,
+    /// The certificate, parsed and sealed.
+    pub certificate: &'a SealedCertificate,
     /// Who imports it (recorded in the ledger).
     pub actor: &'a ActorId,
 }
@@ -171,7 +225,7 @@ impl std::fmt::Debug for ImportRequest<'_> {
         f.debug_struct("ImportRequest")
             .field("org", &self.org)
             .field("groups", &self.groups)
-            .field("pfx_len", &self.pfx.len())
+            .field("certificate", &self.certificate)
             .finish_non_exhaustive()
     }
 }
@@ -225,34 +279,29 @@ impl CertificateRepo {
         Self { ledger }
     }
 
-    /// Imports a PKCS#12 file: parses it, seals the private key with the
-    /// current KEK, inserts the row and appends a `RuleChanged`
-    /// (`change = certificate.import`) event, in one transaction. The
-    /// plaintext key is dropped (zeroized) before the database is touched.
+    /// Imports a certificate the caller already parsed and sealed: inserts
+    /// the row and appends a `RuleChanged` (`change = certificate.import`)
+    /// event, in one transaction. (The name is kept from the time this
+    /// function parsed the file itself.)
     ///
     /// # Errors
     ///
-    /// [`CertificateError::Pkcs12`] for a bad file or password,
-    /// [`CertificateError::Duplicate`] if already imported,
-    /// [`CertificateError::Crypto`] if the KEK provider fails (for example
-    /// while the vault is sealed), or a database error. Nothing is stored
-    /// on error.
+    /// [`CertificateError::Duplicate`] if already imported, or a database
+    /// error. Nothing is stored on error.
     pub async fn import_pkcs12(
         &self,
         db: &Db,
-        kek: &dyn KekProvider,
         request: &ImportRequest<'_>,
     ) -> Result<ImportReceipt, CertificateError> {
         let mut tx = db.begin().await?;
-        let receipt = self.import_pkcs12_in(&mut tx, kek, request).await?;
+        let receipt = self.import_pkcs12_in(&mut tx, request).await?;
         tx.commit().await?;
         Ok(receipt)
     }
 
     /// [`import_pkcs12`](Self::import_pkcs12) inside `tx`: the caller
     /// commits (for an import approved as a change, together with the
-    /// change record). The file is parsed and sealed before the database is
-    /// touched.
+    /// change record).
     ///
     /// # Errors
     ///
@@ -260,26 +309,23 @@ impl CertificateRepo {
     pub async fn import_pkcs12_in(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        kek: &dyn KekProvider,
         request: &ImportRequest<'_>,
     ) -> Result<ImportReceipt, CertificateError> {
-        let id = Uuid::now_v7();
+        let SealedCertificate {
+            id,
+            holder_name,
+            holder_document,
+            common_name,
+            serial,
+            not_after,
+            key_algorithm,
+            public_key,
+            chain,
+            envelope,
+        } = request.certificate;
+        let id = *id;
         let id_text = id.to_string();
-        let imported = pkcs12::import_pkcs12(request.pfx, request.password)?;
-        let envelope = crypto::seal(kek, &id_text, imported.private_key_pkcs8().expose_secret())?;
-        let leaf_sha256 = sha256(imported.leaf());
-        let not_after = OffsetDateTime::from_unix_timestamp(imported.not_after_unix)
-            .map_err(|_| CertificateError::Corrupt("not_after"))?;
-        let chain = imported.chain.clone();
-        let public_key = imported.public_key.clone();
-        let meta = (
-            imported.holder_name.clone(),
-            imported.holder_document.clone(),
-            imported.common_name.clone(),
-            imported.serial.clone(),
-            imported.key_algorithm,
-        );
-        drop(imported);
+        let leaf_sha256 = sha256(chain.first().map_or(&[], Vec::as_slice));
 
         let inserted = sqlx::query(
             "INSERT INTO certificates (id, org, holder_name, holder_document, common_name, serial, \
@@ -290,15 +336,15 @@ impl CertificateRepo {
         )
         .bind(id)
         .bind(request.org)
-        .bind(&meta.0)
-        .bind(&meta.1)
-        .bind(&meta.2)
-        .bind(&meta.3)
-        .bind(not_after)
-        .bind(meta.4.name())
-        .bind(&public_key)
+        .bind(holder_name)
+        .bind(holder_document)
+        .bind(common_name)
+        .bind(serial)
+        .bind(*not_after)
+        .bind(key_algorithm.name())
+        .bind(public_key)
         .bind(&leaf_sha256[..])
-        .bind(&chain)
+        .bind(chain)
         .bind(request.groups)
         .bind(i16::from(envelope.format))
         .bind(&envelope.nonce[..])
@@ -315,7 +361,7 @@ impl CertificateRepo {
             .with("change", "certificate.import")
             .with("org", request.org)
             .with("certificate", id_text.as_str())
-            .with("serial", meta.3.as_str())
+            .with("serial", serial.as_str())
             .with("leaf_sha256", hex(&leaf_sha256))
             .with("kek", envelope.dek.kek.to_string());
         let receipt = self.ledger.append(tx, &event).await?;
@@ -717,18 +763,39 @@ mod tests {
     }
 
     #[test]
-    fn import_request_debug_hides_password_and_file() {
-        let password = SecretString::from("hunter2");
+    fn import_request_debug_hides_the_envelope() {
         let actor = ActorId::new("user:ana");
+        let certificate = SealedCertificate {
+            id: Uuid::nil(),
+            holder_name: "ANA".into(),
+            holder_document: String::new(),
+            common_name: "ANA".into(),
+            serial: "01".into(),
+            not_after: OffsetDateTime::UNIX_EPOCH,
+            key_algorithm: KeyAlgorithm::Rsa,
+            public_key: vec![],
+            chain: vec![],
+            envelope: Envelope {
+                format: ENVELOPE_FORMAT,
+                dek: WrappedDek {
+                    kek: KekRef {
+                        id: "k".into(),
+                        version: 1,
+                    },
+                    bytes: b"WRAPPEDDEK".to_vec(),
+                },
+                nonce: [0; 12],
+                ciphertext: b"CIPHERTEXT".to_vec(),
+            },
+        };
         let req = ImportRequest {
             org: "acme",
             groups: &[],
-            pfx: b"PFXBYTES",
-            password: &password,
+            certificate: &certificate,
             actor: &actor,
         };
         let text = format!("{req:?}");
-        assert!(!text.contains("hunter2"));
-        assert!(!text.contains("PFXBYTES"));
+        assert!(!text.contains("WRAPPEDDEK"));
+        assert!(!text.contains("CIPHERTEXT"));
     }
 }

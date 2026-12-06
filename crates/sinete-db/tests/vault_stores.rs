@@ -18,14 +18,19 @@ use sinete_core::change::{
 use sinete_core::crypto::{self, KekProvider, LocalKekProvider};
 use sinete_core::id::ActorId;
 use sinete_core::ledger::Head;
+use sinete_core::pkcs12;
 use sinete_core::policy::EXAMPLE_POLICIES;
 use sinete_core::webauthn::VerifiedApproval;
 use sinete_db::Db;
-use sinete_db::certificates::{CertificateError, CertificateRepo, ImportRequest};
+use sinete_db::certificates::{
+    CertificateError, CertificateRepo, ImportRequest, ImportSealer, SealedCertificate,
+};
 use sinete_db::changes::{AdminStore, ChangeApplyError, RuleStore, apply_change};
 use sinete_db::ledger::LedgerStore;
 use sinete_db::policies::{PolicyListener, PolicyNotice, PolicyStore, PolicyStoreError};
 use sqlx::{AssertSqlSafe, PgPool};
+use time::OffsetDateTime;
+use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -64,6 +69,47 @@ fn pfx(cn: &str) -> Vec<u8> {
         .unwrap()
 }
 
+/// What the vault does before calling the repository: parse the file and
+/// seal its key (same steps as `sinete_vault::import::parse_and_seal`).
+fn seal(
+    kek: &dyn KekProvider,
+    pfx: &[u8],
+    password: &SecretString,
+) -> Result<SealedCertificate, CertificateError> {
+    let id = Uuid::now_v7();
+    let imported = pkcs12::import_pkcs12(pfx, password)?;
+    let envelope = crypto::seal(
+        kek,
+        &id.to_string(),
+        imported.private_key_pkcs8().expose_secret(),
+    )?;
+    Ok(SealedCertificate {
+        id,
+        holder_name: imported.holder_name.clone(),
+        holder_document: imported.holder_document.clone(),
+        common_name: imported.common_name.clone(),
+        serial: imported.serial.clone(),
+        not_after: OffsetDateTime::from_unix_timestamp(imported.not_after_unix).unwrap(),
+        key_algorithm: imported.key_algorithm,
+        public_key: imported.public_key.clone(),
+        chain: imported.chain.clone(),
+        envelope,
+    })
+}
+
+/// The [`ImportSealer`] `apply_change` calls for an approved import.
+struct TestSealer<'a>(&'a dyn KekProvider);
+
+impl ImportSealer for TestSealer<'_> {
+    fn seal_import(
+        &self,
+        pfx: &[u8],
+        password: &SecretString,
+    ) -> Result<SealedCertificate, CertificateError> {
+        seal(self.0, pfx, password)
+    }
+}
+
 fn sqlstate<T>(result: Result<T, sqlx::Error>) -> Option<String> {
     match result {
         Ok(_) => None,
@@ -97,15 +143,14 @@ async fn import(
     let password = SecretString::from(PASSWORD);
     let actor = ActorId::new("process:vault");
     let file = pfx(cn);
+    let certificate = seal(kek, &file, &password)?;
     CertificateRepo::default()
         .import_pkcs12(
             db,
-            kek,
             &ImportRequest {
                 org,
                 groups: &["company".to_owned()],
-                pfx: &file,
-                password: &password,
+                certificate: &certificate,
                 actor: &actor,
             },
         )
@@ -156,21 +201,31 @@ async fn duplicate_import_and_wrong_password_store_nothing(pool: PgPool) -> Test
     let actor = ActorId::new("process:vault");
     let repo = CertificateRepo::default();
     let good = SecretString::from(PASSWORD);
-    let req = |password| ImportRequest {
-        org: "acme",
-        groups: &[],
-        pfx: &file,
-        password,
-        actor: &actor,
+    let import_with = |password: &SecretString| {
+        let sealed = seal(&kek, &file, password);
+        let (db, repo, actor) = (&db, &repo, &actor);
+        async move {
+            let certificate = sealed?;
+            repo.import_pkcs12(
+                db,
+                &ImportRequest {
+                    org: "acme",
+                    groups: &[],
+                    certificate: &certificate,
+                    actor,
+                },
+            )
+            .await
+        }
     };
-    repo.import_pkcs12(&db, &kek, &req(&good)).await?;
+    import_with(&good).await?;
     assert!(matches!(
-        repo.import_pkcs12(&db, &kek, &req(&good)).await,
+        import_with(&good).await,
         Err(CertificateError::Duplicate)
     ));
     let bad = SecretString::from("wrong");
     assert!(matches!(
-        repo.import_pkcs12(&db, &kek, &req(&bad)).await,
+        import_with(&bad).await,
         Err(CertificateError::Pkcs12(_))
     ));
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM certificates")
@@ -544,24 +599,69 @@ async fn approved_changes_apply_once_and_rules_version_per_rule(pool: PgPool) ->
     let approvals = [approval("user:bia", 2), approval("user:caio", 3)];
 
     let (c, hash) = rule_change("p1", "fiscal", 0);
-    let applied = apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await?;
+    let applied = apply_change(
+        &db,
+        &ledger,
+        &TestSealer(&kek),
+        "acme",
+        &c,
+        &hash,
+        &approvals,
+    )
+    .await?;
     assert_eq!(applied.policy_version, Some(1));
 
     // Replay of the same bytes is refused.
     assert!(matches!(
-        apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await,
+        apply_change(
+            &db,
+            &ledger,
+            &TestSealer(&kek),
+            "acme",
+            &c,
+            &hash,
+            &approvals
+        )
+        .await,
         Err(ChangeApplyError::AlreadyApplied)
     ));
     // A second rule, then a new version of the first.
     let (c, hash) = rule_change("p2", "ti", 0);
-    apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await?;
+    apply_change(
+        &db,
+        &ledger,
+        &TestSealer(&kek),
+        "acme",
+        &c,
+        &hash,
+        &approvals,
+    )
+    .await?;
     let (c, hash) = rule_change("p3", "fiscal", 1);
-    let applied = apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await?;
+    let applied = apply_change(
+        &db,
+        &ledger,
+        &TestSealer(&kek),
+        "acme",
+        &c,
+        &hash,
+        &approvals,
+    )
+    .await?;
     assert_eq!(applied.policy_version, Some(3));
     // Stale base version of the rule.
     let (c, hash) = rule_change("p4", "fiscal", 1);
     assert!(matches!(
-        apply_change(&db, &ledger, &kek, "acme", &c, &hash, &approvals).await,
+        apply_change(
+            &db,
+            &ledger,
+            &TestSealer(&kek),
+            "acme",
+            &c,
+            &hash,
+            &approvals
+        )
+        .await,
         Err(ChangeApplyError::StaleRule {
             current: 2,
             base: 1
@@ -578,7 +678,7 @@ async fn approved_changes_apply_once_and_rules_version_per_rule(pool: PgPool) ->
         apply_change(
             &db,
             &ledger,
-            &kek,
+            &TestSealer(&kek),
             "acme",
             &c,
             &challenge_of(&bytes),
@@ -616,7 +716,7 @@ async fn approved_changes_apply_once_and_rules_version_per_rule(pool: PgPool) ->
     let applied = apply_change(
         &db,
         &ledger,
-        &kek,
+        &TestSealer(&kek),
         "acme",
         &c,
         &challenge_of(&bytes),
@@ -635,7 +735,7 @@ async fn approved_changes_apply_once_and_rules_version_per_rule(pool: PgPool) ->
         apply_change(
             &db,
             &ledger,
-            &kek,
+            &TestSealer(&kek),
             "acme",
             &c,
             &challenge_of(&bytes),

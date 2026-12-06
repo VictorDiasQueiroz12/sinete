@@ -14,20 +14,23 @@ use std::sync::Arc;
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::change::{ApprovedChange, ChangeKind};
-use sinete_core::crypto::KekRef;
+use sinete_core::crypto::{KekProvider, KekRef};
 use sinete_core::id::ActorId;
 use sinete_core::webauthn::{AdminCredential, VerifiedApproval};
 use sinete_db::Db;
 use sinete_db::certificates::{
-    CertificateError, CertificateRecord, CertificateRepo, ImportRequest, REWRAP_BATCH,
+    CertificateError, CertificateRecord, CertificateRepo, ImportRequest, ImportSealer,
+    REWRAP_BATCH, SealedCertificate,
 };
 use sinete_db::changes::{AdminStore, AppliedChange, ChangeApplyError, apply_change};
 use sinete_db::ledger::LedgerStore;
+use time::OffsetDateTime;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::admin::{AdminError, CertificateAdmin, Imported};
 use crate::changes::{ChangeStore, ChangeStoreError};
+use crate::import::{SealImportError, parse_and_seal};
 use crate::kek::KekSlot;
 use crate::store::{CertificateStore, StoreError, StoredCertificate};
 
@@ -152,7 +155,7 @@ impl ChangeStore for PostgresChangeStore {
         apply_change(
             &self.db,
             &self.ledger,
-            kek.as_ref(),
+            &KekSealer(kek.as_ref()),
             &self.org,
             &change,
             &hash,
@@ -206,6 +209,45 @@ impl PostgresAdmin {
     }
 }
 
+/// Parses and seals an import under `kek`, as the database types expect it.
+fn seal_for_db(
+    kek: &dyn KekProvider,
+    pfx: &[u8],
+    password: &SecretString,
+) -> Result<SealedCertificate, CertificateError> {
+    let sealed = parse_and_seal(kek, pfx, password).map_err(|e| match e {
+        SealImportError::Pkcs12(p) => CertificateError::Pkcs12(p),
+        SealImportError::Crypto(c) => CertificateError::Crypto(c),
+    })?;
+    let not_after = OffsetDateTime::from_unix_timestamp(sealed.not_after_unix)
+        .map_err(|_| CertificateError::Corrupt("not_after"))?;
+    Ok(SealedCertificate {
+        id: sealed.id,
+        holder_name: sealed.holder_name,
+        holder_document: sealed.holder_document,
+        common_name: sealed.common_name,
+        serial: sealed.serial,
+        not_after,
+        key_algorithm: sealed.key_algorithm,
+        public_key: sealed.public_key,
+        chain: sealed.chain,
+        envelope: sealed.envelope,
+    })
+}
+
+/// The vault's [`ImportSealer`]: seals under the current KEK.
+struct KekSealer<'a>(&'a dyn KekProvider);
+
+impl ImportSealer for KekSealer<'_> {
+    fn seal_import(
+        &self,
+        pfx: &[u8],
+        password: &SecretString,
+    ) -> Result<SealedCertificate, CertificateError> {
+        seal_for_db(self.0, pfx, password)
+    }
+}
+
 fn admin_error(e: CertificateError) -> AdminError {
     match e {
         CertificateError::Pkcs12(p) => AdminError::Rejected(p.to_string()),
@@ -227,16 +269,15 @@ impl CertificateAdmin for PostgresAdmin {
         groups: Vec<String>,
         actor: ActorId,
     ) -> Result<Imported, AdminError> {
+        let certificate = seal_for_db(kek.as_ref(), &pfx, &password).map_err(admin_error)?;
         let receipt = self
             .repo
             .import_pkcs12(
                 &self.db,
-                kek.as_ref(),
                 &ImportRequest {
                     org: &self.org,
                     groups: &groups,
-                    pfx: &pfx,
-                    password: &password,
+                    certificate: &certificate,
                     actor: &actor,
                 },
             )
