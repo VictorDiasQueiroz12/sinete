@@ -202,6 +202,11 @@ impl ChangeStore for InMemoryChangeStore {
                         "custody usage requires a database",
                     ));
                 }
+                ChangeKind::PasskeyEnrol(_) | ChangeKind::PasskeyRemove(_) => {
+                    return Err(ChangeStoreError::Rejected(
+                        "passkey changes require a database",
+                    ));
+                }
             }
             s.applied.insert(hash);
             s.kinds.push(change.kind.name());

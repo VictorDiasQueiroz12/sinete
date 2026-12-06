@@ -168,6 +168,9 @@ impl ChangeStore for PostgresChangeStore {
             ChangeApplyError::StaleA1Usage => {
                 ChangeStoreError::Rejected("custody certificate usage scope or revision changed")
             }
+            ChangeApplyError::StalePasskey => {
+                ChangeStoreError::Rejected("passkey no longer matches the approved change")
+            }
             ChangeApplyError::InvalidRule(_)
             | ChangeApplyError::Policy(sinete_db::policies::PolicyStoreError::Invalid(_)) => {
                 ChangeStoreError::Rejected("invalid rule")

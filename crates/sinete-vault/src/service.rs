@@ -280,17 +280,7 @@ where
     }
 
     fn change_preflight(&self, change: &ApprovedChange) -> Option<&'static str> {
-        match &change.kind {
-            ChangeKind::CustodyA1Usage(_) => None,
-            _ if self.custody_only => Some("custody_only"),
-            ChangeKind::ContentAccess { .. } => Some("applied_by_console"),
-            ChangeKind::RuleSet { rule_id, cedar, .. }
-                if sinete_core::policy::validate_rule(rule_id, cedar).is_err() =>
-            {
-                Some("invalid_rule")
-            }
-            _ => None,
-        }
+        preflight(&change.kind, self.custody_only)
     }
 
     /// Records a refused change attempt. Returns the status to answer.
@@ -656,5 +646,67 @@ where
             policy_version: applied.policy_version.unwrap_or(0),
             ledger_seq: applied.ledger_seq,
         }))
+    }
+}
+
+/// Why a change of this kind is refused before its approvals are looked at,
+/// if it is. The quorum's own passkey decisions and the custody grants are
+/// accepted in `custody_only` mode, which has no other way to enrol a second
+/// passkey.
+fn preflight(kind: &ChangeKind, custody_only: bool) -> Option<&'static str> {
+    match kind {
+        ChangeKind::CustodyA1Usage(_)
+        | ChangeKind::PasskeyEnrol(_)
+        | ChangeKind::PasskeyRemove(_) => None,
+        _ if custody_only => Some("custody_only"),
+        ChangeKind::ContentAccess { .. } => Some("applied_by_console"),
+        ChangeKind::RuleSet { rule_id, cedar, .. }
+            if sinete_core::policy::validate_rule(rule_id, cedar).is_err() =>
+        {
+            Some("invalid_rule")
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use sinete_core::change::{Change, PasskeyChange, RULE_SET};
+    use uuid::Uuid;
+
+    use super::*;
+
+    fn parsed(change: &Change) -> ApprovedChange {
+        ApprovedChange::parse(&change.canonical_bytes()).unwrap()
+    }
+
+    #[test]
+    fn passkey_changes_pass_the_preflight_in_both_modes() {
+        let passkey = PasskeyChange {
+            organization_id: Uuid::now_v7(),
+            user_id: Uuid::now_v7(),
+            credential_id: vec![1; 16],
+            public_key_sha256: [2; 32],
+        };
+        for change in [
+            passkey.enrol("p1", "user:ana"),
+            passkey.remove("p2", "user:ana"),
+        ] {
+            let change = parsed(&change);
+            assert_eq!(preflight(&change.kind, false), None);
+            assert_eq!(preflight(&change.kind, true), None);
+        }
+        // Other kinds stay refused in `custody_only` mode.
+        let rule = parsed(
+            &Change::new(RULE_SET, "p3", "user:ana")
+                .with("rule_id", b"fiscal")
+                .with(
+                    "cedar",
+                    br#"@id("fiscal") permit(principal, action, resource);"#,
+                )
+                .with("base_version", b"0"),
+        );
+        assert_eq!(preflight(&rule.kind, true), Some("custody_only"));
+        assert_eq!(preflight(&rule.kind, false), None);
     }
 }
