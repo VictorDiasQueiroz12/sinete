@@ -1,5 +1,5 @@
 # Country pack: Spain, FNMT-RCM certificates and AEAT (Agencia Tributaria).
-# Data only, read by `sinete_edge::packs`. Nothing here is enabled by
+# Data only, read by `sinete_packs::packs`. Nothing here is enabled by
 # itself: `[[edge.proxy.packs]]` must name each application id.
 # See docs/packs.md for the format and the review rules.
 id = "es-fnmt"

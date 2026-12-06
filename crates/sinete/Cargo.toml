@@ -15,7 +15,7 @@ workspace = true
 [dependencies]
 sinete-core.workspace = true
 sinete-vault.workspace = true
-sinete-edge.workspace = true
+sinete-portal.workspace = true
 sinete-console.workspace = true
 sinete-custody-console.workspace = true
 sinete-db.workspace = true

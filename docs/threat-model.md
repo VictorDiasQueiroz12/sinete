@@ -101,7 +101,7 @@ ledger event, and an unseal that cannot be recorded seals again.
 | D | Wrong shares lock the vault | A wrong share resets the attempt; the vault stays sealed but serves health | Each vault replica must be unsealed separately, after every restart: availability depends on custodians being reachable |
 | E | — | — | — |
 
-### Edge: device mTLS and session token (`sinete_edge::identity`, `signer`)
+### Edge: device mTLS and session token (`sinete_portal::identity`, `signer`)
 
 The agent connects with a client certificate from the organization's device
 CA (`urn:sinete:device:<id>`, optional TPM-attested policy OID, CRLs) and

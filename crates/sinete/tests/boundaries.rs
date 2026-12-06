@@ -33,7 +33,7 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete", "sinete-core"),
     ("sinete", "sinete-custody-console"),
     ("sinete", "sinete-db"),
-    ("sinete", "sinete-edge"),
+    ("sinete", "sinete-portal"),
     ("sinete", "sinete-vault"),
     ("sinete-agent-ui", "sinete-agent"),
     ("sinete-console", "sinete-core"),
@@ -43,12 +43,12 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete-custody-console", "sinete-core"),
     ("sinete-custody-console", "sinete-db"),
     ("sinete-db", "sinete-core"),
-    ("sinete-edge", "sinete-core"),
-    ("sinete-edge", "sinete-db"),
-    ("sinete-edge", "sinete-packs"),
-    ("sinete-edge", "sinete-proto"),
     ("sinete-keys", "sinete-core"),
     ("sinete-keys", "sinete-rc2-ffi"),
+    ("sinete-portal", "sinete-core"),
+    ("sinete-portal", "sinete-db"),
+    ("sinete-portal", "sinete-packs"),
+    ("sinete-portal", "sinete-proto"),
     ("sinete-tasks", "sinete-core"),
     ("sinete-tasks", "sinete-db"),
     ("sinete-vault", "sinete-core"),
@@ -259,7 +259,7 @@ const KEY_EXCEPTIONS: &[(&str, &str)] = &[
     // `SigningKey` here is the `rustls::sign::SigningKey` trait, implemented
     // by `RemoteSigningKey`, whose private half stays in the vault.
     (
-        "crates/sinete-edge/src/signer.rs",
+        "crates/sinete-portal/src/signer.rs",
         "rustls::sign::SigningKey trait, not sinete_core::signing::SigningKey",
     ),
     // Names only the `Pkcs12Error` type of the parser so that the import
@@ -456,6 +456,9 @@ fn names_that_merely_contain_a_key_word_pass() {
 #[test]
 fn listed_exceptions_pass() {
     let src = "use rustls::sign::SigningKey;\n";
-    assert!(scan_source("crates/sinete-edge/src/signer.rs", src).is_empty());
-    assert_eq!(scan_source("crates/sinete-edge/src/other.rs", src).len(), 1);
+    assert!(scan_source("crates/sinete-portal/src/signer.rs", src).is_empty());
+    assert_eq!(
+        scan_source("crates/sinete-portal/src/other.rs", src).len(),
+        1
+    );
 }

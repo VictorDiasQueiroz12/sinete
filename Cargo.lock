@@ -5322,7 +5322,7 @@ dependencies = [
  "sinete-core",
  "sinete-custody-console",
  "sinete-db",
- "sinete-edge",
+ "sinete-portal",
  "sinete-vault",
  "tokio",
  "toml",
@@ -5488,42 +5488,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sinete-edge"
-version = "0.1.0-alpha.5"
-dependencies = [
- "aws-lc-rs",
- "axum",
- "bytes",
- "http",
- "http-body-util",
- "hyper",
- "hyper-util",
- "rcgen",
- "rustls",
- "rustls-pki-types",
- "secrecy",
- "serde",
- "serde_json",
- "sinete-core",
- "sinete-db",
- "sinete-packs",
- "sinete-proto",
- "sqlx",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tokio-rustls",
- "toml",
- "tonic",
- "tower",
- "tracing",
- "uuid",
- "webpki-roots",
- "x509-cert",
- "zeroize",
-]
-
-[[package]]
 name = "sinete-keys"
 version = "0.1.0-alpha.5"
 dependencies = [
@@ -5560,6 +5524,42 @@ dependencies = [
 [[package]]
 name = "sinete-pkcs11"
 version = "0.1.0-alpha.5"
+
+[[package]]
+name = "sinete-portal"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sinete-core",
+ "sinete-db",
+ "sinete-packs",
+ "sinete-proto",
+ "sqlx",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tonic",
+ "tower",
+ "tracing",
+ "uuid",
+ "webpki-roots",
+ "x509-cert",
+ "zeroize",
+]
 
 [[package]]
 name = "sinete-proto"

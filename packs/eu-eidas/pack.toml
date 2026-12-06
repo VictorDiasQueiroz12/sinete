@@ -1,5 +1,5 @@
 # Country pack: European Union, eIDAS qualified certificates (generic).
-# Data only, read by `sinete_edge::packs`. This pack offers no portal: it
+# Data only, read by `sinete_packs::packs`. This pack offers no portal: it
 # records where the EU trust lists are and what an eIDAS qualified
 # certificate looks like, for the national packs (es-fnmt, pt, ...) to
 # build on. See docs/packs.md.

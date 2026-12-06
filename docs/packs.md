@@ -3,7 +3,7 @@
 A country pack is a data file, `packs/<id>/pack.toml`, that lists the public
 hosts of well-known portals of one country (or region) and documents its
 certificate profile. Packs contain no code. The edge reads them with
-`sinete_edge::packs` (`crates/sinete-edge/src/packs.rs`).
+`sinete_packs::packs` (`crates/sinete-packs/src/packs.rs`).
 
 A pack only **offers** applications. Nothing is enabled until the edge
 configuration names each application id:
@@ -92,8 +92,8 @@ shows which hosts the full login really uses.
 4. Record certificate profile OIDs with their source; mark them as not
    verified when they come from secondary sources.
 5. Check the file with the real loader. The `br-icp` pack has a unit test in
-   `crates/sinete-edge/src/packs.rs`; for other packs, parse them with
-   `sinete_edge::packs::Pack::load` (for example from a test) before opening
+   `crates/sinete-packs/src/packs.rs`; for other packs, parse them with
+   `sinete_packs::packs::Pack::load` (for example from a test) before opening
    the pull request.
 6. In the pull request, list what was confirmed and from which document.
    Moving an entry from `draft` to `confirmed`, or adding a host to a

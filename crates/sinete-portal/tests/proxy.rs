@@ -49,23 +49,23 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tonic::metadata::MetadataValue;
 
-use sinete_edge::ApplicationPack;
-use sinete_edge::apps::AppRegistry;
-use sinete_edge::ca::{DevCa, LeafIssuer};
-use sinete_edge::config::AppConfig;
-use sinete_edge::content::open_exchange;
-use sinete_edge::grpc::{
+use sinete_portal::ApplicationPack;
+use sinete_portal::apps::AppRegistry;
+use sinete_portal::ca::{DevCa, LeafIssuer};
+use sinete_portal::config::AppConfig;
+use sinete_portal::content::open_exchange;
+use sinete_portal::grpc::{
     DENIAL_DETAIL_KEY, DENIAL_EVENT_KEY, DENIAL_RULE_KEY, DENIAL_TITLE_KEY, GrpcRemoteSigner,
     StaticChains, VaultClientOptions,
 };
-use sinete_edge::identity::ClientAuth;
-use sinete_edge::ledger::{LedgerRecorder, MemoryAuditStore};
-use sinete_edge::proxy::{Proxy, ProxyDeps};
-use sinete_edge::recorder::{
+use sinete_portal::identity::ClientAuth;
+use sinete_portal::ledger::{LedgerRecorder, MemoryAuditStore};
+use sinete_portal::proxy::{Proxy, ProxyDeps};
+use sinete_portal::recorder::{
     RecordError, RequestRecord, RequestRecorder, ResponseBodyRecord, ResponseRecord, SessionInfo,
     SessionRecorder, SessionSummary,
 };
-use sinete_edge::signer::{BoxFuture, CertificateId};
+use sinete_portal::signer::{BoxFuture, CertificateId};
 
 const PORTAL_HOST: &str = "portal.test";
 const OBSERVED_HOST: &str = "static.portal.test";
@@ -855,7 +855,7 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
 
 /// Waits until `n` objects are staged (response bodies are recorded after
 /// they were streamed).
-async fn staged(h: &Harness, n: usize) -> Vec<sinete_edge::ledger::StagedObject> {
+async fn staged(h: &Harness, n: usize) -> Vec<sinete_portal::ledger::StagedObject> {
     for _ in 0..200 {
         let staged = h.store.staged();
         if staged.len() >= n {
@@ -945,7 +945,7 @@ async fn allowed_flow_signs_via_grpc_and_records_first() {
         .unwrap();
     assert_eq!(
         cookie["sha256"],
-        sinete_edge::recorder::sha256_hex(BROWSER_COOKIE.as_bytes())
+        sinete_portal::recorder::sha256_hex(BROWSER_COOKIE.as_bytes())
     );
     assert!(cookie.get("value").is_none());
 }
@@ -1412,7 +1412,7 @@ async fn long_responses_are_forwarded_whole_and_recorded_truncated() {
     assert_eq!(meta["body_len"], BIG_LEN);
     assert_eq!(
         meta["body_sha256"],
-        sinete_edge::recorder::sha256_hex(&vec![b'x'; BIG_LEN])
+        sinete_portal::recorder::sha256_hex(&vec![b'x'; BIG_LEN])
     );
     let event = h
         .store

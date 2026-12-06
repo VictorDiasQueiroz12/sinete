@@ -27,7 +27,7 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Input validation | Implemented | Typed ids and CHECK constraints in migrations (`crates/sinete-db/migrations/`); pack and config validation (`sinete_edge::packs`, `sinete_vault::config::Config::validate`) |
+| Input validation | Implemented | Typed ids and CHECK constraints in migrations (`crates/sinete-db/migrations/`); pack and config validation (`sinete_packs::packs`, `sinete_vault::config::Config::validate`) |
 | Business logic security | Implemented | Quorum approvals (`sinete_console::approvals`, `sinete_core::webauthn::verify_quorum`), base version check, fail-closed ledger append (`sinete_db::ledger`) |
 | Anti-automation | Partial | Console login rate limit (`auth/rate_limit.rs`, `login_is_rate_limited`); **gap**: no rate limit per user on the edge proxy or the signing path |
 
@@ -54,7 +54,7 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 | Section | Status | Where |
 |---|---|---|
 | File upload | Implemented | PKCS#12 import only: size limit `max_pfx_bytes`, MAC required, algorithm allow list (`sinete_core::pkcs12`; `file_without_mac_is_rejected`) |
-| File storage and download | Partial | Session content encrypted per object (`sinete_edge::content`), S3 keys built server-side; **gap**: report export (`ReportExported`) not built yet |
+| File storage and download | Partial | Session content encrypted per object (`sinete_portal::content`), S3 keys built server-side; **gap**: report export (`ReportExported`) not built yet |
 
 ## V6 Authentication
 
@@ -66,7 +66,7 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 | Factor lifecycle and recovery | **Gap** | No self-service recovery or passkey revocation flow reviewed; break-glass account (ADR 0006) not built |
 | Multi-factor | Implemented | TOTP single use (`in_memory_totp_enrolls_and_refuses_replays`), passkeys with UV required (`auth/webauthn.rs`) |
 | Out-of-band | N/A | No SMS or e-mail factors (by design) |
-| Cryptographic authentication | Implemented | WebAuthn ES256, counter check, attestation "none" (`auth/webauthn.rs`); device mTLS on the edge (`sinete_edge::identity`) |
+| Cryptographic authentication | Implemented | WebAuthn ES256, counter check, attestation "none" (`auth/webauthn.rs`); device mTLS on the edge (`sinete_portal::identity`) |
 | Authentication with an IdP | Implemented | OIDC with PKCE S256, nonce, `iss`/`aud`/`azp`, alg allow list, `amr`/`acr` step-up (`auth/oidc.rs`, `tests/oidc.rs`) |
 
 ## V7 Session Management
