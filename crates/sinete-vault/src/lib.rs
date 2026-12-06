@@ -23,6 +23,13 @@ pub mod changes;
 pub mod client;
 mod config;
 mod custody;
+// Slice L1 of plan 0003 adds the storage half of login before any route
+// calls it; slice L3 wires it in and removes this allowance.
+#[allow(
+    dead_code,
+    reason = "login storage lands before its callers (plan 0003, L3)"
+)]
+mod login;
 pub mod pg;
 pub mod policy;
 pub mod server;
