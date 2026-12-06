@@ -1,7 +1,7 @@
 //! Passkeys for signed Custody approvals, using the existing Workspace
 //! credential format and `WebAuthn` verification under the Custody origin.
 
-use std::sync::Arc;
+use std::{fmt::Write as _, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -115,6 +115,16 @@ pub(crate) async fn credential_ids(
 }
 
 /// The passkeys that can sign an approval: those that count toward the quorum.
+/// Lowercase hex of `bytes`, for display.
+pub(crate) fn hex(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing to a String cannot fail.
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 pub(crate) async fn approving_credential_ids(
     tx: &mut Transaction<'_, Postgres>,
     approver: &Approver,
@@ -373,11 +383,7 @@ async fn propose(
     }
     .canonical_bytes();
     let hash = challenge_of(&change);
-    let digest_hex: String = passkey
-        .public_key_sha256
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let digest_hex = hex(&passkey.public_key_sha256);
     let diff = format!(
         " Organização: {}\n Usuário: {}\n Passkey: {}\n Impressão digital da chave: {}\n",
         passkey.organization_id,

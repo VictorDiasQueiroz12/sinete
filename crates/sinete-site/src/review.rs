@@ -267,11 +267,7 @@ fn proposal_actions(
 /// What a passkey proposal changes, as the approvers see it before signing:
 /// the person, the passkey and the fingerprint of its key.
 fn passkey_details(enrol: bool, change: &PasskeyChange) -> Markup {
-    let fingerprint: String = change
-        .public_key_sha256
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let fingerprint = approval_keys::hex(&change.public_key_sha256);
     html! {
         dl {
             dt { "Operação" }

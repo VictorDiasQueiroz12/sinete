@@ -136,6 +136,7 @@ pub(super) fn reviewed(
     }
 }
 
+#[cfg(test)]
 pub(super) fn scope_matches(
     canonical: &[u8],
     digest: &[u8],
