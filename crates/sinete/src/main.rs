@@ -1,8 +1,8 @@
 //! The `sinete` binary.
 //!
 //! One binary, one image. Each server process is a subcommand, and `sinete
-//! all` runs the three of them as separate child processes for the
-//! single-container mode.
+//! all` runs them as separate child processes for the single-container mode
+//! (the console only when `[console]` is configured).
 
 mod admin;
 
@@ -32,13 +32,13 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Run vault, edge and console as separate child processes.
+    /// Run vault and edge, and the console if configured, as separate child processes.
     All,
     /// Run the vault process (keys, policies, signing).
     Vault,
     /// Run the edge process (TLS proxy, token relay, signing API).
     Edge,
-    /// Run the console process (admin API and UI, tasks, exporter).
+    /// Run the console process (SSO admin UI and client downloads). Requires [console].
     Console,
     /// Compatibility with the former local enrollment command.
     #[command(hide = true)]
@@ -109,7 +109,7 @@ enum LedgerCmd {
 struct Config {
     vault: sinete_vault::Config,
     edge: sinete_portal::Config,
-    console: admin::ConsoleConfig,
+    console: Option<sinete_custody_console::Config>,
     database: admin::DatabaseConfig,
     console_services: Option<admin::ProcessServices>,
     edge_services: Option<admin::EdgeServices>,
@@ -134,7 +134,7 @@ async fn main() -> Result<()> {
     let config = Config::load(&cli.config)?;
 
     match cli.command {
-        Cmd::All => run_all(&cli.config).await,
+        Cmd::All => run_all(&cli.config, config.console.is_some()).await,
         Cmd::Vault => Ok(sinete_vault::run(config.vault, shutdown_signal()).await?),
         Cmd::Edge => admin::edge(config.edge, &config.database, config.edge_services).await,
         Cmd::Console => {
@@ -144,14 +144,23 @@ async fn main() -> Result<()> {
             "local administrator enrollment is disabled; configure OIDC and sign in through SSO"
         ),
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
-        Cmd::CheckPolicy => {
-            Ok(sinete_custody_console::check_sso_policy(admin::custody(&config.console)?).await?)
-        }
+        Cmd::CheckPolicy => Ok(sinete_custody_console::check_sso_policy(admin::custody(
+            config.console.as_ref(),
+        )?)
+        .await?),
         Cmd::ActivatePolicy {
             database,
             expected_revision,
             operator,
-        } => admin::activate_policy(&config.console, &database, expected_revision, &operator).await,
+        } => {
+            admin::activate_policy(
+                config.console.as_ref(),
+                &database,
+                expected_revision,
+                &operator,
+            )
+            .await
+        }
         Cmd::QuorumMember {
             database,
             issuer,
@@ -159,7 +168,7 @@ async fn main() -> Result<()> {
             revoke,
             operator,
         } => admin::quorum_member(&database, &issuer, &subject, !revoke, &operator).await,
-        Cmd::Doctor => admin::doctor(&config.console, &config.database).await,
+        Cmd::Doctor => admin::doctor(config.console.as_ref(), &config.database).await,
         Cmd::Database {
             command: DatabaseCmd::Migrate(args),
         } => admin::migrate(&args).await,
@@ -169,17 +178,23 @@ async fn main() -> Result<()> {
     }
 }
 
-/// Starts the three processes and stops all of them as soon as one exits or
-/// a shutdown signal arrives.
+/// Starts the vault and edge, and the console when `[console]` is configured,
+/// and stops all of them as soon as one exits or a shutdown signal arrives.
 ///
 /// Children are stopped by `kill_on_drop` (SIGKILL). That is safe because no
 /// process keeps state outside Postgres and S3, and every audit write is a
 /// committed transaction. Forwarding SIGTERM for a graceful drain comes with
 /// the edge's long-lived connections in phase 2.
-async fn run_all(config: &Path) -> Result<()> {
+async fn run_all(config: &Path, console_configured: bool) -> Result<()> {
     let exe = std::env::current_exe().context("cannot find own executable")?;
+    let mut names = vec!["vault", "edge"];
+    if console_configured {
+        names.push("console");
+    } else {
+        tracing::info!("console is not configured (no [console] section); not starting it");
+    }
     let mut children = Vec::new();
-    for name in ["vault", "edge", "console"] {
+    for name in names {
         let child = Command::new(&exe)
             .arg("--config")
             .arg(config)
@@ -282,6 +297,15 @@ mod tests {
     fn missing_config_uses_defaults() {
         let config = Config::load(Path::new("/nonexistent/sinete.toml")).unwrap();
         assert!(config.vault.listen.ip().is_loopback());
+    }
+
+    #[test]
+    fn console_is_absent_unless_configured() {
+        assert!(toml::from_str::<Config>("").unwrap().console.is_none());
+        let configured =
+            toml::from_str::<Config>("[console]\norigin = \"https://console.example.com\"\n")
+                .unwrap();
+        assert!(configured.console.is_some());
     }
 
     #[test]

@@ -71,7 +71,7 @@ image:
 image-scan: image
     trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 {{ image_name }}
 
-# Run vault, edge and console locally
+# Run vault and edge locally (the console starts only if `[console]` is configured)
 run:
     cargo run -p sinete -- all
 

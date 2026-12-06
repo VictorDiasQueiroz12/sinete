@@ -6,8 +6,8 @@ Rules for anyone changing this repository, human or AI agent. Read
 ## Architecture in one paragraph
 
 Three processes from one binary: `vault` (the only one with keys),
-`edge` (the only one exposed to PCs and portals), `console` (admin UI and
-tasks). All state is in Postgres and S3. Every audit event is linked into the
+`edge` (the only one exposed to PCs and portals), `console` (SSO admin UI and
+client downloads; started only when `[console]` is configured). All state is in Postgres and S3. Every audit event is linked into the
 ledger chain in the same Postgres transaction as the action it records; if
 the commit fails, the action does not happen.
 
@@ -18,8 +18,7 @@ the commit fails, the action does not happen.
 | `sinete-core` | Domain types, `audit`, `ledger` chain, crypto primitives. No network, no database. | Apache-2.0 |
 | `sinete-db` | sqlx migrations, per-process roles, ledger store, queues | AGPL-3.0-only |
 | `sinete-proto` | Generated gRPC code from `proto/` | Apache-2.0 |
-| `sinete-vault` / `sinete-portal` / `sinete-console` | One process each | AGPL-3.0-only |
-| `sinete-custody-console` | The custody console; also holds the release catalog, vault client and WebAuthn code that `sinete-console` re-exports | AGPL-3.0-only |
+| `sinete-vault` / `sinete-portal` / `sinete-custody-console` | One process each (`vault`, `edge`, `console`); the console also holds the release catalog, vault client and WebAuthn code | AGPL-3.0-only |
 | `sinete-packs` | Country pack data loaders and the application registry (moved out of `sinete-portal`; vault has its own parser module) | AGPL-3.0-only |
 | `sinete-tasks` | Background tasks (upload, checkpoints, export, verify) | AGPL-3.0-only |
 | `sinete-keys` | Server-side key providers: the vault KEK slot (`kek`) and the imported A1 certificate code (`a1`, `import`), all moved out of `sinete-vault` | AGPL-3.0-only |

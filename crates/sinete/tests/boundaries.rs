@@ -29,16 +29,12 @@ const AGPL: &str = "AGPL-3.0-only";
 /// plan allows it, but nothing uses it yet; the slice that wires the tasks into
 /// the vault adds the dependency and this line together.
 const ALLOWED_EDGES: &[(&str, &str)] = &[
-    ("sinete", "sinete-console"),
     ("sinete", "sinete-core"),
     ("sinete", "sinete-custody-console"),
     ("sinete", "sinete-db"),
     ("sinete", "sinete-portal"),
     ("sinete", "sinete-vault"),
     ("sinete-agent-ui", "sinete-agent"),
-    ("sinete-console", "sinete-core"),
-    ("sinete-console", "sinete-custody-console"),
-    ("sinete-console", "sinete-db"),
     ("sinete-custody-console", "sinete-core"),
     ("sinete-custody-console", "sinete-db"),
     ("sinete-custody-console", "sinete-proto"),

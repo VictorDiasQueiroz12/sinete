@@ -91,7 +91,35 @@ The gateway only joins the ingress and internal custody networks. Console
 and Vault publish no host ports.
 
 Provision the PostgreSQL process roles and distinct runtime logins before
-using them. [PostgreSQL role setup](../helm/sinete/README.md#migration-and-vault-kek-rotation)
+using them. See [PostgreSQL role setup](#postgresql-role-setup).
+
+## PostgreSQL role setup
+
+Run migrations against PostgreSQL 18 with the same image version the
+deployments will use (`sinete database migrate`). The migration identity owns
+the database and the Sinete schema objects. Runtime database accounts inherit
+their own process roles and never own schema objects.
+
+With an external PostgreSQL, provision the three `NOLOGIN` process roles
+`sinete_console`, `sinete_edge` and `sinete_vault` first, without privileged
+role attributes, or run the migration as an owner with `CREATEROLE`. Create a
+distinct login for each runtime process, make it a member of its process role
+and grant it `CONNECT` to the database. For a custody v8 upgrade, stop the old
+writers and follow the backup sequence in the
+[Compose lab README](../local-sso/README.md#upgrade-a-v8-custody-installation).
+
+Mount the owner's connection URL only in the operator's migration job or
+container. The runtime deployments mount their own database secrets. The
+[Kubernetes chart README](../helm/sinete-custody/README.md#install-or-upgrade)
+shows the schema release that runs the migration.
+
+The Vault mounts the sealed key file from an operator-managed secret. Rotating
+the key encryption key means producing the next sealed key file offline, with
+the previous key versions and matching recovery material. Pause certificate
+writes until every Vault replica can use the new versions, restart and unseal
+replicas one at a time, then rewrap stored envelopes and verify they can be
+opened before retiring old key material. Keep every key version that retained
+backups need.
 
 ## Configure OIDC
 

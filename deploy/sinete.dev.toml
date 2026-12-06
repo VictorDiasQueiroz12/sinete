@@ -5,5 +5,5 @@ listen = "0.0.0.0:7401"
 [edge]
 listen = "0.0.0.0:7402"
 
-[console]
-listen = "0.0.0.0:7403"
+# No [console] section: the console needs an identity provider and is not
+# started here. For the console with a local provider, see deploy/local-sso.

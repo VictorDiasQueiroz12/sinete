@@ -35,7 +35,7 @@ Three processes from one binary:
 |---|---|---|
 | `sinete vault` | Keys, Cedar policies, signing; records its own events | yes, only one |
 | `sinete edge` | TLS proxy to portals, token relay, signing API; the only process exposed to PCs | no |
-| `sinete console` | Admin API and UI (Maud, axum, sqlx, HTMX), login, tasks, OTLP exporter | no |
+| `sinete console` | Custody console: SSO login, admin UI, client downloads. Starts only when `[console]` is configured | no |
 
 All state lives in **Postgres** (including the insert-only, hash-chained
 ledger) and **S3** with Object Lock (session content, checkpoints, backups).
@@ -61,7 +61,10 @@ docker build -t sinete:dev .              # runtime image
 
 To run the three processes from the dev container, use
 `docker compose run --rm --service-ports dev just run` with a `sinete.toml`
-that listens on `0.0.0.0` (see `deploy/sinete.dev.toml`).
+that listens on `0.0.0.0` (see `deploy/sinete.dev.toml`). The development
+configuration starts the vault and the edge only. The console needs an
+identity provider; to run it, use the Keycloak lab in
+[deploy/local-sso](deploy/local-sso/README.md).
 
 If you prefer the host toolchain, `rustup` installs the Rust version pinned
 in `rust-toolchain.toml`, and the same `just` recipes work.
@@ -75,8 +78,7 @@ crates/
   sinete-proto     internal gRPC contracts                    AGPL-3.0-only
   sinete-vault     vault process                              AGPL-3.0-only
   sinete-portal    edge process                               AGPL-3.0-only
-  sinete-console   console process and shared downloads       AGPL-3.0-only
-  sinete-custody-console  SSO custody console for the lab     AGPL-3.0-only
+  sinete-custody-console  console process (SSO custody console)  AGPL-3.0-only
   sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
   sinete-agent     device agent and paired portal CLI          Apache-2.0
