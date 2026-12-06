@@ -1,4 +1,4 @@
-//! The Sinete console serves the admin API and UI and runs background tasks.
+//! The Sinete console serves the admin UI and downloads.
 //!
 //! Console authentication uses OIDC single sign-on.
 

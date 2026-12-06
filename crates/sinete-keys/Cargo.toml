@@ -1,6 +1,6 @@
 [package]
 name = "sinete-keys"
-description = "Sinete server-side key providers: the vault's KEK slot"
+description = "Sinete server-side key code: the KEK slot, imported A1 certificates and signing"
 license = "AGPL-3.0-only"
 version.workspace = true
 edition.workspace = true

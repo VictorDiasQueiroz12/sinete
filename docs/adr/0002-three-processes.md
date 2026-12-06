@@ -21,3 +21,7 @@ subcommand per process.
 - Each process gets its own Postgres role and network policy.
 - Ledger ordering relies on locking the chain head row; throughput must be
   measured (fallback: one chain per organization).
+
+Note (2026-12-06): the processes are carried today by `sinete-vault`
+(`vault`), `sinete-portal` (`edge`) and `sinete-site` (`console`); the tasks
+in `sinete-tasks` are not run by any process yet.

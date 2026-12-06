@@ -5,11 +5,14 @@ Rules for anyone changing this repository, human or AI agent. Read
 
 ## Architecture in one paragraph
 
-Three processes from one binary: `vault` (the only one with keys),
-`edge` (the only one exposed to PCs and portals), `console` (SSO admin UI and
-client downloads; started only when `[console]` is configured). All state is in Postgres and S3. Every audit event is linked into the
-ledger chain in the same Postgres transaction as the action it records; if
-the commit fails, the action does not happen.
+Three processes from one binary: `vault` (`sinete-vault`, the only one with
+keys), `edge` (`sinete-portal`, the only one exposed to PCs and portals) and
+`console` (`sinete-site`, SSO admin UI and client downloads; one console
+profile, started only when `[console]` is configured). `sinete-keys` is the
+only server crate that loads or uses certificate private keys. All state is
+in Postgres and S3. Every audit event is linked into the ledger chain in the
+same Postgres transaction as the action it records; if the commit fails, the
+action does not happen.
 
 ## Crates
 
@@ -19,9 +22,9 @@ the commit fails, the action does not happen.
 | `sinete-db` | sqlx migrations, per-process roles, ledger store, queues | AGPL-3.0-only |
 | `sinete-proto` | Generated gRPC code from `proto/` | Apache-2.0 |
 | `sinete-vault` / `sinete-portal` / `sinete-site` | One process each (`vault`, `edge`, `console`); the console also holds the release catalog, vault client and WebAuthn code | AGPL-3.0-only |
-| `sinete-packs` | Country pack data loaders and the application registry (moved out of `sinete-portal`; vault has its own parser module) | AGPL-3.0-only |
-| `sinete-tasks` | Background tasks (upload, checkpoints, export, verify) | AGPL-3.0-only |
-| `sinete-keys` | Server-side key providers: the vault KEK slot (`kek`) and the imported A1 certificate code (`a1`, `import`), all moved out of `sinete-vault` | AGPL-3.0-only |
+| `sinete-packs` | Country pack data loaders and the application registry; used by `sinete-portal` and `sinete-vault` | AGPL-3.0-only |
+| `sinete-tasks` | Background tasks (upload, checkpoints, export, verify); not run by any process yet | AGPL-3.0-only |
+| `sinete-keys` | The only server crate that loads or uses certificate private keys: the KEK slot (`kek`), imported A1 certificates (`a1`, `import`) and signing (`sign`) | AGPL-3.0-only |
 | `sinete-rc2-ffi` | RC2-40 compatibility for legacy PKCS#12 imports (FFI) | AGPL-3.0-only |
 | `sinete` | The binary and CLI | AGPL-3.0-only |
 | `sinete-agent*`, `sinete-ksp`, `sinete-pkcs11` | PC side | Apache-2.0 |
