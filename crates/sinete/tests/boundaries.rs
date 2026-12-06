@@ -837,6 +837,8 @@ fn nothing_reads_the_removed_console_oidc_variables() {
 /// `TMPDIR`, browser profile locations) and are not server processes.
 const PC_CRATES: &[&str] = &[
     "crates/sinete-agent/",
+    "crates/sinete-agent-fake-browser/",
+    "crates/sinete-agent-testkit/",
     "crates/sinete-agent-ui/",
     "crates/sinete-ksp/",
     "crates/sinete-pkcs11/",
