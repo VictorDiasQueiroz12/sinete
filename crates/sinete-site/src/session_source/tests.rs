@@ -775,7 +775,7 @@ async fn the_policy_client_reads_the_facts_and_ignores_fields_added_later() {
     assert_eq!(facts.revision, 3);
     assert_eq!(facts.max_age_seconds, 300);
     assert_eq!(facts.admin_roles, ["sinete-admin"]);
-    assert_eq!(facts.organization.as_deref(), Some("Example Org"));
+    assert_eq!(facts.organization, "Example Org");
 
     let closed = closed_address().await;
     assert!(matches!(
