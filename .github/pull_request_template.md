@@ -20,6 +20,12 @@
 - [ ] Workflow changes: actions pinned by commit SHA, least-privilege `permissions`, `zizmor` clean.
 - [ ] Changes to keys, policies, the ledger, login or the supply chain have two maintainer reviews.
 
+## Contributor license agreement
+
+<!-- First contribution from outside Ryro only. Delete otherwise. -->
+
+- [ ] I have read the [contributor license agreement](https://github.com/ryro-hq/sinete/blob/main/CLA.md) and I agree to it.
+
 ## New dependencies
 
 <!-- Name, why the standard library or an existing dependency is not enough. Delete if none. -->

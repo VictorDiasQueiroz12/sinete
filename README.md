@@ -97,3 +97,7 @@ Report vulnerabilities privately, as described in [SECURITY.md](SECURITY.md).
 
 AGPL-3.0-only for the server, Apache-2.0 for shared and PC-side code. See
 [LICENSE](LICENSE).
+
+Contributions follow the [contributor license agreement](CLA.md). The Sinete
+name and logo follow the [trademark policy](TRADEMARKS.md). Ryro can license
+the server under other terms to an organization that cannot meet the AGPL.
