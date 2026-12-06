@@ -1,7 +1,7 @@
 //! Review Workspace proposals and sign Custody A1 and passkey proposals at the
 //! same origin.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use axum::{
     Router,
@@ -13,7 +13,7 @@ use axum::{
 use maud::{Markup, html};
 use sinete_core::{
     audit::EventKind,
-    change::{A1UsageConfirmation, PasskeyChange},
+    change::{A1UsageConfirmation, PasskeyChange, hex_lower},
 };
 use sqlx::{PgExecutor, Postgres, Transaction};
 use uuid::Uuid;
@@ -76,6 +76,23 @@ pub(crate) async fn index(
     let mut tx = state.pool.begin().await?;
     let (session, actor) = approval_keys::scope(&state, &headers, &mut tx).await?;
     let proposals = open_proposals(&mut tx, &actor.org_id, &actor.primary_id).await?;
+    let mut facts = HashMap::new();
+    for proposal in &proposals {
+        let reviewed = proposal.change_plain.as_deref().and_then(|canonical| {
+            actions::reviewed(
+                canonical,
+                &proposal.change_sha256,
+                &proposal.proposed_by,
+                proposal.id,
+                session.organization_id,
+            )
+        });
+        if let Some(actions::Reviewed::Passkey { change, .. }) = reviewed
+            && let Some(found) = holder_facts(&mut tx, &change).await?
+        {
+            facts.insert(proposal.id, found);
+        }
+    }
     let credentials = approval_keys::approving_credential_ids(&mut tx, &actor).await?;
     let credentials_json = serde_json::to_string(&credentials).map_err(|_| AuthError::Data)?;
     audit(
@@ -98,9 +115,49 @@ pub(crate) async fn index(
             &actor.primary_id,
             &state.origin.rp_id,
             &credentials_json,
+            &facts,
         ),
     )
     .into_response())
+}
+
+/// What an approver needs to know about whose passkey a proposal is about,
+/// read from the database (the signed bytes carry only identifiers).
+struct HolderFacts {
+    username: String,
+    display_name: String,
+    created_at: String,
+    aaguid: Vec<u8>,
+    /// The stored key still hashes to the fingerprint the proposal signs.
+    key_matches: bool,
+}
+
+async fn holder_facts(
+    tx: &mut Transaction<'_, Postgres>,
+    change: &PasskeyChange,
+) -> Result<Option<HolderFacts>, AuthError> {
+    let row: Option<(String, String, String, Vec<u8>, bool)> = sqlx::query_as(
+        "SELECT u.username, u.display_name, c.created_at::text, c.aaguid,
+                sha256(c.public_key_sec1) = $4
+         FROM custody.console_users AS u
+         CROSS JOIN public.console_webauthn_credentials AS c
+         WHERE u.id = $1 AND u.organization_id = $2 AND c.credential_id = $3",
+    )
+    .bind(change.user_id)
+    .bind(change.organization_id)
+    .bind(&change.credential_id)
+    .bind(change.public_key_sha256.as_slice())
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(
+        |(username, display_name, created_at, aaguid, key_matches)| HolderFacts {
+            username,
+            display_name,
+            created_at,
+            aaguid,
+            key_matches,
+        },
+    ))
 }
 
 #[derive(sqlx::FromRow)]
@@ -150,6 +207,7 @@ fn list(
     current_user: &str,
     rp_id: &str,
     credentials_json: &str,
+    facts: &HashMap<Uuid, HolderFacts>,
 ) -> Markup {
     html! {
         section class="console-card console-card--wide" aria-label="Propostas pendentes" {
@@ -183,7 +241,7 @@ fn list(
                                     @if proposal.status == "quorum" { "Quórum atingido" } @else { "Aguardando quórum" }
                                 }
                                 td { (proposal.received) " de " (proposal.required) }
-                                td { (proposal_actions(proposal, organization, current_user, rp_id, credentials_json)) }
+                                td { (proposal_actions(proposal, organization, current_user, rp_id, credentials_json, facts)) }
                             }
                         }
                     }
@@ -200,6 +258,7 @@ fn proposal_actions(
     current_user: &str,
     rp_id: &str,
     credentials_json: &str,
+    facts: &HashMap<Uuid, HolderFacts>,
 ) -> Markup {
     let reviewed = proposal.change_plain.as_deref().and_then(|canonical| {
         actions::reviewed(
@@ -240,7 +299,7 @@ fn proposal_actions(
                             }
                         }
                     }
-                    actions::Reviewed::Passkey { enrol, change } => { (passkey_details(*enrol, change)) }
+                    actions::Reviewed::Passkey { enrol, change } => { (passkey_details(*enrol, change, facts.get(&proposal.id))) }
                 }
                 @if proposal.status == "quorum" {
                     button type="button" class="secondary-action" data-approval-apply=(proposal.id) {
@@ -266,8 +325,7 @@ fn proposal_actions(
 
 /// What a passkey proposal changes, as the approvers see it before signing:
 /// the person, the passkey and the fingerprint of its key.
-fn passkey_details(enrol: bool, change: &PasskeyChange) -> Markup {
-    let fingerprint = approval_keys::hex(&change.public_key_sha256);
+fn passkey_details(enrol: bool, change: &PasskeyChange, holder: Option<&HolderFacts>) -> Markup {
     html! {
         dl {
             dt { "Operação" }
@@ -275,12 +333,25 @@ fn passkey_details(enrol: bool, change: &PasskeyChange) -> Markup {
                 @if enrol { "A passkey passa a valer para o quórum" }
                 @else { "A passkey deixa de valer para o quórum" }
             }
-            dt { "Usuário" }
-            dd { (change.user_id) }
+            @if let Some(holder) = holder {
+                dt { "Pessoa" }
+                dd { (holder.display_name) " (" (holder.username) ")" }
+                dt { "Passkey cadastrada em" }
+                dd { (holder.created_at) }
+                dt { "Modelo do autenticador (AAGUID)" }
+                dd { (hex_lower(&holder.aaguid)) }
+                @if !holder.key_matches {
+                    dt { "Atenção" }
+                    dd { "A chave guardada hoje não é a que esta proposta assina. Não aprove." }
+                }
+            } @else {
+                dt { "Usuário" }
+                dd { (change.user_id) }
+            }
             dt { "Passkey" }
             dd { (b64(&change.credential_id)) }
             dt { "Impressão digital da chave" }
-            dd { (fingerprint) }
+            dd { (hex_lower(&change.public_key_sha256)) }
         }
     }
 }

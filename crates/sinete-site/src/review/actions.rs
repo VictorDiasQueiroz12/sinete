@@ -150,6 +150,24 @@ pub(super) fn scope_matches(
     }
 }
 
+/// The key and counter of `primary_id`'s passkey `credential_id`, locked, if it
+/// counts toward the quorum. A passkey that does not count cannot approve.
+async fn counting_credential(
+    tx: &mut Transaction<'_, Postgres>,
+    primary_id: &str,
+    credential_id: &[u8],
+) -> Result<(Vec<u8>, i64), AuthError> {
+    sqlx::query_as(
+        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
+         WHERE credential_id = $1 AND user_id = $2 AND counts FOR UPDATE",
+    )
+    .bind(credential_id)
+    .bind(primary_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(AuthError::Forbidden)
+}
+
 async fn advance_credential(
     state: &Console,
     tx: &mut Transaction<'_, Postgres>,
@@ -164,15 +182,8 @@ async fn advance_credential(
     {
         return Err(AuthError::Forbidden);
     }
-    let (key, old_counter): (Vec<u8>, i64) = sqlx::query_as(
-        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
-         WHERE credential_id = $1 AND user_id = $2 AND counts FOR UPDATE",
-    )
-    .bind(&assertion.credential_id)
-    .bind(&approver.primary_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(AuthError::Forbidden)?;
+    let (key, old_counter) =
+        counting_credential(tx, &approver.primary_id, &assertion.credential_id).await?;
     let counter = u32::try_from(old_counter).map_err(|_| AuthError::Data)?;
     let verified = verify_assertion(&relying_party(state), challenge, assertion, &key, counter)
         .map_err(|_| AuthError::Forbidden)?;
@@ -357,5 +368,59 @@ mod tests {
         assert!(
             scope_matches(&bytes, &[0; 32], proposer, proposal, grant.organization_id).is_none()
         );
+    }
+}
+
+#[cfg(all(test, sinete_db_tests))]
+#[allow(
+    clippy::unwrap_used,
+    reason = "a failed fixture must fail its database test"
+)]
+mod credential_tests {
+    use sqlx::PgPool;
+
+    use super::*;
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn only_a_passkey_that_counts_can_approve(pool: PgPool) {
+        sqlx::query("INSERT INTO public.console_organizations (id, name) VALUES ('org', 'Org')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO public.console_users
+                 (id, org_id, email, display_name, origin, webauthn_user_handle)
+             VALUES ('user:me', 'org', 'me@example.test', 'Me', 'sso', decode(repeat('01', 16), 'hex'))",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        for (id, counts) in [(1u8, true), (2u8, false)] {
+            sqlx::query(
+                "INSERT INTO public.console_webauthn_credentials
+                 (credential_id, user_id, public_key_cose, public_key_sec1, aaguid, label, counts)
+                 VALUES ($1, 'user:me', decode(repeat('01', 64), 'hex'), decode(repeat('02', 65), 'hex'),
+                         decode(repeat('00', 16), 'hex'), 'Key', $2)",
+            )
+            .bind(vec![id; 16])
+            .bind(counts)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let mut tx = pool.begin().await.unwrap();
+        assert!(
+            counting_credential(&mut tx, "user:me", &[1; 16])
+                .await
+                .is_ok()
+        );
+        assert!(matches!(
+            counting_credential(&mut tx, "user:me", &[2; 16]).await,
+            Err(AuthError::Forbidden)
+        ));
+        assert!(matches!(
+            counting_credential(&mut tx, "user:other", &[1; 16]).await,
+            Err(AuthError::Forbidden)
+        ));
     }
 }
