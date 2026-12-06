@@ -27,7 +27,7 @@ env:
   SQLX_OFFLINE: "true"
   # The server crates are the workspace `default-members`; the PC-side crates
   # are built by the `pc-*` jobs below.
-  PC_CRATES: -p sinete-agent -p sinete-agent-ui -p sinete-ksp -p sinete-pkcs11
+  PC_CRATES: -p sinete-agent -p sinete-agent-ui -p sinete-agent-testkit -p sinete-agent-fake-browser -p sinete-ksp -p sinete-pkcs11
 
 jobs:
   fmt:

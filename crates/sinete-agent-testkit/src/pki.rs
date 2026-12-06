@@ -1,0 +1,176 @@
+//! Every key and certificate of the test deployment, generated per run.
+
+use std::sync::Arc;
+
+use aws_lc_rs::digest::{SHA256, digest};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use rcgen::{
+    BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
+    PublicKeyData, SanType,
+};
+use rustls::{ServerConfig, crypto::aws_lc_rs::default_provider};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+
+/// Device id in the device certificate's `urn:sinete:device:<id>` URI SAN.
+pub const DEVICE_ID: &str = "pc-test-1";
+/// Host name of the fake portal, and of its certificate.
+pub const PORTAL_HOST: &str = "portal.example.test";
+
+/// A certificate with its private key, in the forms the tests need.
+pub struct Identity {
+    /// The certificate as PEM.
+    pub cert_pem: String,
+    /// The private key as PEM.
+    pub key_pem: String,
+    /// The certificate as DER.
+    pub cert_der: CertificateDer<'static>,
+    /// The private key as PKCS#8 DER.
+    pub key_der: PrivateKeyDer<'static>,
+}
+
+/// A certificate authority that can still sign.
+struct Authority {
+    pem: String,
+    spki: Vec<u8>,
+    issuer: Issuer<'static, KeyPair>,
+}
+
+fn authority() -> Authority {
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let certificate = params.self_signed(&key).unwrap();
+    let spki = key.subject_public_key_info();
+    Authority {
+        pem: certificate.pem(),
+        spki,
+        issuer: Issuer::new(params, key),
+    }
+}
+
+fn issue(authority: &Authority, params: CertificateParams) -> Identity {
+    let key = KeyPair::generate().unwrap();
+    let certificate = params.signed_by(&key, &authority.issuer).unwrap();
+    Identity {
+        cert_pem: certificate.pem(),
+        key_pem: key.serialize_pem(),
+        cert_der: certificate.der().clone(),
+        key_der: PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+    }
+}
+
+fn device(authority: &Authority) -> Identity {
+    let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    params.subject_alt_names = vec![SanType::URI(
+        format!("urn:sinete:device:{DEVICE_ID}").try_into().unwrap(),
+    )];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+    issue(authority, params)
+}
+
+/// The certificates of one test deployment: the server CA that signs the
+/// Console's and the Edge's TLS certificate (for `127.0.0.1`), the device
+/// CA that signs the device certificate, the portal CA that signs the
+/// portal's certificate, and a device certificate from a CA the Edge does
+/// not trust.
+pub struct Pki {
+    server_ca_pem: String,
+    server: Identity,
+    device_ca_pem: String,
+    device: Identity,
+    rogue_device: Identity,
+    portal_ca_pem: String,
+    portal_ca_spki: Vec<u8>,
+    portal: Identity,
+}
+
+impl Default for Pki {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Pki {
+    /// Generates a new set of keys and certificates.
+    pub fn new() -> Self {
+        let server_ca = authority();
+        let device_ca = authority();
+        let rogue_ca = authority();
+        let portal_ca = authority();
+        let server = issue(
+            &server_ca,
+            CertificateParams::new(vec!["127.0.0.1".into()]).unwrap(),
+        );
+        let portal = issue(
+            &portal_ca,
+            CertificateParams::new(vec![PORTAL_HOST.into()]).unwrap(),
+        );
+        Self {
+            server_ca_pem: server_ca.pem,
+            server,
+            device_ca_pem: device_ca.pem.clone(),
+            device: device(&device_ca),
+            rogue_device: device(&rogue_ca),
+            portal_ca_pem: portal_ca.pem,
+            portal_ca_spki: portal_ca.spki,
+            portal,
+        }
+    }
+
+    /// The CA the agent trusts for the Console and the Edge.
+    pub fn server_ca_pem(&self) -> &str {
+        &self.server_ca_pem
+    }
+
+    /// The CA the Edge trusts for device certificates.
+    pub fn device_ca_pem(&self) -> &str {
+        &self.device_ca_pem
+    }
+
+    /// The CA the agent trusts for the portal.
+    pub fn portal_ca_pem(&self) -> &str {
+        &self.portal_ca_pem
+    }
+
+    /// The certificate for the Console and the Edge (`127.0.0.1`).
+    pub fn server(&self) -> &Identity {
+        &self.server
+    }
+
+    /// The device certificate, chained to the device CA.
+    pub fn device(&self) -> &Identity {
+        &self.device
+    }
+
+    /// A device certificate with a valid shape but from another CA.
+    pub fn rogue_device(&self) -> &Identity {
+        &self.rogue_device
+    }
+
+    /// The portal's certificate, chained to the portal CA.
+    pub fn portal(&self) -> &Identity {
+        &self.portal
+    }
+
+    /// What `--ignore-certificate-errors-spki-list` takes for the portal
+    /// CA: the base64 SHA-256 of its `SubjectPublicKeyInfo`.
+    pub fn portal_ca_pin(&self) -> String {
+        STANDARD.encode(digest(&SHA256, &self.portal_ca_spki))
+    }
+
+    /// A TLS server configuration with the server certificate, no client
+    /// certificate, and the given ALPN protocols.
+    pub fn server_config(&self, identity: &Identity, alpn: &[&[u8]]) -> ServerConfig {
+        let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![identity.cert_der.clone()],
+                identity.key_der.clone_key(),
+            )
+            .unwrap();
+        config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
+        config
+    }
+}

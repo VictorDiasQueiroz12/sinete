@@ -23,6 +23,8 @@ use super::{
     event::{self, EventSender, PairingCode, PortalEvent},
 };
 
+/// What every device session token starts with.
+pub const TOKEN_PREFIX: &str = "sat1.";
 const PAIR_WINDOW: Duration = Duration::from_secs(300);
 const SESSION_LIMIT: u64 = 8 * 60 * 60;
 const MAX_RESPONSE: usize = 4096;
@@ -249,7 +251,7 @@ fn session(issued: Issued) -> Result<Session, Error> {
     let valid = issued
         .token
         .expose_secret()
-        .strip_prefix("sat1.")
+        .strip_prefix(TOKEN_PREFIX)
         .is_some_and(|encoded| {
             let mut bytes = Zeroizing::new([0; 33]);
             encoded.len() == 43 && URL_SAFE_NO_PAD.decode_slice(encoded, &mut bytes[..]) == Ok(32)

@@ -25,8 +25,6 @@ mod app;
 mod browser;
 mod client;
 mod clock;
-#[cfg(test)]
-mod fake_console;
 mod fonts;
 mod icons;
 mod mark;
