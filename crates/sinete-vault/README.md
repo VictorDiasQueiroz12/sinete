@@ -56,6 +56,26 @@ selector for operator-provisioned keys. The operator owns the mapping from IDs
 to mounts. Keep KEK bytes out of tables, application config, logs, backups of
 the database, and environment values.
 
+The same KEK file also yields the key that seals the pending state of sign-ins
+in flight (`LocalA1Vault::login_pending_key`, HKDF-SHA256 over the KEK with the
+label `sinete login pending v1` and the KEK UUID). Nothing stores that key, so
+Vault replicas holding the same KEK and UUID share it, and replacing the KEK or
+its UUID makes sign-ins that are in flight fail and start again.
+
+## Requests to the identity provider
+
+The login code's requests to the identity provider (not routed yet) accept only
+`https` to a host name, resolve the name once per request, connect only to
+public addresses, follow no redirect and log one line per request with the host
+and the outcome. The lab, whose provider runs on a local host, can set
+`allow_private_addresses = true` in `[vault.custody]` to let loopback and
+private addresses through; link-local (the cloud metadata address) and the
+other refused ranges stay refused. The setting is read only from `sinete.toml`,
+never from the OIDC policy file, the database or tenant data. Set the
+platform's metadata hop limit on the nodes as well: the address rule is the
+in-process control, the hop limit is a node setting this repository cannot
+enforce.
+
 Before upgrading an existing installation to the KEK witness migration,
 stop every old custody Vault instance that can write to its inventory.
 Apply the migration and start the new Vault with the existing key file and

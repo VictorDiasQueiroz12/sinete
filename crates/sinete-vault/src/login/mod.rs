@@ -1,11 +1,15 @@
-//! Browser login state kept by the Vault (plan 0003, slice L1).
+//! Login inside the Vault (plan 0003). Nothing here is routed yet.
 //!
 //! The Vault owns the tables behind browser sessions, OIDC links, pending
-//! logins and users. This module holds the storage half only: [`store`] ports
-//! the SQL the console runs today so the Vault can run it under its own
-//! database role. Nothing calls it yet; later slices add the OIDC client and
-//! the HTTP endpoints on top.
+//! logins and users, and talks to the identity provider itself.
+//!
+//! - [`store`]: the SQL the console runs today, ported so the Vault runs it
+//!   under its own database role.
+//! - [`oidc`]: the `OpenID` Connect client, policy settings and ID-token checks.
+//! - [`fetch`]: the guard on every outbound request to an identity provider.
 
+pub mod fetch;
+pub mod oidc;
 pub(crate) mod store;
 
 use aws_lc_rs::{

@@ -23,11 +23,13 @@ pub mod changes;
 pub mod client;
 mod config;
 mod custody;
-// Slice L1 of plan 0003 adds the storage half of login before any route
-// calls it; slice L3 wires it in and removes this allowance.
+// Plan 0003 adds login to the Vault in slices: the store (L1) and the OIDC
+// client with its fetch guard (L2) land before any route calls them. Slice L3
+// wires them in, narrows the visibility and removes this allowance.
 #[allow(
     dead_code,
-    reason = "login storage lands before its callers (plan 0003, L3)"
+    unreachable_pub,
+    reason = "login code lands before its callers (plan 0003, L3)"
 )]
 mod login;
 pub mod pg;
