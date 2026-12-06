@@ -45,18 +45,23 @@ and ZIP. Each platform uses the most recent stable release that ships its
 client, falling back to a published prerelease. The demonstration archives `sinete-macos-arm64-preview.zip` and
 `sinete-windows-x86_64-preview.zip` are recognized only on a prerelease.
 
-The local endpoints are [Sinete](https://console.localhost:7443), the
-[Keycloak admin console](https://localhost:7444/admin/) and the vault intake
-origin at `https://vault.localhost:7445`. On macOS with Chrome,
+The lab uses the same-origin layout of [the custody gateway](../custody-gateway/README.md):
+an NGINX gateway serves [Sinete](https://console.localhost:7443) and forwards the
+sign-in routes (`/auth/oidc/login`, `/auth/oidc/callback`, `/auth/oidc/reauth`,
+`/auth/logout`) and the A1 upload to the Vault, which has no public port of its
+own. The [Keycloak admin console](https://localhost:7444/admin/) stays on its
+own port. The registered redirect URI is unchanged. Set
+`SINETE_LOCAL_SSO_LOGIN_UPSTREAM=console` when starting the lab to send the
+sign-in routes back to the Console. On macOS with Chrome,
 open the dedicated browser profile with:
 
 ```sh
 bash deploy/local-sso/lab.sh browser
 ```
 
-The command pins the lab certificates' public keys in the dedicated profile.
-For another browser, trust `ca.pem` and `vault/ca.pem` from the lab state
-directory in a dedicated browser profile.
+The command pins the gateway's and Keycloak's public keys in the dedicated profile.
+For another browser, trust `ca.pem` and `custody-gateway/public-ca.crt` from the
+lab state directory in a dedicated browser profile.
 `lab.sh path` shows the state directory. These addresses are bound to IPv4
 loopback on the Docker host.
 
@@ -114,13 +119,12 @@ running an old binary against the upgraded database is unsupported.
 ## Certificates and history
 
 Run `lab.sh prepare` again when upgrading the lab to create the vault's local
-identity and wrapping key. Open the browser with `lab.sh browser` to load the
-vault's certificate pin. Keep the generated vault state with the database
-volume. The encrypted A1 material requires the original wrapping key.
+identity and wrapping key and the gateway files. Keep the generated vault state
+with the database volume. The encrypted A1 material requires the original wrapping key.
 
 The admin console opens the vault's dedicated upload page. Enter the synthetic
 `.pfx` or `.p12` and its password there. The page obtains a one-time grant
-from the console and sends the upload directly to the vault. Imported and
+from the console and sends the upload to the vault through the gateway. Imported and
 replaced A1 entries are pending release. The console can also register a
 public reference to an A3 token, card or provider. History shows scoped ledger
 entries for administrators and auditors.

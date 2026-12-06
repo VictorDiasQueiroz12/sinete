@@ -14,6 +14,11 @@ yaml_to_json() {
     ruby -ryaml -rjson -e 'puts JSON.generate(YAML.load_stream(STDIN.read))'
 }
 
+# check_gateway <rendered manifests> <vault|console>
+check_gateway() {
+    printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" gateway "$2" "$here/../files/default.conf.template" "$compose/default.conf.template"
+}
+
 # check_login <rendered manifests> <session_source> <max connections> <with|without> <cidr|selector>
 check_login() {
     printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" login "${@:2}"
@@ -24,6 +29,7 @@ base=$(render --values "$here/values.yaml")
 [[ "$base" != *'name: sinete-custody-edge'* ]]
 [[ "$base" != *'custody_rpc_only = true'* ]]
 check_login "$base" vault 10 with cidr
+check_gateway "$base" vault
 
 agent=$(render --values "$here/agent-values.yaml")
 [[ "$agent" == *'name: sinete-custody-edge'* ]]
@@ -43,7 +49,11 @@ check_login "$(render --values "$here/values.yaml" --set-string secrets.consoleO
 check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" vault 10 with selector private
 check_login "$(render --values "$here/values.yaml" --set vault.oidcAllowPrivateAddresses=true)" vault 10 with cidr private
 
-for bad in vault.oidcAllowPrivateAddresses=yes vault.oidcAllowPrivateAddresses=true console.sessionSource=file vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
+# The gateway switch: vault by default, console is the rollback, nothing else renders.
+check_gateway "$(render --values "$here/values.yaml" --set gateway.loginUpstream=console)" console
+check_gateway "$(render --values "$here/agent-values.yaml" --set gateway.loginUpstream=console)" console
+
+for bad in gateway.loginUpstream=other gateway.loginUpstream= gateway.loginUpstream=Vault vault.oidcAllowPrivateAddresses=yes vault.oidcAllowPrivateAddresses=true console.sessionSource=file vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
     if render --values "$here/values.yaml" --set-string "$bad" >/dev/null 2>&1; then
         printf 'Rendered with the invalid value %s.\n' "$bad" >&2
         exit 1

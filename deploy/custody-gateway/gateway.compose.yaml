@@ -4,8 +4,10 @@ services:
     user: "101:101"
     environment:
       EDGE_UPSTREAM: "127.0.0.1:1"
+      # Where the login routes go: "vault", or "console" to roll back.
+      LOGIN_UPSTREAM: vault
       NGINX_ENTRYPOINT_LOCAL_RESOLVERS: "1"
-      NGINX_ENVSUBST_FILTER: '^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|NGINX_LOCAL_RESOLVERS)$$'
+      NGINX_ENVSUBST_FILTER: '^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|LOGIN_UPSTREAM|NGINX_LOCAL_RESOLVERS)$$'
     volumes:
       - ${SINETE_GATEWAY_CONFIG_DIR:?Set the absolute path to deploy/custody-gateway}/nginx.conf:/etc/nginx/nginx.conf:ro
       - ${SINETE_GATEWAY_CONFIG_DIR:?Set the absolute path to deploy/custody-gateway}/default.conf.template:/etc/nginx/templates/default.conf.template:ro

@@ -43,12 +43,13 @@ empty body. All three operations write an event to the main ledger in the
 same transaction as the inventory change. A replacement encrypts a new version
 under its own context. The listener returns HTTP status only.
 
-## Login endpoints (not routed yet)
+## Login endpoints
 
 With an OIDC policy file the custody listener also carries the console's login
-(plan 0003, slice L3). The gateway does not send traffic here until slice L6,
-and until then the console keeps serving its own login. Login needs the
-single-origin gateway mode (`gateway_client_ca`); with a policy file and two
+(plan 0003, slice L3). The gateway sends the four browser routes here by
+default (slice L6; `LOGIN_UPSTREAM` or the chart value `gateway.loginUpstream`,
+set to `console` to roll back, see `deploy/custody-gateway/README.md`). Login
+needs the single-origin gateway mode (`gateway_client_ca`); with a policy file and two
 origins the listener refuses to start.
 
 Where the Vault takes its OIDC inputs, in order of precedence:
@@ -137,7 +138,7 @@ its UUID makes sign-ins that are in flight fail and start again.
 
 ## Requests to the identity provider
 
-The login code's requests to the identity provider (not routed yet) accept only
+The login code's requests to the identity provider accept only
 `https` to a host name, resolve the name once per request, connect only to
 public addresses, follow no redirect and log one line per request with the host
 and the outcome. The lab, whose provider runs on a local host, can set
