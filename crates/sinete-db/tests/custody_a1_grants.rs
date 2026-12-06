@@ -1,14 +1,15 @@
 //! Custody grant application and owner-only quorum membership on PostgreSQL.
 #![cfg(sinete_db_tests)]
 
+use secrecy::SecretString;
 use sinete_core::{
     change::{A1UsageChange, A1UsageConfirmation, ApprovedChange, challenge_of},
-    crypto::LocalKekProvider,
     id::ActorId,
     webauthn::VerifiedApproval,
 };
 use sinete_db::{
     Db,
+    certificates::{CertificateError, ImportSealer, SealedCertificate},
     changes::{ChangeApplyError, apply_change},
     console_store::{ConsoleStore, NewProposal},
     custody_quorum::{self, Error},
@@ -16,6 +17,19 @@ use sinete_db::{
 };
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use uuid::Uuid;
+
+/// Grant changes never import a certificate; sealing is refused if one tries.
+struct NoImport;
+
+impl ImportSealer for NoImport {
+    fn seal_import(
+        &self,
+        _pfx: &[u8],
+        _password: &SecretString,
+    ) -> Result<SealedCertificate, CertificateError> {
+        Err(CertificateError::Corrupt("import"))
+    }
+}
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 const ISSUER: &str = "https://mfa.example.invalid";
@@ -148,7 +162,7 @@ struct Fixture {
     reviewer: Uuid,
     quorum: [VerifiedApproval; 1],
     org: String,
-    kek: LocalKekProvider,
+    sealer: NoImport,
 }
 
 impl Fixture {
@@ -175,7 +189,6 @@ impl Fixture {
             credential_id: vec![7; 32],
             sign_count: 1,
         }];
-        let kek = LocalKekProvider::generate("usage-fixture")?;
         Ok(Self {
             db: Db::from_pool(vault),
             grant,
@@ -183,7 +196,7 @@ impl Fixture {
             reviewer,
             quorum,
             org,
-            kek,
+            sealer: NoImport,
         })
     }
 
@@ -195,7 +208,7 @@ impl Fixture {
         apply_change(
             &self.db,
             &LedgerStore::main(),
-            &self.kek,
+            &self.sealer,
             &self.org,
             change,
             hash,
@@ -216,7 +229,7 @@ async fn active_vault_grant_requires_exact_organization_scope_and_revision(
         apply_change(
             &local.db,
             &LedgerStore::main(),
-            &local.kek,
+            &local.sealer,
             "another-org",
             &change,
             &hash,

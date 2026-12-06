@@ -21,7 +21,6 @@
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::change::{A1UsageChange, ApprovedChange, ChangeKind};
-use sinete_core::crypto::KekProvider;
 use sinete_core::id::ActorId;
 use sinete_core::policy::{self, PolicyError};
 use sinete_core::webauthn::{AdminCredential, VerifiedApproval};
@@ -29,7 +28,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::Db;
-use crate::certificates::{CertificateError, CertificateRepo, ImportRequest, hex};
+use crate::certificates::{CertificateError, CertificateRepo, ImportRequest, ImportSealer, hex};
 use crate::ledger::LedgerStore;
 use crate::policies::{PolicyStore, PolicyStoreError};
 
@@ -209,7 +208,9 @@ pub fn compose(rules: &[RuleVersion]) -> String {
 
 /// Applies a verified change for `org`. `hash` is the SHA-256 of the exact
 /// bytes the approvals signed, `approvals` the output of
-/// `sinete_core::webauthn::verify_quorum`, and `kek` seals an imported key.
+/// `sinete_core::webauthn::verify_quorum`, and `sealer` parses and seals an
+/// imported certificate (called only for a `certificate.import`, after the
+/// replay check, inside the transaction).
 /// See the [module docs](self).
 ///
 /// # Errors
@@ -218,7 +219,7 @@ pub fn compose(rules: &[RuleVersion]) -> String {
 pub async fn apply_change(
     db: &Db,
     ledger: &LedgerStore,
-    kek: &dyn KekProvider,
+    sealer: &dyn ImportSealer,
     org: &str,
     change: &ApprovedChange,
     hash: &[u8; 32],
@@ -249,7 +250,7 @@ pub async fn apply_change(
         .with("proposed_by", change.proposed_by.as_str())
         .with("approved_by", approvers(approvals).join(","));
     let (event, mut applied) = apply_effect(
-        &mut tx, ledger, kek, org, change, &actor, hash, approvals, event,
+        &mut tx, ledger, sealer, org, change, &actor, hash, approvals, event,
     )
     .await?;
 
@@ -291,7 +292,7 @@ pub async fn apply_change(
 async fn apply_effect(
     tx: &mut Transaction<'_, Postgres>,
     ledger: &LedgerStore,
-    kek: &dyn KekProvider,
+    sealer: &dyn ImportSealer,
     org: &str,
     change: &ApprovedChange,
     actor: &ActorId,
@@ -367,17 +368,16 @@ async fn apply_effect(
             file_name,
         } => {
             let password = SecretString::from(password.as_str());
+            let certificate = sealer.seal_import(pfx, &password)?;
             // import_pkcs12_in records its own event; the change event
             // links it to the approvals.
             let receipt = CertificateRepo::new(ledger.clone())
                 .import_pkcs12_in(
                     tx,
-                    kek,
                     &ImportRequest {
                         org,
                         groups: &[],
-                        pfx,
-                        password: &password,
+                        certificate: &certificate,
                         actor,
                     },
                 )
