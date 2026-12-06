@@ -43,9 +43,10 @@ use uuid::Uuid;
 
 use crate::{
     auth::{AuthError, CookieKind, Origin},
-    custody_gateway::{CustodyGateway, DEVICES_PATH, READY_PATH},
+    custody_gateway::{APPROVAL_PATH, CustodyGateway, DEVICES_PATH, READY_PATH},
     http::{Console, check_workspace_context, required_cookie},
     store::{self, Session},
+    webauthn::{Assertion, b64},
 };
 
 /// Total time the site waits for the Vault's answer. There is no retry.
@@ -147,6 +148,7 @@ pub(crate) struct VaultSessions {
     session_url: Url,
     ready_url: Url,
     devices_url: Url,
+    approval_url: Url,
     origin: String,
     timeout: Duration,
 }
@@ -180,6 +182,31 @@ struct WireRequest<'a> {
     proof: &'a str,
     origin: &'a str,
     kind: &'static str,
+}
+
+#[derive(Serialize)]
+struct WireApproval<'a> {
+    proof: &'a str,
+    origin: &'a str,
+    challenge: &'a str,
+    assertion: WireAssertion,
+}
+
+#[derive(Serialize)]
+struct WireAssertion {
+    credential_id: String,
+    authenticator_data: String,
+    client_data_json: String,
+    signature: String,
+    user_handle: Option<String>,
+}
+
+// Unknown fields are ignored on purpose: the contract allows adding fields.
+#[derive(Deserialize)]
+struct WireApproved {
+    credential_id: String,
+    user_id: String,
+    sign_count: u32,
 }
 
 #[derive(Deserialize)]
@@ -248,11 +275,14 @@ impl VaultSessions {
         ready_url.set_path(READY_PATH);
         let mut devices_url = session_url.clone();
         devices_url.set_path(DEVICES_PATH);
+        let mut approval_url = session_url.clone();
+        approval_url.set_path(APPROVAL_PATH);
         Self {
             http,
             session_url,
             ready_url,
             devices_url,
+            approval_url,
             origin,
             timeout,
         }
@@ -345,6 +375,65 @@ impl VaultSessions {
                 pending: reply.pending,
             }),
         })
+    }
+
+    /// Has the Vault verify an approval assertion and advance the passkey's
+    /// counter (`docs/protocol/internal-approval-v1.md`), and returns the new
+    /// counter.
+    ///
+    /// `proof` is the session cookie's hash, `challenge` the proposal's challenge
+    /// and `user` the Workspace user the console resolved for the session. The
+    /// Vault's `403` is [`AuthError::Forbidden`], whatever its reason; a timeout,
+    /// a connection failure, a `503` or an answer that cannot be read is
+    /// [`AuthError::Unavailable`]; a `400` is a bug of this program. An accepted
+    /// answer that names another credential or user than the request is refused:
+    /// the console never records an approval the Vault did not verify for them.
+    /// The Vault's transaction has committed by the time this returns `Ok`.
+    pub(crate) async fn approve(
+        &self,
+        proof: &[u8],
+        challenge: &[u8],
+        assertion: &Assertion,
+        user: &str,
+    ) -> Result<u32, AuthError> {
+        let proof = URL_SAFE_NO_PAD.encode(proof);
+        let challenge = b64(challenge);
+        let body = serde_json::to_vec(&WireApproval {
+            proof: &proof,
+            origin: &self.origin,
+            challenge: &challenge,
+            assertion: WireAssertion {
+                credential_id: b64(&assertion.credential_id),
+                authenticator_data: b64(&assertion.authenticator_data),
+                client_data_json: b64(&assertion.client_data_json),
+                signature: b64(&assertion.signature),
+                user_handle: assertion.user_handle.as_deref().map(b64),
+            },
+        })
+        .map_err(|_| AuthError::Data)?;
+        let response = self
+            .http
+            .post(self.approval_url.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::ACCEPT, "application/json")
+            .timeout(self.timeout)
+            .body(body)
+            .send()
+            .await
+            .map_err(|_| AuthError::Unavailable)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::FORBIDDEN => return Err(AuthError::Forbidden),
+            StatusCode::BAD_REQUEST => return Err(AuthError::Data),
+            _ => return Err(AuthError::Unavailable),
+        }
+        let bytes = read_capped(response).await?;
+        let approved: WireApproved =
+            serde_json::from_slice(&bytes).map_err(|_| AuthError::Unavailable)?;
+        if approved.credential_id != b64(&assertion.credential_id) || approved.user_id != user {
+            return Err(AuthError::Forbidden);
+        }
+        Ok(approved.sign_count)
     }
 
     /// True only when `ready` answers 200. A 404 (a Vault without the login
@@ -634,6 +723,9 @@ async fn session_access<'e>(
     }
     Ok(Some((session, false)))
 }
+
+#[cfg(test)]
+mod approval_tests;
 
 #[cfg(test)]
 mod tests {

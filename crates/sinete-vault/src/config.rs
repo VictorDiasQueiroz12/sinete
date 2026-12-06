@@ -225,6 +225,25 @@ impl Config {
         }) {
             return Err(ConfigError::Invalid("custody.database_max_connections"));
         }
+        // The passkeys are registered and approved for the console's origin, and
+        // the apply-time check verifies them against these settings. When the
+        // settings are present they must name that origin; with none (no change
+        // can be approved) there is nothing to compare.
+        if let Some(custody) = &self.custody {
+            let host = url::Url::parse(&custody.console_origin)
+                .ok()
+                .and_then(|origin| origin.host_str().map(str::to_owned));
+            if !self.approvals.rp_id.is_empty()
+                && host.as_deref() != Some(self.approvals.rp_id.as_str())
+            {
+                return Err(ConfigError::Invalid("approvals.rp_id"));
+            }
+            if !self.approvals.origins.is_empty()
+                && !self.approvals.origins.contains(&custody.console_origin)
+            {
+                return Err(ConfigError::Invalid("approvals.origins"));
+            }
+        }
         if let Some(custody) = self.custody.as_ref().filter(|_| self.grpc_is_configured()) {
             let listen = custody
                 .listen
@@ -292,6 +311,57 @@ mod tests {
         let c: Config =
             toml::from_str("organization = \"acme\"\n[approvals]\nrequired = 3").unwrap();
         assert_eq!(c.approvals.required, 3);
+    }
+
+    #[test]
+    fn approval_settings_must_name_the_console_origin_when_present() {
+        let mut config: Config = toml::from_str(
+            r#"
+            [custody]
+            database_url_file = "/test/database-url"
+            kek_path = "/test/wrapping-key"
+            kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
+            cert_path = "/test/custody.pem"
+            key_path = "/test/custody.key"
+            console_origin = "https://console.example.test"
+            public_origin = "https://vault.example.test"
+            "#,
+        )
+        .unwrap();
+        // Absent settings: nothing to compare.
+        assert!(config.validate().is_ok());
+        config.approvals.rp_id = "console.example.test".to_owned();
+        config.approvals.origins = vec!["https://console.example.test".to_owned()];
+        assert!(config.validate().is_ok());
+
+        let mut other_host = config.clone();
+        other_host.approvals.rp_id = "vault.example.test".to_owned();
+        assert!(matches!(
+            other_host.validate(),
+            Err(ConfigError::Invalid("approvals.rp_id"))
+        ));
+        let mut other_origin = config.clone();
+        other_origin.approvals.origins = vec!["https://vault.example.test".to_owned()];
+        assert!(matches!(
+            other_origin.validate(),
+            Err(ConfigError::Invalid("approvals.origins"))
+        ));
+        // A parent domain is not the host: the RP id must be the console's host.
+        let mut parent = config.clone();
+        parent.approvals.rp_id = "example.test".to_owned();
+        assert!(matches!(
+            parent.validate(),
+            Err(ConfigError::Invalid("approvals.rp_id"))
+        ));
+        // Each setting is checked on its own when only one is present.
+        let mut only_origins = config;
+        only_origins.approvals.rp_id.clear();
+        assert!(only_origins.validate().is_ok());
+        only_origins.approvals.origins = vec!["https://other.example.test".to_owned()];
+        assert!(matches!(
+            only_origins.validate(),
+            Err(ConfigError::Invalid("approvals.origins"))
+        ));
     }
 
     #[test]

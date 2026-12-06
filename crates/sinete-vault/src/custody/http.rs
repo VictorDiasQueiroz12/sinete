@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use uuid::Uuid;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::{Custody, login_http, login_pairing_http, store, tls::Peer};
+use super::{Custody, login_http, login_pairing_http, login_passkeys_http, store, tls::Peer};
 use sinete_keys::a1::{A1Error, CertificateContext};
 
 const MAX_BUNDLE: usize = 1024 * 1024;
@@ -100,6 +100,7 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
             .merge(
                 login_http::internal_routes()
                     .merge(login_pairing_http::internal_routes())
+                    .merge(login_passkeys_http::internal_routes())
                     .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer))
                     .layer(from_fn(login_http::no_store)),
             );
@@ -107,6 +108,7 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
         if state.login.is_some() {
             routes.merge(
                 login_http::browser_routes(&state)
+                    .merge(login_passkeys_http::browser_routes(&state))
                     .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
                     .layer(from_fn(login_http::harden)),
             )

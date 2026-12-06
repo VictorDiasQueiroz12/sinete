@@ -239,6 +239,7 @@ fn test_state(path: &Path, gateway_mode: bool, db: sqlx::PgPool) -> Arc<Custody>
         in_flight: Arc::new(Semaphore::new(2)),
         login: None,
         login_permits: Arc::new(Semaphore::new(1)),
+        approval_permits: Arc::new(Semaphore::new(1)),
     })
 }
 

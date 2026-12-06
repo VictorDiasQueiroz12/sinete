@@ -17,8 +17,9 @@ use uuid::Uuid;
 
 use crate::{
     approval_keys::{Approver, decode_field, relying_party, scope},
-    auth::AuthError,
-    http::{Console, ConsoleState},
+    auth::{AuthError, CookieKind},
+    http::{Console, ConsoleState, required_cookie},
+    session_source::SessionSource,
     store::{Session, audit, user_event},
     webauthn::{Assertion, Challenge, verify_assertion},
 };
@@ -216,7 +217,27 @@ pub(super) async fn approve(
         return Err(AuthError::Data);
     }
     let challenge = Challenge::for_change(&candidate.change_plain);
-    advance_credential(&state, &mut tx, &actor, &challenge, &assertion).await?;
+    match &state.sessions {
+        SessionSource::Database => {
+            advance_credential(&state, &mut tx, &actor, &challenge, &assertion).await?;
+        }
+        // The Vault verifies the assertion against the stored counter and commits
+        // the counter before this transaction records the approval. If the insert
+        // below fails, the counter has moved and the same assertion cannot be
+        // replayed; the approver signs again.
+        //
+        // This transaction holds the proposal row (`open_proposal`, FOR UPDATE)
+        // across the call, because the challenge is computed from that row and the
+        // approval must be recorded against the same bytes. The hold is bounded by
+        // the Vault client's 2-second total timeout (`VAULT_TIMEOUT`, no retry); a
+        // timeout answers 503 and the transaction rolls back with the lock.
+        SessionSource::Vault(vault) => {
+            let proof = required_cookie(&state.origin, &headers, CookieKind::Session)?;
+            vault
+                .approve(&proof, &challenge.0, &assertion, &actor.primary_id)
+                .await?;
+        }
+    }
     let quorum = record(
         &mut tx,
         &session,
