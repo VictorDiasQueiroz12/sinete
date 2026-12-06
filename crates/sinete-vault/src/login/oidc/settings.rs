@@ -657,20 +657,34 @@ mod tests {
 
     #[test]
     fn discovery_refuses_an_ip_literal_issuer_and_endpoints() {
-        let issuer = "https://192.168.1.10/realms/work";
-        assert!(fetch_url(issuer).is_err());
-        let name = "https://login.example.test/realms/work";
-        let parsed = fetch_url(name).unwrap();
-        let mut result = DiscoveryDocument {
-            issuer: name.into(),
-            authorization_endpoint: format!("{name}/auth"),
-            token_endpoint: format!("{name}/redeem"),
-            jwks_uri: format!("{name}/keys"),
+        // Issuer and endpoints share one origin and the issuer matches, so the
+        // literal rule is the only one that can fire.
+        let document = |issuer: &str| DiscoveryDocument {
+            issuer: issuer.into(),
+            authorization_endpoint: format!("{issuer}/auth"),
+            token_endpoint: format!("{issuer}/redeem"),
+            jwks_uri: format!("{issuer}/keys"),
             authorization_response_iss_parameter_supported: true,
             id_token_signing_alg_values_supported: None,
             code_challenge_methods_supported: None,
         };
-        assert!(result.validate(name, &parsed).is_ok());
+        let name = "https://login.example.test/realms/work";
+        let parsed = https_url(name).unwrap();
+        assert!(document(name).validate(name, &parsed).is_ok());
+        for literal in [
+            "https://192.168.1.10/realms/work",
+            "https://127.0.0.1:8443/realms/work",
+            "https://[::1]/realms/work",
+        ] {
+            let parsed = https_url(literal).unwrap();
+            assert!(fetch_url(literal).is_err(), "{literal}");
+            assert!(matches!(
+                document(literal).validate(literal, &parsed),
+                Err(OidcError::InvalidDiscovery)
+            ));
+        }
+        // A literal endpoint under a named issuer is refused as well.
+        let mut result = document(name);
         result.jwks_uri = "https://10.0.0.1/keys".into();
         assert!(result.validate(name, &parsed).is_err());
     }

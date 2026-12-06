@@ -64,16 +64,23 @@ pub struct Origin {
 }
 
 impl Origin {
-    /// Parses a canonical origin: `https`, a host, an optional non-default port,
-    /// no path, query, fragment or credentials.
+    /// Parses a canonical origin: `https`, a DNS name as host (lowercase labels
+    /// of letters, digits and hyphens, a dot, a top-level label with a letter;
+    /// no IP literal, no underscore, no bare `localhost`), an optional
+    /// non-default port, no path, query, fragment or credentials. A
+    /// `*.localhost` name is accepted, as in the console's TLS single sign-on
+    /// profile; the Vault has no plain-HTTP development mode.
     ///
     /// # Errors
     ///
     /// Returns [`OidcError::InvalidConfig`] for anything else.
     pub fn parse(value: &str) -> Result<Self, OidcError> {
         let url = Url::parse(value).map_err(|_| OidcError::InvalidConfig)?;
+        let Some(Host::Domain(host)) = url.host() else {
+            return Err(OidcError::InvalidConfig);
+        };
         if url.scheme() != "https"
-            || url.host().is_none()
+            || !is_dns_name(host)
             || url.port() == Some(0)
             || url.origin().ascii_serialization() != value
         {
@@ -1218,6 +1225,23 @@ fn is_base64url(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
 }
 
+/// The console's rule for a host name (`sinete-site`, `auth.rs`).
+fn is_dns_name(host: &str) -> bool {
+    host.len() <= 253
+        && host
+            .rsplit_once('.')
+            .is_some_and(|(_, last)| last.as_bytes().iter().any(u8::is_ascii_lowercase))
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 fn valid_name(value: &str) -> bool {
     value.trim() == value
         && (1..=120).contains(&value.chars().count())
@@ -2141,6 +2165,8 @@ mod tests {
         for value in [
             "https://vault.example.test",
             "https://vault.example.test:8443",
+            "https://console.localhost:7443",
+            "https://a-b.c1.example.test",
         ] {
             assert_eq!(Origin::parse(value).unwrap().as_str(), value);
         }
@@ -2151,6 +2177,16 @@ mod tests {
             "https://vault.example.test:443",
             "https://user@vault.example.test",
             "https://vault.example.test:0",
+            "https://localhost",
+            "https://localhost:7443",
+            "http://localhost:7403",
+            "https://127.0.0.1",
+            "https://[::1]",
+            "https://my_host.example.test",
+            "https://example.123",
+            "https://-a.example.test",
+            "https://a-.example.test",
+            "https://Vault.Example.test",
             "vault.example.test",
             "",
         ] {
