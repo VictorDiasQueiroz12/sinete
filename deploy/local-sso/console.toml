@@ -2,13 +2,19 @@
 listen = "0.0.0.0:7443"
 origin = "https://console.localhost:7443"
 sso_only = true
-# The Vault in this profile has no session endpoint yet. Goes away in a later slice.
-session_source = "database"
-vault_origin = "https://vault.localhost:7445"
+# Sessions are read through the Vault. "database" is the rollback.
+session_source = "vault"
 
 [console.tls]
 cert_path = "/etc/sinete/console.pem"
 key_path = "/etc/sinete/console.key"
+
+[console.custody_gateway]
+delete_url = "https://vault.localhost:7445/a1/delete"
+session_url = "https://vault.localhost:7445/internal/login/v1/session"
+ca_path = "/etc/sinete/custody-vault-ca.crt"
+cert_path = "/etc/sinete/custody-gateway/client.crt"
+key_path = "/etc/sinete/custody-gateway/client.key"
 
 [database]
 disable_tls_for_local_dev = true

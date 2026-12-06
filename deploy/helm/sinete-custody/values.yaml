@@ -19,6 +19,11 @@ clusterDomain: cluster.local
 gateway:
   image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
   secretRevision: ""
+  # Where the gateway sends the login routes (POST /auth/oidc/login, GET
+  # /auth/oidc/callback, POST /auth/oidc/reauth, POST /auth/logout): "vault"
+  # (the default) or "console". Set it to "console" to roll back. Flip it to
+  # "vault" only after every Vault Pod carries the login endpoints.
+  loginUpstream: vault
   replicas: 2
   serviceAnnotations: {}
   loadBalancerClass: ""

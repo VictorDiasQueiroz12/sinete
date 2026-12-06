@@ -185,6 +185,33 @@ def check_login_wiring(data, session_source, max_connections, optional, oidc, pr
     assert console_egress[-len(rules):] == rules
 
 
+def check_gateway(data, upstream, chart_template, compose_template):
+    """The gateway selects the login upstream by one environment value.
+
+    Compose and the chart ship the same NGINX template (the chart's copy is a
+    link to the Compose file; both are read and compared here). The Deployment
+    gets `LOGIN_UPSTREAM`, and the variable is among those NGINX substitutes.
+    """
+    resources = {(r["kind"], r["metadata"]["name"]): r for r in data if r}
+    with open(chart_template, encoding="utf-8") as chart, open(compose_template, encoding="utf-8") as compose:
+        template = chart.read()
+        assert template == compose.read()
+    rendered = resources["ConfigMap", "sinete-custody-gateway"]["data"]["default.conf.template"]
+    assert rendered.strip() == template.strip()
+    # Both routes of the switch are in the template and keyed on the variable.
+    assert template.count('"${LOGIN_UPSTREAM}:$request_method:$request_uri"') == 2
+    assert "~^vault:POST:/auth/oidc/login$" in template
+    assert "~^console:POST:/auth/(?:logout|oidc/(?:login|reauth))$" in template
+    container = pod_of(resources, "gateway")["containers"][0]
+    env = {var["name"]: var.get("value") for var in container["env"]}
+    assert env["LOGIN_UPSTREAM"] == upstream
+    assert "|LOGIN_UPSTREAM|" in env["NGINX_ENVSUBST_FILTER"]
+    # The moved routes are no longer in the Console map: only the selected map serves them.
+    console_map = template.split("map \"$request_method:$request_uri\" $console_route {")[1].split("\n}\n")[0]
+    for moved in ("auth/oidc/callback", "oidc/(?:login|reauth", "auth/(?:logout"):
+        assert moved not in console_map, moved
+
+
 def check_compose(data):
     configs = {}
     for name in ("console", "vault", "edge"):
@@ -201,11 +228,16 @@ def check_compose(data):
         "vault",
     )
     assert [str(port["published"]) for port in data["services"]["gateway"]["ports"]] == ["443"]
-    # The Compose Vault has no OIDC policy file and so no session endpoint yet.
+    # The Compose Vault carries the login endpoints: it reads the Console's OIDC
+    # file and the Console reads sessions through it. The gateway sends the login
+    # routes to the Vault unless SINETE_CUSTODY_LOGIN_UPSTREAM says otherwise.
     console = tomllib.loads(configs["console"])
-    assert console["console"]["session_source"] == "database"
-    assert "session_url" not in console["console"]["custody_gateway"]
-    assert "oidc_config_file" not in tomllib.loads(configs["vault"])["vault"]["custody"]
+    assert console["console"]["session_source"] == "vault"
+    assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/v1/session"
+    assert tomllib.loads(configs["vault"])["vault"]["custody"]["oidc_config_file"] == "/run/sinete-oidc/config.toml"
+    assert data["services"]["gateway"]["environment"]["LOGIN_UPSTREAM"] == "vault"
+    vault_mounts = {mount["target"]: mount["source"] for mount in data["services"]["vault"]["volumes"]}
+    assert vault_mounts["/run/sinete-oidc/config.toml"] == "/run/test-custody/console/oidc.toml"
 
 
 if __name__ == "__main__":
@@ -213,5 +245,7 @@ if __name__ == "__main__":
         source, connections, optional, oidc = sys.argv[2:6]
         private = sys.argv[6:] == ["private"]
         check_login_wiring(json.load(sys.stdin), source, int(connections), optional, oidc, private)
+    elif sys.argv[1] == "gateway":
+        check_gateway(json.load(sys.stdin), *sys.argv[2:5])
     else:
         {"helm": check_helm, "compose": check_compose}[sys.argv[1]](json.load(sys.stdin))
