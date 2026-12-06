@@ -1,6 +1,8 @@
 //! The Sinete console serves the admin UI and downloads.
 //!
-//! Console authentication uses OIDC single sign-on.
+//! The console holds no login code. Sign-in, sessions, passkey registration,
+//! device pairing and user disabling are served by the Vault; the console
+//! renders pages from what the Vault answers.
 
 mod approval_keys;
 pub mod approvals;
@@ -11,10 +13,7 @@ mod downloads;
 mod history;
 mod http;
 mod inventory;
-mod oidc;
-mod oidc_routes;
 mod policy_admin;
-mod policy_revision;
 pub mod primitives;
 pub mod release_catalog;
 mod review;
@@ -26,19 +25,15 @@ mod usage;
 pub mod user_id;
 pub mod vault;
 pub mod webauthn;
-#[cfg(test)]
-mod webauthn_parity;
 
 pub use auth::AuthError;
 pub use custody_gateway::CustodyGatewayConfig;
-pub use session_source::SessionSourceKind;
 pub use tls::TlsConfig;
 
 use std::future::Future;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::{Router, http::StatusCode, routing::get};
 use serde::Deserialize;
@@ -64,18 +59,12 @@ pub struct Config {
     pub allow_insecure_loopback: bool,
     /// Server identity for native HTTPS, loaded at startup.
     pub tls: Option<TlsConfig>,
-    /// Must be enabled to serve the console UI. Defaults to true.
-    /// Retained so an older configuration that opts out of SSO fails explicitly.
-    pub sso_only: bool,
     /// Public HTTPS origin for A1 uploads. With a custody gateway, defaults to the console origin.
     pub vault_origin: Option<String>,
-    /// Enables a shared public origin and configures the private A1 deletion client.
+    /// Enables a shared public origin and configures the private Vault client:
+    /// the A1 deletion, session, devices and approval endpoints. Required to
+    /// serve the console UI.
     pub custody_gateway: Option<Box<CustodyGatewayConfig>>,
-    /// Where browser sessions are read from. `vault` (the default) asks the
-    /// Vault over the custody gateway's mutual TLS client and needs
-    /// `custody_gateway.session_url`; `database` keeps the direct queries and
-    /// is the rollback. Removed once the login code leaves the console.
-    pub session_source: SessionSourceKind,
     /// Required Workspace approvals when submitting an A1 usage proposal.
     /// Set to the Vault's quorum to enable submission in Custody.
     pub usage_approval_quorum: Option<u8>,
@@ -94,10 +83,8 @@ impl Default for Config {
             origin: None,
             allow_insecure_loopback: false,
             tls: None,
-            sso_only: true,
             vault_origin: None,
             custody_gateway: None,
-            session_source: SessionSourceKind::Vault,
             usage_approval_quorum: None,
             approval_vault_endpoint: None,
             application_pack: None,
@@ -116,63 +103,14 @@ pub fn router() -> Router {
     )
 }
 
-/// Builds the OIDC authentication and admin UI with an existing database pool.
+/// Builds the admin UI with an existing database pool.
 ///
 /// # Errors
 ///
-/// Returns an error if SSO is disabled or if the public origin or OIDC provider
-/// is missing or invalid, or the custody gateway configuration is invalid.
-pub async fn authenticated_router(config: &Config, pool: PgPool) -> Result<Router, AuthError> {
-    if !config.sso_only {
-        return Err(AuthError::LocalAuthDisabled);
-    }
-    http::router(pool, auth::Origin::from_config(config)?, config, None).await
-}
-
-async fn configured_client(config: &Config) -> Result<oidc::OidcClient, AuthError> {
-    if !config.sso_only {
-        return Err(AuthError::LocalAuthDisabled);
-    }
-    oidc::configured(&auth::Origin::from_config(config)?, true)
-        .await
-        .map_err(|error| match error {
-            oidc::OidcError::Http
-            | oidc::OidcError::InvalidResponse
-            | oidc::OidcError::InvalidDiscovery => AuthError::SsoDiscovery,
-            _ => AuthError::RequiredSso,
-        })?
-        .ok_or(AuthError::RequiredSso)
-}
-
-/// Checks the mounted SSO configuration and provider metadata, without modifying the installation.
-///
-/// # Errors
-/// Returns an error for an invalid origin, provider or policy.
-pub async fn check_sso_policy(config: &Config) -> Result<(), AuthError> {
-    configured_client(config).await.map(|_| ())
-}
-
-/// Returns the active SSO revision. Zero identifies the original registration scheme.
-///
-/// # Errors
-/// Returns an error if the migrated installation cannot be read.
-pub async fn active_policy_revision(pool: &PgPool) -> Result<i64, AuthError> {
-    policy_revision::active_revision(pool).await
-}
-
-/// Activates the mounted policy under the schema owner's authority.
-///
-/// # Errors
-/// Returns an error if the policy is invalid, the revision changed or the audit fails.
-pub async fn activate_sso_policy(
-    config: &Config,
-    pool: &PgPool,
-    expected_revision: i64,
-    operator: &str,
-) -> Result<i64, AuthError> {
-    let client = configured_client(config).await?;
-    let origin = config.origin.as_deref().ok_or(AuthError::Origin)?;
-    policy_revision::activate(pool, &client, origin, expected_revision, operator).await
+/// Returns an error if the public origin is missing or invalid, or the custody
+/// gateway configuration is missing or invalid.
+pub fn authenticated_router(config: &Config, pool: PgPool) -> Result<Router, AuthError> {
+    http::router(pool, auth::Origin::from_config(config)?, config, None)
 }
 
 /// Runs the process with an existing pool for the migrated Postgres database.
@@ -192,7 +130,7 @@ pub async fn run_with_pool(
 ///
 /// # Errors
 ///
-/// Fails when rule approval is partially configured, SSO is invalid or a listener fails.
+/// Fails when rule approval is partially configured, the origin or the custody gateway is invalid or a listener fails.
 pub async fn run_with_approvals(
     config: Config,
     pool: PgPool,
@@ -208,24 +146,10 @@ pub async fn run_with_approvals(
         ));
     }
     let origin = auth::Origin::from_config(&config).map_err(io::Error::other)?;
-    let app = http::router(pool.clone(), origin, &config, vault)
-        .await
+    let app = http::router(pool, origin, &config, vault)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
     validate_auth_transport(&config)?;
-    let cleanup = async {
-        let mut interval = tokio::time::interval(Duration::from_secs(60));
-        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            interval.tick().await;
-            if let Err(error) = store::prune_expired(&pool).await {
-                tracing::warn!(error = %error, "unable to prune expired console authentication state");
-            }
-        }
-    };
-    tokio::select! {
-        result = serve(config, app, shutdown) => result,
-        _ = cleanup => Ok(()),
-    }
+    serve(config, app, shutdown).await
 }
 
 /// Runs the health endpoints until `shutdown` resolves.
@@ -302,6 +226,38 @@ mod tests {
                 .unwrap();
             assert_eq!(res.status(), StatusCode::OK, "{path}");
         }
+    }
+
+    #[test]
+    fn the_removed_keys_and_a_missing_session_url_fail_at_parse_time() {
+        let valid = "origin = \"https://console.example.test\"";
+        assert!(toml::from_str::<Config>(valid).is_ok());
+        for removed in [
+            "sso_only = true",
+            "sso_only = false",
+            "session_source = \"vault\"",
+            "session_source = \"database\"",
+        ] {
+            let error = toml::from_str::<Config>(&format!("{valid}\n{removed}"))
+                .unwrap_err()
+                .to_string();
+            let key = removed.split(' ').next().unwrap();
+            assert!(
+                error.contains("unknown field") && error.contains(key),
+                "{error}"
+            );
+        }
+        let gateway = "[custody_gateway]\ndelete_url = \"https://vault.example.test/a1/delete\"\nca_path = \"ca.pem\"\ncert_path = \"cert.pem\"\nkey_path = \"key.pem\"";
+        let error = toml::from_str::<Config>(&format!("{valid}\n{gateway}"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("session_url"), "{error}");
+        assert!(
+            toml::from_str::<Config>(&format!(
+                "{valid}\n{gateway}\nsession_url = \"https://vault.example.test/internal/login/v1/session\""
+            ))
+            .is_ok()
+        );
     }
 
     #[test]

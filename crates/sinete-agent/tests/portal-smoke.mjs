@@ -344,16 +344,13 @@ privileged = "verified_mfa"
 accepted_acr = ["fixture-mfa"]
 max_age_seconds = 120
 `);
-  environment.SINETE_CONSOLE_OIDC_CONFIG = oidc;
-  environment.SINETE_CONSOLE_OIDC_CA_FILE = certificate(pki);
+  environment.SINETE_VAULT_OIDC_CONFIG = oidc;
+  environment.SINETE_VAULT_OIDC_CA_FILE = certificate(pki);
   return shellFile('console.toml',`
 [console]
 listen = "127.0.0.1:${consolePort}"
 origin = "${origin}"
 vault_origin = "${intakeOrigin}"
-sso_only = true
-# This fixture has no Vault session endpoint yet. Goes away in a later slice.
-session_source = "database"
 application_pack = "${pack}"
 [console.tls]
 cert_path = "${certificate('server.pem')}"

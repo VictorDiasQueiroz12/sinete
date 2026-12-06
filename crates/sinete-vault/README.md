@@ -46,9 +46,8 @@ under its own context. The listener returns HTTP status only.
 ## Login endpoints
 
 With an OIDC policy file the custody listener also carries the console's login
-(plan 0003, slice L3). The gateway sends the four browser routes here by
-default (slice L6; `LOGIN_UPSTREAM` or the chart value `gateway.loginUpstream`,
-set to `console` to roll back, see `deploy/custody-gateway/README.md`). Login
+(plan 0003, slice L3). The gateway sends the login, passkey, user-disable and pairing routes here
+(see `deploy/custody-gateway/README.md`). Login
 needs the single-origin gateway mode (`gateway_client_ca`); with a policy file and two
 origins the listener refuses to start.
 
@@ -60,9 +59,7 @@ Where the Vault takes its OIDC inputs, in order of precedence:
   certificate: `oidc_ca_file`, else `SINETE_VAULT_OIDC_CA_FILE`; without either
   the system roots apply.
 
-The Vault never reads the console's `SINETE_CONSOLE_OIDC_CONFIG` and
-`SINETE_CONSOLE_OIDC_CA_FILE`, so a Pod that mounts both keeps the two
-processes' inputs apart. The file has the same formats as the console's. The
+The policy file has the same formats as the console's had. The
 Vault builds the OIDC client in the background, retrying every 30 seconds until
 the provider's discovery works and the policy's fingerprint is the active
 revision (`activate-policy` writes it). It keeps that registration for its

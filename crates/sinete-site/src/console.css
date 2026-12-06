@@ -194,37 +194,6 @@ button:disabled { opacity: .65; cursor: default; }
     cursor: not-allowed;
 }
 
-.key-icon {
-    position: relative;
-    display: inline-block;
-    width: 1.2rem;
-    height: 1.2rem;
-    transform: rotate(-42deg);
-}
-
-.key-icon::before, .key-icon::after {
-    position: absolute;
-    content: "";
-}
-
-.key-icon::before {
-    top: .26rem;
-    left: 0;
-    width: .65rem;
-    height: .65rem;
-    border: 1.5px solid currentColor;
-    border-radius: 50%;
-}
-
-.key-icon::after {
-    top: .52rem;
-    right: 0;
-    width: .48rem;
-    height: .28rem;
-    border-top: 1.5px solid currentColor;
-    border-right: 1.5px solid currentColor;
-}
-
 #status { color: var(--muted); }
 #status:empty { margin: 0; }
 #status:not(:empty) { overflow-wrap: anywhere; }
@@ -627,13 +596,6 @@ button:disabled { opacity: .65; cursor: default; }
 .table-action { min-height: 2.35rem; padding: .38rem .65rem; font-size: .8rem; }
 .table-action:hover { border-color: #ead0cd; background: #fcf0ef; color: #8a3832; }
 
-.console-invite-panel { margin-top: 1rem; }
-.console-invite-panel form { margin-top: .9rem; }
-.console-invite-panel form .primary-action { min-height: 2.75rem; margin-top: .8rem; font-size: .9rem; }
-.console-invite-list { display: grid; gap: .5rem; margin: .8rem 0 0; padding: 0; list-style: none; }
-.console-invite-list li { display: flex; align-items: center; justify-content: space-between; gap: .8rem; padding: .45rem 0; overflow-wrap: anywhere; }
-.console-invite-list button { flex: none; }
-.console-invite-list:empty, .console-invite-list:not(:empty) + .console-invite-empty { display: none; }
 
 .icon-certificate::before {
     inset: .13rem .15rem;

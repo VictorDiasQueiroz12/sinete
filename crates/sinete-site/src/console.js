@@ -1,11 +1,6 @@
 "use strict";
 
 const statusNode = document.querySelector("#status");
-const enrollment = document.querySelector('[data-action="enroll"]');
-let grant = enrollment ? location.hash.slice(1) : "";
-if (grant) {
-    history.replaceState(null, "", "/claim");
-}
 
 const sessionEvents = typeof BroadcastChannel === "function"
     ? new BroadcastChannel("sinete-console-session")
@@ -273,44 +268,16 @@ async function post(path, body, errorMessages = {}) {
         }
         const messages = {
             400: "Confira os dados e tente novamente.",
-            401: "O link, a passkey ou a sessão é inválida ou expirou.",
+            401: "A sessão é inválida ou expirou.",
             403: "Você não tem permissão para essa operação.",
             429: "Muitas tentativas. Aguarde um minuto e tente novamente.",
-            409: "Essa conta ou convite já está em uso ou deixou de estar disponível.",
+            409: "Essa conta já está em uso ou deixou de estar disponível.",
         };
         throw new Error(errorMessages[response.status] || messages[response.status] || "O console não conseguiu concluir o pedido.", {
             cause: response.status,
         });
     }
     return response.status === 204 ? undefined : response.json();
-}
-
-async function passkey(action) {
-    if (!window.isSecureContext || !window.PublicKeyCredential ||
-        typeof PublicKeyCredential.prototype.toJSON !== "function" ||
-        typeof PublicKeyCredential.parseCreationOptionsFromJSON !== "function" ||
-        typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function") {
-        throw new Error("Abra o console em um navegador atualizado com suporte a passkeys.");
-    }
-    if (action === "enroll") {
-        if (!/^[0-9a-f]{64}$/.test(grant)) {
-            throw new Error("Abra o link completo de convite ou de configuração para continuar.");
-        }
-        const options = await post("/auth/enroll/start", { grant });
-        const publicKey = PublicKeyCredential.parseCreationOptionsFromJSON(options);
-        const credential = await navigator.credentials.create({ publicKey });
-        if (!credential) throw new Error("O cadastro da passkey foi cancelado.");
-        await post("/auth/enroll/finish", credential.toJSON());
-        grant = "";
-        location.replace("/?enrolled=1");
-    } else {
-        const options = await post("/auth/login/start");
-        const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-        const credential = await navigator.credentials.get({ publicKey });
-        if (!credential) throw new Error("O login foi cancelado.");
-        await post("/auth/login/finish", credential.toJSON());
-        location.replace("/");
-    }
 }
 
 let busy = false;
@@ -340,11 +307,6 @@ async function perform(button, action, feedback = statusNode) {
     }
 }
 
-if (new URLSearchParams(location.search).has("enrolled")) {
-    history.replaceState(null, "", "/");
-    statusNode.textContent = "Passkey cadastrada. Você já pode entrar.";
-}
-
 function disableAccount(button) {
     if (busy) return;
     const row = button.closest("tr");
@@ -358,20 +320,11 @@ function disableAccount(button) {
     }, feedback);
 }
 
-async function revokeInvite(button) {
-    if (!confirm("Revogar este convite?")) return;
-    await post(`/admin/invites/${button.dataset.id}/revoke`);
-    button.closest("li").remove();
-    statusNode.textContent = "Convite revogado.";
-}
-
 document.addEventListener("click", (event) => {
     const button = event.target.closest("button[data-action]");
     if (!button) return;
     const action = button.dataset.action;
-    if (action === "enroll" || action === "login") {
-        void perform(button, () => passkey(action));
-    } else if (action === "logout") {
+    if (action === "logout") {
         void perform(button, async () => {
             await post("/auth/logout");
             announceSessionChange();
@@ -379,8 +332,6 @@ document.addEventListener("click", (event) => {
         });
     } else if (action === "disable") {
         disableAccount(button);
-    } else if (action === "revoke") {
-        void perform(button, () => revokeInvite(button));
     }
 });
 
@@ -399,43 +350,3 @@ for (const form of document.querySelectorAll("form[data-usage-form]")) {
         }, form.querySelector(".usage-feedback"));
     });
 }
-
-const inviteForm = document.querySelector("#invite");
-inviteForm?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const button = inviteForm.querySelector("button");
-    void perform(button, async () => {
-        const fields = new FormData(inviteForm);
-        const username = fields.get("username");
-        const isAdmin = fields.has("is_admin");
-        const { id, claim_url: link } = await post("/admin/invites", {
-            username,
-            display_name: fields.get("display_name"),
-            is_admin: isAdmin,
-        });
-        const list = document.querySelector("#pending-invites");
-        const row = document.createElement("li");
-        const revoke = document.createElement("button");
-        revoke.type = "button";
-        revoke.textContent = "Revogar";
-        revoke.dataset.action = "revoke";
-        revoke.dataset.id = id;
-        row.append(`${username} · ${isAdmin ? "Administrador" : "Membro"} `, revoke);
-        list.append(row);
-
-        const result = document.querySelector("#invite-result");
-        const input = document.querySelector("#invite-link");
-        input.value = link;
-        result.hidden = false;
-        input.select();
-        inviteForm.reset();
-        statusNode.textContent = "Convite criado.";
-    });
-});
-window.addEventListener("pagehide", () => {
-    const link = document.querySelector("#invite-link");
-    if (link) {
-        link.value = "";
-        document.querySelector("#invite-result").hidden = true;
-    }
-});

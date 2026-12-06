@@ -83,7 +83,6 @@ secrecy = "0.10.3"
 # Policy, auth
 cedar-policy = "4.15.0"
 jsonwebtoken = { version = "12.0.0", default-features = false }
-passki = { version = "=0.4.0", default-features = false }
 webauthn-rs = "0.6.2"
 # Passkeys: CBOR of WebAuthn attestation objects and COSE keys (the console
 # verifies the WebAuthn subset it needs with aws-lc-rs, see

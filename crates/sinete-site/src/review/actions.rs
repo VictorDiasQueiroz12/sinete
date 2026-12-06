@@ -1,7 +1,7 @@
-//! Verify and store a Custody administrator's assertion over exact A1 usage
-//! bytes. The Vault independently verifies it again before applying.
+//! Store a Custody administrator's assertion over exact proposal bytes after
+//! the Vault verified it and advanced the passkey's counter. The Vault
+//! independently verifies it again before applying.
 
-use aws_lc_rs::constant_time::verify_slices_are_equal;
 use axum::{
     Json,
     extract::{Path, State},
@@ -16,12 +16,11 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    approval_keys::{Approver, decode_field, relying_party, scope},
-    auth::{AuthError, CookieKind},
-    http::{Console, ConsoleState, required_cookie},
-    session_source::SessionSource,
+    approval_keys::{Approver, decode_field, scope},
+    auth::AuthError,
+    http::{ConsoleState, required_cookie},
     store::{Session, audit, user_event},
-    webauthn::{Assertion, Challenge, verify_assertion},
+    webauthn::Assertion,
 };
 
 use super::apply;
@@ -150,56 +149,6 @@ pub(super) fn scope_matches(
     }
 }
 
-/// The key and counter of `primary_id`'s passkey `credential_id`, locked, if it
-/// counts toward the quorum. A passkey that does not count cannot approve.
-async fn counting_credential(
-    tx: &mut Transaction<'_, Postgres>,
-    primary_id: &str,
-    credential_id: &[u8],
-) -> Result<(Vec<u8>, i64), AuthError> {
-    sqlx::query_as(
-        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
-         WHERE credential_id = $1 AND user_id = $2 AND counts FOR UPDATE",
-    )
-    .bind(credential_id)
-    .bind(primary_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(AuthError::Forbidden)
-}
-
-async fn advance_credential(
-    state: &Console,
-    tx: &mut Transaction<'_, Postgres>,
-    approver: &Approver,
-    challenge: &Challenge,
-    assertion: &Assertion,
-) -> Result<(), AuthError> {
-    if assertion
-        .user_handle
-        .as_ref()
-        .is_some_and(|handle| verify_slices_are_equal(handle, &approver.user_handle).is_err())
-    {
-        return Err(AuthError::Forbidden);
-    }
-    let (key, old_counter) =
-        counting_credential(tx, &approver.primary_id, &assertion.credential_id).await?;
-    let counter = u32::try_from(old_counter).map_err(|_| AuthError::Data)?;
-    let verified = verify_assertion(&relying_party(state), challenge, assertion, &key, counter)
-        .map_err(|_| AuthError::Forbidden)?;
-    sqlx::query(
-        "UPDATE public.console_webauthn_credentials
-         SET sign_count = $3, last_used_at = clock_timestamp()
-         WHERE credential_id = $1 AND user_id = $2",
-    )
-    .bind(&assertion.credential_id)
-    .bind(&approver.primary_id)
-    .bind(i64::from(verified))
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
 async fn record(
     tx: &mut Transaction<'_, Postgres>,
     session: &Session,
@@ -275,28 +224,22 @@ pub(super) async fn approve(
     {
         return Err(AuthError::Data);
     }
-    let challenge = Challenge::for_change(&candidate.change_plain);
-    match &state.sessions {
-        SessionSource::Database => {
-            advance_credential(&state, &mut tx, &actor, &challenge, &assertion).await?;
-        }
-        // The Vault verifies the assertion against the stored counter and commits
-        // the counter before this transaction records the approval. If the insert
-        // below fails, the counter has moved and the same assertion cannot be
-        // replayed; the approver signs again.
-        //
-        // This transaction holds the proposal row (`open_proposal`, FOR UPDATE)
-        // across the call, because the challenge is computed from that row and the
-        // approval must be recorded against the same bytes. The hold is bounded by
-        // the Vault client's 2-second total timeout (`VAULT_TIMEOUT`, no retry); a
-        // timeout answers 503 and the transaction rolls back with the lock.
-        SessionSource::Vault(vault) => {
-            let proof = required_cookie(&state.origin, &headers, CookieKind::Session)?;
-            vault
-                .approve(&proof, &challenge.0, &assertion, &actor.primary_id)
-                .await?;
-        }
-    }
+    let challenge = challenge_of(&candidate.change_plain);
+    // The Vault verifies the assertion against the stored counter and commits
+    // the counter before this transaction records the approval. If the insert
+    // below fails, the counter has moved and the same assertion cannot be
+    // replayed; the approver signs again.
+    //
+    // This transaction holds the proposal row (`open_proposal`, FOR UPDATE)
+    // across the call, because the challenge is computed from that row and the
+    // approval must be recorded against the same bytes. The hold is bounded by
+    // the Vault client's 2-second total timeout (`VAULT_TIMEOUT`, no retry); a
+    // timeout answers 503 and the transaction rolls back with the lock.
+    let proof = required_cookie(&state.origin, &headers)?;
+    state
+        .sessions
+        .approve(&proof, &challenge, &assertion, &actor.primary_id)
+        .await?;
     let quorum = record(
         &mut tx,
         &session,
@@ -368,59 +311,5 @@ mod tests {
         assert!(
             scope_matches(&bytes, &[0; 32], proposer, proposal, grant.organization_id).is_none()
         );
-    }
-}
-
-#[cfg(all(test, sinete_db_tests))]
-#[allow(
-    clippy::unwrap_used,
-    reason = "a failed fixture must fail its database test"
-)]
-mod credential_tests {
-    use sqlx::PgPool;
-
-    use super::*;
-
-    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-    async fn only_a_passkey_that_counts_can_approve(pool: PgPool) {
-        sqlx::query("INSERT INTO public.console_organizations (id, name) VALUES ('org', 'Org')")
-            .execute(&pool)
-            .await
-            .unwrap();
-        sqlx::query(
-            "INSERT INTO public.console_users
-                 (id, org_id, email, display_name, origin, webauthn_user_handle)
-             VALUES ('user:me', 'org', 'me@example.test', 'Me', 'sso', decode(repeat('01', 16), 'hex'))",
-        )
-        .execute(&pool)
-        .await
-        .unwrap();
-        for (id, counts) in [(1u8, true), (2u8, false)] {
-            sqlx::query(
-                "INSERT INTO public.console_webauthn_credentials
-                 (credential_id, user_id, public_key_cose, public_key_sec1, aaguid, label, counts)
-                 VALUES ($1, 'user:me', decode(repeat('01', 64), 'hex'), decode(repeat('02', 65), 'hex'),
-                         decode(repeat('00', 16), 'hex'), 'Key', $2)",
-            )
-            .bind(vec![id; 16])
-            .bind(counts)
-            .execute(&pool)
-            .await
-            .unwrap();
-        }
-        let mut tx = pool.begin().await.unwrap();
-        assert!(
-            counting_credential(&mut tx, "user:me", &[1; 16])
-                .await
-                .is_ok()
-        );
-        assert!(matches!(
-            counting_credential(&mut tx, "user:me", &[2; 16]).await,
-            Err(AuthError::Forbidden)
-        ));
-        assert!(matches!(
-            counting_credential(&mut tx, "user:other", &[1; 16]).await,
-            Err(AuthError::Forbidden)
-        ));
     }
 }
