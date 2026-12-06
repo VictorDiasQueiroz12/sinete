@@ -1,5 +1,5 @@
 [package]
-name = "sinete-custody-console"
+name = "sinete-site"
 description = "Sinete console for certificate custody and SSO"
 license = "AGPL-3.0-only"
 version.workspace = true

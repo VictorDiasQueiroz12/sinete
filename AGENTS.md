@@ -18,7 +18,7 @@ the commit fails, the action does not happen.
 | `sinete-core` | Domain types, `audit`, `ledger` chain, crypto primitives. No network, no database. | Apache-2.0 |
 | `sinete-db` | sqlx migrations, per-process roles, ledger store, queues | AGPL-3.0-only |
 | `sinete-proto` | Generated gRPC code from `proto/` | Apache-2.0 |
-| `sinete-vault` / `sinete-portal` / `sinete-custody-console` | One process each (`vault`, `edge`, `console`); the console also holds the release catalog, vault client and WebAuthn code | AGPL-3.0-only |
+| `sinete-vault` / `sinete-portal` / `sinete-site` | One process each (`vault`, `edge`, `console`); the console also holds the release catalog, vault client and WebAuthn code | AGPL-3.0-only |
 | `sinete-packs` | Country pack data loaders and the application registry (moved out of `sinete-portal`; vault has its own parser module) | AGPL-3.0-only |
 | `sinete-tasks` | Background tasks (upload, checkpoints, export, verify) | AGPL-3.0-only |
 | `sinete-keys` | Server-side key providers: the vault KEK slot (`kek`) and the imported A1 certificate code (`a1`, `import`), all moved out of `sinete-vault` | AGPL-3.0-only |

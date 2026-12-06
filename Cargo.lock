@@ -5234,9 +5234,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sinete-core",
- "sinete-custody-console",
  "sinete-db",
  "sinete-portal",
+ "sinete-site",
  "sinete-vault",
  "tokio",
  "toml",
@@ -5315,40 +5315,6 @@ dependencies = [
  "time",
  "uuid",
  "x509-cert",
- "zeroize",
-]
-
-[[package]]
-name = "sinete-custody-console"
-version = "0.1.0-alpha.5"
-dependencies = [
- "aws-lc-rs",
- "axum",
- "axum-server",
- "base64 0.23.1",
- "ciborium",
- "http-body-util",
- "jsonwebtoken",
- "maud",
- "passki",
- "reqwest",
- "rustls",
- "secrecy",
- "serde",
- "serde_json",
- "sinete-core",
- "sinete-db",
- "sinete-proto",
- "sqlx",
- "thiserror 2.0.21",
- "tokio",
- "tokio-util",
- "toml",
- "tonic",
- "tower",
- "tracing",
- "url",
- "uuid",
  "zeroize",
 ]
 
@@ -5458,6 +5424,40 @@ name = "sinete-rc2-ffi"
 version = "0.1.0-alpha.5"
 dependencies = [
  "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "sinete-site"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "aws-lc-rs",
+ "axum",
+ "axum-server",
+ "base64 0.23.1",
+ "ciborium",
+ "http-body-util",
+ "jsonwebtoken",
+ "maud",
+ "passki",
+ "reqwest",
+ "rustls",
+ "secrecy",
+ "serde",
+ "serde_json",
+ "sinete-core",
+ "sinete-db",
+ "sinete-proto",
+ "sqlx",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tonic",
+ "tower",
+ "tracing",
+ "url",
+ "uuid",
  "zeroize",
 ]
 

@@ -109,7 +109,7 @@ enum LedgerCmd {
 struct Config {
     vault: sinete_vault::Config,
     edge: sinete_portal::Config,
-    console: Option<sinete_custody_console::Config>,
+    console: Option<sinete_site::Config>,
     database: admin::DatabaseConfig,
     console_services: Option<admin::ProcessServices>,
     edge_services: Option<admin::EdgeServices>,
@@ -144,10 +144,9 @@ async fn main() -> Result<()> {
             "local administrator enrollment is disabled; configure OIDC and sign in through SSO"
         ),
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
-        Cmd::CheckPolicy => Ok(sinete_custody_console::check_sso_policy(admin::custody(
-            config.console.as_ref(),
-        )?)
-        .await?),
+        Cmd::CheckPolicy => {
+            Ok(sinete_site::check_sso_policy(admin::custody(config.console.as_ref())?).await?)
+        }
         Cmd::ActivatePolicy {
             database,
             expected_revision,

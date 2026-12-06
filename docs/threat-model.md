@@ -130,7 +130,7 @@ from a session that it created before revocation.
 | D | Floods of tunnels or large bodies | Body limits (413), vault timeouts, `Sign` never retried; HPA | No per-user rate limit on the edge yet |
 | E | A PC reaches portals outside the policy | Only listed hosts are tunneled with a certificate; observation mode records unlisted hosts without one | Observation mode tunnels unlisted hosts of the observed domains (no certificate) |
 
-### Console: browser security, OIDC and quorum (`sinete_custody_console`)
+### Console: browser security, OIDC and quorum (`sinete_site`)
 
 Server-side sessions (`__Host-` cookie, strict CSP), exact `Origin` and
 `Sec-Fetch-Site` checks on browser writes, OIDC with PKCE and MFA verified
@@ -150,11 +150,11 @@ console submits them.
 | S | Phished credentials; rogue IdP | No password login. Require MFA from the configured issuer. Bind approval passkeys to the console origin | The custody console has no login rate limit of its own; it relies on the IdP |
 | T | A change altered between approval and application | Approvals sign SHA-256 of the canonical bytes; the vault re-verifies the quorum and the base version | — |
 | R | An admin denies approving | Each approval is a WebAuthn signature stored and recorded | — |
-| I | Session theft, XSS, cross-site writes | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script, exact `Origin` and `Sec-Fetch-Site` checks (`crates/sinete-custody-console/src/http.rs`, `auth.rs`) | No CSRF synchronizer token and no idle session timeout: a session lives until its absolute expiry |
+| I | Session theft, XSS, cross-site writes | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script, exact `Origin` and `Sec-Fetch-Site` checks (`crates/sinete-site/src/http.rs`, `auth.rs`) | No CSRF synchronizer token and no idle session timeout: a session lives until its absolute expiry |
 | D | Login brute force locks users out | Sign-in is delegated to the OIDC provider | The old per-account window is gone |
 | E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the approval passkeys that the vault reads.** A console compromise with its database role can add a passkey to an admin account and so manufacture approvals. The ledger records registrations, but nothing requires a quorum for them yet. Local admin groups (`20261128000030_vault_reads_console_admins.sql`) are still read by the vault, but only the removed console managed them |
 
-### Custody Console: OIDC policy (`sinete_custody_console`)
+### Custody Console: OIDC policy (`sinete_site`)
 
 In alpha.3, a Custody installation can activate a v1 policy for one OIDC
 client. The IdP is inside the authorization trust boundary for user identity,
