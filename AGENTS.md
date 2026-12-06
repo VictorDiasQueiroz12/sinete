@@ -19,10 +19,16 @@ the commit fails, the action does not happen.
 | `sinete-db` | sqlx migrations, per-process roles, ledger store, queues | AGPL-3.0-only |
 | `sinete-proto` | Generated gRPC code from `proto/` | Apache-2.0 |
 | `sinete-vault` / `sinete-edge` / `sinete-console` | One process each | AGPL-3.0-only |
+| `sinete-custody-console` | Console pieces for custody (built on `sinete-console`) | AGPL-3.0-only |
+| `sinete-tasks` | Background tasks (upload, checkpoints, export, verify) | AGPL-3.0-only |
+| `sinete-rc2-ffi` | RC2-40 compatibility for legacy PKCS#12 imports (FFI) | AGPL-3.0-only |
 | `sinete` | The binary and CLI | AGPL-3.0-only |
 | `sinete-agent*`, `sinete-ksp`, `sinete-pkcs11` | PC side | Apache-2.0 |
 
-Apache-2.0 crates must never depend on AGPL-3.0 crates.
+Apache-2.0 crates must never depend on AGPL-3.0 crates. The test
+`crates/sinete/tests/boundaries.rs` enforces this and pins every edge between
+workspace crates; a new dependency between workspace crates must be added to
+its `ALLOWED_EDGES` list in the same pull request.
 
 ## Dependencies
 

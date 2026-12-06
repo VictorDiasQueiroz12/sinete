@@ -5317,6 +5317,7 @@ dependencies = [
  "rustls-pki-types",
  "secrecy",
  "serde",
+ "serde_json",
  "sinete-console",
  "sinete-core",
  "sinete-custody-console",
