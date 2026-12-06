@@ -36,7 +36,7 @@ use std::{future::Future, io, net::SocketAddr};
 use axum::{Router, http::StatusCode, routing::get};
 pub use config::{
     ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig, Installation,
-    KekConfig, LoginConfig, TlsConfig,
+    KekConfig, LoginConfig, TlsConfig, check_public_origin,
 };
 pub use custody::CustodyConfig;
 use tokio::{net::TcpListener, sync::watch};

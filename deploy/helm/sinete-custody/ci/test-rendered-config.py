@@ -7,31 +7,6 @@ import sys
 import tomllib
 from urllib.parse import urlsplit
 
-# Keys that earlier releases had. No rendered file may carry one.
-REMOVED_KEYS = {
-    "database": {"disable_tls_for_local_dev"},
-    "console": {"origin", "vault_origin", "allow_insecure_loopback", "sso_only", "session_source"},
-    "console_services": {"kek_file"},
-}
-REMOVED_VAULT_KEYS = {
-    "database": {"disable_tls_for_local_dev"},
-    "approvals": {"rp_id", "origins"},
-    "custody": {
-        "console_origin", "public_origin", "disable_database_tls_for_local_dev",
-        "allow_private_addresses", "oidc_config_file", "oidc_ca_file",
-    },
-}
-
-
-def check_no_removed_keys(config):
-    """A rendered file has none of the keys that were removed or moved to the top level."""
-    for table, keys in REMOVED_KEYS.items():
-        assert not keys & config.get(table, {}).keys(), (table, keys & config.get(table, {}).keys())
-    vault = config.get("vault", {})
-    for table, keys in REMOVED_VAULT_KEYS.items():
-        assert not keys & vault.get(table, {}).keys(), (table, keys & vault.get(table, {}).keys())
-    assert "legacy_tls" not in json.dumps(config)
-
 
 def origin_parts(origin):
     """The host and the authority of a public origin: what the gateway's PUBLIC_HOST and PUBLIC_AUTHORITY must be."""
@@ -53,7 +28,6 @@ def check_agent(contents, storage, console_address, vault_host):
     internal_vault = f"https://{vault_host}:7411"
 
     for config in (console, vault, edge):
-        check_no_removed_keys(config)
         assert "unsafe" not in config, "no unsafe switch is on in a deployment profile"
     assert vault["public_origin"] == console["public_origin"]
     assert vault["vault"]["custody_rpc_only"] is True
@@ -183,17 +157,16 @@ def check_login_wiring(data, max_connections, optional, oidc, private=False, rep
 
     # Console configuration: the source and the session endpoint on the custody listener.
     console = tomllib.loads(resources["ConfigMap", "sinete-custody-console"]["data"]["sinete.toml"])
-    check_no_removed_keys(console)
     assert "unsafe" not in console and "login" not in console
     gateway = console["console"]["custody_gateway"]
-    assert gateway["session_url"] == f"https://{vault_host}:7445/internal/login/v1/session"
+    assert gateway["session_url"] == f"https://{vault_host}:7445/internal/login/session"
     assert gateway["delete_url"] == f"https://{vault_host}:7445/a1/delete"
     assert gateway["ca_path"] == "/run/secrets/sinete/vault/ca.crt"
     assert gateway["cert_path"] == "/run/secrets/sinete/vault/tls.crt"
     assert gateway["key_path"] == "/run/secrets/sinete/vault/tls.key"
 
     # The Console's readiness is /readyz, which asks the
-    # Vault's /internal/login/v1/ready, so it does not go ready against an old Vault Pod.
+    # Vault's /internal/login/ready, so it does not go ready against an old Vault Pod.
     console_container = pod_of(resources, "console")["containers"][0]
     assert console_container["readinessProbe"]["httpGet"] == {"scheme": "HTTPS", "path": "/readyz", "port": "https"}
     assert console_container["startupProbe"]["httpGet"]["path"] == "/livez"
@@ -204,7 +177,6 @@ def check_login_wiring(data, max_connections, optional, oidc, private=False, rep
 
     # Vault configuration: the top-level [login] table and the pool; no environment variable carries a path.
     vault = tomllib.loads(resources["ConfigMap", "sinete-custody-vault"]["data"]["sinete.toml"])
-    check_no_removed_keys(vault)
     custody = vault["vault"]["custody"]
     assert custody["database_max_connections"] == max_connections
     assert vault["login"]["policy_file"] == f"{config_paths}/config.toml"
@@ -353,13 +325,17 @@ def check_compose(data, readme):
     gateway_env = data["services"]["gateway"]["environment"]
     check_origin_agreement([console["public_origin"], vault["public_origin"]], gateway_env)
     assert console["public_origin"] == "https://custody.example.test"
+    # The profile publishes port 443 only, so the origin has no port and the
+    # authority is the host (the lab, whose origin has a port, is checked in
+    # deploy/local-sso/test_gateway_origin.py).
+    assert gateway_env["PUBLIC_HOST"] == gateway_env["PUBLIC_AUTHORITY"] == "custody.example.test"
     # The Compose Vault carries the login endpoints: its [login] table names the
     # policy file and the Console reads sessions through it. The gateway sends the
     # login routes to the Vault; no other value of the variable routes them.
-    assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/v1/session"
+    assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/session"
     assert vault["login"]["policy_file"] == "/run/sinete-oidc/config.toml"
-    # Compose provisions no release cache; the operator adds console.release_cache_dir with a mount.
-    assert "release_cache_dir" not in console["console"]
+    # The release cache is console/releases/ of the provisioned state, mounted read-only with it.
+    assert console["console"]["release_cache_dir"] == "/run/sinete/releases"
     assert "LOGIN_UPSTREAM" not in gateway_env
     for name, service in data["services"].items():
         assert not any(key.startswith("SINETE_") for key in service.get("environment", {})), name
@@ -372,7 +348,6 @@ def check_policy_job(data, with_ca, private):
     """The policy Job reads the same three top-level settings as the Vault, from its ConfigMap and no variable."""
     resources = {(r["kind"], r["metadata"]["name"]): r for r in data if r}
     config = tomllib.loads(resources["ConfigMap", "sinete-custody-policy"]["data"]["sinete.toml"])
-    check_no_removed_keys(config)
     assert set(config) <= {"public_origin", "login", "unsafe"}, config.keys()
     assert config["public_origin"] == "https://custody.example.test"
     assert config["login"]["policy_file"] == "/run/secrets/sinete/oidc/config.toml"

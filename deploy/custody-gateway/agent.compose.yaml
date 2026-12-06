@@ -42,6 +42,8 @@ configs:
       [console]
       listen = "0.0.0.0:7443"
       # Browser sessions are always read through the Vault (custody_gateway.session_url).
+      # The release catalog, read-only: console/releases/ of the state directory.
+      release_cache_dir = "/run/sinete/releases"
       approval_vault_endpoint = "https://vault:7411"
       usage_approval_quorum = ${SINETE_CUSTODY_APPROVAL_QUORUM:-2}
       application_pack = "/etc/sinete/packs/pack.toml"
@@ -53,7 +55,7 @@ configs:
 
       [console.custody_gateway]
       delete_url = "https://vault:7445/a1/delete"
-      session_url = "https://vault:7445/internal/login/v1/session"
+      session_url = "https://vault:7445/internal/login/session"
       ca_path = "/run/sinete/vault-ca.crt"
       cert_path = "/run/sinete/client.crt"
       key_path = "/run/sinete/client.key"

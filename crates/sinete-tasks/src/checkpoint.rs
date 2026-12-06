@@ -57,6 +57,7 @@ use crate::s3::S3Client;
 use crate::signer::CheckpointSigner;
 use crate::tsa_client::TsaClient;
 
+// A fixed hash input, not a version: uploaded checkpoints are signed over it.
 const STATEMENT_DOMAIN: &[u8] = b"sinete.checkpoint.v1";
 
 /// The fields a checkpoint signs.

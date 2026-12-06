@@ -26,7 +26,7 @@ pub enum AuthError {
     Origin,
     /// The custody gateway URLs or mutual TLS configuration are invalid or missing.
     #[error(
-        "configure console.custody_gateway with delete_url and session_url (private HTTPS URLs ending in /a1/delete and /internal/login/v1/session), ca_path, cert_path and key_path (the CA bundle and the client identity)"
+        "configure console.custody_gateway with delete_url and session_url (private HTTPS URLs ending in /a1/delete and /internal/login/session), ca_path, cert_path and key_path (the CA bundle and the client identity)"
     )]
     CustodyGateway,
     /// `console.release_cache_dir` is not an absolute path to an existing directory.

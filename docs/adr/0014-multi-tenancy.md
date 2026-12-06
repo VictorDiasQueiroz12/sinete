@@ -2,6 +2,10 @@
 
 Status: proposed
 
+Note, 2026-12-06: the hidden `sinete init` stub that the text below calls
+"today" was removed from the binary. `sinete init` here is a planned command
+that does not exist yet.
+
 Checked against: v0.1.0-alpha.5. Paths are relative to the repo root.
 Citations were re-read against that checkout unless marked "(from the code survey, not
 re-read)". Everything below is design; none of it is implemented or measured.
@@ -264,10 +268,10 @@ same binary, `sinete operator`, deployed only in SaaS as its own Deployment. It
 is not the exposed part and not the key part, so no second database credential
 sits in the exposed part. It has its own database role (B17), limited to the
 tenant life-cycle tables: `tenants`, `tenant_hostnames` and the table that holds
-the KEK reference. It is not part of tenant protocol v1. It
+the KEK reference. It is not part of tenant protocol. It
 has its own hostname and its own identity realm, with its own authorization
 server, tokens and WebAuthn relying party id, and it is never served on a
-tenant hostname. Protocol v1 has no `/v1/operator` route and no `operator`
+tenant hostname. The protocol has no `/api/operator` route and no `operator`
 scope. A test must show that no operator route resolves on a tenant host.
 Operators authenticate with external SSO and WebAuthn too (P1), in the
 operator realm, separate from every tenant.

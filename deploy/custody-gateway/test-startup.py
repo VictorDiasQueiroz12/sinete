@@ -16,7 +16,7 @@ from uuid import uuid4
 DIRECTORY = Path(__file__).resolve().parent
 HOST = "gateway.test"
 FIXTURE_IMAGE = "node:24-alpine@sha256:da569d43a16b0fb87cfd57abdbf55e8bf7175a19683ebca4328bbddb68061a4c"
-EDGE_ALPN = "sinete-edge/1"
+EDGE_ALPN = "sinete-edge"
 PAYLOAD = bytes(range(256)) * 2
 
 
@@ -523,7 +523,8 @@ def check_routing():
             browser = tls_context(fixtures, ["http/1.1"])
             wait_for_console(port, browser)
             verify_http_routes(port, browser)
-            similar_alpn = tls_context(fixtures, ["sinete-edge/10", "http/1.1"])
+            # The retired identifier and a near miss both stay with the Console.
+            similar_alpn = tls_context(fixtures, ["sinete-edge/1", "sinete-edge2", "http/1.1"])
             assert http_request(port, similar_alpn, "GET", "/login") == (
                 200, b"console fixture GET /login",
             )

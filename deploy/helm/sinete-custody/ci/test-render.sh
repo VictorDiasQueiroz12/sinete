@@ -58,12 +58,9 @@ check_login "$(render --values "$here/values.yaml" --set unsafe.privateIdpAddres
 check_gateway "$agent"
 
 # values.schema.json refuses every value the chart does not have, in every stage:
-# the ones removed in earlier releases and a misspelled one. The failure names the
+# one unknown value at the top level and one inside a table. The failure names the
 # value (its parent and its name, as the schema reports them).
-for removed in gateway.loginUpstream=vault console.sessionSource=vault secrets.consoleOidc=x \
-    secrets.consoleOidcCa=x secrets.consoleOidcClientSecret=x vault.oidcAllowPrivateAddresses=true \
-    vault.replicaz=2 unsafe.privateIdpAddress=true publicHostt=x agent.enabld=true \
-    networkPolicy.oidcEgres=x; do
+for removed in publicHostt=x vault.replicaz=2; do
     for stage in runtime migration policy; do
         if message=$(render --values "$here/values.yaml" --set stage="$stage" \
             --set-string policy.operator=fixture --set-string policy.expectedRevision=0 \
@@ -83,12 +80,20 @@ for removed in gateway.loginUpstream=vault console.sessionSource=vault secrets.c
     done
 done
 
-for bad in unsafe.privateIdpAddresses=yes unsafe.privateIdpAddresses=true vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
+# publicHost is a lowercase DNS host name: no port (the origin is always on 443),
+# no uppercase, no bare label, no address.
+for bad in unsafe.privateIdpAddresses=yes unsafe.privateIdpAddresses=true vault.databaseMaxConnections=0 vault.databaseMaxConnections=101 \
+    publicHost=custody.example.test:8443 publicHost=Custody.example.test publicHost=localhost publicHost=203.0.113.7; do
     if render --values "$here/values.yaml" --set-string "$bad" >/dev/null 2>&1; then
         printf 'Rendered with the invalid value %s.\n' "$bad" >&2
         exit 1
     fi
 done
+
+# Replicas may be 0, and a resource quantity is a string or a number under any resource name.
+render --values "$here/values.yaml" --set console.replicas=0 >/dev/null
+render --values "$here/values.yaml" \
+    --set-json 'vault.resources={"requests":{"cpu":0.5,"memory":"128Mi","ephemeral-storage":"1Gi"},"limits":{"memory":536870912}}' >/dev/null
 
 if render --values "$here/agent-values.yaml" --set-json 'networkPolicy.portalEgress=[]' >/dev/null 2>&1; then
     printf 'Agent deployment rendered without a portal egress policy.\n' >&2

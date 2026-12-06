@@ -113,22 +113,19 @@ async fn main() -> Result<()> {
 
     match cli.command {
         Cmd::All => {
-            config.check_listeners(Scope::All)?;
+            before_start(&config, Scope::All)?;
             run_all(cli.config.as_deref(), config.console.is_some()).await
         }
         Cmd::Vault => {
-            config.check_listeners(Scope::Vault)?;
-            config.warn_unsafe();
+            before_start(&config, Scope::Vault)?;
             Ok(sinete_vault::run(config.vault, shutdown_signal()).await?)
         }
         Cmd::Edge => {
-            config.check_listeners(Scope::Edge)?;
-            config.warn_unsafe();
+            before_start(&config, Scope::Edge)?;
             admin::edge(config.edge, &config.database, config.edge_services).await
         }
         Cmd::Console => {
-            config.check_listeners(Scope::Console)?;
-            config.warn_unsafe();
+            before_start(&config, Scope::Console)?;
             admin::console(config.console, &config.database, config.console_services).await
         }
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
@@ -168,6 +165,19 @@ async fn main() -> Result<()> {
             command: LedgerCmd::Verify(args),
         } => admin::verify(&args).await,
     }
+}
+
+/// What a command does before it serves: the checks that span the file, then
+/// one warning for each `[unsafe]` switch that its process reads. Returns the
+/// warning lines it logged. Every arm of [`main`] that starts a process calls
+/// it with the process's own scope, and a test fails when one does not.
+fn before_start(config: &Config, scope: Scope) -> Result<Vec<String>> {
+    config.check_listeners(scope)?;
+    let lines = config.unsafe_warnings(scope);
+    for line in &lines {
+        tracing::warn!("{line}");
+    }
+    Ok(lines)
 }
 
 /// Starts the vault and edge, and the console when `[console]` is configured,
@@ -312,6 +322,53 @@ enum Scope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_process_start_warns_only_about_the_switches_it_reads() {
+        let config = Config::parse(
+            "[unsafe]\ndatabase_tls_disabled = true\nprivate_idp_addresses = true\n[console]",
+        )
+        .unwrap();
+        let lines = |scope| before_start(&config, scope).unwrap();
+        let vault = lines(Scope::Vault);
+        assert_eq!(vault.len(), 2, "{vault:?}");
+        for scope in [Scope::Edge, Scope::Console] {
+            let lines = lines(scope);
+            assert_eq!(lines.len(), 1, "{scope:?}: {lines:?}");
+            assert!(
+                lines[0].contains("unsafe.database_tls_disabled"),
+                "{lines:?}"
+            );
+        }
+        // The parent of `sinete all` reads neither; each child warns for itself.
+        assert!(lines(Scope::All).is_empty());
+        let off = Config::parse("[console]").unwrap();
+        assert!(before_start(&off, Scope::Vault).unwrap().is_empty());
+    }
+
+    #[test]
+    fn every_arm_that_starts_a_process_calls_before_start_with_its_scope() {
+        let source = include_str!("main.rs");
+        let from = source.find("async fn main()").unwrap();
+        let to = source
+            .find("/// What a command does before it serves")
+            .unwrap();
+        let body = &source[from..to];
+        for (arm, scope) in [
+            ("Cmd::All =>", "Scope::All"),
+            ("Cmd::Vault =>", "Scope::Vault"),
+            ("Cmd::Edge =>", "Scope::Edge"),
+            ("Cmd::Console =>", "Scope::Console"),
+        ] {
+            let start = body.find(arm).unwrap();
+            let rest = &body[start + arm.len()..];
+            let arm_body = &rest[..rest.find("Cmd::").unwrap_or(rest.len())];
+            assert!(
+                arm_body.contains(&format!("before_start(&config, {scope})")),
+                "{arm} does not call before_start with {scope}"
+            );
+        }
+    }
 
     #[test]
     fn cli_is_well_formed() {

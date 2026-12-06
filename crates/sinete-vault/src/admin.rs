@@ -17,8 +17,8 @@ use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::crypto::KekRef;
 use sinete_core::id::ActorId;
-use sinete_proto::v1::vault_admin_server::{VaultAdmin, VaultAdminServer};
-use sinete_proto::v1::{
+use sinete_proto::sinete::vault_admin_server::{VaultAdmin, VaultAdminServer};
+use sinete_proto::sinete::{
     ImportPkcs12Request, ImportPkcs12Response, RevokeCertificateRequest, RevokeCertificateResponse,
     RotateKekRequest, RotateKekResponse, SealStatusRequest, SealStatusResponse, UnsealRequest,
     UnsealResponse,

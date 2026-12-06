@@ -9,7 +9,7 @@ map $ssl_preread_server_name $device_upstream {
 
 map $ssl_preread_alpn_protocols $tls_upstream {
     default 127.0.0.1:8444;
-    "~(?:^|,)sinete-edge/1(?:,|$)" $device_upstream;
+    "~(?:^|,)sinete-edge(?:,|$)" $device_upstream;
 }
 
 server {

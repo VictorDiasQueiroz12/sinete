@@ -14,7 +14,7 @@ use sinete_core::{
     id::ActorId,
 };
 use sinete_packs::vault_hosts::PortalHosts;
-use sinete_proto::v1::{
+use sinete_proto::sinete::{
     CertificateSummary, ListAllowedCertificatesResponse, RequestContext, SignPurpose, SignRequest,
     SignResponse,
 };
@@ -32,7 +32,7 @@ use sinete_keys::a1::{
 #[cfg(all(test, sinete_db_tests))]
 mod tests;
 
-pub(crate) const TOKEN_PREFIX: &str = "sat1.";
+pub(crate) const TOKEN_PREFIX: &str = "sat.";
 const CERTIFICATE_PREFIX: &str = "ca1.";
 const MAX_CERTIFICATES: usize = 128;
 const MAX_RESPONSE_CERTIFICATE_BYTES: usize = 3 * 1024 * 1024;
@@ -146,11 +146,7 @@ pub(crate) struct CustodySigner {
 
 /// Names the Vault's table in a pack error, such as the message that
 /// `application_ids` names an application the pack does not have.
-#[allow(
-    clippy::needless_pass_by_value,
-    reason = "a map_err callback takes the error by value"
-)]
-fn with_key(error: io::Error) -> io::Error {
+fn with_key(error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("vault.custody: {error}"))
 }
 
@@ -166,13 +162,13 @@ impl CustodySigner {
                             .read_to_string(&mut input)
                     })
                     .map_err(|_| io::Error::other("unable to read custody application pack"))?;
-                PortalHosts::parse(&input, selection).map_err(with_key)?
+                PortalHosts::parse(&input, selection).map_err(|error| with_key(&error))?
             }
             None => PortalHosts::parse(
                 include_str!("../../../../packs/br-icp/pack.toml"),
                 selection,
             )
-            .map_err(with_key)?,
+            .map_err(|error| with_key(&error))?,
         };
         Ok(Self {
             db: storage.db.clone(),

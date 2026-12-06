@@ -35,6 +35,7 @@ const TAG_LEN: usize = 16;
 /// Current [`Envelope`] format.
 pub const ENVELOPE_FORMAT: u8 = 1;
 
+// Fixed hash and AAD inputs of stored data, not versions: renaming them would stop existing data from verifying or opening.
 const DATA_AAD_DOMAIN: &[u8] = b"sinete.envelope.v1.data";
 const DEK_AAD_DOMAIN: &[u8] = b"sinete.envelope.v1.dek";
 const LOCAL_KEK_AAD_DOMAIN: &[u8] = b"sinete.kek.local.v1";

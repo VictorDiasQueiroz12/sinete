@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?).join("../../proto");
-    let file = root.join("sinete/v1/vault.proto");
+    let file = root.join("sinete/vault.proto");
     println!("cargo:rerun-if-changed={}", root.display());
 
     let fds = protox::compile([&file], [&root])?;
@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         // dial, not by the contract.
         .build_transport(false)
         // Messages that carry secrets get a redacted Debug in lib.rs.
-        .skip_debug(["sinete.v1.UnsealRequest", "sinete.v1.ImportPkcs12Request"])
+        .skip_debug(["sinete.UnsealRequest", "sinete.ImportPkcs12Request"])
         .compile_fds(fds)?;
     Ok(())
 }

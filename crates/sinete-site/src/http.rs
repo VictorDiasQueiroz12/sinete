@@ -53,12 +53,7 @@ pub(crate) fn router(
     config: &Config,
     approval_vault: Option<Arc<dyn crate::vault::VaultClient>>,
 ) -> Result<Router, AuthError> {
-    if config
-        .usage_approval_quorum
-        .is_some_and(|required| !(1..=10).contains(&required))
-    {
-        return Err(AuthError::ApprovalQuorum);
-    }
+    crate::validate_approval_quorum(config)?;
     crate::validate_application_ids(config)?;
     crate::validate_release_cache_dir(config)?;
     let custody_gateway = config

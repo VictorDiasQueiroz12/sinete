@@ -175,6 +175,14 @@ pub async fn run(
     serve(config, router(), shutdown).await
 }
 
+/// Checks that `console.usage_approval_quorum`, when set, is 1 to 10.
+pub(crate) fn validate_approval_quorum(config: &Config) -> Result<(), AuthError> {
+    match config.usage_approval_quorum {
+        Some(required) if !(1..=10).contains(&required) => Err(AuthError::ApprovalQuorum),
+        _ => Ok(()),
+    }
+}
+
 /// Checks `console.application_ids` against the pack the console loads:
 /// each id must be in the pack and none may repeat.
 pub(crate) fn validate_application_ids(config: &Config) -> Result<(), AuthError> {
@@ -257,27 +265,16 @@ mod tests {
     }
 
     #[test]
-    fn the_removed_keys_and_a_missing_session_url_fail_at_parse_time() {
+    fn an_unknown_key_and_a_missing_session_url_fail_at_parse_time() {
         let valid = "listen = \"127.0.0.1:7403\"";
         assert!(toml::from_str::<Config>(valid).is_ok());
-        for removed in [
-            "sso_only = true",
-            "sso_only = false",
-            "session_source = \"vault\"",
-            "session_source = \"database\"",
-            "origin = \"https://console.example.test\"",
-            "allow_insecure_loopback = true",
-            "vault_origin = \"https://vault.example.test\"",
-        ] {
-            let error = toml::from_str::<Config>(&format!("{valid}\n{removed}"))
-                .unwrap_err()
-                .to_string();
-            let key = removed.split(' ').next().unwrap();
-            assert!(
-                error.contains("unknown field") && error.contains(key),
-                "{error}"
-            );
-        }
+        let error = toml::from_str::<Config>(&format!("{valid}\nunknown_key = 1"))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("unknown field") && error.contains("unknown_key"),
+            "{error}"
+        );
         let gateway = "[custody_gateway]\ndelete_url = \"https://vault.example.test/a1/delete\"\nca_path = \"ca.pem\"\ncert_path = \"cert.pem\"\nkey_path = \"key.pem\"";
         let error = toml::from_str::<Config>(&format!("{valid}\n{gateway}"))
             .unwrap_err()
@@ -285,7 +282,7 @@ mod tests {
         assert!(error.contains("session_url"), "{error}");
         assert!(
             toml::from_str::<Config>(&format!(
-                "{valid}\n{gateway}\nsession_url = \"https://vault.example.test/internal/login/v1/session\""
+                "{valid}\n{gateway}\nsession_url = \"https://vault.example.test/internal/login/session\""
             ))
             .is_ok()
         );
@@ -345,10 +342,21 @@ mod tests {
 
     #[test]
     fn the_approval_quorum_must_be_between_one_and_ten() {
-        assert_eq!(
-            AuthError::ApprovalQuorum.to_string(),
-            "console.usage_approval_quorum must be between 1 and 10"
-        );
+        let mut config = Config::default();
+        assert!(validate_approval_quorum(&config).is_ok());
+        for good in [1, 2, 10] {
+            config.usage_approval_quorum = Some(good);
+            assert!(validate_approval_quorum(&config).is_ok(), "{good}");
+        }
+        for bad in [0, 11, 255] {
+            config.usage_approval_quorum = Some(bad);
+            let error = validate_approval_quorum(&config).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "console.usage_approval_quorum must be between 1 and 10",
+                "{bad}"
+            );
+        }
     }
 
     #[test]

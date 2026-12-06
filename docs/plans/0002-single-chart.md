@@ -135,7 +135,7 @@ tenancy:
   extraHostnames: []        # more hosts on the same route (customer domains)
   wildcardHost: ""          # e.g. "*.sinete.example"; multi only. -> Ingress rule
 routes:                     # Unverified: final paths belong to docs/protocol/
-  protocolPrefixes: ["/v1/", "/.well-known/", "/vault/"]   # -> exposed part
+  protocolPrefixes: ["/api/", "/.well-known/", "/vault/"]   # -> exposed part
                             # /vault/ is the one reserved prefix for every page
                             # and browser-facing endpoint the Vault serves
                             # (for example /vault/device)
@@ -438,7 +438,7 @@ each is unverified today:
    `databaseExposed`: an insert-only role for the exposed part.
 8. A `helm template` of the default values renders (B20), in CI.
 9. A routing test shows that `/vault/device` (and every other path under
-   `/vault/`), `/v1/` and `/.well-known/` reach the exposed part and that `/`
+   `/vault/`), `/api/` and `/.well-known/` reach the exposed part and that `/`
    reaches the site Service, on both the Ingress and the Gateway API render.
 
 Split mode is recommended, not default, for SaaS (B20): in split mode the

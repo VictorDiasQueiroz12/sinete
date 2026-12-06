@@ -1,6 +1,6 @@
-# Internal devices endpoint, contract v1
+# Internal devices endpoint
 
-Specified by plan 0003, section 4.2 and slice L9. Transitional transport between the site (`sinete-site`, process `console`) and the Vault's custody listener, for the `/devices` page. Replaced by the protocol API when the site becomes a protocol client. It sits next to `docs/protocol/internal-session-v1.md` and shares its transport.
+Specified by plan 0003, section 4.2 and slice L9. Transitional transport between the site (`sinete-site`, process `console`) and the Vault's custody listener, for the `/devices` page. Replaced by the protocol API when the site becomes a protocol client. It sits next to `docs/protocol/internal-session.md` and shares its transport.
 
 The page stays in the site. The pairing itself (`POST /agent/pair/start`, `POST /agent/pair/token`, and the review, approve and revoke forms of `POST /devices`) is served by the Vault, which writes `custody.agent_pairings` and `custody.agent_sessions`. This endpoint only reads what the page shows.
 
@@ -8,10 +8,10 @@ The page stays in the site. The pairing itself (`POST /agent/pair/start`, `POST 
 
 - HTTPS on the custody listener, mTLS. Only the peer whose leaf has the DNS SAN `sinete-custody-console` is served (the `Peer::Console` group, next to the session endpoint). Any other peer, or no client certificate, gets the listener's usual refusal for a route outside its group.
 - JSON in and out, `Content-Type: application/json`, request body limit 4 KiB, every response `Cache-Control: no-store`.
-- The site calls on the same client and with the same limits as the session endpoint: a total timeout of 2 seconds and no retry. It derives the URL from `session_url` by replacing the path with `/internal/login/v1/devices`.
+- The site calls on the same client and with the same limits as the session endpoint: a total timeout of 2 seconds and no retry. It derives the URL from `session_url` by replacing the path with `/internal/login/devices`.
 - The site always uses it (`[console.custody_gateway] session_url` is required); there is no database source.
 
-## `POST /internal/login/v1/devices`
+## `POST /internal/login/devices`
 
 Request:
 
@@ -69,6 +69,6 @@ Any other value is ignored, and the page reads nothing else from its query. A fo
 
 The machine endpoints answer `429` with `Retry-After`, never `503`, when the Vault has no free database permit: the shipped agent retries a `429` and gives up on anything else.
 
-## Versioning
+## Releases
 
-The path carries `v1`. A change that removes or renames a field is a new path. Adding a response field is allowed; the site ignores unknown fields.
+The console and the Vault are released together, and a change to a contract changes both.

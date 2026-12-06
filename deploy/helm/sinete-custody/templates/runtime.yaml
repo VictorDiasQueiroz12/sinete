@@ -162,7 +162,7 @@ spec:
             {{- end }}
           readinessProbe:
             {{- if eq $component "console" }}
-            {{- /* The Console's /readyz also asks the Vault's /internal/login/v1/ready, so a Console never goes ready against a Vault Pod without the login endpoints. */}}
+            {{- /* The Console's /readyz also asks the Vault's /internal/login/ready, so a Console never goes ready against a Vault Pod without the login endpoints. */}}
             httpGet: {scheme: HTTPS, path: /readyz, port: https}
             {{- else if has $component (list "edge" "vault") }}
             httpGet: {scheme: HTTP, path: /readyz, port: health}

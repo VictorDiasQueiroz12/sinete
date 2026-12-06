@@ -45,8 +45,8 @@ use sinete_core::policy::{
 use sinete_core::signing::SignatureAlgorithm;
 use sinete_core::webauthn::{self, Assertion};
 use sinete_keys::sign::SignSealedError;
-use sinete_proto::v1::vault_server::{Vault, VaultServer};
-use sinete_proto::v1::{
+use sinete_proto::sinete::vault_server::{Vault, VaultServer};
+use sinete_proto::sinete::{
     ApplySignedChangeRequest, ApplySignedChangeResponse, CertificateSummary,
     ListAllowedCertificatesRequest, ListAllowedCertificatesResponse, RequestContext, SignPurpose,
     SignRequest, SignResponse,

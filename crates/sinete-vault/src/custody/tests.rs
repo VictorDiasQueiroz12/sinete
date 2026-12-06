@@ -97,16 +97,9 @@ fn the_private_address_and_database_tls_switches_come_from_the_unsafe_table_only
     assert!(!config.fetch_guard().allow_private_addresses());
     config.installation.private_idp_addresses = true;
     assert!(config.fetch_guard().allow_private_addresses());
-    // The removed keys of this table are refused.
-    for removed in [
-        "allow_private_addresses = true",
-        "disable_database_tls_for_local_dev = true",
-    ] {
-        let text = format!(
-            "database_url_file = \"/d\"\nkek_path = \"/k\"\nkek_id = \"fbb33842-0676-49ed-82e5-716201c442db\"\ncert_path = \"/c\"\nkey_path = \"/k\"\ngateway_client_ca = \"/g\"\n{removed}"
-        );
-        assert!(toml::from_str::<CustodyConfig>(&text).is_err(), "{removed}");
-    }
+    // An unknown key of this table is refused.
+    let text = "database_url_file = \"/d\"\nkek_path = \"/k\"\nkek_id = \"fbb33842-0676-49ed-82e5-716201c442db\"\ncert_path = \"/c\"\nkey_path = \"/k\"\ngateway_client_ca = \"/g\"\nunknown_key = true";
+    assert!(toml::from_str::<CustodyConfig>(text).is_err());
 }
 
 #[test]
