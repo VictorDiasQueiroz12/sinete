@@ -635,12 +635,12 @@ mod protection_tests {
             (Method::POST, "/admin/invites".to_owned()),
             (Method::POST, format!("/admin/invites/{uuid}/revoke")),
         ];
-        for (method, path) in moved {
+        for (case, (method, path)) in moved.into_iter().enumerate() {
             let response = app
                 .clone()
                 .oneshot(
                     Request::builder()
-                        .method(method.clone())
+                        .method(method)
                         .uri(&path)
                         .header(header::ORIGIN, "https://console.example.test")
                         .body(Body::empty())
@@ -653,7 +653,7 @@ mod protection_tests {
                     response.status(),
                     StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
                 ),
-                "{method} {path}: {}",
+                "route case {case}: {}",
                 response.status()
             );
         }

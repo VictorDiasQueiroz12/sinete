@@ -362,16 +362,16 @@ mod tests {
             origin.cookie_hash(&with(format!("a=b; __Host-sinete-session={value}; c=d"))),
             Some(expected)
         );
-        for cookie in [
+        for (case, cookie) in [
             format!("sinete-dev-session={value}"),
             format!("__Host-sinete-session={value}; __Host-sinete-session={value}"),
             "__Host-sinete-session=not-a-token".to_owned(),
             format!("__Host-sinete-session={}", value.to_uppercase()),
-        ] {
-            assert!(
-                origin.cookie_hash(&with(cookie.clone())).is_none(),
-                "{cookie}"
-            );
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(origin.cookie_hash(&with(cookie)).is_none(), "case {case}");
         }
         assert!(origin.cookie_hash(&HeaderMap::new()).is_none());
 
