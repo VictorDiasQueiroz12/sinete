@@ -23,5 +23,16 @@ Run `just check` before opening a pull request.
 ## Commits
 
 Sign your commits (`git commit -S`) and keep each one focused on one change.
-By contributing you agree your work is licensed under the license of the
-crate you change (see `LICENSE`).
+
+## License of your contribution
+
+Your work is licensed under the license of the crate or directory you change
+(see `LICENSE`).
+
+Before a first contribution from outside Ryro is merged, its author agrees to
+the [contributor license agreement](CLA.md) by ticking the box in the pull
+request. You keep the copyright of your work. The agreement lets Ryro
+distribute it under the project's licenses and under other terms, which keeps
+commercial licensing possible (see ADR 0010).
+
+The Sinete name and logo follow the [trademark policy](TRADEMARKS.md).
