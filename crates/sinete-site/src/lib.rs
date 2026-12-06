@@ -58,11 +58,6 @@ pub struct Config {
     /// on the same host and a loopback listener.
     #[serde(skip)]
     pub origin: Option<String>,
-    /// Allow `http://localhost:<listen.port>` with a loopback listener for
-    /// development. Not read from the `[console]` table: the binary copies
-    /// `unsafe.console_http_loopback` here.
-    #[serde(skip)]
-    pub allow_insecure_loopback: bool,
     /// Server identity for native HTTPS, loaded at startup.
     pub tls: Option<TlsConfig>,
     /// The private Vault client: the A1 deletion, session, devices and approval
@@ -92,7 +87,6 @@ impl Default for Config {
         Self {
             listen: SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PORT)),
             origin: None,
-            allow_insecure_loopback: false,
             tls: None,
             custody_gateway: None,
             release_cache_dir: None,
@@ -172,8 +166,7 @@ pub async fn run(
     config: Config,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    if config.origin.is_some() || config.allow_insecure_loopback || config.custody_gateway.is_some()
-    {
+    if config.origin.is_some() || config.custody_gateway.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "console authentication requires a Postgres pool",
@@ -374,9 +367,6 @@ mod tests {
         assert!(validate_auth_transport(&config).is_ok());
         config.listen = Config::default().listen;
         config.origin = Some("http://localhost:7403".to_owned());
-        config.allow_insecure_loopback = true;
         assert!(validate_auth_transport(&config).is_err());
-        config.tls = None;
-        assert!(validate_auth_transport(&config).is_ok());
     }
 }

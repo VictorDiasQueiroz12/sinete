@@ -1,6 +1,8 @@
 """Check the TOML and private listeners in rendered Custody agent deployments."""
 
 import json
+import re
+import shlex
 import sys
 import tomllib
 from urllib.parse import urlsplit
@@ -283,7 +285,55 @@ def check_gateway(data, chart_template, compose_template):
     assert "agent/pair" not in vault_map
 
 
-def check_compose(data):
+def policy_file(config):
+    """The policy file a service's rendered TOML names (the one place that knows the key)."""
+    return tomllib.loads(config)["login"]["policy_file"]
+
+
+def readme_policy_commands(readme, services):
+    """The `docker compose ... run` commands of the README that run a policy command.
+
+    Returns (command, service, config target or None, words) for each one. The
+    service is the first word after `run` that is a Compose service.
+    """
+    with open(readme, encoding="utf-8") as handle:
+        text = re.sub(r"\\\n\s*", " ", handle.read())
+    found = []
+    for line in text.splitlines():
+        if "docker compose" not in line or " run " not in line:
+            continue
+        words = shlex.split(line)
+        commands = [word for word in words if word in ("check-policy", "activate-policy", "policy-status")]
+        if not commands:
+            continue
+        service = next(word for word in words[words.index("run") + 1:] if word in services)
+        target = words[words.index("--config") + 1] if "--config" in words else None
+        found.extend((command, service, target, words) for command in commands)
+    return found
+
+
+def check_policy_commands(data, configs, readme):
+    """The service the README runs the policy commands in has the policy file.
+
+    `check-policy` and `activate-policy` read the file named by the service's
+    own configuration, so the service must mount it where that configuration says
+    and must be run with its own configuration. The Console has no policy file.
+    """
+    commands = readme_policy_commands(readme, data["services"])
+    assert {command for command, *_ in commands} == {"check-policy", "activate-policy", "policy-status"}, commands
+    for command, service, target, _words in commands:
+        mounts = {mount["target"]: mount["source"] for mount in data["services"][service]["volumes"]}
+        if command == "policy-status":
+            continue  # reads the database only
+        assert target == f"/etc/sinete/{service}.toml", (command, service, target)
+        assert service in configs, (command, service)
+        assert policy_file(configs[service]) in mounts, (command, service, "has no policy file mounted")
+        assert mounts[policy_file(configs[service])].endswith("/oidc.toml"), (command, service)
+    console_mounts = {mount["target"] for mount in data["services"]["console"]["volumes"]}
+    assert not any("oidc" in target for target in console_mounts), console_mounts
+
+
+def check_compose(data, readme):
     configs = {}
     for name in ("console", "vault", "edge"):
         service = data["services"][name]
@@ -315,6 +365,7 @@ def check_compose(data):
         assert not any(key.startswith("SINETE_") for key in service.get("environment", {})), name
     vault_mounts = {mount["target"]: mount["source"] for mount in data["services"]["vault"]["volumes"]}
     assert vault_mounts["/run/sinete-oidc/config.toml"] == "/run/test-custody/console/oidc.toml"
+    check_policy_commands(data, configs, readme)
 
 
 def check_policy_job(data, with_ca, private):
@@ -344,5 +395,7 @@ if __name__ == "__main__":
         check_login_wiring(json.load(sys.stdin), int(connections), optional, oidc, private, replicas)
     elif sys.argv[1] == "gateway":
         check_gateway(json.load(sys.stdin), *sys.argv[2:4])
+    elif sys.argv[1] == "compose":
+        check_compose(json.load(sys.stdin), sys.argv[2])
     else:
-        {"helm": check_helm, "compose": check_compose}[sys.argv[1]](json.load(sys.stdin))
+        {"helm": check_helm}[sys.argv[1]](json.load(sys.stdin))

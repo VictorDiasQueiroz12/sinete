@@ -1,3 +1,21 @@
+// STATUS: THIS SCRIPT DOES NOT WORK AGAINST THIS RELEASE. It is not run by CI.
+//
+// It builds the layout of the release before the login moved into the Vault: a
+// single `console` process that serves the sign-in routes itself
+// (`/auth/oidc/login`, `/auth/oidc/callback`, `/auth/oidc/reauth`,
+// `/auth/session-status`) on its own TLS listener, the OIDC policy and CA
+// mounted in the console's configuration, and `console` run directly against
+// the OIDC provider fixture. In this release the console holds no login code:
+// the Vault serves those routes (behind the gateway, on the custody listener)
+// and the console only asks the Vault who the person is, over
+// `[console.custody_gateway]` (mutual TLS to the Vault's internal endpoints).
+// A run now fails at the first sign-in step, and the two-origin assumptions in
+// `defaultConfig` and in the `Browser` helper no longer describe any layout.
+//
+// Owed: rewrite it for the Vault-and-console layout (gateway, Vault with the
+// policy file, console with `custody_gateway`) before relying on it. Until
+// then, the sign-in and approval paths are covered by the Rust tests in
+// `sinete-vault` (`custody/login_tests.rs`) and `sinete-site`.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import assert from 'node:assert/strict';

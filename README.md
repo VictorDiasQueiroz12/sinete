@@ -21,7 +21,8 @@ needs interoperability testing with its own certificate and account.
 See [binary releases](docs/releases.md).
 
 **Install Custody with one public hostname.** A single HTTPS gateway serves the
-SSO console and sends A1 uploads to a private Vault listener over mTLS. The
+console, sends sign-in (SSO) and A1 uploads to the Vault, and the console reads
+who is signed in from the Vault over private mTLS. The
 gateway can read the PFX and its password during import. Use the
 [Compose deployment](deploy/custody-gateway/) or the
 [Kubernetes chart](deploy/helm/sinete-custody/). This profile requires a build
@@ -33,9 +34,9 @@ Three processes from one binary:
 
 | Process | Role | Holds keys |
 |---|---|---|
-| `sinete vault` | Keys, Cedar policies, signing; records its own events | yes, only one |
+| `sinete vault` | Keys, Cedar policies, signing; SSO sign-in, sessions and the SSO policy; records its own events | yes, only one |
 | `sinete edge` | TLS proxy to portals, token relay, signing API; the only process exposed to PCs | no |
-| `sinete console` | Custody console: SSO login, admin UI, client downloads. Starts only when `[console]` is configured | no |
+| `sinete console` | Custody console: admin UI and client downloads. It holds no login code and learns who is signed in by asking the Vault. Starts only when `[console]` is configured | no |
 
 All state lives in **Postgres** (including the insert-only, hash-chained
 ledger) and **S3** with Object Lock (session content, checkpoints, backups).
@@ -59,7 +60,7 @@ exists). The keys that more than one process reads are at the top level, once:
 - `[login]`, the OIDC policy file (`policy_file`) and the identity provider's CA
   bundle (`ca_file`).
 - `[unsafe]`, every switch that weakens a security property:
-  `database_tls_disabled`, `private_idp_addresses` and `console_http_loopback`.
+  `database_tls_disabled` and `private_idp_addresses`.
   All are off, and each one that is on is logged as a warning at start.
 
 `[vault]`, `[edge]` and `[console]` hold only what their process reads. A key
@@ -86,7 +87,7 @@ from the one before it:
 | `vault.custody.allow_private_addresses` | `[unsafe] private_idp_addresses` |
 | `database.disable_tls_for_local_dev`, `vault.database.disable_tls_for_local_dev`, `vault.custody.disable_database_tls_for_local_dev` | `[unsafe] database_tls_disabled` (the `--disable-tls-for-local-dev` option of the owner commands stays) |
 | env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
-| `console.allow_insecure_loopback` | `[unsafe] console_http_loopback` |
+| `console.allow_insecure_loopback` | removed; the console serves only HTTPS |
 | env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` (an absolute path to an existing directory) |
 | env `SINETE_DATABASE_URL_FILE` | removed; pass `--database-url-file` |
 | `vault.custody.gateway_client_ca` (optional) | required: the custody listener serves the one origin behind the gateway and requires mTLS |
@@ -134,7 +135,7 @@ crates/
   sinete-proto     internal gRPC contracts                    AGPL-3.0-only
   sinete-vault     vault process                              AGPL-3.0-only
   sinete-portal    edge process                               AGPL-3.0-only
-  sinete-site      console process (SSO custody console)      AGPL-3.0-only
+  sinete-site      console process (custody console, no login) AGPL-3.0-only
   sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
   sinete-agent     device agent and paired portal CLI          Apache-2.0

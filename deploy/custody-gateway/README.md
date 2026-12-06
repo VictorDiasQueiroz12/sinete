@@ -239,11 +239,19 @@ docker compose -f deploy/custody-gateway/compose.yaml run --rm migrate
 ```
 
 Explicitly activate the policy against the migrated database
-before starting Console and Vault. The one-off container uses the same
-public origin and OIDC settings as the runtime and mounts the migration
-credentials for the policy write. Supply your operator label for the
-ledger and the current database policy revision. The first activation
-expects revision `0`.
+before starting Console and Vault. The policy file is the Vault's: run the
+three commands in the `vault` service, which has its configuration, the policy
+file (and the identity provider's CA, if any) mounted and the egress network
+that reaches the provider; the `console` service has none of them. The
+one-off container uses the same public origin and OIDC settings as the
+runtime and mounts the migration credentials for the policy write. Supply your
+operator label for the ledger and the current database policy revision. The
+first activation expects revision `0`.
+
+Before the first activation there is no active policy, so `check-policy`
+without database access only validates the file and the provider; give it the
+Vault's own database login to also compare the file with the active revision
+(it fails after activation if another file is mounted).
 
 The policy commands read the top-level `public_origin`, `[login]` and
 `[unsafe]` of the Vault's configuration, which is the file that names the policy
@@ -252,7 +260,7 @@ file, so they run in the `vault` service. They need no `[console]` table.
 ```sh
 docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \
   --config /etc/sinete/vault.toml check-policy
-docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps console \
+docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \
   policy-status --database-url-file /run/sinete/db-url \
   --database-ca-file /run/sinete/postgres-ca.crt
 
@@ -263,6 +271,13 @@ docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps \
   --database-url-file /run/sinete-operator/db-url \
   --database-ca-file /run/sinete-operator/postgres-ca.crt \
   --operator alice-ops --expected-revision 0
+
+# After activation, and before every restart with a changed file: is the
+# mounted file the active revision? Exits non-zero when it is not.
+docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \
+  --config /etc/sinete/vault.toml check-policy \
+  --database-url-file /run/sinete/db-url \
+  --database-ca-file /run/sinete/postgres-ca.crt
 ```
 
 Verify the installation and start the runtime.
@@ -274,11 +289,20 @@ docker compose -f deploy/custody-gateway/compose.yaml up -d
 ```
 
 `sinete --config … activate-policy` writes the active policy to Postgres.
-`check-policy` validates the candidate configuration and discovery.
-`policy-status` reads the active revision. `doctor` checks the mounted
-configuration against the active installation and verifies the ledger.
-These three checks are read-only. An administrator can also view the active
-revision and policy at `/admin/sso` after confirming their session.
+`check-policy` validates the candidate file and the provider's discovery; with
+`--database-url-file` it also compares the file with the active revision and
+reports it, exiting non-zero when the mounted file is not the active one.
+`policy-status` reads the active revision. `doctor` has a narrower scope: it
+checks that the Console's configuration builds a console, connects to the
+database as the Console and verifies the ledger. It does not read the policy
+file or the identity provider and does not compare anything with the active
+revision; `check-policy` with the database does. These checks are read-only.
+
+An administrator who has confirmed their session sees the active policy at
+`/admin/sso`: the Console asks the Vault, so the page shows the provider, the
+admission rule, the role mapping, the assurance settings and the revision the
+Vault serves, and answers `503` when the Vault serves no login (no policy
+file, or a file that is not the active revision).
 
 ### Rollback and registration
 
@@ -405,7 +429,7 @@ process at start and the failure names the key that replaces it.
 | `[vault.custody] allow_private_addresses` | `[unsafe] private_idp_addresses` (top level) |
 | `[database] disable_tls_for_local_dev`, `[vault.database] disable_tls_for_local_dev`, `[vault.custody] disable_database_tls_for_local_dev` | `[unsafe] database_tls_disabled` |
 | env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
-| `[console] allow_insecure_loopback` | `[unsafe] console_http_loopback` |
+| `[console] allow_insecure_loopback` | removed; the console serves only HTTPS |
 | env `SINETE_RELEASE_CACHE_DIR` | `[console] release_cache_dir` (an absolute path to an existing directory; Compose sets none) |
 | env `SINETE_DATABASE_URL_FILE` | removed; pass `--database-url-file` |
 | `[vault.custody] gateway_client_ca` (optional) | required: the custody listener always requires mTLS |

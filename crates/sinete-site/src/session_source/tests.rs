@@ -24,12 +24,15 @@ use tower::ServiceExt;
 
 use super::{
     test_support::{
-        ORIGIN, active, closed_address, cookie, lazy_pool, origin, registration, router_with,
-        serve, sessions_at,
+        ISSUER, ORIGIN, active, closed_address, cookie, lazy_pool, origin, registration,
+        router_with, serve, sessions_at,
     },
     *,
 };
-use crate::{auth::proof_hash, custody_gateway::SESSION_PATH};
+use crate::{
+    auth::proof_hash,
+    custody_gateway::{POLICY_PATH, SESSION_PATH},
+};
 
 /// What the stub Vault answers and what it saw.
 struct Stub {
@@ -536,4 +539,247 @@ async fn a_code_in_the_address_never_renders_a_confirmation() {
     assert!(body.contains("Pareamento autorizado"));
     let (_, body, _) = devices_page("?notice=anything").await;
     assert!(!body.contains("Pareamento autorizado"));
+}
+
+#[tokio::test]
+async fn an_answer_without_an_issuer_is_refused() {
+    // The issuer comes from the Vault and nowhere else: an answer that lacks it
+    // (or leaves it empty) is not completed from the person's link rows, it is
+    // unavailable.
+    let without = |edit: fn(&mut Value)| {
+        let mut reply = active(&registration(), false, true);
+        edit(&mut reply["session"]);
+        reply
+    };
+    for (what, reply) in [
+        (
+            "missing",
+            without(|session| {
+                session.as_object_mut().unwrap().remove("issuer");
+            }),
+        ),
+        ("null", without(|session| session["issuer"] = Value::Null)),
+        ("empty", without(|session| session["issuer"] = json!(""))),
+    ] {
+        let stub = Arc::new(Stub::answering(StatusCode::OK, reply.to_string()));
+        let app = vault_router(&stub, Duration::from_secs(2)).await;
+        let (_, cookie) = cookie();
+        for path in ["/auth/session-status", "/downloads", "/", "/admin/sso"] {
+            let request = Request::get(path)
+                .header(header::COOKIE, &cookie)
+                .body(Body::empty())
+                .unwrap();
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::SERVICE_UNAVAILABLE,
+                "{what} {path}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_issuer_of_the_answer_is_the_one_the_session_carries() {
+    let stub = Arc::new(Stub::answering(
+        StatusCode::OK,
+        active(&registration(), false, true).to_string(),
+    ));
+    let address = serve_stub(&stub).await;
+    let sessions = sessions_at(address, Duration::from_secs(2));
+    let found = sessions
+        .lookup(&[1; 32], Kind::Admin)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.session.issuer, ISSUER);
+}
+
+/// What the Vault's policy endpoint answers, as the contract shows it.
+fn policy_reply() -> Value {
+    json!({
+        "revision": 3,
+        "issuer": "https://idp.example.test",
+        "client_id": "sinete",
+        "organization": "Example Org",
+        "admission_claim": "roles",
+        "admission_values": ["sinete-access"],
+        "role_claim": "roles",
+        "admin_roles": ["sinete-admin"],
+        "auditor_roles": ["sinete-auditor"],
+        "login_requires_mfa": false,
+        "privileged_requires_mfa": true,
+        "accepted_acr": ["urn:example:mfa"],
+        "max_age_seconds": 300,
+        "a_field_added_later": { "ignored": true },
+    })
+}
+
+/// A Vault that answers the session as `session`, the policy endpoint with
+/// `policy` (status and body), and counts the policy requests.
+async fn policy_vault(
+    session: Value,
+    policy: (StatusCode, String),
+) -> (SocketAddr, Arc<Mutex<usize>>) {
+    let asked = Arc::new(Mutex::new(0_usize));
+    let count = Arc::clone(&asked);
+    let address = serve(
+        Router::new()
+            .route(
+                SESSION_PATH,
+                post(move || {
+                    let session = session.clone();
+                    async move { Json(session) }
+                }),
+            )
+            .route(
+                POLICY_PATH,
+                get(move || {
+                    let (status, body) = policy.clone();
+                    let count = Arc::clone(&count);
+                    async move {
+                        *count.lock().unwrap() += 1;
+                        (status, [(header::CONTENT_TYPE, "application/json")], body)
+                    }
+                }),
+            ),
+    )
+    .await;
+    (address, asked)
+}
+
+async fn sso_page(address: SocketAddr) -> (StatusCode, String) {
+    let app = router_with(lazy_pool(), sessions_at(address, Duration::from_secs(5)));
+    let response = app
+        .oneshot(
+            Request::get("/admin/sso")
+                .header(header::COOKIE, cookie().1)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = to_bytes(response.into_body(), 1 << 20).await.unwrap();
+    (status, String::from_utf8_lossy(&body).into_owned())
+}
+
+#[test]
+fn the_policy_url_is_the_sibling_path_of_the_session_url() {
+    let sessions = sessions_at(SocketAddr::from(([127, 0, 0, 1], 7445)), VAULT_TIMEOUT);
+    assert_eq!(sessions.policy_url.path(), "/internal/login/policy");
+    assert_eq!(sessions.policy_url.port(), sessions.session_url.port());
+}
+
+#[tokio::test]
+async fn the_sso_page_shows_the_facts_the_vault_answers() {
+    let (address, asked) = policy_vault(
+        active(&registration(), false, true),
+        (StatusCode::OK, policy_reply().to_string()),
+    )
+    .await;
+    let (status, page) = sso_page(address).await;
+    assert_eq!(status, StatusCode::OK);
+    for shown in [
+        "Revisão ativa 3",
+        "https://idp.example.test",
+        "Example Org",
+        "<code>roles</code> contém sinete-access",
+        "<dt>Administrador</dt><dd>sinete-admin</dd>",
+        "<dt>Auditor</dt><dd>sinete-auditor</dd>",
+        "MFA com validade de até 300 segundos",
+        "urn:example:mfa",
+        "sinete check-policy",
+        "sinete activate-policy",
+    ] {
+        assert!(page.contains(shown), "{shown}");
+    }
+    assert_eq!(*asked.lock().unwrap(), 1);
+}
+
+#[tokio::test]
+async fn the_sso_page_escapes_what_the_vault_answers() {
+    let hostile = "<img src=x onerror=alert(1)>";
+    let mut reply = policy_reply();
+    reply["issuer"] = json!(hostile);
+    reply["organization"] = json!(hostile);
+    reply["admin_roles"] = json!([hostile]);
+    let (address, _) = policy_vault(
+        active(&registration(), false, true),
+        (StatusCode::OK, reply.to_string()),
+    )
+    .await;
+    let (status, page) = sso_page(address).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!page.contains(hostile));
+    assert!(page.contains("&lt;img src=x onerror=alert(1)&gt;"));
+}
+
+#[tokio::test]
+async fn the_sso_page_is_unavailable_when_the_vault_has_no_policy_to_show() {
+    for (what, status, body) in [
+        (
+            "not ready",
+            StatusCode::SERVICE_UNAVAILABLE,
+            json!({ "error": "unavailable" }).to_string(),
+        ),
+        ("an old vault", StatusCode::NOT_FOUND, String::new()),
+        ("not json", StatusCode::OK, "<html>".to_owned()),
+        (
+            "a field missing",
+            StatusCode::OK,
+            json!({ "revision": 3, "issuer": "https://idp.example.test" }).to_string(),
+        ),
+    ] {
+        let (address, _) = policy_vault(active(&registration(), false, true), (status, body)).await;
+        let (answered, page) = sso_page(address).await;
+        assert_eq!(answered, StatusCode::SERVICE_UNAVAILABLE, "{what}");
+        assert!(!page.contains("Revisão ativa"), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn the_policy_is_asked_only_for_an_administrator() {
+    // A member, and a visitor the Vault does not know, never reach the policy.
+    for (what, session, expected) in [
+        (
+            "member",
+            active(&registration(), true, false),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "none",
+            json!({ "status": "none" }),
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let (address, asked) =
+            policy_vault(session, (StatusCode::OK, policy_reply().to_string())).await;
+        let (status, _) = sso_page(address).await;
+        assert_eq!(status, expected, "{what}");
+        assert_eq!(*asked.lock().unwrap(), 0, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn the_policy_client_reads_the_facts_and_ignores_fields_added_later() {
+    let (address, _) = policy_vault(
+        json!({ "status": "none" }),
+        (StatusCode::OK, policy_reply().to_string()),
+    )
+    .await;
+    let facts = sessions_at(address, Duration::from_secs(2))
+        .policy()
+        .await
+        .unwrap();
+    assert_eq!(facts.revision, 3);
+    assert_eq!(facts.max_age_seconds, 300);
+    assert_eq!(facts.admin_roles, ["sinete-admin"]);
+    assert_eq!(facts.organization.as_deref(), Some("Example Org"));
+
+    let closed = closed_address().await;
+    assert!(matches!(
+        sessions_at(closed, Duration::from_secs(1)).policy().await,
+        Err(AuthError::Unavailable)
+    ));
 }

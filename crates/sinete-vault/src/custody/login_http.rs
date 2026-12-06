@@ -9,7 +9,8 @@
 //!   budget) and the console's response headers;
 //! - for the console peer: `POST /internal/login/v1/session` and
 //!   `GET /internal/login/v1/ready`, the transitional contract of
-//!   `docs/protocol/internal-session-v1.md`.
+//!   `docs/protocol/internal-session-v1.md`, and `GET /internal/login/policy`,
+//!   the active policy's facts (`docs/protocol/internal-policy.md`).
 //!
 //! The handlers are ports of the console's (`sinete-site`, `oidc_routes.rs` and
 //! `http.rs`). The gateway does not route to them yet.
@@ -44,7 +45,7 @@ use crate::login::{
     new_proof,
     oidc::{
         CALLBACK_PATH, Callback, FederatedIdentity, FederatedRole, Flow, OidcClient, OidcError,
-        OidcFiles, Origin, PrivilegedLease, VerifiedObservation, configured,
+        OidcFiles, Origin, PolicySummary, PrivilegedLease, VerifiedObservation, configured,
     },
     pages::{self, AccessPage, ConfirmationOutcome},
     proof_hash,
@@ -57,6 +58,7 @@ const REAUTH_PATH: &str = "/auth/oidc/reauth";
 const LOGOUT_PATH: &str = "/auth/logout";
 const SESSION_PATH: &str = "/internal/login/v1/session";
 const READY_PATH: &str = "/internal/login/v1/ready";
+const POLICY_PATH: &str = "/internal/login/policy";
 
 /// Largest declared body a browser route accepts. Only the passkey registration
 /// reads one.
@@ -269,6 +271,7 @@ pub(super) fn internal_routes() -> Router<Arc<Custody>> {
     Router::new()
         .route(SESSION_PATH, post(session_lookup))
         .route(READY_PATH, get(ready))
+        .route(POLICY_PATH, get(policy))
 }
 
 /// What a login route answers when it cannot do what was asked. The texts and
@@ -716,7 +719,12 @@ async fn finish(
             }
             result => result?,
         };
-        let (status, outcome) = reauth_outcome(client, identity, role_reduced, had_privileged_role);
+        let (status, outcome) = reauth_outcome(
+            client.has_accepted_acr(),
+            identity,
+            role_reduced,
+            had_privileged_role,
+        );
         let mut response = (status, pages::reauth_result(outcome)).into_response();
         response.headers_mut().append(
             header::SET_COOKIE,
@@ -753,8 +761,12 @@ async fn sign_in(
 
 /// What a confirmation achieved, from what the token proved and what the
 /// session held before.
+#[allow(
+    clippy::fn_params_excessive_bools,
+    reason = "one flat decision table over independent facts; a struct would only rename them"
+)]
 fn reauth_outcome(
-    client: &OidcClient,
+    has_accepted_acr: bool,
     identity: &FederatedIdentity,
     role_reduced: bool,
     had_privileged_role: bool,
@@ -768,7 +780,7 @@ fn reauth_outcome(
         (false, true, true) => (StatusCode::OK, ConfirmationOutcome::UseAfterDemotion),
         (false, true, false) => (StatusCode::OK, ConfirmationOutcome::Use),
         (false, false, true) => (StatusCode::FORBIDDEN, ConfirmationOutcome::Demoted),
-        (false, false, false) if !client.has_accepted_acr() => {
+        (false, false, false) if !has_accepted_acr => {
             (StatusCode::FORBIDDEN, ConfirmationOutcome::UseUnavailable)
         }
         (false, false, false) => (StatusCode::FORBIDDEN, ConfirmationOutcome::NeedsProof),
@@ -1003,14 +1015,14 @@ async fn parse_session_request(headers: &HeaderMap, body: Body) -> Result<Lookup
 
 #[derive(Serialize)]
 struct SessionBody {
+    /// The issuer of the identity provider the active registration names.
+    issuer: String,
     id: Uuid,
     user_id: Uuid,
     organization_id: Uuid,
     is_admin: bool,
     is_auditor: bool,
     oidc_registration: Option<String>,
-    oidc_admin_issued_at: Option<i64>,
-    oidc_auditor_issued_at: Option<i64>,
     expires_at: i64,
     oidc_privileged_until: Option<i64>,
     display_name: String,
@@ -1038,6 +1050,7 @@ impl From<session::Access> for ActiveBody {
         Self {
             status: "active",
             session: SessionBody {
+                issuer: access.issuer,
                 id: session.id,
                 user_id: session.user_id,
                 organization_id: session.organization_id,
@@ -1047,8 +1060,6 @@ impl From<session::Access> for ActiveBody {
                     .oidc_registration
                     .as_deref()
                     .map(|registration| URL_SAFE_NO_PAD.encode(registration)),
-                oidc_admin_issued_at: session.oidc_admin_issued_at,
-                oidc_auditor_issued_at: session.oidc_auditor_issued_at,
                 expires_at: session.expires_at,
                 oidc_privileged_until: session.oidc_privileged_until,
                 display_name: session.display_name,
@@ -1104,6 +1115,44 @@ async fn ready(State(state): State<Arc<Custody>>) -> Response {
         StatusCode::SERVICE_UNAVAILABLE
     };
     json_response(status, &ReadyBody { ready })
+}
+
+/// The active policy's facts, with the revision they belong to.
+#[derive(Serialize)]
+struct PolicyBody<'a> {
+    revision: i64,
+    #[serde(flatten)]
+    policy: PolicySummary<'a>,
+}
+
+/// `GET /internal/login/policy`: the facts of the policy this Vault serves, for
+/// the console's `/admin/sso` page. `503` when login is not built or the policy
+/// file is not the active revision. Nothing in the answer is a secret.
+async fn policy(State(state): State<Arc<Custody>>) -> Response {
+    match active_policy(&state).await {
+        Ok(response) => response,
+        Err(error) => error.into_response(),
+    }
+}
+
+async fn active_policy(state: &Custody) -> Result<Response, InternalError> {
+    let login = login_state(state).ok_or(InternalError::Unavailable)?;
+    // The revision first: an activation after this read makes the readiness
+    // check below fail, so the answer never names a revision newer than the
+    // policy it describes.
+    let revision = custody_sso::active_revision(&state.db)
+        .await
+        .map_err(|_| InternalError::Unavailable)?;
+    if !is_ready(state).await {
+        return Err(InternalError::Unavailable);
+    }
+    Ok(json_response(
+        StatusCode::OK,
+        &PolicyBody {
+            revision,
+            policy: login.client.policy_summary(),
+        },
+    ))
 }
 
 async fn is_ready(state: &Custody) -> bool {
@@ -1387,6 +1436,60 @@ mod tests {
             assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
             let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
             assert_eq!(bytes.as_ref(), body.as_bytes());
+        }
+    }
+    /// What a confirmation says to the person, for every combination the match
+    /// in `reauth_outcome` distinguishes. Each group of rows names the arm it
+    /// covers; a removed or reordered arm changes a row.
+    #[test]
+    #[rustfmt::skip]
+    fn a_confirmation_outcome_follows_what_the_token_proved_and_what_the_session_held() {
+        use ConfirmationOutcome as O;
+        use FederatedRole::{Administrator as Adm, Auditor as Aud, Member as Mem};
+        let verified = Some(PrivilegedLease::VerifiedUntil(2));
+        let session_only = Some(PrivilegedLease::ProviderSession);
+        let (ok, no) = (StatusCode::OK, StatusCode::FORBIDDEN);
+        // accepted acr, role, privilege, use confirmed, role reduced, session
+        // held a privileged role; then the answer.
+        let table = [
+            // The token proved the privileged lease: nothing else matters.
+            (true, Adm, verified, false, false, false, ok, O::Privileged),
+            (false, Aud, verified, true, true, true, ok, O::Privileged),
+            (true, Adm, verified, false, false, true, ok, O::Privileged),
+            // Use confirmed, role lost: the demotion is told with the use.
+            (true, Mem, None, true, true, false, ok, O::UseAfterDemotion),
+            (true, Mem, None, true, false, true, ok, O::UseAfterDemotion),
+            (true, Aud, None, true, true, true, ok, O::UseAfterDemotion),
+            // Use confirmed, role kept.
+            (true, Mem, None, true, false, false, ok, O::Use),
+            (true, Adm, session_only, true, false, true, ok, O::Use),
+            // Nothing proved, role changed.
+            (true, Mem, None, false, true, false, no, O::Demoted),
+            (true, Mem, None, false, false, true, no, O::Demoted),
+            (false, Aud, None, false, true, true, no, O::Demoted),
+            // Nothing proved, no demotion: the acr list decides what to say.
+            (false, Mem, None, false, false, false, no, O::UseUnavailable),
+            (false, Adm, session_only, false, false, true, no, O::UseUnavailable),
+            (true, Mem, None, false, false, false, no, O::NeedsProof),
+            (true, Adm, session_only, false, false, true, no, O::NeedsProof),
+            (true, Aud, None, false, false, false, no, O::NeedsProof),
+        ];
+        for (index, row) in table.into_iter().enumerate() {
+            let (acr, role, privilege, used, reduced, held, status, outcome) = row;
+            let identity = FederatedIdentity {
+                issuer: "https://idp.example.test".to_owned(),
+                subject: "sample".to_owned(),
+                display_name: None,
+                issued_at: 1,
+                role,
+                privilege,
+                use_confirmed_until: used.then_some(2),
+            };
+            assert_eq!(
+                reauth_outcome(acr, &identity, reduced, held),
+                (status, outcome),
+                "row {index}"
+            );
         }
     }
 }

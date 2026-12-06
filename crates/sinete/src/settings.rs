@@ -43,9 +43,6 @@ pub(crate) struct Unsafe {
     /// other refused ranges stay refused. For an identity provider inside the
     /// cluster or on a private network.
     private_idp_addresses: bool,
-    /// Serve the console over plain HTTP on loopback, at
-    /// `http://localhost:<console.listen port>`, for development.
-    console_http_loopback: bool,
 }
 
 impl Unsafe {
@@ -61,12 +58,6 @@ impl Unsafe {
         if self.private_idp_addresses {
             lines.push(
                 "unsafe.private_idp_addresses is on: requests to the identity provider may reach loopback and private addresses"
-                    .to_owned(),
-            );
-        }
-        if self.console_http_loopback {
-            lines.push(
-                "unsafe.console_http_loopback is on: the console accepts plain HTTP on loopback"
                     .to_owned(),
             );
         }
@@ -126,7 +117,7 @@ const REMOVED_KEYS: &[(&str, &str)] = &[
     ),
     (
         "console.allow_insecure_loopback",
-        "set unsafe.console_http_loopback",
+        "removed: the console serves only HTTPS, there is no plain-HTTP mode",
     ),
     ("console.origin", "set the top-level public_origin"),
     (
@@ -246,7 +237,7 @@ impl Config {
     /// processes that read them.
     fn finish(&mut self, table: &toml::Table) -> Result<()> {
         if let Some(origin) = &self.public_origin {
-            check_public_origin(origin, self.unsafe_switches.console_http_loopback)?;
+            check_public_origin(origin)?;
         }
         self.vault.installation = sinete_vault::Installation {
             public_origin: self.public_origin.clone(),
@@ -256,7 +247,6 @@ impl Config {
         };
         if let Some(console) = &mut self.console {
             console.origin.clone_from(&self.public_origin);
-            console.allow_insecure_loopback = self.unsafe_switches.console_http_loopback;
         }
         self.database.tls_disabled = self.unsafe_switches.database_tls_disabled;
         self.check_quorum(table)
@@ -325,18 +315,16 @@ fn same_listener(first: SocketAddr, second: SocketAddr) -> bool {
             || second.ip().is_unspecified())
 }
 
-/// Checks `public_origin`: a canonical `https` origin, or `http://localhost`
-/// with `unsafe.console_http_loopback`.
-fn check_public_origin(value: &str, http_loopback: bool) -> Result<()> {
+/// Checks `public_origin`: a canonical `https` origin.
+fn check_public_origin(value: &str) -> Result<()> {
     let invalid = || {
         anyhow::anyhow!(
-            "public_origin must be a canonical origin, https://host with an optional port and nothing else (http://localhost:<port> only with unsafe.console_http_loopback)"
+            "public_origin must be a canonical origin: https://host with an optional port and nothing else"
         )
     };
     let url = url::Url::parse(value).map_err(|_| invalid())?;
-    let host = url.host_str().ok_or_else(invalid)?;
-    let loopback_http = http_loopback && url.scheme() == "http" && host == "localhost";
-    if (url.scheme() != "https" && !loopback_http)
+    if url.scheme() != "https"
+        || url.host_str().is_none()
         || url.port() == Some(0)
         || url.origin().ascii_serialization() != value
     {
@@ -394,7 +382,6 @@ mod tests {
             console.origin.as_deref(),
             Some("https://sinete.example.test")
         );
-        assert!(!console.allow_insecure_loopback);
         assert!(config.database.tls_disabled);
         assert_eq!(
             config.public_origin.as_deref(),
@@ -473,17 +460,13 @@ mod tests {
 
     #[test]
     fn each_unsafe_switch_that_is_on_produces_one_warning_naming_it() {
-        let all = Config::parse(
-            "[unsafe]\ndatabase_tls_disabled = true\nprivate_idp_addresses = true\nconsole_http_loopback = true",
-        );
-        // The loopback switch needs a loopback origin to be used, but the table
-        // alone is valid.
+        let all =
+            Config::parse("[unsafe]\ndatabase_tls_disabled = true\nprivate_idp_addresses = true");
         let lines = all.unwrap().unsafe_switches.warnings();
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
         for (line, name) in lines.iter().zip([
             "unsafe.database_tls_disabled",
             "unsafe.private_idp_addresses",
-            "unsafe.console_http_loopback",
         ]) {
             assert!(line.contains(name), "{line}");
         }
@@ -493,7 +476,7 @@ mod tests {
 
     #[test]
     fn nothing_else_turns_an_unsafe_behaviour_on() {
-        // Every key that used to carry one of the three behaviours is refused,
+        // Every key that used to carry one of these behaviours is refused,
         // and each refusal names the switch that replaces it.
         for (text, replacement) in [
             (
@@ -511,10 +494,6 @@ mod tests {
             (
                 "[vault.custody]\nallow_private_addresses = true",
                 "unsafe.private_idp_addresses",
-            ),
-            (
-                "[console]\nallow_insecure_loopback = true",
-                "unsafe.console_http_loopback",
             ),
         ] {
             let error = error(text);
@@ -642,18 +621,14 @@ mod tests {
     }
 
     #[test]
-    fn plain_http_localhost_needs_the_unsafe_switch() {
-        let origin = "public_origin = \"http://localhost:7403\"";
-        assert!(error(origin).contains("unsafe.console_http_loopback"));
-        let config = Config::parse(&format!(
-            "{origin}\n[unsafe]\nconsole_http_loopback = true\n[console]"
-        ))
-        .unwrap();
-        assert!(config.console.unwrap().allow_insecure_loopback);
-        // The switch does not admit any other http origin.
-        let other =
-            "public_origin = \"http://example.test\"\n[unsafe]\nconsole_http_loopback = true";
-        assert!(Config::parse(other).is_err());
+    fn plain_http_is_refused_whatever_the_host() {
+        for origin in ["http://localhost:7403", "http://example.test"] {
+            let error = error(&format!("public_origin = \"{origin}\""));
+            assert!(error.contains("public_origin"), "{origin}: {error}");
+        }
+        // The key that used to allow it is removed, not renamed.
+        let error = error("[console]\nallow_insecure_loopback = true");
+        assert!(error.contains("there is no plain-HTTP mode"), "{error}");
     }
 
     #[test]

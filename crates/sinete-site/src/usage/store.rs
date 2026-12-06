@@ -574,14 +574,13 @@ mod tests {
         .unwrap();
         Fixture {
             actor: Session {
+                issuer: "https://sso.example.test".to_owned(),
                 id: Uuid::now_v7(),
                 user_id: admin,
                 organization_id: organization,
                 is_admin: true,
                 is_auditor: false,
                 oidc_registration: None,
-                oidc_admin_issued_at: None,
-                oidc_auditor_issued_at: None,
                 expires_at: i64::MAX,
                 oidc_privileged_until: None,
                 display_name: "Admin".into(),

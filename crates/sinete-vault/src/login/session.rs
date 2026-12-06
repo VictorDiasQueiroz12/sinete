@@ -110,6 +110,9 @@ pub(crate) struct Access {
     pub(crate) may_elevate: bool,
     /// Whether a fresh confirmation could raise the session to administrator.
     pub(crate) may_elevate_admin: bool,
+    /// The issuer of the client that answered: the identity provider this
+    /// installation's active registration names.
+    pub(crate) issuer: String,
 }
 
 /// Looks up the session whose cookie hashes to `hash` for `origin`, inside the
@@ -136,6 +139,7 @@ pub(crate) async fn lookup(
         local,
         may_elevate,
         may_elevate_admin,
+        issuer: client.issuer().to_owned(),
     }))
 }
 

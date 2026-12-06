@@ -21,8 +21,8 @@ use uuid::Uuid;
 use crate::{
     approval_keys,
     auth::AuthError,
-    http::{Console, ConsoleState, required_cookie},
-    store::{Session, audit, session_issuer, user_event},
+    http::{Console, ConsoleState, require_admin, required_cookie},
+    store::{Session, audit, user_event},
     ui::{WorkspacePage, workspace},
     webauthn::b64,
 };
@@ -47,13 +47,12 @@ pub(crate) async fn can_read(state: &Console, session: &Session) -> Result<bool,
     if !session.is_admin {
         return Ok(false);
     }
-    let issuer = session_issuer(&state.pool, session).await?;
     let organization: Option<String> =
         sqlx::query_scalar("SELECT custody.primary_admin_org($1, $2, $3, $4)")
             .bind(session.user_id)
             .bind(session.organization_id)
             .bind(session.id)
-            .bind(issuer)
+            .bind(&session.issuer)
             .fetch_one(&state.pool)
             .await?;
     Ok(organization.is_some())
@@ -65,8 +64,9 @@ pub(crate) async fn index(
 ) -> Result<Response, AuthError> {
     // Reject anonymous requests without acquiring a database connection.
     let _ = required_cookie(&state.origin, &headers)?;
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let (session, actor) = approval_keys::scope(&state, &headers, &mut tx).await?;
+    let actor = approval_keys::approver(&session, &mut tx).await?;
     let proposals = open_proposals(&mut tx, &actor.org_id, &actor.primary_id).await?;
     let mut facts = HashMap::new();
     for proposal in &proposals {

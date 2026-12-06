@@ -80,6 +80,40 @@ pub(super) struct DatabaseArgs {
     disable_tls_for_local_dev: bool,
 }
 
+/// Database access for `check-policy`, which needs none unless the operator
+/// wants the mounted policy compared with the active revision. The flags are
+/// those of the other policy commands.
+#[derive(Args)]
+pub(super) struct CheckPolicyArgs {
+    /// File containing the authorized Postgres URL. With it, the command also
+    /// checks that the mounted policy is the active revision.
+    #[arg(long)]
+    database_url_file: Option<PathBuf>,
+    /// Optional PEM CA for verified Postgres TLS.
+    #[arg(long)]
+    database_ca_file: Option<PathBuf>,
+    /// Only for a disposable or local Docker network without database TLS.
+    #[arg(long)]
+    disable_tls_for_local_dev: bool,
+}
+
+impl CheckPolicyArgs {
+    /// The database access, or `None` when no URL file was given.
+    fn database(&self) -> Result<Option<DatabaseArgs>> {
+        match &self.database_url_file {
+            Some(database_url_file) => Ok(Some(DatabaseArgs {
+                database_url_file: database_url_file.clone(),
+                database_ca_file: self.database_ca_file.clone(),
+                disable_tls_for_local_dev: self.disable_tls_for_local_dev,
+            })),
+            None if self.database_ca_file.is_some() || self.disable_tls_for_local_dev => {
+                bail!("--database-ca-file and --disable-tls-for-local-dev need --database-url-file")
+            }
+            None => Ok(None),
+        }
+    }
+}
+
 fn transport(disable: bool, ca: Option<PathBuf>) -> Tls {
     if disable {
         Tls::DisabledForLocalDev
@@ -205,11 +239,35 @@ fn require_console_keys(
     )
 }
 
+#[allow(
+    clippy::print_stdout,
+    reason = "The outcome is CLI output for operators"
+)]
 /// `check-policy`: the policy file and the provider's discovery, for the
-/// top-level `public_origin`, `[login]` and `[unsafe]`.
-pub(super) async fn check_policy(vault: &sinete_vault::Config) -> Result<()> {
+/// top-level `public_origin`, `[login]` and `[unsafe]`; with the database
+/// options, also whether the policy is the active revision.
+pub(super) async fn check_policy(
+    vault: &sinete_vault::Config,
+    args: &CheckPolicyArgs,
+) -> Result<()> {
+    use sinete_vault::login::admin::PolicyCheck;
+
     let inputs = sinete_vault::login::admin::PolicyInputs::from_installation(&vault.installation)?;
-    sinete_vault::login::admin::check_policy(&inputs).await?;
+    let database = args.database()?;
+    let db = match &database {
+        Some(access) => Some(access.connect(Process::Vault).await?),
+        None => None,
+    };
+    let check =
+        sinete_vault::login::admin::check_policy(&inputs, db.as_ref().map(Db::pool)).await?;
+    match check {
+        PolicyCheck::Valid => println!(
+            "the policy file and the provider are valid; give --database-url-file to check that it is the active revision"
+        ),
+        PolicyCheck::Active { revision } => println!(
+            "the policy file and the provider are valid, and the mounted policy is the active revision {revision}"
+        ),
+    }
     Ok(())
 }
 

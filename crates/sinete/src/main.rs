@@ -45,8 +45,9 @@ enum Cmd {
     },
     /// Check the configured database and primary ledger.
     Doctor,
-    /// Validate the mounted Custody SSO policy and provider discovery.
-    CheckPolicy,
+    /// Validate the mounted Custody SSO policy and provider discovery. With database
+    /// access, also check that the mounted policy is the active revision.
+    CheckPolicy(admin::CheckPolicyArgs),
     /// Print the current Custody SSO revision.
     PolicyStatus(admin::DatabaseArgs),
     /// Activate the mounted policy and revoke previous Custody sessions atomically.
@@ -131,7 +132,7 @@ async fn main() -> Result<()> {
             admin::console(config.console, &config.database, config.console_services).await
         }
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
-        Cmd::CheckPolicy => admin::check_policy(&config.vault).await,
+        Cmd::CheckPolicy(args) => admin::check_policy(&config.vault, &args).await,
         Cmd::ActivatePolicy {
             database,
             expected_revision,

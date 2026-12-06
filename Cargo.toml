@@ -84,9 +84,9 @@ secrecy = "0.10.3"
 cedar-policy = "4.15.0"
 jsonwebtoken = { version = "12.0.0", default-features = false }
 webauthn-rs = "0.6.2"
-# Passkeys: CBOR of WebAuthn attestation objects and COSE keys (the console
+# Passkeys: CBOR of WebAuthn attestation objects and COSE keys (the Vault
 # verifies the WebAuthn subset it needs with aws-lc-rs, see
-# sinete-site/src/webauthn.rs; webauthn-rs pulls in openssl).
+# sinete-vault/src/login/webauthn.rs; webauthn-rs pulls in openssl).
 ciborium = { version = "0.2.2", default-features = false, features = ["std"] }
 base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
 

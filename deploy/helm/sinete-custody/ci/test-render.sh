@@ -119,6 +119,6 @@ compose_config=$(
         docker compose --env-file /dev/null -f "$compose/compose.yaml" -f "$compose/agent.compose.yaml" \
             config --format json
 )
-printf '%s\n' "$compose_config" | python3 "$here/test-rendered-config.py" compose
+printf '%s\n' "$compose_config" | python3 "$here/test-rendered-config.py" compose "$compose/README.md"
 
 printf 'Custody Helm and Compose profiles render valid application configurations.\n'

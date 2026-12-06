@@ -16,9 +16,9 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    approval_keys::{Approver, decode_field, scope},
+    approval_keys::{Approver, approver, decode_field, scope},
     auth::AuthError,
-    http::{ConsoleState, required_cookie},
+    http::{ConsoleState, require_admin, required_cookie},
     store::{Session, audit, user_event},
     webauthn::Assertion,
 };
@@ -261,8 +261,9 @@ pub(super) async fn retry(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    let actor = approver(&session, &mut tx).await?;
     tx.commit().await?;
     apply::ready_proposal(&state, id, &actor.org_id, &session).await?;
     Ok(StatusCode::NO_CONTENT)
