@@ -199,7 +199,7 @@ def check_gateway(data, upstream, chart_template, compose_template):
     rendered = resources["ConfigMap", "sinete-custody-gateway"]["data"]["default.conf.template"]
     assert rendered.strip() == template.strip()
     # Both routes of the switch are in the template and keyed on the variable.
-    assert template.count('"${LOGIN_UPSTREAM}:$request_method:$request_uri"') == 2
+    assert template.count('"${LOGIN_UPSTREAM}:$request_method:$request_uri"') == 3
     assert "~^vault:POST:/auth/oidc/login$" in template
     assert "~^console:POST:/auth/(?:logout|oidc/(?:login|reauth))$" in template
     container = pod_of(resources, "gateway")["containers"][0]
@@ -208,8 +208,22 @@ def check_gateway(data, upstream, chart_template, compose_template):
     assert "|LOGIN_UPSTREAM|" in env["NGINX_ENVSUBST_FILTER"]
     # The moved routes are no longer in the Console map: only the selected map serves them.
     console_map = template.split("map \"$request_method:$request_uri\" $console_route {")[1].split("\n}\n")[0]
-    for moved in ("auth/oidc/callback", "oidc/(?:login|reauth", "auth/(?:logout"):
+    for moved in ("auth/oidc/callback", "oidc/(?:login|reauth", "auth/(?:logout", "/disable",
+                  "account/passkeys", "agent/pair", "POST|HEAD", "(?:GET|HEAD|POST):/devices"):
         assert moved not in console_map, moved
+    # The pages stay in it, and POST /devices is not matched by it.
+    assert "~^(?:GET|HEAD):/devices$ 1;" in console_map
+    # The rollback map gives the Console every moved route back, the Vault maps
+    # list the same routes, and the machine routes have their own map.
+    rollback = template.split('$console_login_route {')[1].split("\n}\n")[0]
+    vault_map = template.split('$vault_login_route {')[1].split("\n}\n")[0]
+    machine_map = template.split('$vault_machine_route {')[1].split("\n}\n")[0]
+    for route in ("account/passkeys(?:/start)?", "agent/pair/(?:start|token)|devices", "/admin/users/[0-9A-Fa-f-]+/disable"):
+        assert route in rollback, route
+    for route in ("/admin/users/[0-9A-Fa-f-]+/disable$", "/account/passkeys(?:/start)?$", "POST:/devices$"):
+        assert route in vault_map, route
+    assert "agent/pair/(?:start|token)$" in machine_map and "~^vault:" in machine_map
+    assert "agent/pair" not in vault_map
 
 
 def check_compose(data):
