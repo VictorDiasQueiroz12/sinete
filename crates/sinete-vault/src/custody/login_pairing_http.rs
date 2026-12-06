@@ -238,17 +238,10 @@ impl From<PairingError> for InternalError {
     }
 }
 
-/// The OIDC client and the console origin, or why this Vault cannot serve
-/// pairing: login is not built (`503`), or the policy is not the versioned one
-/// the console's `provider` requires (`403`).
+/// The OIDC client and the public origin, or `503` when login is not built.
 fn provider(state: &Custody) -> Result<(&OidcClient, &Origin), Refusal> {
     let login = login_http::login_state(state).ok_or(Refusal::Unavailable)?;
-    let (client, origin) = login.parts();
-    if client.is_versioned() {
-        Ok((client, origin))
-    } else {
-        Err(Refusal::Forbidden)
-    }
+    Ok(login.parts())
 }
 
 /// The guards of the machine endpoints, the console's `protect` for them: no

@@ -13,6 +13,9 @@
 //!    slot or the KEK provider trait (see [`scan_login_source`]).
 //! 5. A third source scan: only `login/fetch.rs` builds an HTTP client in the
 //!    vault (see [`scan_vault_client_source`]).
+//! 6. A fourth source scan: the server crates read exactly three environment
+//!    variables, `SINETE_CONFIG`, `SINETE_LOG_FORMAT` and `RUST_LOG` (see
+//!    [`environment_reads`]).
 //!
 //! All dependency kinds count the same: normal, build and dev. Today no
 //! workspace crate has a build or dev dependency on another workspace crate,
@@ -819,7 +822,187 @@ fn nothing_reads_the_removed_console_oidc_variables() {
     }
     assert!(
         found.is_empty(),
-        "the console's OIDC variables were removed; the Vault reads SINETE_VAULT_OIDC_*:\n- {}",
+        "the console's OIDC variables were removed; the Vault reads the [login] table:\n- {}",
+        found.join("\n- ")
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule 6: the environment the server processes read.
+// ---------------------------------------------------------------------------
+
+/// The PC-side crates. They read the desktop's environment (`XDG_RUNTIME_DIR`,
+/// `TMPDIR`, browser profile locations) and are not server processes.
+const PC_CRATES: &[&str] = &[
+    "crates/sinete-agent/",
+    "crates/sinete-agent-ui/",
+    "crates/sinete-ksp/",
+    "crates/sinete-pkcs11/",
+];
+
+/// The environment variables non-test code of the server crates may read, and
+/// the only ones. No variable carries a path or switches a behaviour: the file
+/// is named by `SINETE_CONFIG`, the log format is `SINETE_LOG_FORMAT`
+/// (`text` or `json`, validated) and `RUST_LOG` filters the logs. Adding a name
+/// here is a review decision; everything else belongs in `sinete.toml`.
+const ALLOWED_ENVIRONMENT: &[&str] = &["RUST_LOG", "SINETE_CONFIG", "SINETE_LOG_FORMAT"];
+
+/// The name a string literal at the start of `text` holds.
+fn literal_at_start(text: &str) -> Option<String> {
+    let rest = text.trim_start().strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
+}
+
+/// The environment variable names that non-test code in `contents`, the text
+/// of the file at `path` (relative to the repository root, `/` separated),
+/// reads at run time: calls of `env::var`, `env::var_os`, `env::vars` and
+/// `env::vars_os`, clap's `env = "NAME"`, and the tracing filter's
+/// `try_from_default_env` (which reads `RUST_LOG`). The compile-time `env!` and
+/// `option_env!` read the build, not the process, and are not scanned. A call
+/// whose argument is not a string literal reports `<not a literal>`, so a name
+/// built at run time cannot hide. Empty for test code, build scripts,
+/// integration tests and the PC-side crates.
+fn environment_reads(path: &str, contents: &str) -> Vec<String> {
+    const CALLS: &[&str] = &["env::var(", "env::var_os(", "env::vars(", "env::vars_os("];
+    if !path.contains("/src/")
+        || is_test_file(path)
+        || PC_CRATES.iter().any(|prefix| path.starts_with(prefix))
+    {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    for line in non_test_lines(contents) {
+        for call in CALLS {
+            for (at, _) in line.match_indices(call) {
+                let name = literal_at_start(&line[at + call.len()..]);
+                names.push(name.unwrap_or_else(|| "<not a literal>".to_owned()));
+            }
+        }
+        for (at, marker) in line.match_indices("env = \"") {
+            let name = literal_at_start(&line[at + marker.len() - 1..]);
+            names.push(name.unwrap_or_else(|| "<not a literal>".to_owned()));
+        }
+        if line.contains("from_default_env") {
+            names.push("RUST_LOG".to_owned());
+        }
+    }
+    names
+}
+
+#[test]
+fn the_server_crates_read_exactly_the_allowed_environment() {
+    let root = repository_root();
+    let mut files = Vec::new();
+    rust_files(&root.join("crates"), &mut files).expect("walk crates/");
+    assert!(!files.is_empty(), "no source files found under crates/");
+    let mut read = std::collections::BTreeSet::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("read source");
+        for name in environment_reads(&rel, &contents) {
+            read.insert((name, rel.clone()));
+        }
+    }
+    let unexpected: Vec<String> = read
+        .iter()
+        .filter(|(name, _)| !ALLOWED_ENVIRONMENT.contains(&name.as_str()))
+        .map(|(name, file)| format!("{file}: {name}"))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "the server crates may read only {ALLOWED_ENVIRONMENT:?}; configuration belongs in sinete.toml:\n- {}",
+        unexpected.join("\n- ")
+    );
+    let names: Vec<&str> = read.iter().map(|(name, _)| name.as_str()).collect();
+    for allowed in ALLOWED_ENVIRONMENT {
+        assert!(
+            names.contains(allowed),
+            "{allowed} is on the allowed list but nothing reads it; remove it"
+        );
+    }
+}
+
+#[test]
+fn the_environment_scan_finds_every_way_to_read_a_variable() {
+    let reads = |source: &str| environment_reads("crates/sinete-vault/src/x.rs", source);
+    assert_eq!(reads("let a = std::env::var(\"A\");\n"), ["A"]);
+    assert_eq!(reads("let a = env::var_os(\"B\");\n"), ["B"]);
+    assert_eq!(reads("for v in std::env::vars() {}\n"), ["<not a literal>"]);
+    assert_eq!(reads("let a = env::var(NAME);\n"), ["<not a literal>"]);
+    // Compile-time macros read the build, not the process.
+    assert!(reads("let a = env!(\"CARGO_PKG_VERSION\");\n").is_empty());
+    assert!(reads("let a = option_env!(\"OUT_DIR\");\n").is_empty());
+    assert_eq!(reads("#[arg(long, env = \"E\", global = true)]\n"), ["E"]);
+    assert_eq!(
+        reads("EnvFilter::try_from_default_env().unwrap();\n"),
+        ["RUST_LOG"]
+    );
+}
+
+#[test]
+fn the_environment_scan_skips_tests_comments_build_scripts_and_the_pc_side() {
+    let source = "let a = std::env::var(\"A\");\n";
+    assert!(environment_reads("crates/sinete-vault/tests/x.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-vault/src/tests.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-db/build.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-agent/src/x.rs", source).is_empty());
+    assert!(
+        environment_reads("crates/sinete-vault/src/x.rs", "// std::env::var(\"A\")\n").is_empty()
+    );
+    let module = "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"A\"); }\n}\n";
+    assert!(environment_reads("crates/sinete-vault/src/x.rs", module).is_empty());
+    assert_eq!(
+        environment_reads("crates/sinete-vault/src/x.rs", source),
+        ["A"]
+    );
+}
+
+/// The names of the variables the configuration used to take, each written in
+/// two pieces so this file does not contain them.
+fn removed_variables() -> Vec<String> {
+    [
+        ("SINETE_VAULT_OIDC_", "CONFIG"),
+        ("SINETE_VAULT_OIDC_", "CA_FILE"),
+        ("SINETE_RELEASE_", "CACHE_DIR"),
+        ("SINETE_VAULT_CUSTODY_", "DB_DISABLE_TLS_FOR_LOCAL_DEV"),
+        ("SINETE_DATABASE_", "URL_FILE"),
+    ]
+    .into_iter()
+    .map(|(head, tail)| [head, tail].concat())
+    .collect()
+}
+
+#[test]
+fn no_source_or_deployment_file_sets_a_removed_variable() {
+    let root = repository_root();
+    let needles = removed_variables();
+    let mut files = Vec::new();
+    for dir in ["crates", "deploy"] {
+        deployable_files(&root.join(dir), &mut files).expect("walk the tree");
+    }
+    assert!(!files.is_empty());
+    let mut found = Vec::new();
+    for file in files {
+        let Ok(contents) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        for needle in &needles {
+            if contents.contains(needle.as_str()) {
+                found.push(format!(
+                    "{}: {needle}",
+                    file.strip_prefix(&root).unwrap_or(&file).display()
+                ));
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "these variables were removed; the settings are keys of sinete.toml:\n- {}",
         found.join("\n- ")
     );
 }

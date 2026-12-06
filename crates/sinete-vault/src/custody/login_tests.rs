@@ -381,8 +381,7 @@ impl Idp {
 
     fn policy(&self, privileged: &str) -> String {
         format!(
-            r#"version = 1
-[oidc]
+            r#"[oidc]
 issuer = "{}"
 client_id = "{CLIENT_ID}"
 organization = "{ORGANIZATION}"
@@ -686,9 +685,8 @@ impl Harness {
         let key = LocalA1Vault::from_mounted_kek(kek_id, &kek_path)
             .unwrap()
             .login_pending_key();
-        let client = configured(&files, &Origin::parse(ORIGIN).unwrap(), true, key, &guard())
+        let client = configured(&files, &Origin::parse(ORIGIN).unwrap(), key, &guard())
             .await
-            .unwrap()
             .unwrap();
         let fingerprint: [u8; 32] = client.registration().try_into().unwrap();
         if activate {
@@ -725,9 +723,7 @@ impl Harness {
         Arc::new(Custody {
             db: self.vault.clone(),
             vault: Arc::new(LocalA1Vault::from_mounted_kek(self.kek_id, &self.kek_path).unwrap()),
-            console_origin: HeaderValue::from_static(ORIGIN),
-            vault_origin: HeaderValue::from_static(ORIGIN),
-            gateway_mode: true,
+            origin: HeaderValue::from_static(ORIGIN),
             agent_mode: false,
             in_flight: Arc::new(Semaphore::new(2)),
             login,

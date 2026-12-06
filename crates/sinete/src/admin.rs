@@ -16,33 +16,61 @@ use sinete_db::custody_quorum::Passkeys;
 use sinete_db::{Db, DbConfig, Process, Tls};
 use zeroize::Zeroizing;
 
+/// The databases the console and the edge connect to (`[database]`).
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub(super) struct DatabaseConfig {
+    /// File with the console's Postgres URL.
     console_url_file: Option<PathBuf>,
+    /// File with the edge's Postgres URL.
     edge_url_file: Option<PathBuf>,
+    /// PEM CA of the Postgres server; system roots if unset.
     ca_file: Option<PathBuf>,
-    disable_tls_for_local_dev: bool,
+    /// `unsafe.database_tls_disabled`, copied in by the binary. Never read from
+    /// the `[database]` table.
+    #[serde(skip)]
+    pub(super) tls_disabled: bool,
 }
 
-/// Process-specific audit key and identity for the internal Vault channel.
+/// The console's identity on the internal Vault channel (`[console_services]`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[allow(
     clippy::struct_field_names,
     reason = "The configuration keys explicitly request file paths"
 )]
-pub(super) struct ProcessServices {
-    kek_file: Option<PathBuf>,
+pub(super) struct ConsoleServices {
+    /// PEM CA that signed the Vault's certificate.
     ca_file: PathBuf,
+    /// PEM chain of the console's client certificate.
     certificate_file: PathBuf,
+    /// PEM PKCS#8 key of the console's client certificate.
+    private_key_file: PathBuf,
+}
+
+/// The edge's identity on the internal Vault channel and its audit key
+/// (`[edge_services.identity]`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "The configuration keys explicitly request file paths"
+)]
+pub(super) struct EdgeIdentity {
+    /// File with the edge's 32-byte audit key.
+    kek_file: PathBuf,
+    /// PEM CA that signed the Vault's certificate.
+    ca_file: PathBuf,
+    /// PEM chain of the edge's client certificate.
+    certificate_file: PathBuf,
+    /// PEM PKCS#8 key of the edge's client certificate.
     private_key_file: PathBuf,
 }
 
 #[derive(Args)]
 pub(super) struct DatabaseArgs {
     /// File containing the authorized Postgres URL for this operation.
-    #[arg(long, env = "SINETE_DATABASE_URL_FILE")]
+    #[arg(long)]
     database_url_file: PathBuf,
     /// Optional PEM CA for verified Postgres TLS.
     #[arg(long)]
@@ -124,7 +152,7 @@ impl DatabaseConfig {
         open_db(
             file,
             Process::Console,
-            transport(self.disable_tls_for_local_dev, self.ca_file.clone()),
+            transport(self.tls_disabled, self.ca_file.clone()),
         )
         .await
     }
@@ -145,15 +173,16 @@ pub(super) async fn policy_status(args: &DatabaseArgs) -> Result<()> {
 
 /// Keys without which the console cannot start, in the order an operator
 /// should add them. `database` is `None` for commands that take the database
-/// from their own arguments.
+/// from their own arguments. `public_origin` reaches the console through
+/// [`sinete_site::Config::origin`].
 fn missing_console_keys(
     console: Option<&sinete_site::Config>,
     database: Option<&DatabaseConfig>,
 ) -> Vec<&'static str> {
     let mut missing = Vec::new();
     match console {
-        None => missing.push("the [console] section (with console.origin)"),
-        Some(console) if console.origin.is_none() => missing.push("console.origin"),
+        None => missing.push("the [console] section"),
+        Some(console) if console.origin.is_none() => missing.push("public_origin"),
         Some(_) => {}
     }
     if database.is_some_and(|database| database.console_url_file.is_none()) {
@@ -176,54 +205,24 @@ fn require_console_keys(
     )
 }
 
-/// The console configuration, or an error naming the missing keys.
-pub(super) fn custody(config: Option<&sinete_site::Config>) -> Result<&sinete_site::Config> {
-    require_console_keys(config, None)?;
-    config.context("the console is not configured")
-}
-
-/// The origin and the policy inputs the two policy commands share. The
-/// origin is the console's, as before; the policy file and the provider
-/// settings come from `[vault.custody]`, then the environment.
-fn policy_target<'a>(
-    console: Option<&'a sinete_site::Config>,
-    vault: &sinete_vault::Config,
-) -> Result<(&'a str, sinete_vault::login::admin::PolicyInputs)> {
-    let console = custody(console)?;
-    let origin = console
-        .origin
-        .as_deref()
-        .context("console.origin is required")?;
-    let settings = vault.custody.as_ref();
-    let inputs = sinete_vault::login::admin::PolicyInputs {
-        policy: settings.and_then(|custody| custody.oidc_config_file.clone()),
-        ca: settings.and_then(|custody| custody.oidc_ca_file.clone()),
-        allow_private_addresses: settings.is_some_and(|custody| custody.allow_private_addresses),
-    };
-    Ok((origin, inputs))
-}
-
-pub(super) async fn check_policy(
-    console: Option<&sinete_site::Config>,
-    vault: &sinete_vault::Config,
-) -> Result<()> {
-    let (origin, inputs) = policy_target(console, vault)?;
-    sinete_vault::login::admin::check_policy(&inputs, origin).await?;
+/// `check-policy`: the policy file and the provider's discovery, for the
+/// top-level `public_origin`, `[login]` and `[unsafe]`.
+pub(super) async fn check_policy(vault: &sinete_vault::Config) -> Result<()> {
+    let inputs = sinete_vault::login::admin::PolicyInputs::from_installation(&vault.installation)?;
+    sinete_vault::login::admin::check_policy(&inputs).await?;
     Ok(())
 }
 
 pub(super) async fn activate_policy(
-    console: Option<&sinete_site::Config>,
     vault: &sinete_vault::Config,
     args: &DatabaseArgs,
     expected_revision: i64,
     operator: &str,
 ) -> Result<()> {
-    let (origin, inputs) = policy_target(console, vault)?;
+    let inputs = sinete_vault::login::admin::PolicyInputs::from_installation(&vault.installation)?;
     let db = args.connect(Process::Migrate).await?;
     let revision = sinete_vault::login::admin::activate_policy(
         &inputs,
-        origin,
         db.pool(),
         expected_revision,
         operator,
@@ -250,7 +249,7 @@ pub(super) async fn doctor(
 pub(super) async fn console(
     config: Option<sinete_site::Config>,
     database: &DatabaseConfig,
-    services: Option<ProcessServices>,
+    services: Option<ConsoleServices>,
 ) -> Result<()> {
     require_console_keys(config.as_ref(), Some(database))?;
     let config = config.context("the console is not configured")?;
@@ -258,7 +257,13 @@ pub(super) async fn console(
     let vault: Option<Arc<dyn sinete_site::vault::VaultClient>> =
         match (config.approval_vault_endpoint.as_deref(), services.as_ref()) {
             (Some(endpoint), Some(identity)) => Some(Arc::new(sinete_site::vault::GrpcVault::new(
-                identity.channel(endpoint).await?,
+                channel(
+                    endpoint,
+                    &identity.ca_file,
+                    &identity.certificate_file,
+                    &identity.private_key_file,
+                )
+                .await?,
             ))),
             (None, None) => None,
             _ => bail!("configure console.approval_vault_endpoint and console_services together"),
@@ -284,21 +289,31 @@ pub(super) async fn edge(
             .as_deref()
             .context("database.edge_url_file is required")?,
         Process::Edge,
-        transport(database.disable_tls_for_local_dev, database.ca_file.clone()),
+        transport(database.tls_disabled, database.ca_file.clone()),
     )
     .await?;
-    let channel = services.identity.channel(&services.vault_endpoint).await?;
-    let kek = services.identity.kek("edge-audit").await?;
+    let identity = &services.identity;
+    let channel = channel(
+        &services.vault_endpoint,
+        &identity.ca_file,
+        &identity.certificate_file,
+        &identity.private_key_file,
+    )
+    .await?;
+    let kek = identity.kek("edge-audit").await?;
     let deps = sinete_portal::EdgeDeps::production(channel, db, kek, &config)?;
     sinete_portal::EdgeServer::serve(config, deps, super::shutdown_signal()).await?;
     Ok(())
 }
 
+/// The edge's channel to the Vault (`[edge_services]`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct EdgeServices {
+    /// Origin of the Vault's gRPC listener, `https://host:7411`.
     vault_endpoint: String,
-    identity: ProcessServices,
+    /// The edge's identity on that channel.
+    identity: EdgeIdentity,
 }
 
 /// What `sinete quorum-member` was asked to do.
@@ -389,51 +404,50 @@ pub(super) async fn quorum_member(
     Ok(())
 }
 
-impl ProcessServices {
-    async fn channel(&self, endpoint: &str) -> Result<sinete_vault::client::ReconnectableChannel> {
-        let url = url::Url::parse(endpoint).context("invalid internal Vault endpoint")?;
-        if url.scheme() != "https"
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.path() != "/"
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            bail!("internal Vault endpoint must be an HTTPS origin");
-        }
-        let host = url.host_str().context("vault endpoint host is required")?;
-        let port = url
-            .port_or_known_default()
-            .context("vault endpoint needs a port")?;
-        let ca = CertificateDer::from_pem_file(&self.ca_file)
-            .map_err(|_| anyhow!("invalid internal CA"))?;
-        let certificate = tokio::fs::read_to_string(&self.certificate_file)
-            .await
-            .context("cannot read internal certificate")?;
-        let private_key = SecretString::from(
-            tokio::fs::read_to_string(&self.private_key_file)
-                .await
-                .context("cannot read internal TLS key")?,
-        );
-        let leaf = LeafCertificate::from_pem(&certificate, &private_key)?;
-        let tls = pki::client_config(&ca, RotatingCert::new(&leaf)?, Identity::Vault)?;
-        Ok(sinete_vault::client::connect_endpoint(
-            host.trim_matches(['[', ']']),
-            port,
-            Arc::new(tls),
-        )
-        .await?)
+/// Opens the mutual-TLS channel to the Vault at `endpoint`, an HTTPS origin.
+async fn channel(
+    endpoint: &str,
+    ca_file: &Path,
+    certificate_file: &Path,
+    private_key_file: &Path,
+) -> Result<sinete_vault::client::ReconnectableChannel> {
+    let url = url::Url::parse(endpoint).context("invalid internal Vault endpoint")?;
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != "/"
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        bail!("internal Vault endpoint must be an HTTPS origin");
     }
+    let host = url.host_str().context("vault endpoint host is required")?;
+    let port = url
+        .port_or_known_default()
+        .context("vault endpoint needs a port")?;
+    let ca = CertificateDer::from_pem_file(ca_file).map_err(|_| anyhow!("invalid internal CA"))?;
+    let certificate = tokio::fs::read_to_string(certificate_file)
+        .await
+        .context("cannot read internal certificate")?;
+    let private_key = SecretString::from(
+        tokio::fs::read_to_string(private_key_file)
+            .await
+            .context("cannot read internal TLS key")?,
+    );
+    let leaf = LeafCertificate::from_pem(&certificate, &private_key)?;
+    let tls = pki::client_config(&ca, RotatingCert::new(&leaf)?, Identity::Vault)?;
+    Ok(
+        sinete_vault::client::connect_endpoint(host.trim_matches(['[', ']']), port, Arc::new(tls))
+            .await?,
+    )
+}
 
+impl EdgeIdentity {
     async fn kek(&self, id: &str) -> Result<Arc<LocalKekProvider>> {
         let secret = Zeroizing::new(
-            tokio::fs::read(
-                self.kek_file
-                    .as_ref()
-                    .context("the process audit KEK file is required")?,
-            )
-            .await
-            .context("cannot read process KEK")?,
+            tokio::fs::read(&self.kek_file)
+                .await
+                .context("cannot read process KEK")?,
         );
         let mut key = Zeroizing::new([0_u8; 32]);
         if key.len() != secret.len() {
@@ -453,12 +467,12 @@ mod tests {
         let error = require_console_keys(None, Some(&DatabaseConfig::default())).unwrap_err();
         let text = error.to_string();
         assert!(text.contains("[console] section"));
-        assert!(text.contains("console.origin"));
         assert!(text.contains("database.console_url_file"));
+        assert!(!text.contains("console.origin"));
     }
 
     #[test]
-    fn incomplete_console_section_names_the_origin() {
+    fn a_console_without_the_public_origin_names_it() {
         let console = sinete_site::Config::default();
         let database = DatabaseConfig {
             console_url_file: Some(PathBuf::from("/run/secrets/console_db_url")),
@@ -467,7 +481,8 @@ mod tests {
         let text = require_console_keys(Some(&console), Some(&database))
             .unwrap_err()
             .to_string();
-        assert!(text.contains("console.origin"));
+        assert!(text.contains("public_origin"));
+        assert!(!text.contains("console.origin"));
         assert!(!text.contains("database.console_url_file"));
     }
 
@@ -482,6 +497,18 @@ mod tests {
             ..DatabaseConfig::default()
         };
         assert!(require_console_keys(Some(&console), Some(&database)).is_ok());
-        assert!(custody(Some(&console)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_policy_commands_need_the_login_table_and_the_public_origin_not_the_console() {
+        // No `[console]` table anywhere: only `public_origin` and `[login]`.
+        let none = sinete_vault::Config::default();
+        let error = check_policy(&none).await.unwrap_err().to_string();
+        assert_eq!(error, "public_origin is required");
+
+        let mut vault = sinete_vault::Config::default();
+        vault.installation.public_origin = Some("https://sinete.example.test".to_owned());
+        let error = check_policy(&vault).await.unwrap_err().to_string();
+        assert_eq!(error, "the [login] table with policy_file is required");
     }
 }

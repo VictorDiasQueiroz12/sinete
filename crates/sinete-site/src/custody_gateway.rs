@@ -188,8 +188,6 @@ mod tests {
     #[test]
     fn custody_gateway_config_requires_explicit_mutual_tls_material() {
         let incomplete = r#"
-origin = "https://console.example.test"
-
 [custody_gateway]
 delete_url = "https://vault.internal/a1/delete"
 ca_path = "/mounted/ca.pem"
@@ -200,7 +198,6 @@ session_url = "https://vault.internal/internal/login/v1/session"
 
         let complete = format!(r#"{incomplete}key_path = "/mounted/console.key""#);
         let config = toml::from_str::<Config>(&complete).unwrap();
-        assert!(config.vault_origin.is_none());
         let gateway = config.custody_gateway.unwrap();
         assert_eq!(gateway.key_path, PathBuf::from("/mounted/console.key"));
     }
@@ -258,8 +255,6 @@ session_url = "https://vault.internal/internal/login/v1/session"
     #[test]
     fn session_url_is_required_in_the_gateway_configuration() {
         let config = r#"
-origin = "https://console.example.test"
-
 [custody_gateway]
 delete_url = "https://vault.internal/a1/delete"
 ca_path = "/mounted/ca.pem"

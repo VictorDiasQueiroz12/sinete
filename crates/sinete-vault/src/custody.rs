@@ -9,7 +9,7 @@ mod store;
 mod tls;
 
 use std::time::Duration;
-use std::{ffi::OsString, fs, future::Future, io, net::SocketAddr, path::PathBuf, sync::Arc};
+use std::{fs, future::Future, io, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::http::HeaderValue;
 use secrecy::SecretString;
@@ -22,13 +22,8 @@ use zeroize::Zeroizing;
 
 use sinete_keys::a1::LocalA1Vault;
 
-use crate::login::oidc::OidcFiles;
+use crate::{ConfigError, Installation, login::oidc::OidcFiles};
 
-const DISABLE_LOCAL_DB_TLS_ENV: &str = "SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV";
-/// Names the OIDC policy file when `oidc_config_file` is not set.
-const OIDC_CONFIG_ENV: &str = "SINETE_VAULT_OIDC_CONFIG";
-/// Names the identity provider's CA bundle when `oidc_ca_file` is not set.
-const OIDC_CA_ENV: &str = "SINETE_VAULT_OIDC_CA_FILE";
 /// Connections in the custody database pool unless configured otherwise.
 const DEFAULT_DATABASE_MAX_CONNECTIONS: u32 = 10;
 /// The largest accepted `database_max_connections`.
@@ -38,7 +33,8 @@ fn default_database_max_connections() -> u32 {
     DEFAULT_DATABASE_MAX_CONNECTIONS
 }
 
-/// Configuration for the vault's staged A1 import and removal listener.
+/// Configuration for the vault's staged A1 import and removal listener, which
+/// serves the installation's one public origin behind the gateway.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CustodyConfig {
@@ -51,10 +47,6 @@ pub struct CustodyConfig {
     pub database_url_file: PathBuf,
     /// CA certificate of the Postgres server. Defaults to system roots.
     pub database_ca_cert: Option<PathBuf>,
-    /// Allow the lab to use a local Postgres server without TLS. The lab may
-    /// also opt in through `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV`.
-    #[serde(default)]
-    pub disable_database_tls_for_local_dev: bool,
     /// Private mount containing this vault's 32-byte wrapping key.
     pub kek_path: PathBuf,
     /// Stable identifier for the provisioned wrapping key.
@@ -64,78 +56,43 @@ pub struct CustodyConfig {
     /// PEM private key for this listener's certificate.
     pub key_path: PathBuf,
     /// PEM trust anchors for the gateway and console client certificates.
-    /// Enables shared-origin mode and requires mTLS on the entire listener.
-    pub gateway_client_ca: Option<PathBuf>,
-    /// Exact HTTPS origin of the console that authorizes A1 operations.
-    pub console_origin: String,
-    /// Public HTTPS origin that serves and receives the isolated A1 upload form.
-    pub public_origin: String,
+    /// The listener requires mTLS on every connection.
+    pub gateway_client_ca: PathBuf,
     /// Exact application and host allowlist shared with the edge. Applies to
     /// custody signing over internal gRPC. Defaults to the shipped Brazil pack.
     pub application_pack: Option<PathBuf>,
-    /// Pack applications exposed by the Edge. Defaults to every confirmed or active application.
+    /// Pack applications the Vault signs for over internal gRPC, normally the
+    /// same list the Edge and the console use. Defaults to every confirmed or
+    /// active application in the pack. Every id must be in the pack, and none
+    /// may repeat.
     pub application_ids: Option<Vec<String>>,
-    /// Let the Vault's requests to the identity provider reach loopback and
-    /// private addresses (10/8, 172.16/12, 192.168/16, CGNAT, IPv6 unique-local).
-    /// Off by default and meant for the lab, whose provider runs on a local host.
-    /// Link-local addresses (the metadata service) and the other refused ranges
-    /// stay refused. This is a setting of the process, never of the policy file,
-    /// the database or a tenant.
-    #[serde(default)]
-    pub allow_private_addresses: bool,
     /// Connections in the custody database pool, 1 to 100. Defaults to 10, the
     /// size of the Vault's other pool. Every page the console shows costs one
     /// session lookup on this pool once the console reads sessions from the
     /// Vault, so size it for that load (not measured yet).
     #[serde(default = "default_database_max_connections")]
     pub database_max_connections: u32,
-    /// The OIDC policy file that enables login in the Vault. When it is absent
-    /// (and `SINETE_VAULT_OIDC_CONFIG` is not set) the Vault serves no login
-    /// route and answers `503` on the console's readiness endpoint. Login needs
-    /// the single-origin gateway mode (`gateway_client_ca`).
-    pub oidc_config_file: Option<PathBuf>,
-    /// PEM bundle that is the only trust for the identity provider's TLS
-    /// certificate. Falls back to `SINETE_VAULT_OIDC_CA_FILE`; without either,
-    /// the system roots apply.
-    pub oidc_ca_file: Option<PathBuf>,
+    /// The top-level settings, copied in by [`crate::run`]. Never read from
+    /// the `[vault.custody]` table.
+    #[serde(skip)]
+    pub installation: Installation,
 }
 
 impl CustodyConfig {
     /// The outbound-fetch policy the login code applies to identity-provider
-    /// requests, from [`allow_private_addresses`](Self::allow_private_addresses).
+    /// requests, from `unsafe.private_idp_addresses`.
     #[must_use]
     pub(crate) fn fetch_guard(&self) -> crate::login::fetch::FetchGuard {
-        crate::login::fetch::FetchGuard::new(self.allow_private_addresses)
+        crate::login::fetch::FetchGuard::new(self.installation.private_idp_addresses)
     }
 
-    /// The OIDC inputs: the settings of this file, else the Vault's own
-    /// environment variables.
+    /// The OIDC inputs, from the top-level `[login]` table; none, no login.
     fn oidc_files(&self) -> Option<OidcFiles> {
-        oidc_files_from(
-            self,
-            std::env::var_os(OIDC_CONFIG_ENV),
-            std::env::var_os(OIDC_CA_ENV),
-        )
+        self.installation.login.as_ref().map(|login| OidcFiles {
+            policy: login.policy_file.clone(),
+            ca: login.ca_file.clone(),
+        })
     }
-}
-
-/// [`CustodyConfig::oidc_files`] with the environment passed in. A setting of
-/// the file wins over its variable; an empty variable counts as unset.
-fn oidc_files_from(
-    config: &CustodyConfig,
-    policy_from_env: Option<OsString>,
-    ca_from_env: Option<OsString>,
-) -> Option<OidcFiles> {
-    let from_env = |value: Option<OsString>| value.filter(|value| !value.is_empty());
-    let policy = config
-        .oidc_config_file
-        .clone()
-        .or_else(|| from_env(policy_from_env).map(PathBuf::from))?;
-    let ca = config
-        .oidc_ca_file
-        .clone()
-        .or_else(|| from_env(ca_from_env).map(PathBuf::from));
-    Some(OidcFiles { policy, ca })
 }
 
 /// How many browser login requests may hold a database connection at once:
@@ -162,9 +119,9 @@ fn pool_options(config: &CustodyConfig) -> PgPoolOptions {
 struct Custody {
     db: sqlx::PgPool,
     vault: Arc<LocalA1Vault>,
-    console_origin: HeaderValue,
-    vault_origin: HeaderValue,
-    gateway_mode: bool,
+    /// The installation's public origin, as the `Origin` header value every
+    /// browser write must carry.
+    origin: HeaderValue,
     agent_mode: bool,
     in_flight: Arc<Semaphore>,
     /// Login, when the operator configured an OIDC policy file. Empty until the
@@ -198,9 +155,7 @@ impl Storage {
                 fs::read_to_string(config.database_url_file)
                     .map_err(|_| io::Error::other("unable to read custody database URL file"))?,
             );
-            let disable_tls = config.disable_database_tls_for_local_dev
-                || std::env::var(DISABLE_LOCAL_DB_TLS_ENV).is_ok_and(|value| value == "true");
-            let database_tls = if disable_tls {
+            let database_tls = if config.installation.database_tls_disabled {
                 Tls::DisabledForLocalDev
             } else {
                 Tls::VerifyFull {
@@ -239,7 +194,9 @@ impl Storage {
     }
 }
 
-fn parse_origin(value: &str) -> io::Result<url::Url> {
+/// Parses the canonical HTTPS origin of the installation: scheme, host and an
+/// optional non-default port, nothing else.
+pub(crate) fn parse_origin(value: &str) -> io::Result<url::Url> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid custody HTTPS origin");
     let url = url::Url::parse(value).map_err(|_| invalid())?;
     if url.scheme() != "https"
@@ -249,24 +206,6 @@ fn parse_origin(value: &str) -> io::Result<url::Url> {
         return Err(invalid());
     }
     Ok(url)
-}
-
-fn validate_origins(console: &str, public: &str, gateway_mode: bool) -> io::Result<()> {
-    let console_url = parse_origin(console)?;
-    let public_url = parse_origin(public)?;
-    if gateway_mode && console != public {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "the custody gateway requires matching console and public origins",
-        ))
-    } else if !gateway_mode && console_url.host() == public_url.host() {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "vault and console require distinct hostnames",
-        ))
-    } else {
-        Ok(())
-    }
 }
 
 pub(super) async fn serve(
@@ -294,7 +233,6 @@ async fn serve_intake(
     agent_mode: bool,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
-    let gateway_mode = config.gateway_client_ca.is_some();
     let health_address = config.health_listen;
     let oidc_files = config.oidc_files();
     let fetch = config.fetch_guard();
@@ -304,34 +242,32 @@ async fn serve_intake(
     let console_permits = Arc::new(Semaphore::new(approval_permits(
         config.database_max_connections,
     )));
-    if oidc_files.is_some() && !gateway_mode {
-        return Err(io::Error::new(
+    let public_origin = config.installation.public_origin.clone().ok_or_else(|| {
+        io::Error::new(
             io::ErrorKind::InvalidInput,
-            "login in the Vault requires the single-origin gateway",
-        ));
+            ConfigError::PublicOriginMissing.to_string(),
+        )
+    })?;
+    parse_origin(&public_origin)?;
+    if let Some(files) = &oidc_files {
+        // A permanent mistake in the login inputs stops the Vault here instead
+        // of being retried for as long as it runs.
+        crate::login::oidc::preflight(files)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     }
-    if health_address.is_some() && !gateway_mode {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "separate custody probes require gateway mode",
-        ));
-    }
-    validate_origins(&config.console_origin, &config.public_origin, gateway_mode)?;
-    let console_origin = HeaderValue::from_str(&config.console_origin)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid console origin"))?;
-    let vault_origin = HeaderValue::from_str(&config.public_origin)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid vault origin"))?;
+    let origin = HeaderValue::from_str(&public_origin)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid public origin"))?;
     let tls = tokio::task::spawn_blocking(move || {
         tls::load(
             &config.cert_path,
             &config.key_path,
-            config.gateway_client_ca.as_deref(),
+            &config.gateway_client_ca,
         )
     })
     .await
     .map_err(|_| io::Error::other("unable to load custody configuration"))??;
     let Storage { db, vault } = storage;
-    if gateway_mode && !store::ready(&db, &vault, agent_mode).await.unwrap_or(false) {
+    if !store::ready(&db, &vault, agent_mode).await.unwrap_or(false) {
         return Err(io::Error::other(
             "custody database schema or permissions are not ready",
         ));
@@ -344,16 +280,14 @@ async fn serve_intake(
     let setup = login_http::Setup {
         slot: login.clone(),
         files: oidc_files,
-        origin: config.console_origin.clone(),
+        origin: public_origin,
         pending_key: vault.login_pending_key(),
         fetch,
     };
     let app = http::router(Arc::new(Custody {
         db: db.clone(),
         vault,
-        console_origin,
-        vault_origin,
-        gateway_mode,
+        origin,
         agent_mode,
         in_flight: Arc::new(Semaphore::new(2)),
         login,

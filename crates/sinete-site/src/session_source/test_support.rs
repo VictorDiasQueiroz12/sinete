@@ -117,7 +117,7 @@ pub(crate) fn cookie() -> (String, String) {
 
 /// A console router that reads sessions from `sessions`.
 pub(crate) fn router_with(pool: sqlx::PgPool, sessions: VaultSessions) -> Router {
-    console_router(new_console(pool, origin(), None, None, sessions, None, None).unwrap())
+    console_router(new_console(pool, origin(), None, sessions, None, None).unwrap())
 }
 
 #[cfg(sinete_db_tests)]

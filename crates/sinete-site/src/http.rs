@@ -13,7 +13,6 @@ use axum::{
     routing::get,
 };
 use serde::Serialize;
-use url::Url;
 use uuid::Uuid;
 
 use crate::{
@@ -44,7 +43,6 @@ pub(crate) struct Console {
     pub(crate) release_cache: Option<PathBuf>,
     pub(crate) approval_vault: Option<Arc<dyn crate::vault::VaultClient>>,
     pub(crate) usage_approval_quorum: Option<u8>,
-    vault_content_policy: Option<HeaderValue>,
 }
 
 pub(crate) type ConsoleState = State<Arc<Console>>;
@@ -59,13 +57,13 @@ pub(crate) fn router(
         .usage_approval_quorum
         .is_some_and(|required| !(1..=10).contains(&required))
     {
-        return Err(AuthError::Input);
+        return Err(AuthError::ApprovalQuorum);
     }
-    let vault_origin = resolve_vault_origin(
-        &origin,
-        config.vault_origin.as_deref(),
-        config.custody_gateway.is_some(),
-    )?;
+    if config.custody_gateway.is_some() && !origin.is_secure() {
+        return Err(AuthError::CustodyGatewayOrigin);
+    }
+    crate::validate_application_ids(config)?;
+    crate::validate_release_cache_dir(config)?;
     let custody_gateway = config
         .custody_gateway
         .as_deref()
@@ -75,10 +73,9 @@ pub(crate) fn router(
     Ok(console_router(new_console(
         pool,
         origin,
-        vault_origin,
         custody_gateway,
         sessions,
-        downloads::configured_cache(None),
+        config.release_cache_dir.clone(),
         Some(Publication {
             quorum: config.usage_approval_quorum,
             vault: approval_vault,
@@ -93,23 +90,14 @@ pub(crate) fn router(
 pub(crate) fn new_console(
     pool: sqlx::PgPool,
     origin: Origin,
-    vault_origin: Option<String>,
     custody_gateway: Option<CustodyGateway>,
     sessions: VaultSessions,
     release_cache: Option<PathBuf>,
     publication: Option<Publication>,
 ) -> Result<Arc<Console>, AuthError> {
-    let vault_content_policy = vault_origin
-        .as_ref()
-        .filter(|_| custody_gateway.is_none())
-        .map(|value| {
-            HeaderValue::from_str(&format!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' {value}; \
-             base-uri 'none'; frame-ancestors 'none'; form-action 'none'"
-        ))
-        .map_err(|_| AuthError::Origin)
-        })
-        .transpose()?;
+    // The Vault serves the A1 upload page and the login routes on the console's
+    // own origin, behind the gateway; without the gateway there is no Vault.
+    let vault_origin = custody_gateway.as_ref().map(|_| origin.value.clone());
     let publication = match publication {
         Some(publication) => publication,
         None => Publication {
@@ -128,7 +116,6 @@ pub(crate) fn new_console(
         usage_approval_quorum: publication.quorum,
         approval_vault: publication.vault,
         applications: publication.applications,
-        vault_content_policy,
     }))
 }
 
@@ -215,32 +202,6 @@ pub(crate) fn hardened(router: Router, strict_transport: bool) -> Router {
     ))
 }
 
-fn resolve_vault_origin(
-    console: &Origin,
-    value: Option<&str>,
-    shared_origin: bool,
-) -> Result<Option<String>, AuthError> {
-    if shared_origin {
-        if !console.is_secure() || value.is_some_and(|value| value != console.value) {
-            return Err(AuthError::CustodyGatewayOrigin);
-        }
-        return Ok(Some(console.value.clone()));
-    }
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let parsed = Url::parse(value).map_err(|_| AuthError::Origin)?;
-    if !console.is_secure()
-        || parsed.scheme() != "https"
-        || parsed.host_str() == Some(console.rp_id.as_str())
-        || parsed.origin().ascii_serialization() != value
-        || parsed.port() == Some(0)
-    {
-        return Err(AuthError::Origin);
-    }
-    Ok(Some(value.to_owned()))
-}
-
 async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Response {
     // The pages whose forms post to the Vault keep the origin on same-origin
     // submissions, so the Vault can check it.
@@ -248,7 +209,6 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
         request.uri().path(),
         "/" | "/login" | "/auth/reauth" | device_pair::PATH
     );
-    let inventory_page = request.uri().path() == "/certificates";
     let protected_page = request.method() == Method::GET
         && request
             .extensions()
@@ -293,23 +253,11 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
             HeaderValue::from_static("text/html; charset=utf-8"),
         );
     }
-    page_headers(
-        &mut response,
-        &state,
-        protected_page,
-        form_page,
-        inventory_page,
-    );
+    page_headers(&mut response, protected_page, form_page);
     response
 }
 
-fn page_headers(
-    response: &mut Response,
-    state: &Console,
-    protected_page: bool,
-    form_page: bool,
-    inventory_page: bool,
-) {
+fn page_headers(response: &mut Response, protected_page: bool, form_page: bool) {
     let headers = response.headers_mut();
     if protected_page {
         headers.append(header::VARY, HeaderValue::from_static("Accept"));
@@ -341,12 +289,7 @@ fn page_headers(
     };
     headers.insert(
         header::CONTENT_SECURITY_POLICY,
-        state
-            .vault_content_policy
-            .as_ref()
-            .filter(|_| inventory_page)
-            .cloned()
-            .unwrap_or_else(|| HeaderValue::from_static(policy)),
+        HeaderValue::from_static(policy),
     );
 }
 
@@ -565,45 +508,31 @@ mod protection_tests {
         router_with(lazy_pool(), unreachable_sessions())
     }
 
-    #[test]
-    fn public_upload_origin_is_shared_only_in_the_explicit_gateway_profile() {
-        let origin = Origin::from_config(&Config {
-            origin: Some("https://console.example.test:7443".into()),
-            ..Config::default()
-        })
-        .unwrap();
-        assert_eq!(
-            resolve_vault_origin(&origin, None, true)
-                .unwrap()
-                .as_deref(),
-            Some(origin.value.as_str())
-        );
-        assert!(resolve_vault_origin(&origin, Some(&origin.value), true).is_ok());
-        assert!(resolve_vault_origin(&origin, Some(&origin.value), false).is_err());
-        assert!(resolve_vault_origin(&origin, Some("https://console.example.test"), true).is_err());
-        assert!(
-            resolve_vault_origin(&origin, Some("https://console.example.test"), false).is_err()
-        );
-        for malformed in ["http://vault.example.test", "https://vault.example.test/"] {
-            assert!(resolve_vault_origin(&origin, Some(malformed), false).is_err());
-        }
-        let legacy = "https://vault.example.test";
-        assert_eq!(
-            resolve_vault_origin(&origin, Some(legacy), false)
-                .unwrap()
-                .as_deref(),
-            Some(legacy)
-        );
-        assert!(resolve_vault_origin(&origin, Some(legacy), true).is_err());
-
-        let dev = Origin::from_config(&Config {
-            origin: Some("http://localhost:7403".into()),
+    #[tokio::test]
+    async fn the_custody_gateway_needs_the_https_public_origin() {
+        let dev = Config {
+            origin: Some("http://localhost:7403".to_owned()),
             allow_insecure_loopback: true,
+            custody_gateway: Some(Box::new(
+                toml::from_str(
+                    r#"
+                    delete_url = "https://vault.example.test/a1/delete"
+                    session_url = "https://vault.example.test/internal/login/v1/session"
+                    ca_path = "/nonexistent/ca.pem"
+                    cert_path = "/nonexistent/client.pem"
+                    key_path = "/nonexistent/client.key"
+                    "#,
+                )
+                .unwrap(),
+            )),
             ..Config::default()
-        })
-        .unwrap();
-        assert!(resolve_vault_origin(&dev, None, true).is_err());
-        assert!(resolve_vault_origin(&dev, None, false).unwrap().is_none());
+        };
+        let origin = Origin::from_config(&dev).unwrap();
+        let pool = crate::session_source::test_support::lazy_pool();
+        assert!(matches!(
+            router(pool, origin, &dev, None),
+            Err(AuthError::CustodyGatewayOrigin)
+        ));
     }
 
     /// Every path and method the Vault, or nobody, serves after L11. The
@@ -791,16 +720,7 @@ mod protection_tests {
         let cache = SampleCache::new();
         let sessions = database_backed(pool.clone()).await;
         let app = console_router(
-            new_console(
-                pool,
-                origin,
-                None,
-                None,
-                sessions,
-                Some(cache.0.clone()),
-                None,
-            )
-            .unwrap(),
+            new_console(pool, origin, None, sessions, Some(cache.0.clone()), None).unwrap(),
         );
         let cookie = format!("__Host-sinete-session={}", proof.expose_secret());
         let path = format!("/downloads/macos-arm64/{PREVIEW_SHA256}");
@@ -946,9 +866,8 @@ mod protection_tests {
         .unwrap();
         let (session, cookie) = review_data(&pool, &origin).await;
         let sessions = database_backed(pool.clone()).await;
-        let app = console_router(
-            new_console(pool.clone(), origin, None, None, sessions, None, None).unwrap(),
-        );
+        let app =
+            console_router(new_console(pool.clone(), origin, None, sessions, None, None).unwrap());
         let get = |path| {
             app.clone().oneshot(
                 Request::get(path)
@@ -1149,16 +1068,7 @@ mod protection_tests {
             .unwrap();
         let sessions = database_backed(pool.clone()).await;
         let app = console_router(
-            new_console(
-                console_pool.clone(),
-                origin,
-                None,
-                None,
-                sessions,
-                None,
-                None,
-            )
-            .unwrap(),
+            new_console(console_pool.clone(), origin, None, sessions, None, None).unwrap(),
         );
         let response = app
             .oneshot(
@@ -1281,7 +1191,7 @@ mod hardening_tests {
 
     const ORIGIN: &str = "https://console.example.test";
 
-    fn router_for(origin: &str, vault_origin: Option<&str>) -> Router {
+    fn router_for(origin: &str) -> Router {
         let config = Config {
             origin: Some(origin.to_owned()),
             allow_insecure_loopback: origin.starts_with("http://"),
@@ -1292,7 +1202,6 @@ mod hardening_tests {
             new_console(
                 lazy_pool(),
                 origin,
-                vault_origin.map(str::to_owned),
                 None,
                 unreachable_sessions(),
                 None,
@@ -1404,7 +1313,7 @@ mod hardening_tests {
 
     #[tokio::test]
     async fn hsts_is_not_sent_by_a_plain_http_loopback_console() {
-        let app = router_for("http://localhost:7403", None);
+        let app = router_for("http://localhost:7403");
         for (what, request) in every_kind_of_response() {
             assert_hardened(&send(&app, request).await, false, what);
         }
@@ -1442,20 +1351,16 @@ mod hardening_tests {
 
     #[tokio::test]
     async fn the_content_policy_never_allows_inline_or_eval_code() {
-        let vault = "https://vault.example.test";
-        let plain = router_for(ORIGIN, None);
-        let split_vault = router_for(ORIGIN, Some(vault));
+        let app = router_for(ORIGIN);
         let mut responses = Vec::new();
         for (what, request) in every_kind_of_response() {
             if !OUTSIDE_PROTECT.contains(&what) {
-                responses.push((what, send(&plain, request).await));
+                responses.push((what, send(&app, request).await));
             }
         }
-        // The inventory page gets the policy that also lets it reach the Vault.
-        responses.push((
-            "inventory with a separate Vault origin",
-            send(&split_vault, get("/certificates")).await,
-        ));
+        // The inventory page has the same policy as every other page: the Vault
+        // is on the console's own origin, so `connect-src 'self'` reaches it.
+        responses.push(("inventory", send(&app, get("/certificates")).await));
         for (what, response) in &responses {
             let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
                 .to_str()
@@ -1467,14 +1372,12 @@ mod hardening_tests {
             assert!(policy.contains("script-src 'self';"), "{what}: {policy}");
             assert!(policy.contains("style-src 'self';"), "{what}: {policy}");
         }
-        let inventory = responses.last().unwrap().1.headers();
-        assert!(
-            inventory[header::CONTENT_SECURITY_POLICY]
+        for (what, response) in &responses {
+            let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
                 .to_str()
-                .unwrap()
-                .contains(&format!("connect-src 'self' {vault};")),
-            "the separate Vault origin policy was exercised"
-        );
+                .unwrap();
+            assert!(policy.contains("connect-src 'self';"), "{what}: {policy}");
+        }
     }
 
     #[tokio::test]

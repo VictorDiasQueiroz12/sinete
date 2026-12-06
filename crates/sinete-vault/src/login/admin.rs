@@ -7,9 +7,10 @@
 //!   not at all.
 //! - [`check_policy`] and [`activate_policy`]: the operator commands of the same
 //!   names, ported from `sinete-site` so the `sinete` binary no longer needs the
-//!   console for them. The command lines are unchanged.
+//!   console for them. They read the top-level `public_origin`, `[login]` and
+//!   `[unsafe]` of `sinete.toml` (see [`PolicyInputs::from_installation`]).
 
-use std::{ffi::OsString, path::PathBuf};
+use std::path::PathBuf;
 
 use sinete_core::{audit::EventKind, id::ActorId};
 use sinete_db::custody_sso;
@@ -23,6 +24,7 @@ use super::{
     oidc::{OidcClient, OidcError, OidcFiles, Origin, configured},
     session, store,
 };
+use crate::Installation;
 
 /// Why an administrator action was refused or failed. The variants carry no
 /// data: a database error can echo key values.
@@ -154,24 +156,19 @@ pub(crate) async fn disable_user(
     Ok(())
 }
 
-/// Variable naming the Vault's policy file.
-const VAULT_POLICY_ENV: &str = "SINETE_VAULT_OIDC_CONFIG";
-/// Variable naming the Vault's identity-provider CA bundle.
-const VAULT_CA_ENV: &str = "SINETE_VAULT_OIDC_CA_FILE";
-
-/// Where the operator commands find the policy file and how they reach the
-/// identity provider.
-#[derive(Clone, Debug, Default)]
+/// Where the operator commands find the policy file and the public origin,
+/// and how they reach the identity provider.
+#[derive(Clone, Debug)]
 pub struct PolicyInputs {
-    /// The policy file from the settings file (`custody.oidc_config_file`). When
-    /// `None`, `SINETE_VAULT_OIDC_CONFIG` names it.
-    pub policy: Option<PathBuf>,
-    /// The CA bundle from the settings file (`custody.oidc_ca_file`). When
-    /// `None`, `SINETE_VAULT_OIDC_CA_FILE` names it.
-    pub ca: Option<PathBuf>,
+    /// The policy file (`login.policy_file`).
+    policy: PathBuf,
+    /// The CA bundle for the identity provider (`login.ca_file`).
+    ca: Option<PathBuf>,
     /// Whether loopback and private addresses may host the provider
-    /// (`custody.allow_private_addresses`).
-    pub allow_private_addresses: bool,
+    /// (`unsafe.private_idp_addresses`).
+    allow_private_addresses: bool,
+    /// The installation's public origin (`public_origin`).
+    origin: String,
 }
 
 /// Why a policy command failed. The messages are fixed categories: they carry
@@ -179,10 +176,13 @@ pub struct PolicyInputs {
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
     /// The origin is not a canonical HTTPS origin.
-    #[error("the console origin is not a valid login origin")]
+    #[error("public_origin is not a valid login origin")]
     Origin,
+    /// `public_origin` is not set.
+    #[error("public_origin is required")]
+    OriginMissing,
     /// No policy file is configured.
-    #[error("no OIDC policy file is configured")]
+    #[error("the [login] table with policy_file is required")]
     NotConfigured,
     /// The operator name or the expected revision is not acceptable.
     #[error("invalid operator name or revision")]
@@ -190,17 +190,11 @@ pub enum PolicyError {
     /// The policy file or the provider's discovery was refused.
     #[error("{0}")]
     Provider(String),
-    /// A legacy policy file that turns login off.
-    #[error("the policy file does not enable login")]
-    Disabled,
-    /// The policy maps no administrator role.
-    #[error("the policy file maps no administrator role")]
-    NoAdministrator,
     /// The installation's revision is not the one the operator expected.
     #[error("the custody SSO policy revision has changed")]
     Conflict,
     /// The origin or organization differs from the installation record.
-    #[error("the custody SSO policy must use the installed console origin and organization name")]
+    #[error("the custody SSO policy must use the installed public origin and organization name")]
     InstallationMismatch,
     /// The activation could not be recorded in the ledger.
     #[error("the custody SSO policy audit write failed")]
@@ -229,47 +223,49 @@ impl From<custody_sso::Error> for PolicyError {
 }
 
 impl PolicyInputs {
-    fn files(&self) -> Result<OidcFiles, PolicyError> {
-        self.files_with(process_env)
-    }
-
-    /// As [`files`](Self::files) with the environment passed in. A setting of
-    /// the file wins over a variable, and an empty
-    /// variable counts as unset.
-    fn files_with(&self, env: impl Fn(&str) -> Option<OsString>) -> Result<OidcFiles, PolicyError> {
-        let first = |name: &str| {
-            env(name)
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        };
-        let policy = self
-            .policy
+    /// The inputs of the installation's top-level settings.
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::OriginMissing`] without `public_origin` and
+    /// [`PolicyError::NotConfigured`] without `[login]`.
+    pub fn from_installation(installation: &Installation) -> Result<Self, PolicyError> {
+        let origin = installation
+            .public_origin
             .clone()
-            .or_else(|| first(VAULT_POLICY_ENV))
+            .ok_or(PolicyError::OriginMissing)?;
+        let login = installation
+            .login
+            .as_ref()
             .ok_or(PolicyError::NotConfigured)?;
-        let ca = self.ca.clone().or_else(|| first(VAULT_CA_ENV));
-        Ok(OidcFiles { policy, ca })
+        Ok(Self {
+            policy: login.policy_file.clone(),
+            ca: login.ca_file.clone(),
+            allow_private_addresses: installation.private_idp_addresses,
+            origin,
+        })
     }
 
-    async fn client(&self, origin: &str) -> Result<OidcClient, PolicyError> {
-        let files = self.files()?;
-        let origin = Origin::parse(origin).map_err(|_| PolicyError::Origin)?;
+    async fn client(&self) -> Result<OidcClient, PolicyError> {
+        let files = OidcFiles {
+            policy: self.policy.clone(),
+            ca: self.ca.clone(),
+        };
+        let origin = Origin::parse(&self.origin).map_err(|_| PolicyError::Origin)?;
         // Neither command seals a login, so the key is one nothing can reopen.
         let key = LoginPendingKey::ephemeral().map_err(|_| PolicyError::Storage)?;
         let fetch = FetchGuard::new(self.allow_private_addresses);
-        configured(&files, &origin, true, key, &fetch)
-            .await?
-            .ok_or(PolicyError::Disabled)
+        Ok(configured(&files, &origin, key, &fetch).await?)
     }
 }
 
-/// Checks the mounted policy file and the provider's metadata for `origin`,
-/// without modifying the installation (`check-policy`).
+/// Checks the mounted policy file and the provider's metadata for the public
+/// origin, without modifying the installation (`check-policy`).
 ///
 /// # Errors
 /// An invalid origin, policy file or provider.
-pub async fn check_policy(inputs: &PolicyInputs, origin: &str) -> Result<(), PolicyError> {
-    inputs.client(origin).await.map(|_| ())
+pub async fn check_policy(inputs: &PolicyInputs) -> Result<(), PolicyError> {
+    inputs.client().await.map(|_| ())
 }
 
 /// Activates the mounted policy under the schema owner's authority
@@ -285,7 +281,6 @@ pub async fn check_policy(inputs: &PolicyInputs, origin: &str) -> Result<(), Pol
 /// installation's; a failed ledger append.
 pub async fn activate_policy(
     inputs: &PolicyInputs,
-    origin: &str,
     pool: &PgPool,
     expected_revision: i64,
     operator: &str,
@@ -293,8 +288,8 @@ pub async fn activate_policy(
     if !valid_name(operator) || expected_revision < 0 {
         return Err(PolicyError::Input);
     }
-    let client = inputs.client(origin).await?;
-    let admin = client.admin_policy().ok_or(PolicyError::NoAdministrator)?;
+    let client = inputs.client().await?;
+    let admin = client.admin_policy();
     let fingerprint: &[u8; 32] = client
         .registration()
         .try_into()
@@ -302,17 +297,12 @@ pub async fn activate_policy(
     Ok(custody_sso::activate(
         pool,
         fingerprint,
-        origin,
+        &inputs.origin,
         &admin.organization,
         expected_revision,
         &ActorId::new(format!("operator:{operator}")),
     )
     .await?)
-}
-
-/// The process environment, as [`PolicyInputs::files_with`] reads it.
-fn process_env(name: &str) -> Option<OsString> {
-    std::env::var_os(name)
 }
 
 /// The operator name rule of the console's `validate_name`: no surrounding
@@ -327,15 +317,6 @@ fn valid_name(value: &str) -> bool {
 mod tests {
     use super::*;
 
-    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
-        move |name| {
-            pairs
-                .iter()
-                .find(|(key, _)| *key == name)
-                .map(|(_, value)| OsString::from(value))
-        }
-    }
-
     #[test]
     fn operator_names_follow_the_console_rule() {
         assert!(valid_name("ana"));
@@ -348,43 +329,44 @@ mod tests {
     }
 
     #[test]
-    fn files_prefer_the_settings_then_the_vault_variables() {
-        let inputs = PolicyInputs::default();
-        let both = env(&[
-            (VAULT_POLICY_ENV, "/vault/policy.toml"),
-            (VAULT_CA_ENV, "/vault/ca.pem"),
-        ]);
-        let files = inputs.files_with(both).unwrap();
-        assert_eq!(files.policy, PathBuf::from("/vault/policy.toml"));
-        assert_eq!(files.ca, Some(PathBuf::from("/vault/ca.pem")));
-
-        let policy_only = env(&[(VAULT_POLICY_ENV, "/vault/policy.toml")]);
-        let files = inputs.files_with(policy_only).unwrap();
-        assert_eq!(files.ca, None);
-
-        let configured = PolicyInputs {
-            policy: Some(PathBuf::from("/settings/policy.toml")),
-            ca: Some(PathBuf::from("/settings/ca.pem")),
-            allow_private_addresses: false,
+    fn the_inputs_come_only_from_the_top_level_settings() {
+        let installation = Installation {
+            public_origin: Some("https://sinete.example.test".into()),
+            login: Some(crate::LoginConfig {
+                policy_file: "/etc/sinete/policy.toml".into(),
+                ca_file: Some("/etc/sinete/ca.pem".into()),
+            }),
+            private_idp_addresses: true,
+            ..Installation::default()
         };
-        let files = configured
-            .files_with(env(&[(VAULT_POLICY_ENV, "/vault/policy.toml")]))
-            .unwrap();
-        assert_eq!(files.policy, PathBuf::from("/settings/policy.toml"));
-        assert_eq!(files.ca, Some(PathBuf::from("/settings/ca.pem")));
-    }
+        let inputs = PolicyInputs::from_installation(&installation).unwrap();
+        assert_eq!(inputs.policy, PathBuf::from("/etc/sinete/policy.toml"));
+        assert_eq!(inputs.ca, Some(PathBuf::from("/etc/sinete/ca.pem")));
+        assert!(inputs.allow_private_addresses);
+        assert_eq!(inputs.origin, "https://sinete.example.test");
 
-    #[test]
-    fn an_empty_variable_is_unset_and_no_file_is_an_error() {
-        let inputs = PolicyInputs::default();
+        let no_login = Installation {
+            login: None,
+            ..installation.clone()
+        };
         assert!(matches!(
-            inputs.files_with(env(&[(VAULT_POLICY_ENV, "")])),
+            PolicyInputs::from_installation(&no_login),
             Err(PolicyError::NotConfigured)
         ));
-        let files = inputs
-            .files_with(env(&[(VAULT_POLICY_ENV, "/vault/policy.toml")]))
-            .unwrap();
-        assert_eq!(files.policy, PathBuf::from("/vault/policy.toml"));
+        let no_origin = Installation {
+            public_origin: None,
+            ..installation
+        };
+        assert!(matches!(
+            PolicyInputs::from_installation(&no_origin),
+            Err(PolicyError::OriginMissing)
+        ));
+        assert!(PolicyError::NotConfigured.to_string().contains("[login]"));
+        assert!(
+            PolicyError::OriginMissing
+                .to_string()
+                .contains("public_origin")
+        );
     }
 
     #[test]

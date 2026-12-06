@@ -21,7 +21,7 @@ pub enum AuthError {
     ApplicationPack,
     /// The public origin is absent, invalid or unsafe for the listener.
     #[error(
-        "configure a canonical HTTPS console origin or explicitly enable localhost development"
+        "configure public_origin as a canonical HTTPS origin, or http://localhost with unsafe.console_http_loopback"
     )]
     Origin,
     /// The custody gateway URL or mutual TLS configuration is invalid.
@@ -29,11 +29,18 @@ pub enum AuthError {
         "configure console.custody_gateway with a private HTTPS deletion URL, CA and client identity"
     )]
     CustodyGateway,
-    /// The custody gateway needs a single exact HTTPS public origin for both services.
-    #[error(
-        "console.custody_gateway requires an HTTPS console.origin and a matching or omitted console.vault_origin"
-    )]
+    /// The custody gateway needs the HTTPS public origin.
+    #[error("console.custody_gateway requires an HTTPS public_origin")]
     CustodyGatewayOrigin,
+    /// `console.release_cache_dir` is not an absolute path to an existing directory.
+    #[error("console.release_cache_dir must be an absolute path to an existing directory")]
+    ReleaseCacheDir,
+    /// `console.application_ids` names an application the pack lacks, or twice.
+    #[error("console.application_ids must name each application of console.application_pack once")]
+    ApplicationIds,
+    /// The approval quorum is outside the range every process shares.
+    #[error("console.usage_approval_quorum must be between 1 and 10")]
+    ApprovalQuorum,
     /// A request field did not meet the input rules.
     #[error("invalid input")]
     Input,

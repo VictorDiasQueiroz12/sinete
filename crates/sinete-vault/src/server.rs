@@ -32,7 +32,6 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use secrecy::SecretString;
 use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
-use sinete_core::webauthn::RelyingParty;
 use sinete_db::{Db, DbConfig, Process, Tls};
 use time::{OffsetDateTime, UtcOffset};
 use tokio::net::TcpListener;
@@ -183,7 +182,7 @@ impl<V: SessionVerifier> ProductionDeps<V> {
     /// Missing settings, unreadable files or an unreachable database.
     pub async fn production(config: &Config, sessions: V) -> Result<Self, ServeError> {
         config.validate()?;
-        let tls = if config.database.disable_tls_for_local_dev {
+        let tls = if config.installation.database_tls_disabled {
             Tls::DisabledForLocalDev
         } else {
             Tls::VerifyFull {
@@ -408,10 +407,7 @@ impl VaultServer {
             .map_err(|_| ConfigError::Invalid("utc_offset_minutes"))?;
         let approvals = ApprovalSettings {
             org: config.organization.clone(),
-            rp: RelyingParty {
-                id: config.approvals.rp_id.clone(),
-                origins: config.approvals.origins.clone(),
-            },
+            rp: config.relying_party(),
             required: config.approvals.required,
         };
 

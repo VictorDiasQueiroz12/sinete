@@ -144,6 +144,16 @@ pub(crate) struct CustodySigner {
     portals: PortalHosts,
 }
 
+/// Names the Vault's table in a pack error, such as the message that
+/// `application_ids` names an application the pack does not have.
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "a map_err callback takes the error by value"
+)]
+fn with_key(error: io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("vault.custody: {error}"))
+}
+
 impl CustodySigner {
     pub(crate) fn new(storage: &Storage, config: &CustodyConfig) -> io::Result<Self> {
         let selection = config.application_ids.as_deref();
@@ -156,12 +166,13 @@ impl CustodySigner {
                             .read_to_string(&mut input)
                     })
                     .map_err(|_| io::Error::other("unable to read custody application pack"))?;
-                PortalHosts::parse(&input, selection)?
+                PortalHosts::parse(&input, selection).map_err(with_key)?
             }
             None => PortalHosts::parse(
                 include_str!("../../../../packs/br-icp/pack.toml"),
                 selection,
-            )?,
+            )
+            .map_err(with_key)?,
         };
         Ok(Self {
             db: storage.db.clone(),

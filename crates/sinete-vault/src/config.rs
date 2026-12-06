@@ -1,7 +1,18 @@
 //! Configuration of the `vault` process: the `[vault]` table of
-//! `sinete.toml`.
+//! `sinete.toml`, plus the installation-wide settings of its top level.
 //!
 //! ```toml
+//! # Top level, shared by every process (see [`Installation`]).
+//! public_origin = "https://sinete.example.com"   # also the WebAuthn origin; its host is the RP id
+//!
+//! [login]                                         # sign-in through the identity provider
+//! policy_file = "/etc/sinete/oidc.toml"
+//! ca_file = "/etc/sinete/idp-ca.pem"              # optional
+//!
+//! [unsafe]                                        # every switch that weakens security; all off
+//! # database_tls_disabled = true
+//! # private_idp_addresses = true
+//!
 //! [vault]
 //! listen = "127.0.0.1:7401"        # /livez, /readyz (plain HTTP)
 //! grpc_listen = "127.0.0.1:7411"   # Vault + VaultAdmin over mTLS
@@ -10,6 +21,7 @@
 //! [vault.database]
 //! url_file = "/run/secrets/vault-database-url"
 //! ca_cert = "/etc/sinete/postgres-ca.pem"
+//! max_connections = 10             # 1 to 100
 //!
 //! [vault.tls]
 //! ca_cert = "/etc/sinete/pki/ca.pem"
@@ -20,20 +32,30 @@
 //! sealed_file = "/var/lib/sinete/kek.sealed"
 //!
 //! [vault.approvals]
-//! required = 2
-//! rp_id = "sinete.example.com"
-//! origins = ["https://sinete.example.com"]
+//! required = 2                     # 1 to 10; equals console.usage_approval_quorum
+//!
+//! [vault.custody]                  # the single-origin HTTPS listener behind the gateway
+//! listen = "127.0.0.1:7445"
+//! database_url_file = "/run/secrets/vault-database-url"
+//! kek_path = "/run/secrets/wrapping-key"
+//! kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
+//! cert_path = "/etc/sinete/custody.pem"
+//! key_path = "/etc/sinete/custody.key"
+//! gateway_client_ca = "/etc/sinete/clients-ca.pem"
 //! ```
 //!
 //! Every default is the secure choice: loopback addresses, verified TLS to
 //! Postgres, two approvers. Secrets are never inline: the database URL is
-//! read from a file.
+//! read from a file. The relying party of the passkeys is derived from
+//! `public_origin`: its id is the host and its only origin is `public_origin`
+//! itself.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
 use secrecy::SecretString;
 use serde::Deserialize;
+use sinete_core::webauthn::RelyingParty;
 use zeroize::Zeroizing;
 
 use crate::{DEFAULT_PORT, custody::CustodyConfig};
@@ -41,12 +63,54 @@ use crate::{DEFAULT_PORT, custody::CustodyConfig};
 /// Default port of the vault's gRPC (mTLS) listener.
 pub const DEFAULT_GRPC_PORT: u16 = 7411;
 
+/// The largest `approvals.required`, the same bound as the console's quorum.
+pub(crate) const MAX_APPROVALS_REQUIRED: usize = 10;
+
+/// The largest `database.max_connections`.
+const MAX_DATABASE_CONNECTIONS: u32 = 100;
+
+/// Installation-wide settings that `sinete.toml` keeps at its top level,
+/// outside `[vault]`. They are not read from the `[vault]` table: the `sinete`
+/// binary copies them into [`Config::installation`] before it starts the
+/// process.
+#[derive(Clone, Debug, Default)]
+pub struct Installation {
+    /// The installation's one public HTTPS origin (`public_origin`). The
+    /// WebAuthn relying party id is its host, and the login redirect URI is
+    /// this origin followed by `/auth/oidc/callback`. Required by
+    /// `[vault.custody]`.
+    pub public_origin: Option<String>,
+    /// The sign-in files (`[login]`). Without them the Vault serves no login
+    /// route and answers `503` on the console's readiness endpoint.
+    pub login: Option<LoginConfig>,
+    /// `unsafe.database_tls_disabled`: connect to Postgres without TLS.
+    pub database_tls_disabled: bool,
+    /// `unsafe.private_idp_addresses`: let the Vault's requests to the
+    /// identity provider reach loopback and private addresses.
+    pub private_idp_addresses: bool,
+}
+
+/// The top-level `[login]` table: the files that configure sign-in.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LoginConfig {
+    /// The OIDC policy file: one TOML document with the provider, who is
+    /// admitted, the role mapping and the assurance levels.
+    pub policy_file: PathBuf,
+    /// PEM bundle that is the only trust for the identity provider's TLS
+    /// certificate. Without it the system roots apply.
+    pub ca_file: Option<PathBuf>,
+}
+
 /// Configuration of the `vault` process.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Config {
-    /// Health endpoints address. Loopback by default: exposing the process
-    /// is an explicit decision.
+    /// HTTP address of the process. It serves `/livez` and `/readyz` in plain
+    /// HTTP when gRPC is configured or custody is not. With custody and no
+    /// gRPC, `custody.listen` defaults to this address and the HTTPS custody
+    /// listener takes it. Loopback by default: exposing the process is an
+    /// explicit decision.
     pub listen: SocketAddr,
     /// gRPC (mTLS) address. Loopback by default.
     pub grpc_listen: SocketAddr,
@@ -67,6 +131,10 @@ pub struct Config {
     pub approvals: ApprovalsConfig,
     /// Isolated HTTPS listener for staging local A1 credentials.
     pub custody: Option<CustodyConfig>,
+    /// The top-level settings, copied in by the binary. Never read from the
+    /// `[vault]` table.
+    #[serde(skip)]
+    pub installation: Installation,
 }
 
 impl Default for Config {
@@ -82,6 +150,7 @@ impl Default for Config {
             kek: KekConfig::default(),
             approvals: ApprovalsConfig::default(),
             custody: None,
+            installation: Installation::default(),
         }
     }
 }
@@ -94,9 +163,7 @@ pub struct DatabaseConfig {
     pub url_file: Option<PathBuf>,
     /// CA certificate (PEM) of the Postgres server; system roots if unset.
     pub ca_cert: Option<PathBuf>,
-    /// Turns TLS to Postgres off. Only for a local development database.
-    pub disable_tls_for_local_dev: bool,
-    /// Pool size.
+    /// Pool size, 1 to 100.
     pub max_connections: u32,
 }
 
@@ -105,7 +172,6 @@ impl Default for DatabaseConfig {
         Self {
             url_file: None,
             ca_cert: None,
-            disable_tls_for_local_dev: false,
             max_connections: 10,
         }
     }
@@ -146,27 +212,19 @@ pub struct KekConfig {
     pub sealed_file: Option<PathBuf>,
 }
 
-/// How changes are approved.
+/// How changes are approved. The `WebAuthn` relying party is not configured
+/// here: it is derived from the top-level `public_origin`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct ApprovalsConfig {
     /// Distinct administrators, other than the proposer, that must approve
-    /// a change (at least 1). Must match the console's quorum.
+    /// a change, 1 to 10. Must match the console's quorum.
     pub required: usize,
-    /// `WebAuthn` relying party id the console registered the passkeys
-    /// for. Empty means no change can be approved.
-    pub rp_id: String,
-    /// Accepted `WebAuthn` origins (the console's public origin).
-    pub origins: Vec<String>,
 }
 
 impl Default for ApprovalsConfig {
     fn default() -> Self {
-        Self {
-            required: 2,
-            rp_id: String::new(),
-            origins: Vec::new(),
-        }
+        Self { required: 2 }
     }
 }
 
@@ -180,6 +238,15 @@ pub enum ConfigError {
     /// A setting is out of range.
     #[error("vault.{0} is invalid")]
     Invalid(&'static str),
+    /// A setting is out of range, with a message that names its bounds.
+    #[error("{0}")]
+    Fixed(&'static str),
+    /// `public_origin` is absent but `[vault.custody]` needs it.
+    #[error("public_origin is required when vault.custody is configured")]
+    PublicOriginMissing,
+    /// `public_origin` is not a canonical HTTPS origin.
+    #[error("public_origin must be a canonical https origin (scheme, host and optional port only)")]
+    PublicOrigin,
     /// A file could not be read.
     #[error("cannot read {path}: {source}")]
     Read {
@@ -210,8 +277,15 @@ impl Config {
         if !org_ok {
             return Err(ConfigError::Invalid("organization"));
         }
-        if self.approvals.required == 0 {
-            return Err(ConfigError::Invalid("approvals.required"));
+        if !(1..=MAX_APPROVALS_REQUIRED).contains(&self.approvals.required) {
+            return Err(ConfigError::Fixed(
+                "vault.approvals.required must be between 1 and 10",
+            ));
+        }
+        if !(1..=MAX_DATABASE_CONNECTIONS).contains(&self.database.max_connections) {
+            return Err(ConfigError::Fixed(
+                "vault.database.max_connections must be between 1 and 100",
+            ));
         }
         if self.tls.reload_interval_seconds < 10 {
             return Err(ConfigError::Invalid("tls.reload_interval_seconds"));
@@ -225,24 +299,16 @@ impl Config {
         }) {
             return Err(ConfigError::Invalid("custody.database_max_connections"));
         }
-        // The passkeys are registered and approved for the console's origin, and
-        // the apply-time check verifies them against these settings. When the
-        // settings are present they must name that origin; with none (no change
-        // can be approved) there is nothing to compare.
-        if let Some(custody) = &self.custody {
-            let host = url::Url::parse(&custody.console_origin)
-                .ok()
-                .and_then(|origin| origin.host_str().map(str::to_owned));
-            if !self.approvals.rp_id.is_empty()
-                && host.as_deref() != Some(self.approvals.rp_id.as_str())
-            {
-                return Err(ConfigError::Invalid("approvals.rp_id"));
-            }
-            if !self.approvals.origins.is_empty()
-                && !self.approvals.origins.contains(&custody.console_origin)
-            {
-                return Err(ConfigError::Invalid("approvals.origins"));
-            }
+        // The custody listener serves the one public origin: it must be there
+        // and canonical. The passkeys are registered and approved for it, and
+        // the relying party is derived from it (see `relying_party`).
+        if self.custody.is_some() {
+            let origin = self
+                .installation
+                .public_origin
+                .as_deref()
+                .ok_or(ConfigError::PublicOriginMissing)?;
+            crate::custody::parse_origin(origin).map_err(|_| ConfigError::PublicOrigin)?;
         }
         if let Some(custody) = self.custody.as_ref().filter(|_| self.grpc_is_configured()) {
             let listen = custody
@@ -253,6 +319,55 @@ impl Config {
             }
         }
         Ok(())
+    }
+
+    /// The relying party the passkeys are registered for, derived from
+    /// `public_origin`: the id is its host and the only origin is the origin
+    /// itself. Without `public_origin` the id is empty and no change can be
+    /// approved.
+    #[must_use]
+    pub fn relying_party(&self) -> RelyingParty {
+        let origin = self.installation.public_origin.as_deref();
+        match origin.and_then(|origin| {
+            url::Url::parse(origin)
+                .ok()
+                .and_then(|url| url.host_str().map(str::to_owned))
+        }) {
+            Some(id) => RelyingParty {
+                id,
+                origins: origin.map(str::to_owned).into_iter().collect(),
+            },
+            None => RelyingParty {
+                id: String::new(),
+                origins: Vec::new(),
+            },
+        }
+    }
+
+    /// The addresses this process binds, by configuration key. A listener that
+    /// the configuration leaves unused (for example `grpc_listen` when gRPC is
+    /// not configured) is not listed.
+    #[must_use]
+    pub fn listeners(&self) -> Vec<(&'static str, SocketAddr)> {
+        let grpc = self.grpc_is_configured();
+        let custody_listen = self.custody.as_ref().and_then(|custody| custody.listen);
+        let mut listeners = Vec::new();
+        // Custody without gRPC and with its own address leaves `listen` unused.
+        if grpc || custody_listen.is_none() {
+            listeners.push(("vault.listen", self.listen));
+        }
+        if grpc {
+            listeners.push(("vault.grpc_listen", self.grpc_listen));
+        }
+        if let Some(custody) = &self.custody {
+            if let Some(address) = custody.listen {
+                listeners.push(("vault.custody.listen", address));
+            }
+            if let Some(address) = custody.health_listen {
+                listeners.push(("vault.custody.health_listen", address));
+            }
+        }
+        listeners
     }
 
     pub(crate) fn grpc_is_configured(&self) -> bool {
@@ -294,13 +409,37 @@ impl Config {
 mod tests {
     use super::*;
 
+    /// A `[vault.custody]` table with every required key, plus `extra`.
+    fn custody_table(extra: &str) -> String {
+        format!(
+            r#"
+            [custody]
+            database_url_file = "/test/database-url"
+            kek_path = "/test/wrapping-key"
+            kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
+            cert_path = "/test/custody.pem"
+            key_path = "/test/custody.key"
+            gateway_client_ca = "/test/clients.pem"
+            {extra}
+            "#
+        )
+    }
+
+    fn custody_config(origin: Option<&str>) -> Config {
+        let mut config: Config = toml::from_str(&custody_table("")).unwrap();
+        config.installation.public_origin = origin.map(str::to_owned);
+        config
+    }
+
     #[test]
     fn defaults_are_secure_and_valid() {
         let c = Config::default();
         assert!(c.listen.ip().is_loopback());
         assert!(c.grpc_listen.ip().is_loopback());
-        assert!(!c.database.disable_tls_for_local_dev);
+        assert!(!c.installation.database_tls_disabled);
+        assert!(!c.installation.private_idp_addresses);
         assert_eq!(c.approvals.required, 2);
+        assert_eq!(c.database.max_connections, 10);
         c.validate().unwrap();
     }
 
@@ -314,71 +453,93 @@ mod tests {
     }
 
     #[test]
-    fn approval_settings_must_name_the_console_origin_when_present() {
-        let mut config: Config = toml::from_str(
-            r#"
-            [custody]
-            database_url_file = "/test/database-url"
-            kek_path = "/test/wrapping-key"
-            kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
-            cert_path = "/test/custody.pem"
-            key_path = "/test/custody.key"
-            console_origin = "https://console.example.test"
-            public_origin = "https://vault.example.test"
-            "#,
-        )
-        .unwrap();
-        // Absent settings: nothing to compare.
-        assert!(config.validate().is_ok());
-        config.approvals.rp_id = "console.example.test".to_owned();
-        config.approvals.origins = vec!["https://console.example.test".to_owned()];
-        assert!(config.validate().is_ok());
+    fn removed_keys_and_the_top_level_settings_are_not_read_from_the_vault_table() {
+        for removed in [
+            "[approvals]\nrp_id = \"sinete.example.com\"",
+            "[approvals]\norigins = [\"https://sinete.example.com\"]",
+            "[database]\ndisable_tls_for_local_dev = true",
+            "public_origin = \"https://sinete.example.com\"",
+            "unsafe = { database_tls_disabled = true }",
+            "[installation]\npublic_origin = \"https://sinete.example.com\"",
+        ] {
+            let error = toml::from_str::<Config>(removed).unwrap_err().to_string();
+            assert!(error.contains("unknown field"), "{removed}: {error}");
+        }
+        for removed in [
+            "console_origin = \"https://sinete.example.test\"",
+            "public_origin = \"https://sinete.example.test\"",
+            "disable_database_tls_for_local_dev = true",
+            "allow_private_addresses = true",
+            "oidc_config_file = \"/policy.toml\"",
+            "oidc_ca_file = \"/ca.pem\"",
+        ] {
+            let error = toml::from_str::<Config>(&custody_table(removed))
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("unknown field"), "{removed}: {error}");
+        }
+    }
 
-        let mut other_host = config.clone();
-        other_host.approvals.rp_id = "vault.example.test".to_owned();
-        assert!(matches!(
-            other_host.validate(),
-            Err(ConfigError::Invalid("approvals.rp_id"))
-        ));
-        let mut other_origin = config.clone();
-        other_origin.approvals.origins = vec!["https://vault.example.test".to_owned()];
-        assert!(matches!(
-            other_origin.validate(),
-            Err(ConfigError::Invalid("approvals.origins"))
-        ));
-        // A parent domain is not the host: the RP id must be the console's host.
-        let mut parent = config.clone();
-        parent.approvals.rp_id = "example.test".to_owned();
-        assert!(matches!(
-            parent.validate(),
-            Err(ConfigError::Invalid("approvals.rp_id"))
-        ));
-        // Each setting is checked on its own when only one is present.
-        let mut only_origins = config;
-        only_origins.approvals.rp_id.clear();
-        assert!(only_origins.validate().is_ok());
-        only_origins.approvals.origins = vec!["https://other.example.test".to_owned()];
-        assert!(matches!(
-            only_origins.validate(),
-            Err(ConfigError::Invalid("approvals.origins"))
-        ));
+    #[test]
+    fn the_relying_party_is_the_host_of_the_public_origin() {
+        // The relying party was forced to be the host of the console origin;
+        // passkeys registered under that id must keep verifying.
+        for (origin, id) in [
+            ("https://console.example.test", "console.example.test"),
+            ("https://console.example.test:8443", "console.example.test"),
+            ("https://console.localhost:7443", "console.localhost"),
+        ] {
+            let relying_party = custody_config(Some(origin)).relying_party();
+            assert_eq!(relying_party.id, id);
+            assert_eq!(relying_party.origins, [origin]);
+        }
+        // A parent domain is not the host.
+        assert_ne!(
+            custody_config(Some("https://console.example.test"))
+                .relying_party()
+                .id,
+            "example.test"
+        );
+        // Without an origin no change can be approved.
+        let none = Config::default().relying_party();
+        assert!(none.id.is_empty() && none.origins.is_empty());
+    }
+
+    #[test]
+    fn custody_needs_a_canonical_https_public_origin() {
+        assert!(
+            custody_config(Some("https://console.example.test"))
+                .validate()
+                .is_ok()
+        );
+        let missing = custody_config(None).validate().unwrap_err();
+        assert!(matches!(missing, ConfigError::PublicOriginMissing));
+        assert!(missing.to_string().contains("public_origin"));
+        for origin in [
+            "http://console.example.test",
+            "https://CONSOLE.example.test",
+            "https://console.example.test:0",
+            "https://console.example.test:443",
+            "https://console.example.test/",
+            "https://console.example.test?x=1",
+        ] {
+            assert!(
+                matches!(
+                    custody_config(Some(origin)).validate(),
+                    Err(ConfigError::PublicOrigin)
+                ),
+                "{origin}"
+            );
+        }
+        // Without custody the origin only feeds the relying party.
+        let mut config = Config::default();
+        config.installation.public_origin = Some("http://localhost:7403".to_owned());
+        assert!(config.validate().is_ok());
     }
 
     #[test]
     fn custody_requires_its_own_address_when_grpc_is_configured() {
-        let mut config: Config = toml::from_str(
-            r#"
-            [custody]
-            database_url_file = "/test/database-url"
-            kek_path = "/test/wrapping-key"
-            kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
-            cert_path = "/test/custody.pem"
-            key_path = "/test/custody.key"
-            console_origin = "https://console.example.test"
-            public_origin = "https://vault.example.test"
-            "#,
-        )
-        .unwrap();
+        let mut config = custody_config(Some("https://console.example.test"));
 
         assert!(!config.grpc_is_configured());
         assert!(config.validate().is_ok());
@@ -398,20 +559,40 @@ mod tests {
     }
 
     #[test]
+    fn listeners_name_the_addresses_the_process_binds() {
+        let names = |config: &Config| {
+            config
+                .listeners()
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&Config::default()), ["vault.listen"]);
+
+        let mut config = custody_config(Some("https://console.example.test"));
+        // Custody alone, on `listen`.
+        assert_eq!(names(&config), ["vault.listen"]);
+        config.custody.as_mut().unwrap().listen = Some("127.0.0.1:7445".parse().unwrap());
+        config.custody.as_mut().unwrap().health_listen = Some("127.0.0.1:7401".parse().unwrap());
+        assert_eq!(
+            names(&config),
+            ["vault.custody.listen", "vault.custody.health_listen"]
+        );
+        config.database.url_file = Some("/test/grpc-database-url".into());
+        assert_eq!(
+            names(&config),
+            [
+                "vault.listen",
+                "vault.grpc_listen",
+                "vault.custody.listen",
+                "vault.custody.health_listen"
+            ]
+        );
+    }
+
+    #[test]
     fn the_custody_pool_size_must_be_between_one_and_one_hundred() {
-        let mut config: Config = toml::from_str(
-            r#"
-            [custody]
-            database_url_file = "/test/database-url"
-            kek_path = "/test/wrapping-key"
-            kek_id = "fbb33842-0676-49ed-82e5-716201c442db"
-            cert_path = "/test/custody.pem"
-            key_path = "/test/custody.key"
-            console_origin = "https://console.example.test"
-            public_origin = "https://vault.example.test"
-            "#,
-        )
-        .unwrap();
+        let mut config = custody_config(Some("https://console.example.test"));
         assert_eq!(
             config.custody.as_ref().unwrap().database_max_connections,
             10
@@ -430,17 +611,43 @@ mod tests {
     }
 
     #[test]
+    fn the_vault_pool_size_must_be_between_one_and_one_hundred() {
+        let mut config = Config::default();
+        for size in [0, 101, u32::MAX] {
+            config.database.max_connections = size;
+            let error = config.validate().unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "vault.database.max_connections must be between 1 and 100"
+            );
+        }
+        for size in [1, 10, 100] {
+            config.database.max_connections = size;
+            assert!(config.validate().is_ok());
+        }
+    }
+
+    #[test]
+    fn the_approval_quorum_must_be_between_one_and_ten() {
+        let mut config = Config::default();
+        for required in [0, 11, usize::MAX] {
+            config.approvals.required = required;
+            let error = config.validate().unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "vault.approvals.required must be between 1 and 10"
+            );
+        }
+        for required in [1, 2, 10] {
+            config.approvals.required = required;
+            assert!(config.validate().is_ok());
+        }
+    }
+
+    #[test]
     fn invalid_values_are_rejected() {
         let c = Config {
             organization: "Acme Corp".into(),
-            ..Config::default()
-        };
-        assert!(c.validate().is_err());
-        let c = Config {
-            approvals: ApprovalsConfig {
-                required: 0,
-                ..ApprovalsConfig::default()
-            },
             ..Config::default()
         };
         assert!(c.validate().is_err());
