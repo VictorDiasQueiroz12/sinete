@@ -2023,6 +2023,124 @@ mod tests {
         assert!(verification_key(&keys, Some("key-1")).is_err());
     }
 
+    /// A policy whose role claim (`groups`) is not its admission claim
+    /// (`access`), so a test of the roles reads the role path and nothing else.
+    fn separate_claims_config() -> ProviderConfig {
+        let mut config = config();
+        config.policy.admission.claim = "access".into();
+        config.admin.role_claim = "groups".into();
+        config
+    }
+
+    #[test]
+    #[allow(
+        clippy::too_many_lines,
+        reason = "the role claim and the lease windows reuse one RSA fixture"
+    )]
+    fn the_role_claim_and_the_lease_windows_follow_the_signed_claims() {
+        let nonce = random_value().unwrap();
+        let pair = KeyPair::generate(KeySize::Rsa2048).unwrap();
+        let public = pair.public_key();
+        let key = DecodingKey::from_rsa_components(
+            &URL_SAFE_NO_PAD.encode(public.modulus().big_endian_without_leading_zero()),
+            &URL_SAFE_NO_PAD.encode(public.exponent().big_endian_without_leading_zero()),
+        )
+        .unwrap();
+        let now = unix_now().unwrap();
+        let header = json!({"kid": "key-1", "alg": "RS256"});
+        let mut claims = json!({
+            "iss": ISSUER, "aud": CLIENT_ID, "sub": "CaseSensitive-1",
+            "iat": now, "exp": now + 300, "nonce": nonce, "acr": TRUSTED_ACR,
+            "auth_time": now, "access": ["sinete-access"]
+        });
+        let config = separate_claims_config();
+        let verify = |claims: &Value, fresh: bool| {
+            verify_id_token(
+                &sign(claims, &header, &pair),
+                &key,
+                &config,
+                &nonce,
+                now,
+                now,
+                fresh,
+            )
+        };
+        let lease = |until: u64| {
+            Some(PrivilegedLease::VerifiedUntil(
+                i64::try_from(until).unwrap(),
+            ))
+        };
+
+        // No role claim, or roles in the admission claim: a member.
+        assert_eq!(verify(&claims, false).unwrap().role, FederatedRole::Member);
+        claims["access"] = json!(["sinete-access", "sinete-admin", "sinete-auditor"]);
+        let member = verify(&claims, true).unwrap();
+        assert_eq!(member.role, FederatedRole::Member);
+        assert!(member.privilege.is_none());
+        claims["access"] = json!(["sinete-access"]);
+
+        // The role claim must be an array of strings.
+        claims["groups"] = json!("sinete-admin");
+        assert!(matches!(
+            verify(&claims, false),
+            Err(OidcError::InvalidIdToken)
+        ));
+        claims["groups"] = json!(["sinete-admin", 0]);
+        assert!(matches!(
+            verify(&claims, false),
+            Err(OidcError::InvalidIdToken)
+        ));
+
+        // Values match exactly, and the administrator role wins.
+        claims["groups"] = json!(["Sinete-Admin"]);
+        assert_eq!(verify(&claims, false).unwrap().role, FederatedRole::Member);
+        claims["groups"] = json!(["sinete-auditor"]);
+        assert_eq!(verify(&claims, false).unwrap().role, FederatedRole::Auditor);
+        claims["groups"] = json!(["sinete-auditor", "sinete-admin"]);
+        assert_eq!(
+            verify(&claims, false).unwrap().role,
+            FederatedRole::Administrator
+        );
+
+        // A privileged lease starts at `auth_time` and never outlives the token
+        // or the policy's maximum age; a re-authentication needs a recent one.
+        claims["groups"] = json!(["sinete-auditor"]);
+        assert!(verify(&claims, false).unwrap().privilege.is_none());
+        assert_eq!(verify(&claims, true).unwrap().privilege, lease(now + 120));
+        claims["auth_time"] = json!(now - 3);
+        assert_eq!(
+            verify(&claims, true).unwrap().privilege,
+            lease(now - 3 + 120)
+        );
+        claims["auth_time"] = json!(now);
+        claims["exp"] = json!(now + 10);
+        assert_eq!(verify(&claims, true).unwrap().privilege, lease(now + 10));
+        claims["exp"] = json!(now + 300);
+        for auth_time in [now - 6, now + 1] {
+            claims["auth_time"] = json!(auth_time);
+            assert!(verify(&claims, false).unwrap().privilege.is_none());
+            assert!(matches!(
+                verify(&claims, true),
+                Err(OidcError::AssuranceRequired {
+                    role: FederatedRole::Auditor,
+                    ..
+                })
+            ));
+        }
+        claims.as_object_mut().unwrap().remove("auth_time");
+        assert!(matches!(
+            verify(&claims, true),
+            Err(OidcError::AssuranceRequired { .. })
+        ));
+
+        // A member needs no fresh authentication time.
+        claims["groups"] = json!(["Sinete-Admin"]);
+        claims["auth_time"] = json!(now - 6);
+        let member = verify(&claims, true).unwrap();
+        assert_eq!(member.role, FederatedRole::Member);
+        assert!(member.privilege.is_none());
+    }
+
     #[test]
     fn pending_login_resumes_on_another_instance() {
         let kek = TestKek::new();

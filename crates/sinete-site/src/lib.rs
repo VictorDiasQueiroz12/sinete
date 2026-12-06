@@ -175,6 +175,14 @@ pub async fn run(
     serve(config, router(), shutdown).await
 }
 
+/// Checks that `console.usage_approval_quorum`, when set, is 1 to 10.
+pub(crate) fn validate_approval_quorum(config: &Config) -> Result<(), AuthError> {
+    match config.usage_approval_quorum {
+        Some(required) if !(1..=10).contains(&required) => Err(AuthError::ApprovalQuorum),
+        _ => Ok(()),
+    }
+}
+
 /// Checks `console.application_ids` against the pack the console loads:
 /// each id must be in the pack and none may repeat.
 pub(crate) fn validate_application_ids(config: &Config) -> Result<(), AuthError> {
@@ -334,10 +342,21 @@ mod tests {
 
     #[test]
     fn the_approval_quorum_must_be_between_one_and_ten() {
-        assert_eq!(
-            AuthError::ApprovalQuorum.to_string(),
-            "console.usage_approval_quorum must be between 1 and 10"
-        );
+        let mut config = Config::default();
+        assert!(validate_approval_quorum(&config).is_ok());
+        for good in [1, 2, 10] {
+            config.usage_approval_quorum = Some(good);
+            assert!(validate_approval_quorum(&config).is_ok(), "{good}");
+        }
+        for bad in [0, 11, 255] {
+            config.usage_approval_quorum = Some(bad);
+            let error = validate_approval_quorum(&config).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "console.usage_approval_quorum must be between 1 and 10",
+                "{bad}"
+            );
+        }
     }
 
     #[test]

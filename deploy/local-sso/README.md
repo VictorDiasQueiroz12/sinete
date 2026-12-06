@@ -150,6 +150,8 @@ renamed:
 | `vault.custody.oidc_config_file`, `oidc_ca_file` | `[login] policy_file`, `ca_file` |
 | env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` |
 | `oidc.toml` in the `[provider]` format (static endpoints, `trusted_acr`) | the one policy format; the realm needs the `sinete-user` role |
+| `/internal/login/v1/...` in a hand-written `session_url` | `/internal/login/session` (`console.toml` of the lab is updated) |
+| TLS ALPN `sinete-edge/1`, agent token prefix `sat1.` | `sinete-edge`, `sat.`; tokens issued before the upgrade stop validating |
 | `vault/config.toml` in the lab state | `vault/kek-id`; a lab state that still has `vault/config.toml` is not migrated, start from a new state directory |
 
 Run `lab.sh prepare` again after pulling this release: it keeps the Vault state and

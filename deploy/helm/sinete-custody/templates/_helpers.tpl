@@ -17,12 +17,13 @@ app.kubernetes.io/component: {{ .component | quote }}
 {{- printf "https://%s" .Values.publicHost -}}
 {{- end -}}
 
+{{- /* The public origin is https://<publicHost> on port 443, so the gateway's authority and host are the host itself. */ -}}
 {{- define "sinete-custody.publicAuthority" -}}
-{{- include "sinete-custody.publicOrigin" . | trimPrefix "https://" -}}
+{{- .Values.publicHost -}}
 {{- end -}}
 
 {{- define "sinete-custody.publicHostName" -}}
-{{- regexReplaceAll ":[0-9]+$" (include "sinete-custody.publicAuthority" .) "" -}}
+{{- .Values.publicHost -}}
 {{- end -}}
 
 {{- define "sinete-custody.serviceHost" -}}

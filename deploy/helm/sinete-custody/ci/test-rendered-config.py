@@ -7,6 +7,7 @@ import sys
 import tomllib
 from urllib.parse import urlsplit
 
+
 def origin_parts(origin):
     """The host and the authority of a public origin: what the gateway's PUBLIC_HOST and PUBLIC_AUTHORITY must be."""
     parts = urlsplit(origin)
@@ -324,13 +325,17 @@ def check_compose(data, readme):
     gateway_env = data["services"]["gateway"]["environment"]
     check_origin_agreement([console["public_origin"], vault["public_origin"]], gateway_env)
     assert console["public_origin"] == "https://custody.example.test"
+    # The profile publishes port 443 only, so the origin has no port and the
+    # authority is the host (the lab, whose origin has a port, is checked in
+    # deploy/local-sso/test_gateway_origin.py).
+    assert gateway_env["PUBLIC_HOST"] == gateway_env["PUBLIC_AUTHORITY"] == "custody.example.test"
     # The Compose Vault carries the login endpoints: its [login] table names the
     # policy file and the Console reads sessions through it. The gateway sends the
     # login routes to the Vault; no other value of the variable routes them.
     assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/session"
     assert vault["login"]["policy_file"] == "/run/sinete-oidc/config.toml"
-    # Compose provisions no release cache; the operator adds console.release_cache_dir with a mount.
-    assert "release_cache_dir" not in console["console"]
+    # The release cache is console/releases/ of the provisioned state, mounted read-only with it.
+    assert console["console"]["release_cache_dir"] == "/run/sinete/releases"
     assert "LOGIN_UPSTREAM" not in gateway_env
     for name, service in data["services"].items():
         assert not any(key.startswith("SINETE_") for key in service.get("environment", {})), name

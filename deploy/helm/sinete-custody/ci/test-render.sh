@@ -80,12 +80,20 @@ for removed in publicHostt=x vault.replicaz=2; do
     done
 done
 
-for bad in unsafe.privateIdpAddresses=yes unsafe.privateIdpAddresses=true vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
+# publicHost is a lowercase DNS host name: no port (the origin is always on 443),
+# no uppercase, no bare label, no address.
+for bad in unsafe.privateIdpAddresses=yes unsafe.privateIdpAddresses=true vault.databaseMaxConnections=0 vault.databaseMaxConnections=101 \
+    publicHost=custody.example.test:8443 publicHost=Custody.example.test publicHost=localhost publicHost=203.0.113.7; do
     if render --values "$here/values.yaml" --set-string "$bad" >/dev/null 2>&1; then
         printf 'Rendered with the invalid value %s.\n' "$bad" >&2
         exit 1
     fi
 done
+
+# Replicas may be 0, and a resource quantity is a string or a number under any resource name.
+render --values "$here/values.yaml" --set console.replicas=0 >/dev/null
+render --values "$here/values.yaml" \
+    --set-json 'vault.resources={"requests":{"cpu":0.5,"memory":"128Mi","ephemeral-storage":"1Gi"},"limits":{"memory":536870912}}' >/dev/null
 
 if render --values "$here/agent-values.yaml" --set-json 'networkPolicy.portalEgress=[]' >/dev/null 2>&1; then
     printf 'Agent deployment rendered without a portal egress policy.\n' >&2

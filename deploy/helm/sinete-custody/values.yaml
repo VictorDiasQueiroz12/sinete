@@ -20,6 +20,7 @@ gateway:
   image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
   secretRevision: ""
   replicas: 2
+  # Annotations of the gateway Service. Every value is a string: quote numbers and booleans.
   serviceAnnotations: {}
   loadBalancerClass: ""
   # Enable only if the controller requires forwarding through private node ports.
@@ -111,6 +112,7 @@ secrets:
 postgres:
   port: 5432
   # Set exactly one of cidrs (external database) or podSelector (in-cluster).
+  # A podSelector is a map of pod labels; every value is a string.
   cidrs: []
   namespace: ""
   podSelector: {}

@@ -228,6 +228,20 @@ impl Default for ApprovalsConfig {
     }
 }
 
+/// Checks `public_origin` with the rule of the code that uses it: `https`, a
+/// DNS name as host (lowercase labels, at least one dot, no IP literal, no bare
+/// `localhost`; a `*.localhost` name passes), an optional non-default port, and
+/// no path, query, fragment or credentials.
+///
+/// # Errors
+///
+/// Returns [`ConfigError::PublicOrigin`] for anything else.
+pub fn check_public_origin(value: &str) -> Result<(), ConfigError> {
+    crate::login::oidc::Origin::parse(value)
+        .map(|_| ())
+        .map_err(|_| ConfigError::PublicOrigin)
+}
+
 /// A configuration value that cannot work.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -244,8 +258,10 @@ pub enum ConfigError {
     /// `public_origin` is absent but `[vault.custody]` needs it.
     #[error("public_origin is required when vault.custody is configured")]
     PublicOriginMissing,
-    /// `public_origin` is not a canonical HTTPS origin.
-    #[error("public_origin must be a canonical https origin (scheme, host and optional port only)")]
+    /// `public_origin` is not a canonical HTTPS origin with a DNS name.
+    #[error(
+        "public_origin must be a canonical https origin: a lowercase DNS name with at least one dot (not an IP address, not localhost), an optional non-default port and nothing else"
+    )]
     PublicOrigin,
     /// A file could not be read.
     #[error("cannot read {path}: {source}")]
@@ -299,16 +315,15 @@ impl Config {
         }) {
             return Err(ConfigError::Invalid("custody.database_max_connections"));
         }
-        // The custody listener serves the one public origin: it must be there
-        // and canonical. The passkeys are registered and approved for it, and
-        // the relying party is derived from it (see `relying_party`).
-        if self.custody.is_some() {
-            let origin = self
-                .installation
-                .public_origin
-                .as_deref()
-                .ok_or(ConfigError::PublicOriginMissing)?;
-            crate::custody::parse_origin(origin).map_err(|_| ConfigError::PublicOrigin)?;
+        // The custody listener serves the one public origin: it must be there.
+        // The passkeys are registered and approved for it, and the relying
+        // party is derived from it (see `relying_party`). Whatever reads the
+        // origin later applies the rule of `check_public_origin`, so a bad one
+        // fails here and not as a login that never becomes ready.
+        if let Some(origin) = self.installation.public_origin.as_deref() {
+            check_public_origin(origin)?;
+        } else if self.custody.is_some() {
+            return Err(ConfigError::PublicOriginMissing);
         }
         if let Some(custody) = self.custody.as_ref().filter(|_| self.grpc_is_configured()) {
             let listen = custody
@@ -522,6 +537,11 @@ mod tests {
             "https://console.example.test:443",
             "https://console.example.test/",
             "https://console.example.test?x=1",
+            "https://192.0.2.10",
+            "https://[2001:db8::1]:7443",
+            "https://localhost",
+            "https://localhost:7443",
+            "https://console",
         ] {
             assert!(
                 matches!(
@@ -531,9 +551,11 @@ mod tests {
                 "{origin}"
             );
         }
-        // Without custody the origin only feeds the relying party.
+        // The rule applies without custody too, and `*.localhost` names pass.
         let mut config = Config::default();
         config.installation.public_origin = Some("http://localhost:7403".to_owned());
+        assert!(matches!(config.validate(), Err(ConfigError::PublicOrigin)));
+        config.installation.public_origin = Some("https://console.localhost:7443".to_owned());
         assert!(config.validate().is_ok());
     }
 

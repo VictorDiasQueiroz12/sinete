@@ -26,7 +26,7 @@ const DEFAULT_FILE: &str = "sinete.toml";
 /// The `[unsafe]` table: every switch that weakens a security property.
 ///
 /// All switches are off by default, and a key that is not listed here is
-/// refused. [`Config::warn_unsafe`] logs one warning line for each switch that
+/// refused. [`Config::unsafe_warnings`] gives one warning line for each switch that
 /// is on when a process starts.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields, default)]
@@ -44,16 +44,21 @@ pub(crate) struct Unsafe {
 }
 
 impl Unsafe {
-    /// One warning line for each switch that is on, naming the switch.
-    pub(crate) fn warnings(self) -> Vec<String> {
+    /// One warning line for each switch that is on and that the process of
+    /// `scope` reads, naming the switch. The processes that serve connect to
+    /// Postgres; only the Vault talks to the identity provider. The parent of
+    /// `sinete all` reads neither, and each child warns for itself.
+    pub(crate) fn warnings(self, scope: Scope) -> Vec<String> {
         let mut lines = Vec::new();
-        if self.database_tls_disabled {
+        if self.database_tls_disabled
+            && matches!(scope, Scope::Vault | Scope::Edge | Scope::Console)
+        {
             lines.push(
                 "unsafe.database_tls_disabled is on: connections to Postgres are not encrypted"
                     .to_owned(),
             );
         }
-        if self.private_idp_addresses {
+        if self.private_idp_addresses && scope == Scope::Vault {
             lines.push(
                 "unsafe.private_idp_addresses is on: requests to the identity provider may reach loopback and private addresses"
                     .to_owned(),
@@ -144,21 +149,24 @@ impl Config {
     }
 
     /// The Vault's quorum and the console's must be equal when one file holds
-    /// both. A file with only one of them is checked by that process.
+    /// both. The Vault's value is its effective one: the default when the
+    /// `[vault]` table does not set `approvals.required`. A file without a
+    /// `[vault]` table is checked by the process that reads it.
     fn check_quorum(&self, table: &toml::Table) -> Result<()> {
-        let required = table
-            .get("vault")
-            .and_then(|vault| vault.get("approvals"))
-            .and_then(|approvals| approvals.get("required"))
-            .and_then(toml::Value::as_integer);
         let quorum = self
             .console
             .as_ref()
             .and_then(|console| console.usage_approval_quorum);
-        match (required, quorum) {
-            (Some(required), Some(quorum)) if required != i64::from(quorum) => bail!(
-                "vault.approvals.required ({required}) and console.usage_approval_quorum ({quorum}) must be equal"
-            ),
+        match quorum {
+            Some(quorum)
+                if table.contains_key("vault")
+                    && self.vault.approvals.required != usize::from(quorum) =>
+            {
+                bail!(
+                    "vault.approvals.required ({}) and console.usage_approval_quorum ({quorum}) must be equal",
+                    self.vault.approvals.required
+                )
+            }
             _ => Ok(()),
         }
     }
@@ -188,11 +196,10 @@ impl Config {
         Ok(())
     }
 
-    /// Logs one warning line for each `[unsafe]` switch that is on.
-    pub(crate) fn warn_unsafe(&self) {
-        for line in self.unsafe_switches.warnings() {
-            tracing::warn!("{line}");
-        }
+    /// The warning lines for the `[unsafe]` switches that are on and that the
+    /// process of `scope` reads.
+    pub(crate) fn unsafe_warnings(&self, scope: Scope) -> Vec<String> {
+        self.unsafe_switches.warnings(scope)
     }
 }
 
@@ -206,21 +213,11 @@ fn same_listener(first: SocketAddr, second: SocketAddr) -> bool {
             || second.ip().is_unspecified())
 }
 
-/// Checks `public_origin`: a canonical `https` origin.
+/// Checks `public_origin` with the rule of the code that uses it: a canonical
+/// `https` origin whose host is a DNS name (see
+/// [`sinete_vault::check_public_origin`]).
 fn check_public_origin(value: &str) -> Result<()> {
-    let invalid = || {
-        anyhow::anyhow!(
-            "public_origin must be a canonical origin: https://host with an optional port and nothing else"
-        )
-    };
-    let url = url::Url::parse(value).map_err(|_| invalid())?;
-    if url.scheme() != "https"
-        || url.host_str().is_none()
-        || url.port() == Some(0)
-        || url.origin().ascii_serialization() != value
-    {
-        return Err(invalid());
-    }
+    sinete_vault::check_public_origin(value)?;
     Ok(())
 }
 
@@ -286,7 +283,9 @@ mod tests {
         assert!(config.console.is_none());
         assert!(config.vault.listen.ip().is_loopback());
         assert_eq!(config.unsafe_switches, Unsafe::default());
-        assert!(config.unsafe_switches.warnings().is_empty());
+        for scope in [Scope::All, Scope::Vault, Scope::Edge, Scope::Console] {
+            assert!(config.unsafe_warnings(scope).is_empty());
+        }
     }
 
     #[test]
@@ -362,7 +361,7 @@ mod tests {
     fn each_unsafe_switch_that_is_on_produces_one_warning_naming_it() {
         let all =
             Config::parse("[unsafe]\ndatabase_tls_disabled = true\nprivate_idp_addresses = true");
-        let lines = all.unwrap().unsafe_switches.warnings();
+        let lines = all.unwrap().unsafe_warnings(Scope::Vault);
         assert_eq!(lines.len(), 2);
         for (line, name) in lines.iter().zip([
             "unsafe.database_tls_disabled",
@@ -371,7 +370,9 @@ mod tests {
             assert!(line.contains(name), "{line}");
         }
         let one = Config::parse("[unsafe]\nprivate_idp_addresses = true").unwrap();
-        assert_eq!(one.unsafe_switches.warnings().len(), 1);
+        assert_eq!(one.unsafe_warnings(Scope::Vault).len(), 1);
+        assert!(one.unsafe_warnings(Scope::Edge).is_empty());
+        assert!(one.unsafe_warnings(Scope::Console).is_empty());
     }
 
     #[test]
@@ -395,6 +396,12 @@ mod tests {
             "https://user@sinete.example.test",
             "https://sinete.example.test?x=1",
             "https://SINETE.example.test",
+            "https://192.0.2.10",
+            "https://192.0.2.10:8443",
+            "https://[2001:db8::1]",
+            "https://localhost",
+            "https://localhost:7443",
+            "https://sinete",
             "sinete.example.test",
             "",
         ] {
@@ -416,10 +423,16 @@ mod tests {
         let console = |quorum: u8| format!("[console]\nusage_approval_quorum = {quorum}");
         let vault = |required: u8| format!("[vault.approvals]\nrequired = {required}");
         assert!(Config::parse(&format!("{}\n{}", vault(2), console(2))).is_ok());
-        let error = error(&format!("{}\n{}", vault(3), console(2)));
+        let mismatch = error(&format!("{}\n{}", vault(3), console(2)));
         assert_eq!(
-            error,
+            mismatch,
             "vault.approvals.required (3) and console.usage_approval_quorum (2) must be equal"
+        );
+        // A `[vault]` table that does not set the quorum has the default, 2.
+        assert!(Config::parse(&format!("[vault]\n{}", console(2))).is_ok());
+        assert_eq!(
+            error(&format!("[vault]\n{}", console(3))),
+            "vault.approvals.required (2) and console.usage_approval_quorum (3) must be equal"
         );
         // A file with one side only is checked by the process that reads it.
         assert!(Config::parse(&console(5)).is_ok());
