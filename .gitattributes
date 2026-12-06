@@ -1,0 +1,2 @@
+# The Windows launchers run in cmd.exe, which wants CRLF line endings.
+deploy/windows-preview/*.cmd text eol=crlf

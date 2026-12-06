@@ -1,0 +1,38 @@
+# Sinete agent profile for Windows (sample).
+#
+# Copy this file to %APPDATA%\Sinete\agent.toml (for example
+# C:\Users\ana\AppData\Roaming\Sinete\agent.toml), remove the leading "# "
+# from every line you need and fill in the values your operator gave you.
+# Every key is commented out on purpose: nothing here points at a real
+# installation.
+#
+# Windows paths: a string in single quotes is literal, so backslashes are
+# taken as they are ('C:\Sinete\device-key.pem'). In a string in double quotes
+# every backslash must be doubled ("C:\\Sinete\\device-key.pem"). Forward
+# slashes also work in both. A relative path resolves from the folder that
+# holds this file (the desktop app) or from the current folder (the
+# sinete-agent portal command).
+
+# The Console's origin: scheme and host, no path.
+# console_origin = 'https://sinete.example.com'
+# Trust anchors for a Console with a private CA (default: Windows roots).
+# console_ca = 'C:\Sinete\console-ca.pem'
+# The Edge, host and port.
+# edge_address = 'sinete.example.com:443'
+# Only when the Edge's certificate names a different host than edge_address.
+# edge_server_name = 'sinete.example.com'
+# Trust anchors for the Edge.
+# edge_ca = 'C:\Sinete\edge-ca.pem'
+# The device certificate (chain) and its private key. Keep the key file
+# readable by your account only.
+# device_cert = 'C:\Sinete\device-chain.pem'
+# device_key = 'C:\Sinete\device-key.pem'
+# Trust anchors for the portal, and the portal's exact URL.
+# portal_ca = 'C:\Sinete\company-portal-ca.pem'
+# portal_url = 'https://portal.example.com/'
+# The Edge's portal CA that the isolated browser accepts (usually the same
+# file as portal_ca).
+# browser_portal_ca = 'C:\Sinete\company-portal-ca.pem'
+# The isolated browser (Chrome or Edge). Without it the app looks in the
+# standard install locations and in the registry.
+# browser = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'

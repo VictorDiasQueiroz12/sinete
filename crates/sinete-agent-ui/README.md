@@ -29,7 +29,7 @@ prompt, so the app shows it on screen in monospaced groups of four. It has
 no copy button and never goes to the clipboard, a log, `Debug` output, the
 window title, the tray or a notification. It is dropped (zeroized) when the
 browser closes or the session ends, and is valid only for that browser. The
-app writes nothing to disk; the engine removes the browser's temporary
+app writes nothing to disk (on Windows, only its log, see below); the engine removes the browser's temporary
 profile when the browser closes. Quitting the app ends the session and
 closes the isolated browser.
 
@@ -53,7 +53,7 @@ exist) or else the first of these that exists; the `PATH` is not searched:
 | System | Browsers tried, in order |
 | --- | --- |
 | macOS | Google Chrome in `/Applications`, then in `~/Applications` |
-| Windows | Chrome in `%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%`; then Edge in `%ProgramFiles%`, `%ProgramFiles(x86)%` |
+| Windows | Chrome in `%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%`; then Edge in the same three; then the `App Paths` registry keys of Chrome and Edge (read with `reg.exe query`) |
 | Linux | `/usr/bin/chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable` |
 
 ### Screens
@@ -151,20 +151,29 @@ The bundle has no Developer ID signature or notarization.
 
 ### Windows x64 development preview
 
-The release archive `sinete-windows-x86_64-preview.zip` includes a launcher
-that runs the app in demo mode. Extract the archive before running the
-launcher. To run the same preview from source:
+The release archive `sinete-windows-x86_64-preview.zip` has two launchers:
+`Sinete Preview - Demo.cmd` runs the simulated UI and `Sinete Preview -
+Real.cmd` runs the app on the real profile. Extract the archive before running
+a launcher. To run the same preview from source:
 
 ```powershell
 cargo build --locked -p sinete-agent-ui --no-default-features
 .\target\debug\sinete-agent-ui.exe --demo
 ```
 
-The app uses an in-process demo agent with simulated usage, notices and
+The demo uses an in-process agent with simulated usage, notices and
 certificate selection. It requires no Windows service and performs no
-sign-in, portal access, certificate signing or system proxy changes. The
-launcher only starts the demo; `sinete-agent-ui.exe` without `--demo` runs
-the real mode with the profile in `%APPDATA%\Sinete\agent.toml`.
+sign-in, portal access, certificate signing or system proxy changes.
+`sinete-agent-ui.exe` without `--demo` runs the real mode with the profile in
+`%APPDATA%\Sinete\agent.toml` (or `--config <path>`); the sample profile,
+path escaping, browser discovery, SmartScreen, what is not supported and the
+download check are in the
+[Windows section of the agent README](../sinete-agent/README.md#windows).
+
+A release build on Windows is a window program: a double-click opens no
+console. Its log is `%LOCALAPPDATA%\Sinete\agent-ui.log` (size-bounded: a
+file above 512 KiB is moved to `agent-ui.log.1` at start, and one run writes
+at most 1 MiB). Debug builds log to the terminal, as do all builds on macOS and Linux. Nothing secret is logged.
 
 ### Cargo features
 
