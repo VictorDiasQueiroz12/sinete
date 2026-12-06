@@ -86,29 +86,6 @@ pub struct TotpRow {
     pub last_step: i64,
 }
 
-/// A registered passkey (public data only).
-#[derive(Clone, Debug, FromRow)]
-pub struct CredentialRow {
-    /// Credential id.
-    pub credential_id: Vec<u8>,
-    /// Owner.
-    pub user_id: String,
-    /// COSE key as registered.
-    pub public_key_cose: Vec<u8>,
-    /// Uncompressed SEC1 P-256 point.
-    pub public_key_sec1: Vec<u8>,
-    /// Last signature counter seen.
-    pub sign_count: i64,
-    /// Authenticator model id.
-    pub aaguid: Vec<u8>,
-    /// Name given by the user.
-    pub label: String,
-    /// Registration time.
-    pub created_at: OffsetDateTime,
-    /// Last successful use.
-    pub last_used_at: Option<OffsetDateTime>,
-}
-
 /// A stored session.
 #[derive(Clone, FromRow)]
 pub struct SessionRow {
@@ -695,66 +672,6 @@ impl ConsoleStore {
     }
 
     // ----- passkeys ------------------------------------------------------------
-
-    const CREDENTIAL_COLUMNS: &'static str = "credential_id, user_id, public_key_cose, \
-         public_key_sec1, sign_count, aaguid, label, created_at, last_used_at";
-
-    /// Passkeys of `user_id`, oldest first.
-    ///
-    /// # Errors
-    ///
-    /// Database errors.
-    pub async fn credentials_for_user(&self, user_id: &str) -> Result<Vec<CredentialRow>, Error> {
-        let sql = format!(
-            "SELECT {} FROM console_webauthn_credentials WHERE user_id = $1 ORDER BY created_at",
-            Self::CREDENTIAL_COLUMNS
-        );
-        Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(user_id)
-            .fetch_all(self.db.pool())
-            .await?)
-    }
-
-    /// The passkey with this credential id.
-    ///
-    /// # Errors
-    ///
-    /// Database errors.
-    pub async fn credential(&self, credential_id: &[u8]) -> Result<Option<CredentialRow>, Error> {
-        let sql = format!(
-            "SELECT {} FROM console_webauthn_credentials WHERE credential_id = $1",
-            Self::CREDENTIAL_COLUMNS
-        );
-        Ok(sqlx::query_as(sqlx::AssertSqlSafe(sql))
-            .bind(credential_id)
-            .fetch_optional(self.db.pool())
-            .await?)
-    }
-
-    /// Registers a passkey and records `event`.
-    ///
-    /// # Errors
-    ///
-    /// Database errors (including a credential id already registered).
-    pub async fn add_credential(&self, c: &CredentialRow, event: &AuditEvent) -> Result<(), Error> {
-        let mut tx = self.db.begin().await?;
-        sqlx::query(
-            "INSERT INTO console_webauthn_credentials \
-             (credential_id, user_id, public_key_cose, public_key_sec1, sign_count, aaguid, label) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
-        )
-        .bind(&c.credential_id)
-        .bind(&c.user_id)
-        .bind(&c.public_key_cose)
-        .bind(&c.public_key_sec1)
-        .bind(c.sign_count)
-        .bind(&c.aaguid)
-        .bind(&c.label)
-        .execute(&mut *tx)
-        .await?;
-        self.record(tx, event).await?;
-        Ok(())
-    }
 
     /// Moves a passkey's signature counter from `seen` to `new` (compare and
     /// set, so two concurrent uses of one assertion cannot both pass).
