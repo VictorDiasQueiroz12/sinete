@@ -37,14 +37,14 @@ use std::sync::Arc;
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::change::{ApprovedChange, ChangeError, ChangeKind, challenge_of};
-use sinete_core::crypto;
 use sinete_core::id::ActorId;
 use sinete_core::pki::Identity;
 use sinete_core::policy::{
     Action, AuthContext, Decision, DeviceContext, LocalTime, ProcessContext, UseContext, UseRequest,
 };
-use sinete_core::signing::{SignatureAlgorithm, SigningKey};
+use sinete_core::signing::SignatureAlgorithm;
 use sinete_core::webauthn::{self, Assertion};
+use sinete_keys::sign::SignSealedError;
 use sinete_proto::v1::vault_server::{Vault, VaultServer};
 use sinete_proto::v1::{
     ApplySignedChangeRequest, ApplySignedChangeResponse, CertificateSummary,
@@ -223,19 +223,22 @@ where
             ));
         }
 
-        let signature = {
-            let pkcs8 = crypto::open(self.parts.kek.as_ref(), &cert.id, &cert.sealed_key).map_err(
-                |_| {
-                    tracing::error!("cannot open a certificate envelope");
-                    Status::internal("key unavailable")
-                },
-            )?;
-            let key = SigningKey::from_pkcs8(cert.key_algorithm, &pkcs8)
-                .map_err(|_| Status::internal("key unavailable"))?;
-            key.sign_digest(algorithm, &req.digest)
-                .map_err(|_| Status::internal("signing failed"))?
-            // `key` and `pkcs8` are dropped (and cleansed) here.
-        };
+        let signature = sinete_keys::sign::sign_sealed(
+            self.parts.kek.as_ref(),
+            &cert.id,
+            &cert.sealed_key,
+            cert.key_algorithm,
+            algorithm,
+            &req.digest,
+        )
+        .map_err(|e| match e {
+            SignSealedError::Open(_) => {
+                tracing::error!("cannot open a certificate envelope");
+                Status::internal("key unavailable")
+            }
+            SignSealedError::Load(_) => Status::internal("key unavailable"),
+            SignSealedError::Sign(_) => Status::internal("signing failed"),
+        })?;
 
         let mut event = AuditEvent::new(EventKind::CertificateUsed, actor)
             .with("certificate", cert.id.as_str())

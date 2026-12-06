@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::RwLock;
 
-use sinete_core::crypto::{self, CryptoError, Envelope, KekProvider};
-use sinete_core::pkcs12::ImportedCertificate;
+use sinete_core::crypto::Envelope;
 use sinete_core::signing::KeyAlgorithm;
 
 /// A certificate as stored by the vault. Holds nothing secret: the private
@@ -36,38 +35,6 @@ pub struct StoredCertificate {
     pub chain: Vec<Vec<u8>>,
     /// The private key, envelope-encrypted.
     pub sealed_key: Envelope,
-}
-
-impl StoredCertificate {
-    /// Seals an imported certificate's private key under `kek` and builds
-    /// the record to store. The caller then drops `imported`, which
-    /// zeroizes the plaintext key.
-    ///
-    /// # Errors
-    ///
-    /// Fails if encryption or the KEK provider fails.
-    pub fn seal(
-        id: impl Into<String>,
-        groups: Vec<String>,
-        imported: &ImportedCertificate,
-        kek: &dyn KekProvider,
-    ) -> Result<Self, CryptoError> {
-        use secrecy::ExposeSecret;
-        let id = id.into();
-        let sealed_key = crypto::seal(kek, &id, imported.private_key_pkcs8().expose_secret())?;
-        Ok(Self {
-            id,
-            holder_name: imported.holder_name.clone(),
-            holder_document: imported.holder_document.clone(),
-            serial: imported.serial.clone(),
-            not_after_unix: imported.not_after_unix,
-            groups,
-            key_algorithm: imported.key_algorithm,
-            public_key: imported.public_key.clone(),
-            chain: imported.chain.clone(),
-            sealed_key,
-        })
-    }
 }
 
 /// The store failed or is unreachable.
