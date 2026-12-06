@@ -150,6 +150,7 @@ fn build_router(
     release_cache: Option<PathBuf>,
     publication: Option<Publication>,
 ) -> Result<Router, AuthError> {
+    let strict_transport = origin.is_secure();
     let vault_content_policy = vault_origin
         .as_ref()
         .filter(|_| custody_gateway.is_none())
@@ -227,10 +228,62 @@ fn build_router(
         .layer(DefaultBodyLimit::max(32 * 1024))
         .layer(middleware::from_fn_with_state(Arc::clone(&state), protect));
 
-    Ok(auth
-        .route("/livez", get(|| async { StatusCode::OK }))
-        .route("/readyz", get(readyz))
-        .with_state(state))
+    Ok(hardened(
+        auth.route("/livez", get(|| async { StatusCode::OK }))
+            .route("/readyz", get(readyz))
+            .with_state(state),
+        strict_transport,
+    ))
+}
+
+/// Two years, with subdomains: the value the retired workspace console sends.
+const STRICT_TRANSPORT_SECURITY: &str = "max-age=63072000; includeSubDomains";
+
+/// Powerful features off, except `WebAuthn` for this origin (approval keys):
+/// the value the retired workspace console sends.
+const PERMISSIONS_POLICY: &str = "accelerometer=(), autoplay=(), camera=(), \
+     display-capture=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), \
+     midi=(), payment=(), usb=(), serial=(), hid=(), bluetooth=(), \
+     publickey-credentials-create=(self), publickey-credentials-get=(self)";
+
+/// Adds the headers every console response carries, whichever route, fallback
+/// or middleware produced it: `Permissions-Policy`, `Cross-Origin-Resource-Policy`
+/// and, when the public origin is HTTPS, `Strict-Transport-Security`.
+///
+/// `Cross-Origin-Opener-Policy` is deliberately absent. The A1 import opens the
+/// Vault upload page in a popup and drives it through `window.open`,
+/// `popup.closed` and `postMessage`; `same-origin` on this page would sever
+/// that relationship (`same-origin-allow-popups` would keep it; that is a
+/// different value from the retired console's and needs its own review).
+pub(crate) fn harden_response(response: &mut Response, strict_transport: bool) {
+    let headers = response.headers_mut();
+    if strict_transport {
+        // Browsers ignore HSTS over plain HTTP; keep it off the loopback
+        // development listener rather than rely on that.
+        headers.insert(
+            header::STRICT_TRANSPORT_SECURITY,
+            HeaderValue::from_static(STRICT_TRANSPORT_SECURITY),
+        );
+    }
+    headers.insert(
+        header::HeaderName::from_static("permissions-policy"),
+        HeaderValue::from_static(PERMISSIONS_POLICY),
+    );
+    headers.insert(
+        header::HeaderName::from_static("cross-origin-resource-policy"),
+        HeaderValue::from_static("same-origin"),
+    );
+}
+
+/// Wraps `router` so that [`harden_response`] runs on every response.
+pub(crate) fn hardened(router: Router, strict_transport: bool) -> Router {
+    router.layer(middleware::from_fn(
+        move |request: Request, next: Next| async move {
+            let mut response = next.run(request).await;
+            harden_response(&mut response, strict_transport);
+            response
+        },
+    ))
 }
 
 fn resolve_vault_origin(
@@ -293,12 +346,13 @@ async fn protect(State(state): ConsoleState, request: Request, next: Next) -> Re
         request.uri().path(),
         device_pair::START_PATH | device_pair::TOKEN_PATH
     );
-    let allowed_origin = if machine_pair {
-        !request.headers().contains_key(header::ORIGIN)
-            && !request.headers().contains_key(header::COOKIE)
-    } else {
-        state.origin.accepts(request.headers())
-    };
+    let allowed_origin = crate::auth::fetch_site_allows(request.headers())
+        && if machine_pair {
+            !request.headers().contains_key(header::ORIGIN)
+                && !request.headers().contains_key(header::COOKIE)
+        } else {
+            state.origin.accepts(request.headers())
+        };
     let mut response = if request.method() != Method::POST {
         next.run(request).await
     } else if !allowed_origin {
@@ -445,7 +499,7 @@ mod protection_tests {
         downloads::tests::{PREVIEW_SHA256, SAMPLE_ZIP_BYTES, SampleCache, preview_asset},
     };
 
-    fn sso_router() -> Router {
+    pub(super) fn sso_router() -> Router {
         let config = Config {
             origin: Some("https://console.example.test".to_owned()),
             ..Config::default()
@@ -1809,4 +1863,281 @@ pub(crate) fn with_cookie(
         .headers_mut()
         .append(header::SET_COOKIE, origin.cookie(kind, proof)?);
     Ok(response)
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use axum::{
+        body::{Body, to_bytes},
+        http::Request,
+    };
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use tower::ServiceExt;
+
+    use super::protection_tests::sso_router;
+    use super::*;
+    use crate::Config;
+
+    const ORIGIN: &str = "https://console.example.test";
+
+    fn router_for(origin: &str, vault_origin: Option<&str>) -> Router {
+        let config = Config {
+            origin: Some(origin.to_owned()),
+            allow_insecure_loopback: origin.starts_with("http://"),
+            ..Config::default()
+        };
+        let origin = Origin::from_config(&config).unwrap();
+        // The plain HTTP loopback profile is the local-login one, without SSO.
+        let sso = origin.is_secure();
+        let client = sso.then(|| oidc::tests::sso_client(&origin));
+        let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new().port(1));
+        build_router(
+            pool,
+            origin,
+            sso,
+            client,
+            vault_origin.map(str::to_owned),
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+    }
+
+    async fn send(app: &Router, request: Request<Body>) -> Response {
+        app.clone().oneshot(request).await.unwrap()
+    }
+
+    fn get(path: &str) -> Request<Body> {
+        Request::get(path).body(Body::empty()).unwrap()
+    }
+
+    fn logout(origin: Option<&str>, fetch_site: Option<&str>) -> Request<Body> {
+        let mut request = Request::post("/auth/logout");
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        if let Some(fetch_site) = fetch_site {
+            request = request.header("sec-fetch-site", fetch_site);
+        }
+        request.body(Body::empty()).unwrap()
+    }
+
+    /// Names of responses produced outside the `protect` layer, which sets the
+    /// page headers (`Cache-Control`, `Content-Security-Policy`, ...).
+    const OUTSIDE_PROTECT: [&str; 2] = ["liveness", "unknown path"];
+
+    /// One request per kind of response the console can produce.
+    fn every_kind_of_response() -> Vec<(&'static str, Request<Body>)> {
+        vec![
+            ("login page", get("/login")),
+            ("script asset", get("/assets/console.js")),
+            ("stylesheet asset", get("/assets/console.css")),
+            ("liveness", get("/livez")),
+            ("unauthorized page", get("/downloads")),
+            (
+                "unauthorized release asset",
+                get("/downloads/macos-arm64/0123456789abcdef"),
+            ),
+            ("unknown path", get("/no-such-page")),
+            (
+                "method not allowed",
+                Request::post("/login")
+                    .header(header::ORIGIN, ORIGIN)
+                    .body(Body::empty())
+                    .unwrap(),
+            ),
+            ("origin refusal", logout(Some("https://evil.example"), None)),
+            (
+                "fetch metadata refusal",
+                logout(Some(ORIGIN), Some("cross-site")),
+            ),
+        ]
+    }
+
+    fn assert_hardened(response: &Response, strict_transport: bool, what: &str) {
+        let headers = response.headers();
+        assert_eq!(
+            headers["permissions-policy"],
+            "accelerometer=(), autoplay=(), camera=(), display-capture=(), geolocation=(), \
+             gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), usb=(), \
+             serial=(), hid=(), bluetooth=(), publickey-credentials-create=(self), \
+             publickey-credentials-get=(self)",
+            "{what}"
+        );
+        assert_eq!(
+            headers.get_all("permissions-policy").iter().count(),
+            1,
+            "{what}"
+        );
+        assert_eq!(
+            headers["cross-origin-resource-policy"], "same-origin",
+            "{what}"
+        );
+        assert_eq!(
+            headers.get(header::STRICT_TRANSPORT_SECURITY),
+            strict_transport
+                .then(|| HeaderValue::from_static("max-age=63072000; includeSubDomains"))
+                .as_ref(),
+            "{what}"
+        );
+        // The A1 import drives a Vault popup; see `harden_response`.
+        assert!(
+            !headers.contains_key("cross-origin-opener-policy"),
+            "{what}: same-origin would sever the A1 upload popup"
+        );
+    }
+
+    #[tokio::test]
+    async fn hardening_headers_are_on_every_response_of_an_https_console() {
+        let app = sso_router();
+        for (what, request) in every_kind_of_response() {
+            assert_hardened(&send(&app, request).await, true, what);
+        }
+    }
+
+    #[tokio::test]
+    async fn hsts_is_not_sent_by_a_plain_http_loopback_console() {
+        let app = router_for("http://localhost:7403", None);
+        for (what, request) in every_kind_of_response() {
+            assert_hardened(&send(&app, request).await, false, what);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_health_only_process_sends_the_hardening_headers_without_hsts() {
+        for path in ["/livez", "/readyz", "/missing"] {
+            let response = crate::router().oneshot(get(path)).await.unwrap();
+            assert_hardened(&response, false, path);
+        }
+    }
+
+    #[tokio::test]
+    async fn existing_page_headers_survive_the_hardening_layer() {
+        let app = sso_router();
+        for (what, request) in every_kind_of_response() {
+            if OUTSIDE_PROTECT.contains(&what) {
+                continue;
+            }
+            let response = send(&app, request).await;
+            let headers = response.headers();
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff", "{what}");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{what}");
+            assert!(headers.contains_key(header::REFERRER_POLICY), "{what}");
+            assert!(
+                headers[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap()
+                    .contains("frame-ancestors 'none'"),
+                "{what}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_content_policy_never_allows_inline_or_eval_code() {
+        let vault = "https://vault.example.test";
+        let plain = router_for(ORIGIN, None);
+        let split_vault = router_for(ORIGIN, Some(vault));
+        let mut responses = Vec::new();
+        for (what, request) in every_kind_of_response() {
+            if !OUTSIDE_PROTECT.contains(&what) {
+                responses.push((what, send(&plain, request).await));
+            }
+        }
+        // The inventory page gets the policy that also lets it reach the Vault.
+        responses.push((
+            "inventory with a separate Vault origin",
+            send(&split_vault, get("/certificates")).await,
+        ));
+        for (what, response) in &responses {
+            let policy = response.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(!policy.contains("unsafe-inline"), "{what}: {policy}");
+            assert!(!policy.contains("unsafe-eval"), "{what}: {policy}");
+            assert!(!policy.contains('*'), "{what}: {policy}");
+            assert!(policy.contains("default-src 'none'"), "{what}: {policy}");
+            assert!(policy.contains("script-src 'self';"), "{what}: {policy}");
+            assert!(policy.contains("style-src 'self';"), "{what}: {policy}");
+        }
+        let inventory = responses.last().unwrap().1.headers();
+        assert!(
+            inventory[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .contains(&format!("connect-src 'self' {vault};")),
+            "the separate Vault origin policy was exercised"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cross_origin_post_is_refused_by_the_origin_check() {
+        let app = sso_router();
+        // No fetch metadata at all: only `Origin` can refuse these.
+        for origin in [
+            None,
+            Some("https://evil.example"),
+            Some("https://console.example.test:444"),
+            Some("http://console.example.test"),
+            Some("null"),
+        ] {
+            let response = send(&app, logout(origin, None)).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{origin:?}");
+        }
+        // Even with metadata that claims same-origin.
+        let spoofed = logout(Some("https://evil.example"), Some("same-origin"));
+        assert_eq!(send(&app, spoofed).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_cross_site_post_is_refused_by_fetch_metadata_despite_the_right_origin() {
+        let app = sso_router();
+        // The `Origin` is exact, so only `Sec-Fetch-Site` can refuse these.
+        for fetch_site in ["cross-site", "same-site", "none", ""] {
+            let response = send(&app, logout(Some(ORIGIN), Some(fetch_site))).await;
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{fetch_site:?}");
+        }
+        let mut repeated = logout(Some(ORIGIN), Some("same-origin"));
+        repeated
+            .headers_mut()
+            .append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert_eq!(send(&app, repeated).await.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn a_same_origin_post_passes_with_or_without_fetch_metadata() {
+        let app = sso_router();
+        // Logging out without a cookie needs no database and answers 204.
+        for fetch_site in [Some("same-origin"), None] {
+            let response = send(&app, logout(Some(ORIGIN), fetch_site)).await;
+            assert_eq!(response.status(), StatusCode::NO_CONTENT, "{fetch_site:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_desktop_pairing_endpoints_refuse_cross_site_fetch_metadata() {
+        let app = sso_router();
+        for path in [device_pair::START_PATH, device_pair::TOKEN_PATH] {
+            for fetch_site in ["cross-site", "same-site", "none"] {
+                let request = Request::post(path)
+                    .header("sec-fetch-site", fetch_site)
+                    .body(Body::empty())
+                    .unwrap();
+                let response = send(&app, request).await;
+                assert_eq!(
+                    response.status(),
+                    StatusCode::FORBIDDEN,
+                    "{path} {fetch_site}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rendered_login_page_is_static_markup() {
+        let response = send(&sso_router(), get("/login")).await;
+        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        crate::ui::tests::assert_static_markup(std::str::from_utf8(&body).unwrap(), "login");
+    }
 }

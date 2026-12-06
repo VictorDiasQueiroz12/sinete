@@ -153,6 +153,20 @@ impl IntoResponse for AuthError {
     }
 }
 
+/// Whether the browser says a state-changing request comes from this origin.
+///
+/// Every `Sec-Fetch-Site` value other than `same-origin` (`cross-site`,
+/// `same-site`, `none`) is refused, as are repeated headers where any one
+/// differs. A request without the header passes this check: non-browser
+/// clients such as the desktop app do not send it, and the exact `Origin`
+/// check still applies to browser writes.
+pub(crate) fn fetch_site_allows(headers: &HeaderMap) -> bool {
+    headers
+        .get_all("sec-fetch-site")
+        .iter()
+        .all(|value| value.as_bytes() == b"same-origin")
+}
+
 #[derive(Clone)]
 pub(crate) struct Origin {
     pub(crate) value: String,
@@ -389,6 +403,24 @@ mod tests {
             Origin::from_config(&config),
             Err(AuthError::Origin)
         ));
+    }
+
+    #[test]
+    fn fetch_metadata_must_say_same_origin_when_present() {
+        let mut headers = HeaderMap::new();
+        assert!(fetch_site_allows(&headers), "absent: non-browser client");
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        assert!(fetch_site_allows(&headers));
+        for value in ["cross-site", "same-site", "none", "", "Same-Origin"] {
+            headers.insert("sec-fetch-site", HeaderValue::from_str(value).unwrap());
+            assert!(!fetch_site_allows(&headers), "{value:?}");
+        }
+        headers.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        headers.append("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(
+            !fetch_site_allows(&headers),
+            "a repeated header cannot hide a value"
+        );
     }
 
     #[test]

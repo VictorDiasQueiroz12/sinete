@@ -542,3 +542,45 @@ async fn script() -> ([(header::HeaderName, &'static str); 1], &'static str) {
         include_str!("inventory.js"),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{A1Record, A3Record, page};
+    use crate::ui::tests::assert_static_markup;
+    use uuid::Uuid;
+
+    #[test]
+    fn certificate_labels_and_references_are_escaped_and_the_markup_is_static() {
+        let script = "<script>alert(1)</script>\"&";
+        let script_escaped = "&lt;script&gt;alert(1)&lt;/script&gt;&quot;&amp;";
+        let breakout = "x\" onfocus=\"alert(1)";
+        let breakout_escaped = "x&quot; onfocus=&quot;alert(1)";
+        let html = page(
+            &[A1Record {
+                id: Uuid::nil(),
+                label: script.to_owned(),
+                version_id: Uuid::nil(),
+                fingerprint: "ab".repeat(32),
+                has_published_rule: true,
+            }],
+            &[A3Record {
+                id: Uuid::nil(),
+                label: breakout.to_owned(),
+                reference: script.to_owned(),
+                revision: "1".to_owned(),
+            }],
+            Some("https://vault.example.test"),
+            false,
+        )
+        .into_string();
+        assert!(!html.contains("<script>alert"));
+        assert!(!html.contains("x\" onfocus"));
+        // The A1 label is text in the summary and a `value` in the edit form.
+        assert!(html.contains(&format!(">{script_escaped}<")));
+        assert!(html.contains(&format!("value=\"{script_escaped}\"")));
+        // The A3 label and reference, likewise.
+        assert!(html.contains(&format!("value=\"{breakout_escaped}\"")));
+        assert!(html.contains(&format!("<p>{script_escaped}</p>")));
+        assert_static_markup(&html, "certificate inventory");
+    }
+}
