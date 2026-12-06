@@ -7,14 +7,19 @@
 //! finds the credential of that user, verifies the assertion with
 //! `sinete_core::webauthn::verify_assertion` against the stored key and the
 //! stored counter, advances the counter with a compare-and-set
-//! (`custody.vault_advance_passkey_counter`) and links an event into the ledger.
-//! The caller commits all of it or none of it.
+//! (`custody.vault_advance_passkey_counter`), which also records that this
+//! credential signed this challenge so the same assertion is accepted once, even
+//! for an authenticator whose counter stays 0, and links an event into the
+//! ledger. The caller commits all of it or none of it.
 //!
 //! The apply-time check stays as it is: the registry hands `verify_quorum` a
 //! counter of 0 (`sinete_db::changes::AdminStore`), because other approvals move
 //! the stored counter between this approval and the apply.
 
-use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::{
+    constant_time::verify_slices_are_equal,
+    digest::{SHA256, digest},
+};
 use sinete_core::{
     audit::EventKind,
     webauthn::{Assertion, RelyingParty, WebAuthnError, verify_assertion},
@@ -39,8 +44,24 @@ pub(crate) enum ApprovalError {
 
 impl From<sqlx::Error> for ApprovalError {
     fn from(_: sqlx::Error) -> Self {
+        // The error can echo key values: log that it happened, not what it said.
+        tracing::error!("vault approval storage failed");
         Self::Unavailable
     }
+}
+
+/// Logs why an approval was refused, as a fixed category and nothing of the
+/// assertion, the session or the credential.
+fn refuse(reason: &'static str) -> ApprovalError {
+    tracing::debug!(reason, "vault approval refused");
+    ApprovalError::Refused
+}
+
+/// A storage or ledger failure of the login code. Its message is fixed and
+/// carries no data.
+fn unavailable(error: super::LoginError) -> ApprovalError {
+    tracing::error!(error = %error, "vault approval storage failed");
+    ApprovalError::Unavailable
 }
 
 /// An accepted approval.
@@ -62,6 +83,12 @@ pub(crate) struct Approved {
 /// active registration. `user_handle` is the handle the authenticator returned,
 /// when it did.
 ///
+/// If the counter function reports no change and the stored counter has moved
+/// since it was read (another approval of the same credential committed in
+/// between), the counter is read again and the assertion verified and applied
+/// once more: two valid assertions made in a row both succeed, while a replayed
+/// one still ends refused.
+///
 /// # Errors
 /// [`ApprovalError::Refused`] for anything about the person or the assertion,
 /// [`ApprovalError::Unavailable`] for storage or ledger failures.
@@ -76,42 +103,68 @@ pub(crate) async fn verify(
 ) -> Result<Approved, ApprovalError> {
     let approver = passkeys::approver(tx, session, issuer)
         .await
-        .map_err(|_| ApprovalError::Unavailable)?
-        .ok_or(ApprovalError::Refused)?;
+        .map_err(unavailable)?
+        .ok_or_else(|| refuse("approver"))?;
     if user_handle
         .is_some_and(|handle| verify_slices_are_equal(handle, &approver.user_handle).is_err())
     {
-        return Err(ApprovalError::Refused);
+        return Err(refuse("user handle"));
     }
-    let (public_key, stored): (Vec<u8>, i64) = sqlx::query_as(
-        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
-         WHERE credential_id = $1 AND user_id = $2",
-    )
-    .bind(&assertion.credential_id)
-    .bind(&approver.primary_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(ApprovalError::Refused)?;
-    let counter = u32::try_from(stored).map_err(|_| ApprovalError::Refused)?;
-    let credential = sinete_core::webauthn::AdminCredential {
-        credential_id: assertion.credential_id.clone(),
-        admin_id: approver.primary_id.clone(),
-        public_key,
-        sign_count: counter,
-    };
-    let verified = verify_assertion(rp, &credential, assertion, challenge)
-        .map_err(|_: WebAuthnError| ApprovalError::Refused)?;
-    let advanced: bool =
-        sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4)")
-            .bind(&assertion.credential_id)
-            .bind(&approver.primary_id)
-            .bind(stored)
-            .bind(i64::from(verified.sign_count))
-            .fetch_one(&mut **tx)
-            .await?;
-    if !advanced {
-        return Err(ApprovalError::Refused);
+    let challenge_sha256 = digest(&SHA256, challenge);
+    let mut verified = None;
+    for attempt in 0..2 {
+        let (public_key, stored): (Vec<u8>, i64) = sqlx::query_as(
+            "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
+             WHERE credential_id = $1 AND user_id = $2",
+        )
+        .bind(&assertion.credential_id)
+        .bind(&approver.primary_id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| refuse("credential"))?;
+        let counter = u32::try_from(stored).map_err(|_| refuse("counter"))?;
+        let credential = sinete_core::webauthn::AdminCredential {
+            credential_id: assertion.credential_id.clone(),
+            admin_id: approver.primary_id.clone(),
+            public_key,
+            sign_count: counter,
+        };
+        let approval = verify_assertion(rp, &credential, assertion, challenge).map_err(
+            |error: WebAuthnError| {
+                // The message is a fixed category of the verifier.
+                tracing::debug!(reason = %error, "vault approval refused");
+                ApprovalError::Refused
+            },
+        )?;
+        let advanced: bool =
+            sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4, $5)")
+                .bind(&assertion.credential_id)
+                .bind(&approver.primary_id)
+                .bind(stored)
+                .bind(i64::from(approval.sign_count))
+                .bind(challenge_sha256.as_ref())
+                .fetch_one(&mut **tx)
+                .await?;
+        if advanced {
+            verified = Some(approval.sign_count);
+            break;
+        }
+        // No change. A counter that moved since it was read is a lost race with
+        // another valid assertion: read it again, once. Anything else is a
+        // replay or a refusal.
+        let now: Option<i64> = sqlx::query_scalar(
+            "SELECT sign_count FROM public.console_webauthn_credentials
+             WHERE credential_id = $1 AND user_id = $2",
+        )
+        .bind(&assertion.credential_id)
+        .bind(&approver.primary_id)
+        .fetch_optional(&mut **tx)
+        .await?;
+        if attempt == 1 || now.is_none_or(|now| now == stored) {
+            return Err(refuse("counter"));
+        }
     }
+    let sign_count = verified.ok_or_else(|| refuse("counter"))?;
     store::audit(
         tx,
         &store::user_event(
@@ -122,13 +175,13 @@ pub(crate) async fn verify(
         .with("action", "console.approval.assertion_verified")
         .with("credential_id", b64(&assertion.credential_id))
         .with("challenge", b64(challenge))
-        .with("sign_count", verified.sign_count.to_string()),
+        .with("sign_count", sign_count.to_string()),
     )
     .await
-    .map_err(|_| ApprovalError::Unavailable)?;
+    .map_err(unavailable)?;
     Ok(Approved {
         credential_id: assertion.credential_id.clone(),
         user_id: approver.primary_id,
-        sign_count: verified.sign_count,
+        sign_count,
     })
 }

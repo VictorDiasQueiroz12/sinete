@@ -30,7 +30,7 @@ pub(crate) mod session;
 pub(crate) mod store;
 pub(crate) mod webauthn;
 #[cfg(test)]
-mod webauthn_test_support;
+pub(crate) mod webauthn_test_support;
 #[cfg(test)]
 mod webauthn_tests;
 

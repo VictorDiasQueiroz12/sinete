@@ -58,7 +58,8 @@ const LOGOUT_PATH: &str = "/auth/logout";
 const SESSION_PATH: &str = "/internal/login/v1/session";
 const READY_PATH: &str = "/internal/login/v1/ready";
 
-/// Largest body a browser route accepts. No handler reads a body at all.
+/// Largest declared body a browser route accepts. Only the passkey registration
+/// reads one.
 const MAX_BROWSER_BODY: u64 = 32 * 1024;
 /// Largest body of the internal session endpoint.
 const MAX_INTERNAL_BODY: usize = 4 * 1024;
@@ -422,8 +423,9 @@ fn origin_accepts(headers: &HeaderMap, origin: &HeaderValue) -> bool {
 
 /// The console's `protect` for the Vault's browser routes: a `POST` needs the
 /// exact origin and a fetch site that is not cross-site, and the sign-in
-/// starters are rate limited. No handler reads a body; a declared length over
-/// the limit is refused.
+/// starters are rate limited. A declared length over the limit is refused here;
+/// the handlers that read a body (the passkey registration) bound it again
+/// themselves.
 pub(super) async fn guard(
     State(state): State<Arc<Custody>>,
     request: Request,

@@ -17,7 +17,7 @@ use axum::{
     Router,
     body::{Body, to_bytes},
     extract::{Request, State},
-    http::{HeaderMap, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     middleware::from_fn_with_state,
     response::{IntoResponse, Response},
     routing::post,
@@ -329,6 +329,8 @@ enum ApprovalAnswer {
     Refused,
     /// `503`: the database or the policy is not available.
     Unavailable,
+    /// `503` with `Retry-After`: no permit for a database transaction is free.
+    Busy,
 }
 
 #[derive(Serialize)]
@@ -341,14 +343,21 @@ impl IntoResponse for ApprovalAnswer {
         let (status, error) = match self {
             Self::InvalidRequest => (StatusCode::BAD_REQUEST, "invalid_request"),
             Self::Refused => (StatusCode::FORBIDDEN, "refused"),
-            Self::Unavailable => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
+            Self::Unavailable | Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         };
-        json_response(status, &ErrorBody { error })
+        let mut response = json_response(status, &ErrorBody { error });
+        if self == Self::Busy {
+            response
+                .headers_mut()
+                .insert(header::RETRY_AFTER, HeaderValue::from_static("1"));
+        }
+        response
     }
 }
 
 impl From<ApprovalError> for ApprovalAnswer {
     fn from(error: ApprovalError) -> Self {
+        // Storage failures were logged where they happened.
         match error {
             ApprovalError::Refused => Self::Refused,
             ApprovalError::Unavailable => Self::Unavailable,
@@ -358,6 +367,8 @@ impl From<ApprovalError> for ApprovalAnswer {
 
 impl From<sqlx::Error> for ApprovalAnswer {
     fn from(_: sqlx::Error) -> Self {
+        // The error can echo key values: log that it happened, not what it said.
+        tracing::error!("vault approval storage failed");
         Self::Unavailable
     }
 }
@@ -387,6 +398,12 @@ async fn approve(
         .await
         .ok_or(ApprovalAnswer::InvalidRequest)?;
     let submission = request.validate().ok_or(ApprovalAnswer::InvalidRequest)?;
+    // The approval endpoint has its own permits, so a burst of approvals cannot
+    // starve the browser routes or the console's session lookups. None free:
+    // answer at once, as the browser routes do.
+    let Ok(_permit) = Arc::clone(&state.approval_permits).try_acquire_owned() else {
+        return Err(ApprovalAnswer::Busy);
+    };
     let login = login_state(state).ok_or(ApprovalAnswer::Unavailable)?;
     let origin = state
         .console_origin
@@ -394,6 +411,7 @@ async fn approve(
         .map_err(|_| ApprovalAnswer::Unavailable)?;
     // The approval is for the console's own origin and nobody else's.
     if submission.origin != origin {
+        tracing::debug!("vault approval refused: origin");
         return Err(ApprovalAnswer::Refused);
     }
     let rp = CoreRelyingParty {
@@ -407,10 +425,18 @@ async fn approve(
         .await
         .map_err(|error| match error {
             // Not a refusal of this approval: nothing can be verified now.
-            LoginError::InactivePolicy | LoginError::Storage => ApprovalAnswer::Unavailable,
-            _ => ApprovalAnswer::Refused,
+            LoginError::InactivePolicy => ApprovalAnswer::Unavailable,
+            LoginError::Storage => {
+                tracing::error!(error = %error, "vault approval storage failed");
+                ApprovalAnswer::Unavailable
+            }
+            _ => {
+                tracing::debug!("vault approval refused: session");
+                ApprovalAnswer::Refused
+            }
         })?;
     let Some((session, _local)) = found.filter(|(session, _)| session.is_admin) else {
+        tracing::debug!("vault approval refused: session");
         return Err(ApprovalAnswer::Refused);
     };
     let approved = approval::verify(

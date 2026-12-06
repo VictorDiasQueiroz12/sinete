@@ -145,6 +145,13 @@ fn browser_permits(max_connections: u32) -> usize {
     usize::try_from(max_connections / 2).map_or(1, |half| half.max(1))
 }
 
+/// How many approval verifications from the console may hold a database
+/// connection at once: a quarter of the pool, at least one, so the browser
+/// routes (half the pool) and the console's session lookups keep connections.
+fn approval_permits(max_connections: u32) -> usize {
+    usize::try_from(max_connections / 4).map_or(1, |quarter| quarter.max(1))
+}
+
 /// The custody database pool's settings.
 fn pool_options(config: &CustodyConfig) -> PgPoolOptions {
     PgPoolOptions::new()
@@ -166,6 +173,9 @@ struct Custody {
     /// Permits for the browser login routes, half the pool: see
     /// [`browser_permits`].
     login_permits: Arc<Semaphore>,
+    /// Permits for the console's approval endpoint, separate from the browser
+    /// routes': see [`approval_permits`].
+    approval_permits: Arc<Semaphore>,
 }
 
 pub(super) struct Storage {
@@ -291,6 +301,9 @@ async fn serve_intake(
     let login_permits = Arc::new(Semaphore::new(browser_permits(
         config.database_max_connections,
     )));
+    let console_permits = Arc::new(Semaphore::new(approval_permits(
+        config.database_max_connections,
+    )));
     if oidc_files.is_some() && !gateway_mode {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -345,6 +358,7 @@ async fn serve_intake(
         in_flight: Arc::new(Semaphore::new(2)),
         login,
         login_permits,
+        approval_permits: console_permits,
     }));
     let listener = tokio::net::TcpListener::bind(address).await?;
     let serving = tls::serve(listener, tls, app, shutdown);

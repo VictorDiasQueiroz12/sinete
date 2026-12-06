@@ -39,6 +39,10 @@ fn peer(name: &str) -> Arc<TlsInfo> {
 }
 
 fn router(mount: &TestMount, with_login: bool) -> Router {
+    router_with_permits(mount, with_login, 2)
+}
+
+fn router_with_permits(mount: &TestMount, with_login: bool, approval_permits: usize) -> Router {
     let kek = mount.0.join("kek");
     let mut bytes = [0_u8; 32];
     rand::fill(&mut bytes).unwrap();
@@ -57,6 +61,7 @@ fn router(mount: &TestMount, with_login: bool) -> Router {
         // An empty slot: login is configured but not built.
         login: with_login.then(|| Arc::new(LoginSlot::default())),
         login_permits: Arc::new(Semaphore::new(2)),
+        approval_permits: Arc::new(Semaphore::new(approval_permits)),
     });
     http::router(state)
 }
@@ -239,8 +244,8 @@ async fn the_passkey_routes_answer_only_the_gateway_peer_with_the_browser_guards
         // With both, the handler runs: login is not built, so 503.
         let (status, _) = send(&app, uri, Some(&gateway), &same, "{}").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
-        // The response carries the hardening headers of the login routes.
     }
+    // The response carries the hardening headers of the login routes.
     let response = app
         .clone()
         .oneshot({
@@ -276,4 +281,58 @@ async fn without_a_login_policy_the_passkey_routes_do_not_exist() {
         let (status, _) = send(&app, uri, Some(&gateway), &same, "{}").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
+}
+
+#[test]
+fn the_approval_endpoint_gets_a_quarter_of_the_pool_and_at_least_one_connection() {
+    for (pool, permits) in [(1, 1), (3, 1), (4, 1), (10, 2), (11, 2), (100, 25)] {
+        assert_eq!(approval_permits(pool), permits, "{pool}");
+    }
+    // The browser routes keep their half: the two shares leave connections for
+    // the console's session lookups.
+    for pool in [4_u32, 10, 100] {
+        let taken = browser_permits(pool) + approval_permits(pool);
+        assert!(taken < usize::try_from(pool).unwrap(), "{pool}");
+    }
+}
+
+#[tokio::test]
+async fn an_approval_without_a_free_permit_answers_503_with_retry_after() {
+    let mount = TestMount::new();
+    let console = peer("sinete-custody-console");
+    let body = approval_body().to_string();
+    // No permit is free: the answer is immediate, before anything else.
+    let busy = router_with_permits(&mount, true, 0);
+    let mut request = Request::builder()
+        .method("POST")
+        .uri(APPROVAL)
+        .header("content-type", "application/json")
+        .body(Body::from(body.clone()))
+        .unwrap();
+    request.extensions_mut().insert(Arc::clone(&console));
+    let response = busy.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        response.headers()[header::RETRY_AFTER],
+        HeaderValue::from_static("1")
+    );
+    let bytes = to_bytes(response.into_body(), 4096).await.unwrap();
+    assert_eq!(&bytes[..], br#"{"error":"unavailable"}"#);
+
+    // A malformed request is a 400 whatever the permits: it never needs one.
+    let (status, _) = send(&busy, APPROVAL, Some(&console), &JSON, "{}").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // With a permit, the same request reaches the handler (login is not built).
+    let free = router_with_permits(&mount, true, 1);
+    let (status, _) = send(&free, APPROVAL, Some(&console), &JSON, &body).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    let (status, text) = send(&free, APPROVAL, Some(&console), &JSON, &body).await;
+    assert_eq!(
+        (status, text.as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            r#"{"error":"unavailable"}"#
+        )
+    );
 }

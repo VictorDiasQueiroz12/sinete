@@ -26,7 +26,7 @@ use super::{
     passkeys,
     store::Session,
     webauthn::{Challenge, RelyingParty, b64, unb64, verify_registration},
-    webauthn_test_support::SoftAuthenticator,
+    webauthn_test_support::{FLAG_UP, FLAG_UV, SoftAuthenticator},
 };
 
 const ISSUER: &str = "https://mfa.example.invalid";
@@ -415,9 +415,14 @@ async fn every_refusal_is_the_same_refusal_and_leaves_the_counter_alone(pool: Pg
             .auth
             .sign_assertion(RP_ID, "https://evil.example.test", &b64(&challenge));
     let other_handle = vec![5_u8; 16];
-    let mut missing_flags = SoftAuthenticator::new();
-    missing_flags.flags = 0;
-    let no_presence = missing_flags.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
+    // The enrolled authenticator with a flag cleared: these reach the flag check.
+    world.auth.flags = FLAG_UP;
+    let no_verification = world.auth.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
+    world.auth.flags = FLAG_UV;
+    let no_presence = world.auth.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
+    world.auth.flags = FLAG_UP | FLAG_UV;
+    // An authenticator that was never enrolled.
+    let stranger = SoftAuthenticator::new().sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
 
     let cases: Vec<(&str, &Assertion, Option<&[u8]>)> = vec![
         ("wrong challenge", &wrong_challenge, None),
@@ -426,7 +431,9 @@ async fn every_refusal_is_the_same_refusal_and_leaves_the_counter_alone(pool: Pg
         ("truncated data", &truncated, None),
         ("another origin", &other_origin, None),
         ("another user handle", &good, Some(other_handle.as_slice())),
-        ("another key", &no_presence, None),
+        ("no user verification", &no_verification, None),
+        ("no user presence", &no_presence, None),
+        ("a credential that was never enrolled", &stranger, None),
     ];
     let stored = world.stored_count().await;
     for (name, assertion, handle) in cases {
@@ -449,7 +456,7 @@ async fn every_refusal_is_the_same_refusal_and_leaves_the_counter_alone(pool: Pg
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn a_session_that_no_longer_qualifies_is_refused(pool: PgPool) {
+async fn a_lease_that_ended_or_a_lost_quorum_membership_is_refused(pool: PgPool) {
     let mut world = World::new(pool).await;
     let challenge = challenge();
     let assertion = world.assertion(&challenge);
@@ -552,4 +559,80 @@ async fn a_credential_with_sign_count_5_still_passes_verify_quorum_at_apply(pool
             .map(|_| ()),
         Err(WebAuthnError::Counter)
     );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_same_assertion_is_accepted_once_for_a_credential_whose_counter_stays_zero(
+    pool: PgPool,
+) {
+    let mut world = World::new(pool).await;
+    // A synced passkey: the counter is and stays 0.
+    sqlx::query("UPDATE public.console_webauthn_credentials SET sign_count = 0")
+        .execute(&world.owner)
+        .await
+        .unwrap();
+    world.auth.counter = 0;
+    let before = world.ledger_head().await;
+    let challenge = challenge();
+    let assertion = world.auth.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
+    let approved = world.approve(&challenge, &assertion, None).await.unwrap();
+    assert_eq!(approved.sign_count, 0);
+    assert_eq!(world.ledger_head().await, before + 1);
+
+    // Presenting it again, however many times, is refused and writes nothing.
+    for _ in 0..3 {
+        assert_eq!(
+            world.approve(&challenge, &assertion, None).await,
+            Err(ApprovalError::Refused)
+        );
+    }
+    assert_eq!(world.ledger_head().await, before + 1, "one ledger event");
+    assert_eq!(world.stored_count().await, 0);
+
+    // Another challenge with the same credential is another assertion.
+    let other = self::challenge();
+    let second = world.auth.sign_assertion(RP_ID, ORIGIN, &b64(&other));
+    world.approve(&other, &second, None).await.unwrap();
+    assert_eq!(world.ledger_head().await, before + 2);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn two_valid_assertions_read_at_the_same_counter_both_succeed_and_a_replay_does_not(
+    pool: PgPool,
+) {
+    let mut world = World::new(pool).await;
+    let (first, second) = (challenge(), challenge());
+    let early = world.assertion(&first); // counter 2
+    let late = world.assertion(&second); // counter 3
+
+    // Another approval of the same credential commits between the moment the
+    // late assertion is checked against counter 1 and the moment it is applied:
+    // an open transaction holds the credential's row, as that approval would,
+    // and commits once the late one is waiting for it.
+    let mut open = world.vault.begin().await.unwrap();
+    let advanced: bool = sqlx::query_scalar(
+        "SELECT custody.vault_advance_passkey_counter($1, $2, 1, 2, sha256($3))",
+    )
+    .bind(&world.auth.credential_id)
+    .bind(&world.primary_id)
+    .bind(&first[..])
+    .fetch_one(&mut *open)
+    .await
+    .unwrap();
+    assert!(advanced);
+    let (outcome, ()) = tokio::join!(world.approve(&second, &late, None), async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        open.commit().await.unwrap();
+    });
+    assert_eq!(outcome.unwrap().sign_count, 3);
+    assert_eq!(world.stored_count().await, 3);
+
+    // The assertions that were accepted cannot be replayed.
+    for (challenge, assertion) in [(&first, &early), (&second, &late)] {
+        assert_eq!(
+            world.approve(challenge, assertion, None).await,
+            Err(ApprovalError::Refused)
+        );
+    }
+    assert_eq!(world.stored_count().await, 3);
 }
