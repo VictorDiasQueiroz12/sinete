@@ -1,9 +1,14 @@
-# Local development only: listens on all interfaces inside the container.
+# Local development only: every process listens on all interfaces inside the
+# container, so the published ports of deploy/compose.yaml reach them.
+#
+# This file starts the vault and the edge with their health endpoints only
+# (`sinete all` skips the console without a [console] table). The vault serves
+# no custody listener, no gRPC and no sign-in here: those need public_origin,
+# the [login] table, [vault.custody] and the Postgres and mTLS files. For the
+# console, the vault's sign-in and a local identity provider, see
+# deploy/local-sso.
 [vault]
 listen = "0.0.0.0:7401"
 
 [edge]
 listen = "0.0.0.0:7402"
-
-# No [console] section: the console needs an identity provider and is not
-# started here. For the console with a local provider, see deploy/local-sso.

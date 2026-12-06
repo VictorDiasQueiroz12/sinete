@@ -70,7 +70,24 @@ EOF
 
 prepare_vault() (
     local destination=$1
-    if [[ -f $destination/vault/config.toml ]]; then return; fi
+    if [[ -f $destination/vault/kek-id ]]; then return; fi
+    if [[ -f $destination/vault/config.toml ]]; then
+        # State prepared before the single-origin configuration kept the key id
+        # in the Vault's old configuration file. The identifier is data the
+        # database is bound to, so it moves to its own file; the old file is
+        # never read again and is removed.
+        local id
+        id=$(sed -n 's/^kek_id = "\([0-9a-fA-F-]*\)"$/\1/p' "$destination/vault/config.toml")
+        if [[ -z $id ]]; then
+            printf 'The old Vault configuration %s holds no key id; restore it or start from a new state directory.\n' \
+                "$destination/vault/config.toml" >&2
+            return 1
+        fi
+        printf '%s\n' "$id" > "$destination/vault/kek-id"
+        chmod 0444 "$destination/vault/kek-id"
+        rm -- "$destination/vault/config.toml"
+        return
+    fi
     local staging vault_password vault_key_id
     staging=$(mktemp -d "$destination/.sinete-vault.XXXXXX")
     trap 'find "$staging" -depth -delete' EXIT
@@ -92,21 +109,8 @@ END
 GRANT sinete_vault TO sinete_vault_app;
 GRANT CONNECT ON DATABASE sinete TO sinete_vault_app;
 EOF
-    cat > "$staging/config.toml" <<EOF
-[vault]
-listen = "0.0.0.0:7445"
-
-[vault.custody]
-disable_database_tls_for_local_dev = true
-database_url_file = "/run/secrets/vault_db_url"
-kek_path = "/run/secrets/vault_wrapping_key"
-kek_id = "$vault_key_id"
-cert_path = "/etc/sinete/vault.pem"
-key_path = "/etc/sinete/vault.key"
-console_origin = "https://console.localhost:7443"
-public_origin = "https://vault.localhost:7445"
-EOF
-    chmod 0444 "$staging"/{ca.pem,vault.pem,vault.key,wrapping.key,db-url,setup.sql,config.toml}
+    printf '%s\n' "$vault_key_id" > "$staging/kek-id"
+    chmod 0444 "$staging"/{ca.pem,vault.pem,vault.key,wrapping.key,db-url,setup.sql,kek-id}
     python3 - "$staging" "$destination/vault" <<'PY'
 import os
 import sys
@@ -145,32 +149,38 @@ os.rename(sys.argv[1], sys.argv[2])
 PY
         trap - EXIT
     fi
-    python3 - "$destination/vault/config.toml" "$target/vault.toml" <<'PY'
-import os
-import sys
-import tempfile
-from pathlib import Path
+    # The Vault's configuration, written every time from the one origin of the
+    # lab and the state's key id. The lab's identity provider is on a private
+    # address (localhost) and its database does not use TLS, so the two
+    # [unsafe] switches are on.
+    local kek_id
+    kek_id=$(<"$destination/vault/kek-id")
+    local staged
+    staged=$(mktemp "$target/.vault.toml.XXXXXX")
+    cat > "$staged" <<EOF
+public_origin = "https://console.localhost:7443"
 
-source, target = map(Path, sys.argv[1:])
-legacy = source.read_text(encoding="utf-8")
-old = 'public_origin = "https://vault.localhost:7445"'
-if legacy.count(old) != 1 or "gateway_client_ca" in legacy:
-    sys.exit("The Vault configuration is not a standard local SSO lab configuration.")
-# The lab's identity provider is on a private address (localhost), so the
-# Vault's provider requests need the explicit operator setting.
-text = legacy.replace(
-    old,
-    'public_origin = "https://console.localhost:7443"\n'
-    'gateway_client_ca = "/etc/sinete/vault-client-ca.crt"\n'
-    'oidc_config_file = "/etc/sinete/oidc.toml"\n'
-    'oidc_ca_file = "/etc/sinete/ca.pem"\n'
-    'allow_private_addresses = true',
-)
-with tempfile.NamedTemporaryFile("w", dir=target.parent, delete=False, encoding="utf-8") as out:
-    out.write(text)
-os.chmod(out.name, 0o444)
-os.replace(out.name, target)
-PY
+[login]
+policy_file = "/etc/sinete/oidc.toml"
+ca_file = "/etc/sinete/ca.pem"
+
+[unsafe]
+database_tls_disabled = true
+private_idp_addresses = true
+
+[vault]
+listen = "0.0.0.0:7445"
+
+[vault.custody]
+database_url_file = "/run/secrets/vault_db_url"
+kek_path = "/run/secrets/vault_wrapping_key"
+kek_id = "$kek_id"
+cert_path = "/etc/sinete/vault.pem"
+key_path = "/etc/sinete/vault.key"
+gateway_client_ca = "/etc/sinete/vault-client-ca.crt"
+EOF
+    chmod 0444 "$staged"
+    mv -f -- "$staged" "$target/vault.toml"
 )
 
 gateway_ca() {
@@ -296,7 +306,7 @@ PY
 }
 
 require_state() {
-    if [[ ! -f $state_dir/.prepared || ! -f $state_dir/vault/config.toml || ! -f $state_dir/custody-gateway/vault.toml ]]; then
+    if [[ ! -f $state_dir/.prepared || ! -f $state_dir/vault/kek-id || ! -f $state_dir/custody-gateway/vault.toml ]]; then
         printf 'Run %s prepare before starting the lab.\n' "$0" >&2
         exit 2
     fi

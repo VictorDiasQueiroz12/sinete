@@ -24,6 +24,11 @@ check_login() {
     printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" login "${@:2}"
 }
 
+# check_policy <rendered manifests> [with-ca] [private]
+check_policy() {
+    printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" policy "${@:2}"
+}
+
 base=$(render --values "$here/values.yaml")
 [[ "$base" == *'name: EDGE_UPSTREAM, value: "127.0.0.1:1"'* ]]
 [[ "$base" != *'name: sinete-custody-edge'* ]]
@@ -48,29 +53,37 @@ check_login "$(render --values "$here/values.yaml" --set console.replicas=3)" 10
 check_login "$(render --values "$here/values.yaml" --set vault.databaseMaxConnections=25)" 25 with cidr
 check_login "$(render --values "$here/values.yaml" --set-string secrets.oidcCa= --set-string secrets.oidcClientSecret=)" 10 without cidr
 check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" 10 with selector private
-check_login "$(render --values "$here/values.yaml" --set vault.oidcAllowPrivateAddresses=true)" 10 with cidr private
+check_login "$(render --values "$here/values.yaml" --set unsafe.privateIdpAddresses=true)" 10 with cidr private
 
 check_gateway "$agent"
 
-# Values removed in this release fail with a message that names them, in every stage.
-for removed in gateway.loginUpstream=vault gateway.loginUpstream=console console.sessionSource=vault \
-    console.sessionSource=database secrets.consoleOidc=x secrets.consoleOidcCa=x secrets.consoleOidcClientSecret=x; do
+# values.schema.json refuses every value the chart does not have, in every stage:
+# the ones removed in earlier releases and a misspelled one. The failure names the
+# value (its parent and its name, as the schema reports them).
+for removed in gateway.loginUpstream=vault console.sessionSource=vault secrets.consoleOidc=x \
+    secrets.consoleOidcCa=x secrets.consoleOidcClientSecret=x vault.oidcAllowPrivateAddresses=true \
+    vault.replicaz=2 unsafe.privateIdpAddress=true publicHostt=x agent.enabld=true \
+    networkPolicy.oidcEgres=x; do
     for stage in runtime migration policy; do
         if message=$(render --values "$here/values.yaml" --set stage="$stage" \
             --set-string policy.operator=fixture --set-string policy.expectedRevision=0 \
             --set-string "$removed" 2>&1); then
-            printf 'Rendered the %s stage with the removed value %s.\n' "$stage" "$removed" >&2
+            printf 'Rendered the %s stage with the unknown value %s.\n' "$stage" "$removed" >&2
             exit 1
         fi
         key=${removed%%=*}
-        if [[ "$message" != *"$key"* ]]; then
-            printf 'The failure for %s does not name the key.\n' "$removed" >&2
+        if [[ "$message" != *"${key##*.}"* ]]; then
+            printf 'The failure for %s does not name the value.\n' "$removed" >&2
+            exit 1
+        fi
+        if [[ "$key" == *.* && "$message" != *"${key%%.*}"* ]]; then
+            printf 'The failure for %s does not name the table.\n' "$removed" >&2
             exit 1
         fi
     done
 done
 
-for bad in vault.oidcAllowPrivateAddresses=yes vault.oidcAllowPrivateAddresses=true vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
+for bad in unsafe.privateIdpAddresses=yes unsafe.privateIdpAddresses=true vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
     if render --values "$here/values.yaml" --set-string "$bad" >/dev/null 2>&1; then
         printf 'Rendered with the invalid value %s.\n' "$bad" >&2
         exit 1
@@ -85,10 +98,13 @@ fi
 render --values "$here/agent-values.yaml" --set stage=migration >/dev/null
 policy_job=$(render --values "$here/agent-values.yaml" --set stage=policy \
     --set-string policy.operator=fixture --set-string policy.expectedRevision=0)
-[[ "$policy_job" == *'name: SINETE_VAULT_OIDC_CONFIG, value: /run/secrets/sinete/oidc/config.toml'* ]]
-[[ "$policy_job" == *'name: SINETE_VAULT_OIDC_CA_FILE'* ]]
-[[ "$policy_job" != *CONSOLE_OIDC* ]]
-[[ "$base$agent" != *CONSOLE_OIDC* ]]
+check_policy "$policy_job" with-ca
+check_policy "$(render --values "$here/agent-values.yaml" --set stage=policy --set unsafe.privateIdpAddresses=true \
+    --set-string policy.operator=fixture --set-string policy.expectedRevision=0)" with-ca private
+check_policy "$(render --values "$here/agent-values.yaml" --set stage=policy --set-string secrets.oidcCa= \
+    --set-string policy.operator=fixture --set-string policy.expectedRevision=0)"
+# No environment variable of the application carries a path or a switch.
+[[ "$base$agent$policy_job" != *'name: SINETE_'* ]]
 
 compose_config=$(
     SINETE_GATEWAY_CONFIG_DIR="$compose" \

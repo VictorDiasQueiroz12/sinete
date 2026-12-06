@@ -9,19 +9,18 @@ independent approval policy.
 ## Staging listener
 
 Configure `listen`, `database_url_file`, `kek_path`, `kek_id`, `cert_path`,
-`key_path`, `console_origin` and `public_origin` inside `[vault.custody]`.
-Use a Vault runtime account that belongs to `sinete_vault`. With two public
-origins, the Console and Vault require distinct HTTPS hostnames. With the
-[single-origin gateway](../../deploy/custody-gateway/), set both origins to
-the same canonical HTTPS URL and set `gateway_client_ca` to the dedicated
-client CA. The listener authenticates the gateway for upload and the Console
-for private deletion. Optional `health_listen` exposes only liveness and
-database readiness on a separate, private HTTP port. The database connection
-verifies TLS by default. Set `database_ca_cert` for a private CA or use
-`disable_database_tls_for_local_dev = true` for the local Compose database.
-The lab container can set `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV=true`
-to reuse existing vault configuration files. Apply the database migrations
-before starting the listener.
+`key_path` and `gateway_client_ca` inside `[vault.custody]`, and set the
+top-level `public_origin`. Use a Vault runtime account that belongs to
+`sinete_vault`. The listener serves the one public origin behind the
+[single-origin gateway](../../deploy/custody-gateway/): `public_origin` is a
+canonical HTTPS origin and `gateway_client_ca` is the dedicated client CA,
+which the listener requires on every connection. The WebAuthn relying party id
+is the host of `public_origin`. The listener authenticates the gateway for upload
+and the Console for private deletion. Optional `health_listen` exposes only
+liveness and database readiness on a separate, private HTTP port. The database
+connection verifies TLS by default. Set `database_ca_cert` for a private CA or
+set `[unsafe] database_tls_disabled = true` for the local Compose database.
+Apply the database migrations before starting the listener.
 
 `sinete vault` starts the custody listener directly. With custody alone,
 omitting `[vault.custody].listen` uses `[vault].listen` for HTTPS and its
@@ -47,19 +46,21 @@ under its own context. The listener returns HTTP status only.
 
 With an OIDC policy file the custody listener also carries the console's login
 (plan 0003, slice L3). The gateway sends the login, passkey, user-disable and pairing routes here
-(see `deploy/custody-gateway/README.md`). Login
-needs the single-origin gateway mode (`gateway_client_ca`); with a policy file and two
-origins the listener refuses to start.
+(see `deploy/custody-gateway/README.md`).
 
-Where the Vault takes its OIDC inputs, in order of precedence:
+The Vault takes its OIDC inputs from the top-level `[login]` table and from
+nothing else (no environment variable carries a path):
 
-- the policy file: `oidc_config_file` in `[vault.custody]`, else the environment
-  variable `SINETE_VAULT_OIDC_CONFIG`;
-- the CA bundle that is the only trust for the identity provider's TLS
-  certificate: `oidc_ca_file`, else `SINETE_VAULT_OIDC_CA_FILE`; without either
-  the system roots apply.
+- `policy_file`, the policy file;
+- `ca_file`, the CA bundle that is the only trust for the identity provider's
+  TLS certificate; without it the system roots apply.
 
-The policy file has the same formats as the console's had. The
+The identity provider's requests may reach private addresses only with
+`[unsafe] private_idp_addresses = true`.
+
+The policy file has one format and no `version` key. At start the Vault checks
+that it parses and is valid, and that the client-secret file it names (for a
+confidential client) and the CA bundle can be read; a mistake stops the Vault. The
 Vault builds the OIDC client in the background, retrying every 30 seconds until
 the provider's discovery works and the policy's fingerprint is the active
 revision (`activate-policy` writes it). It keeps that registration for its
@@ -74,7 +75,7 @@ Routes, by the certificate SAN of the peer (`sinete-custody-gateway` or
 | console | `POST /internal/login/v1/session`, `GET /internal/login/v1/ready` | always (`503` while login is unavailable) |
 
 The browser routes keep the console's guards: an exact single `Origin` equal to
-`console_origin` and a `Sec-Fetch-Site` of `same-origin` (a request without the
+`public_origin` and a `Sec-Fetch-Site` of `same-origin` (a request without the
 header passes, as the console's does) on every `POST`, a 32 KiB body limit, a
 budget of 120 sign-in starts per minute per process, `no-store`, a content
 policy with `frame-ancestors 'none'`, and `__Host-` cookies. The session cookie
@@ -222,3 +223,23 @@ exact leaf DER. Stored nonce, ciphertext, and tag bytes must be preserved.
   transaction and release the signature only after the commit succeeds.
   Persisted policy evaluation, certificate state, auditing and transport
   wiring remain integration requirements.
+
+## Upgrading
+
+The Vault's keys and variables that were removed or renamed, and what replaces
+each. The same table, with the console, edge and chart entries, is in the
+[repository README](../../README.md#upgrading).
+
+| Was | Now |
+|---|---|
+| `vault.custody.console_origin`, `vault.custody.public_origin` | top-level `public_origin` |
+| `vault.approvals.rp_id`, `vault.approvals.origins` | removed; the relying party id is the host of `public_origin` |
+| `vault.custody.oidc_config_file`, `vault.custody.oidc_ca_file` | `[login] policy_file`, `ca_file` |
+| env `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` | removed; use `[login]` |
+| `vault.custody.allow_private_addresses` | `[unsafe] private_idp_addresses` |
+| `vault.database.disable_tls_for_local_dev`, `vault.custody.disable_database_tls_for_local_dev`, env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
+| `vault.custody.gateway_client_ca` (optional) | required |
+| OIDC policy file `version = 1` | removed; the registration fingerprint is unchanged |
+| OIDC `[provider]` file | removed; use the one policy format |
+| `console.sso_only`, `console.session_source` | removed (earlier release) |
+| env `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` (earlier release) |

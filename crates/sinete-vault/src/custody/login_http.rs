@@ -736,7 +736,7 @@ async fn sign_in(
     identity: &FederatedIdentity,
 ) -> Result<Response, Failure> {
     let client = &login.client;
-    let admin = client.admin_policy().ok_or(Failure::Internal)?;
+    let admin = client.admin_policy();
     let (user, organization) =
         store::provision_sso_account(tx, login.origin.as_str(), &admin.organization, identity)
             .await?;

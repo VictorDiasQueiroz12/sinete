@@ -11,6 +11,11 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 
+// Run by hand, not by CI. The configuration it writes follows the current keys
+// of sinete.toml (public_origin, [login], [unsafe]), but the flow still
+// predates the single-origin gateway: its sign-in and upload steps need the
+// gateway layout of deploy/custody-gateway before it can pass again.
+//
 // Run against a freshly started disposable PostgreSQL server on loopback.
 // Requiring a dedicated database name and a high port prevents using the
 // normal development or production database connection by accident.
@@ -327,7 +332,6 @@ function probe(port) {
 }
 function defaultConfig(consoleUrl, provider) {
   const oidc = shellFile('oidc.toml', `
-version = 1
 [oidc]
 issuer = "${provider.href}"
 client_id = "alpha-console"
@@ -344,20 +348,22 @@ privileged = "verified_mfa"
 accepted_acr = ["fixture-mfa"]
 max_age_seconds = 120
 `);
-  environment.SINETE_VAULT_OIDC_CONFIG = oidc;
-  environment.SINETE_VAULT_OIDC_CA_FILE = certificate(pki);
   return shellFile('console.toml',`
+public_origin = "${origin}"
+[login]
+policy_file = "${oidc}"
+ca_file = "${certificate(pki)}"
+[unsafe]
+database_tls_disabled = true
+private_idp_addresses = true
 [console]
 listen = "127.0.0.1:${consolePort}"
-origin = "${origin}"
-vault_origin = "${intakeOrigin}"
 application_pack = "${pack}"
 [console.tls]
 cert_path = "${certificate('server.pem')}"
 key_path = "${certificate('server.key')}"
 [database]
 console_url_file = "${consoleUrl}"
-disable_tls_for_local_dev = true
 `);
 }
 const pack = shellFile('pack.toml',`
@@ -372,6 +378,9 @@ status = "active"
 
 function runtimeConfigs(org, vaultUrl, edgeUrl, portalPort) {
   const vault = shellFile('vault.toml',`
+public_origin = "${origin}"
+[unsafe]
+database_tls_disabled = true
 [vault]
 listen = "127.0.0.1:${vaultHealth}"
 grpc_listen = "127.0.0.1:${grpcPort}"
@@ -379,31 +388,27 @@ organization = "${org}"
 custody_rpc_only = true
 [vault.database]
 url_file = "${vaultUrl}"
-disable_tls_for_local_dev = true
 [vault.tls]
 ca_cert = "${certificate(pki)}"
 cert = "${certificate('vault-rpc.pem')}"
 key = "${certificate('vault-rpc.key')}"
 [vault.approvals]
 required = 2
-rp_id = "console.localhost"
-origins = ["${origin}"]
 [vault.custody]
 listen = "127.0.0.1:${intakePort}"
 database_url_file = "${vaultUrl}"
-disable_database_tls_for_local_dev = true
 kek_path = "${shellFile('a1-kek',randomBytes(32))}"
 kek_id = "${randomUUID()}"
 cert_path = "${certificate('intake.pem')}"
 key_path = "${certificate('intake.key')}"
-console_origin = "${origin}"
-public_origin = "${intakeOrigin}"
+gateway_client_ca = "${certificate(pki)}"
 application_pack = "${pack}"
 `);
   const edge = shellFile('edge.toml',`
+[unsafe]
+database_tls_disabled = true
 [database]
 edge_url_file = "${edgeUrl}"
-disable_tls_for_local_dev = true
 [edge_services]
 vault_endpoint = "https://127.0.0.1:${grpcPort}"
 [edge_services.identity]
@@ -700,7 +705,6 @@ usage_approval_quorum = 2
 approval_vault_endpoint = "https://127.0.0.1:${grpcPort}"
 [console.tls]`) + `
 [console_services]
-kek_file = "${shellFile('console-kek',randomBytes(32))}"
 ca_file = "${certificate(pki)}"
 certificate_file = "${certificate('console-rpc.pem')}"
 private_key_file = "${certificate('console-rpc.key')}"
