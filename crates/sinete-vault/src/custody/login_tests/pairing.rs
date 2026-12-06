@@ -335,17 +335,9 @@ async fn pair(h: &Harness, app: &Replica, person: &Seeded, device: &str) -> Stri
     reply.json()["token"].as_str().unwrap().to_owned()
 }
 
-async fn devices_reply(
-    h: &Harness,
-    app: &Replica,
-    cookie: &str,
-    review_code: Option<&str>,
-) -> Reply {
+async fn devices_reply(h: &Harness, app: &Replica, cookie: &str) -> Reply {
     let proof = URL_SAFE_NO_PAD.encode(digest(&SHA256, cookie.as_bytes()).as_ref());
-    let mut body = json!({"proof": proof, "origin": ORIGIN});
-    if let Some(code) = review_code {
-        body["review_code"] = json!(code);
-    }
+    let body = json!({"proof": proof, "origin": ORIGIN});
     app.send(call(
         "POST",
         DEVICES_INTERNAL,
@@ -446,7 +438,8 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
         StatusCode::NOT_FOUND
     );
 
-    // The person types the code: the form answers with a redirect to the page.
+    // The person types the code: the form answers with the confirmation page,
+    // rendered by the Vault, and nothing about the pairing is in an address.
     let review = form(
         &h,
         &app,
@@ -458,8 +451,32 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
         ),
     )
     .await;
-    assert_eq!(review.status, StatusCode::SEE_OTHER);
-    assert_eq!(location(&review), format!("{DEVICES}?review={code}"));
+    assert_eq!(review.status, StatusCode::OK);
+    assert!(!review.headers.contains_key(header::LOCATION));
+    assert!(review.body.contains("Confirmar dispositivo"));
+    assert!(review.body.contains("<code>PC-1</code>"));
+    assert!(review.body.contains(&code));
+    assert!(review.body.contains(&format!("value=\"{pair_id}\"")));
+    assert!(review.body.contains(&format!("value=\"{}\"", person.id)));
+    assert_eq!(review.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(review.headers[header::REFERRER_POLICY], "same-origin");
+    let policy = review.headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("form-action 'self'"));
+    assert!(policy.contains("frame-ancestors 'none'"));
+    assert!(!policy.contains("unsafe-inline"));
+    assert_eq!(review.headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    // A code that names nothing is a constant notice, with no code in it.
+    let unknown = form(
+        &h,
+        &app,
+        &person.cookie,
+        &format!("action=review&session_id={}&code=ZZZZZ-ZZZZZ", person.id),
+    )
+    .await;
+    assert_eq!(unknown.status, StatusCode::SEE_OTHER);
+    assert_eq!(location(&unknown), format!("{DEVICES}?notice=invalid"));
     let confirm = format!(
         "action=approve&session_id={}&pair_id={pair_id}&code={code}",
         person.id
@@ -467,6 +484,7 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
     let approved = form(&h, &app, &person.cookie, &confirm).await;
     assert_eq!(approved.status, StatusCode::SEE_OTHER);
     assert_eq!(location(&approved), format!("{DEVICES}?notice=approved"));
+    assert!(!location(&approved).contains(&code));
     // The code is spent: approving again finds no unapproved pairing.
     let again = form(&h, &app, &person.cookie, &confirm).await;
     assert_eq!(location(&again), format!("{DEVICES}?notice=invalid"));
@@ -502,17 +520,32 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
     let hash = token_hash(&token);
     assert_eq!(stored, vec![hash.to_vec()]);
     assert!(stored[0] != token.as_bytes());
-    let in_ledger: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM public.ledger_entries
-         WHERE position(convert_to($1, 'UTF8') in payload) > 0
-            OR position(convert_to($2, 'UTF8') in payload) > 0",
-    )
-    .bind(&token)
-    .bind(&verifier)
-    .fetch_one(&h.pool)
-    .await
-    .unwrap();
-    assert_eq!(in_ledger, 0);
+    // The ledger payload is the canonical encoding of the event
+    // (`sinete_core::audit`): its attributes decode to strings. No attribute of
+    // any event is the token, the verifier or the code, and the paired event
+    // carries exactly the action, the device and the organization.
+    let events = h.events().await;
+    for event in &events {
+        for (_, value) in &event.attributes {
+            for secret in [&token, &verifier, &code] {
+                assert!(value != secret, "a secret is an attribute of an event");
+            }
+        }
+        assert!(!event.actor.as_str().contains(&token));
+    }
+    let paired: Vec<_> = events
+        .iter()
+        .filter(|event| event.get("action") == Some("console.device.paired"))
+        .collect();
+    assert_eq!(paired.len(), 1);
+    assert_eq!(
+        paired[0].attributes,
+        vec![
+            ("action".to_owned(), "console.device.paired".to_owned()),
+            ("device_id".to_owned(), "PC-1".to_owned()),
+            ("organization_id".to_owned(), organization.to_string()),
+        ]
+    );
 
     // The Vault's own check accepts it, for its device only.
     assert_eq!(
@@ -522,9 +555,10 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
     assert!(agent(&h.vault, &hash, "PC-2").await.is_none());
 
     // The page's data comes from the console's endpoint.
-    let listed = devices_reply(&h, &app, &person.cookie, None).await;
+    let listed = devices_reply(&h, &app, &person.cookie).await;
     assert_eq!(listed.status, StatusCode::OK);
     assert_eq!(listed.json()["devices"], json!(["PC-1"]));
+    assert!(listed.json().get("review").is_none());
 
     // Revocation ends the token, once, with one ledger event.
     let revoke = format!("action=revoke&session_id={}&device_id=PC-1", person.id);
@@ -535,7 +569,7 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
     form(&h, &app, &person.cookie, &revoke).await;
     assert_eq!(device_events(&h, "console.device.revoked").await, 1);
     assert_eq!(
-        devices_reply(&h, &app, &person.cookie, None).await.json()["devices"],
+        devices_reply(&h, &app, &person.cookie).await.json()["devices"],
         json!([])
     );
 
@@ -621,6 +655,8 @@ async fn the_machine_endpoints_refuse_origin_cookie_and_cross_site_and_answer_on
         json!({"device_id": "PC-1", "challenge": "short"}),
         json!({"device_id": ".hidden", "challenge": challenge}),
         json!({"device_id": "PC/1", "challenge": challenge}),
+        // Markup in a device id never reaches a page: it is refused here.
+        json!({"device_id": "<b onmouseover=x>", "challenge": challenge}),
     ] {
         assert_eq!(
             machine(&h, &app, START, &body).await.status,
@@ -809,7 +845,7 @@ async fn revoking_touches_only_the_signed_in_persons_devices(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn the_console_reads_devices_pending_pairings_and_a_review_for_its_own_person(pool: PgPool) {
+async fn the_console_reads_devices_and_pending_pairings_for_its_own_person(pool: PgPool) {
     let h = Harness::new(pool, true).await;
     let app = h.replica().await;
     let first = h.seed(&Seed::new()).await;
@@ -818,43 +854,29 @@ async fn the_console_reads_devices_pending_pairings_and_a_review_for_its_own_per
     // Approved and not redeemed: pending.
     let waiting = begin_pairing(&h, &app, "PC-2").await;
     approve(&h, &app, &first, &waiting).await;
-    // Not approved: only a review.
+    // Not approved: listed nowhere, and no code or pairing id is ever returned.
     let unapproved = begin_pairing(&h, &app, "PC-3").await;
 
-    let reply = devices_reply(&h, &app, &first.cookie, Some(&unapproved.code)).await;
+    let reply = devices_reply(&h, &app, &first.cookie).await;
     assert_eq!(reply.status, StatusCode::OK);
     assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
     let body = reply.json();
     assert_eq!(body["status"], "active");
     assert_eq!(body["devices"], json!(["PC-1"]));
     assert_eq!(body["pending"], json!(["PC-2"]));
-    assert_eq!(body["review"]["pair_id"], unapproved.id);
-    assert_eq!(body["review"]["device_id"], "PC-3");
-
-    // The code is accepted in lower case; one that is approved, unknown or
-    // malformed names nothing.
-    let lower = unapproved.code.to_ascii_lowercase();
-    for (code, found) in [
-        (lower.as_str(), true),
-        (waiting.code.as_str(), false),
-        ("ZZZZZ-ZZZZZ", false),
-        ("not a code", false),
-    ] {
-        let body = devices_reply(&h, &app, &first.cookie, Some(code))
-            .await
-            .json();
-        assert_eq!(body["review"].is_object(), found, "{code}");
+    assert_eq!(body.as_object().unwrap().len(), 3);
+    for value in [&unapproved.code, &unapproved.id, &waiting.code, &waiting.id] {
+        assert!(!reply.body.contains(value.as_str()));
     }
-    assert!(devices_reply(&h, &app, &first.cookie, None).await.json()["review"].is_null());
 
     // Another person sees none of it.
-    let body = devices_reply(&h, &app, &second.cookie, None).await.json();
+    let body = devices_reply(&h, &app, &second.cookie).await.json();
     assert_eq!(body["devices"], json!([]));
     assert_eq!(body["pending"], json!([]));
 
     // An unknown cookie, another origin, or an ended session is `none`.
     let unknown = new_proof().unwrap();
-    let reply = devices_reply(&h, &app, unknown.expose_secret(), None).await;
+    let reply = devices_reply(&h, &app, unknown.expose_secret()).await;
     assert_eq!(reply.json(), json!({"status": "none"}));
     let proof = URL_SAFE_NO_PAD.encode(digest(&SHA256, first.cookie.as_bytes()).as_ref());
     let wrong_origin = json!({"proof": proof, "origin": "https://other.example.test"});
@@ -873,7 +895,7 @@ async fn the_console_reads_devices_pending_pairings_and_a_review_for_its_own_per
         .execute(&h.pool)
         .await
         .unwrap();
-    let reply = devices_reply(&h, &app, &first.cookie, None).await;
+    let reply = devices_reply(&h, &app, &first.cookie).await;
     assert_eq!(reply.json(), json!({"status": "none"}));
 }
 
@@ -910,6 +932,11 @@ async fn the_devices_endpoint_serves_only_the_console_and_refuses_what_is_malfor
             json_type,
             json!({"proof": proof, "origin": ORIGIN, "extra": 1}).to_string(),
         ),
+        // The endpoint takes no code: a user code is never sent through it.
+        (
+            json_type,
+            json!({"proof": proof, "origin": ORIGIN, "review_code": "ABCDE-FGHJK"}).to_string(),
+        ),
         (
             json_type,
             json!({"proof": short, "origin": ORIGIN}).to_string(),
@@ -934,4 +961,386 @@ async fn the_devices_endpoint_serves_only_the_console_and_refuses_what_is_malfor
         .await;
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(reply.json(), json!({"error": "unavailable"}));
+}
+
+// ---------------------------------------------------------------------------
+// Lifetimes, rotation, ending sessions and races.
+// ---------------------------------------------------------------------------
+
+const CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// A pairing row as `start` would write it, with the given expiry (a SQL
+/// interval from now) and, with `by`, already approved by that person.
+async fn seed_pairing(h: &Harness, device: &str, expires: &str, by: Option<&Seeded>) -> Pairing {
+    let (verifier, challenge) = pair_values();
+    let challenge = URL_SAFE_NO_PAD.decode(&challenge).unwrap();
+    let mut random = [0_u8; 10];
+    rand::fill(&mut random).unwrap();
+    let mut code = String::new();
+    for (index, byte) in random.into_iter().enumerate() {
+        if index == 5 {
+            code.push('-');
+        }
+        code.push(char::from(CODE_ALPHABET[usize::from(byte & 31)]));
+    }
+    let id = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO custody.agent_pairings (id, device_id, challenge, user_code_hash, expires_at)
+         VALUES ($1, $2, $3, $4, clock_timestamp() + $5::text::interval)",
+    )
+    .bind(id)
+    .bind(device)
+    .bind(challenge)
+    .bind(digest(&SHA256, code.as_bytes()).as_ref())
+    .bind(expires)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    if let Some(person) = by {
+        let subject: String = sqlx::query_scalar(
+            "SELECT l.subject FROM custody.console_oidc_links l
+             JOIN custody.console_sessions s ON s.user_id = l.user_id WHERE s.id = $1",
+        )
+        .bind(person.id)
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE custody.agent_pairings
+             SET session_id = $2, issuer = $3, subject = $4, registration = $5 WHERE id = $1",
+        )
+        .bind(id)
+        .bind(person.id)
+        .bind(h.idp.issuer())
+        .bind(subject)
+        .bind(h.registration().await)
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    }
+    Pairing {
+        id: id.to_string(),
+        code,
+        verifier,
+    }
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_pairing_older_than_its_five_minutes_cannot_be_approved_or_redeemed(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+
+    // Not approved yet and expired: the code approves nothing.
+    let stale = seed_pairing(&h, "PC-1", "-1 minute", None).await;
+    let reply = approve(&h, &app, &person, &stale).await;
+    assert_eq!(location(&reply), format!("{DEVICES}?notice=invalid"));
+    let review = form(
+        &h,
+        &app,
+        &person.cookie,
+        &format!("action=review&session_id={}&code={}", person.id, stale.code),
+    )
+    .await;
+    assert_eq!(location(&review), format!("{DEVICES}?notice=invalid"));
+    let approved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM custody.agent_pairings WHERE session_id IS NOT NULL",
+    )
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(approved, 0);
+
+    // Approved and then expired: the verifier redeems nothing.
+    let lapsed = seed_pairing(&h, "PC-2", "-1 minute", Some(&person)).await;
+    assert_eq!(
+        redeem(&h, &app, &lapsed.id, &lapsed.verifier).await.status,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(h.count("custody.agent_sessions").await, 0);
+
+    // The same row, live, does redeem: the expiry was the only difference.
+    let live = seed_pairing(&h, "PC-3", "4 minutes", Some(&person)).await;
+    assert_eq!(
+        redeem(&h, &app, &live.id, &live.verifier).await.status,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_token_lasts_to_the_end_of_the_session_or_eight_hours_whichever_is_less(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let short = h
+        .seed(&Seed {
+            expires: "1 hour",
+            ..Seed::new()
+        })
+        .await;
+    let long = h
+        .seed(&Seed {
+            expires: "20 hours",
+            ..Seed::new()
+        })
+        .await;
+
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    approve(&h, &app, &short, &pairing).await;
+    let issued = redeem(&h, &app, &pairing.id, &pairing.verifier)
+        .await
+        .json();
+    let ends = h.session_row(&short.cookie).await.unwrap().expires_at;
+    let expires = issued["expires_at"].as_i64().unwrap();
+    assert!((expires - ends).abs() <= 1, "limited by the session");
+
+    let pairing = begin_pairing(&h, &app, "PC-2").await;
+    approve(&h, &app, &long, &pairing).await;
+    let issued = redeem(&h, &app, &pairing.id, &pairing.verifier)
+        .await
+        .json();
+    let expires = issued["expires_at"].as_i64().unwrap();
+    let now = i64::try_from(now()).unwrap();
+    assert!(
+        (now + 8 * 60 * 60 - 10..=now + 8 * 60 * 60 + 10).contains(&expires),
+        "limited to eight hours"
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_approved_pairing_survives_a_reauthentication_and_redeems(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let mut jar = Jar::default();
+    h.sign_in(&app, &mut jar).await;
+    let before = jar.value(SESSION_COOKIE).unwrap();
+    let previous = Seeded {
+        id: h.session_row(&before).await.unwrap().id,
+        cookie: before.clone(),
+    };
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    assert_eq!(
+        approve(&h, &app, &previous, &pairing).await.status,
+        StatusCode::SEE_OTHER
+    );
+
+    // The real rotation: the session is replaced and its pairings move.
+    let (target, _) = h.begin(&app, &mut jar, REAUTH).await;
+    let reply = h.callback(&app, &mut jar, &target).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.title());
+    let after = jar.value(SESSION_COOKIE).unwrap();
+    assert!(after != before);
+    let next = h.session_row(&after).await.unwrap().id;
+    assert!(next != previous.id);
+
+    let redeemed = redeem(&h, &app, &pairing.id, &pairing.verifier).await;
+    assert_eq!(redeemed.status, StatusCode::OK);
+    let token = redeemed.json()["token"].as_str().unwrap().to_owned();
+    let (user, organization) = user_of(&h, next).await;
+    assert_eq!(
+        agent(&h.vault, &token_hash(&token), "PC-1").await,
+        Some((next, user, organization, false))
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_token_stops_validating_after_logout_and_after_the_user_is_disabled(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+
+    // Logout ends the session and the tokens bound to it.
+    let mut jar = Jar::default();
+    h.sign_in(&app, &mut jar).await;
+    let cookie = jar.value(SESSION_COOKIE).unwrap();
+    let person = Seeded {
+        id: h.session_row(&cookie).await.unwrap().id,
+        cookie,
+    };
+    let token = pair(&h, &app, &person, "PC-1").await;
+    let hash = token_hash(&token);
+    assert!(agent(&h.vault, &hash, "PC-1").await.is_some());
+    let reply = h.post(&app, LOGOUT, &jar).await;
+    assert_eq!(reply.status, StatusCode::NO_CONTENT);
+    assert!(agent(&h.vault, &hash, "PC-1").await.is_none());
+
+    // Disabling the user ends the token while the session row still exists.
+    let other = h.seed(&Seed::new()).await;
+    let token = pair(&h, &app, &other, "PC-2").await;
+    let hash = token_hash(&token);
+    assert!(agent(&h.vault, &hash, "PC-2").await.is_some());
+    let (user, _) = user_of(&h, other.id).await;
+    sqlx::query("UPDATE custody.console_users SET disabled_at = clock_timestamp() WHERE id = $1")
+        .bind(user)
+        .execute(&h.vault)
+        .await
+        .unwrap();
+    assert!(agent(&h.vault, &hash, "PC-2").await.is_none());
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn two_concurrent_redemptions_with_the_right_verifier_yield_one_token(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    approve(&h, &app, &person, &pairing).await;
+
+    let (first, second) = tokio::join!(
+        redeem(&h, &app, &pairing.id, &pairing.verifier),
+        redeem(&h, &app, &pairing.id, &pairing.verifier)
+    );
+    let mut statuses = [first.status, second.status];
+    statuses.sort_by_key(|status| status.as_u16());
+    assert_eq!(statuses, [StatusCode::OK, StatusCode::NOT_FOUND]);
+    assert_eq!(h.count("custody.agent_sessions").await, 1);
+    assert_eq!(h.count("custody.agent_pairings").await, 0);
+    assert_eq!(device_events(&h, "console.device.paired").await, 1);
+}
+
+/// Makes every later ledger entry of a rule change fail, as the L3 test does
+/// for logins. Entries already written stay.
+async fn reject_rule_changes(h: &Harness) {
+    sqlx::query(
+        "ALTER TABLE public.ledger_entries ADD CONSTRAINT fixture_reject_rule
+         CHECK (kind <> 'sinete.rule.changed') NOT VALID",
+    )
+    .execute(&h.pool)
+    .await
+    .unwrap();
+}
+
+async fn accept_rule_changes(h: &Harness) {
+    sqlx::query("ALTER TABLE public.ledger_entries DROP CONSTRAINT fixture_reject_rule")
+        .execute(&h.pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_failing_ledger_append_rolls_back_approval_issue_and_revoke(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+
+    // Approval.
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    reject_rule_changes(&h).await;
+    let reply = approve(&h, &app, &person, &pairing).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    let approved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM custody.agent_pairings WHERE session_id IS NOT NULL",
+    )
+    .fetch_one(&h.pool)
+    .await
+    .unwrap();
+    assert_eq!(approved, 0, "the approval rolled back");
+    accept_rule_changes(&h).await;
+    assert_eq!(
+        approve(&h, &app, &person, &pairing).await.status,
+        StatusCode::SEE_OTHER
+    );
+
+    // Issue: no token, and the pairing is still there to redeem.
+    reject_rule_changes(&h).await;
+    let reply = redeem(&h, &app, &pairing.id, &pairing.verifier).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(h.count("custody.agent_sessions").await, 0);
+    assert_eq!(h.count("custody.agent_pairings").await, 1);
+    accept_rule_changes(&h).await;
+    let reply = redeem(&h, &app, &pairing.id, &pairing.verifier).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let hash = token_hash(reply.json()["token"].as_str().unwrap());
+
+    // Revoke: the token still works.
+    reject_rule_changes(&h).await;
+    let revoke = format!("action=revoke&session_id={}&device_id=PC-1", person.id);
+    let reply = form(&h, &app, &person.cookie, &revoke).await;
+    assert_eq!(reply.status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(agent(&h.vault, &hash, "PC-1").await.is_some());
+    accept_rule_changes(&h).await;
+    form(&h, &app, &person.cookie, &revoke).await;
+    assert!(agent(&h.vault, &hash, "PC-1").await.is_none());
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn each_route_has_its_own_budget_and_a_body_limit(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let cookie = format!("{SESSION_COOKIE}={}", person.cookie);
+
+    // An oversize body is refused by size, before it is parsed. A second
+    // replica keeps these requests out of the budgets counted below.
+    let sizes = h.replica().await;
+    let big = "x".repeat(2048);
+    for path in [START, TOKEN] {
+        let reply = sizes
+            .send(call(
+                "POST",
+                path,
+                Some(&h.gateway),
+                &[("content-type", "application/json")],
+                &big,
+            ))
+            .await;
+        assert_eq!(reply.status, StatusCode::PAYLOAD_TOO_LARGE, "{path}");
+    }
+    assert_eq!(
+        form(&h, &sizes, &person.cookie, &big).await.status,
+        StatusCode::PAYLOAD_TOO_LARGE
+    );
+
+    // Each machine route spends its own budget: 120 requests, then 429 with
+    // Retry-After. A request with no media type costs nothing but the budget.
+    for path in [START, TOKEN] {
+        for _ in 0..120 {
+            let reply = app
+                .send(call("POST", path, Some(&h.gateway), &[], "{}"))
+                .await;
+            assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        }
+        let reply = app
+            .send(call("POST", path, Some(&h.gateway), &[], "{}"))
+            .await;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert_eq!(reply.headers[header::RETRY_AFTER], "60");
+    }
+    // The form's budget is separate from the machine routes'.
+    let post = || {
+        app.send(call(
+            "POST",
+            DEVICES,
+            Some(&h.gateway),
+            &[
+                ("origin", ORIGIN),
+                ("sec-fetch-site", "same-origin"),
+                ("cookie", cookie.as_str()),
+            ],
+            "",
+        ))
+    };
+    for _ in 0..120 {
+        assert_ne!(post().await.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let reply = post().await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.headers[header::RETRY_AFTER], "60");
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn with_no_free_permit_the_machine_routes_answer_429_not_503(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica_with_permits(0).await;
+    let (verifier, challenge) = pair_values();
+    for (path, body) in [
+        (START, json!({"device_id": "PC-1", "challenge": challenge})),
+        (
+            TOKEN,
+            json!({"pair_id": Uuid::now_v7(), "verifier": verifier}),
+        ),
+    ] {
+        let reply = machine(&h, &app, path, &body).await;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert_eq!(reply.headers[header::RETRY_AFTER], "1");
+    }
+    assert_eq!(h.count("custody.agent_pairings").await, 0);
 }

@@ -259,22 +259,20 @@ const NOTICE_APPROVED: &str = "Pareamento autorizado. Volte ao agente para concl
 const NOTICE_REVOKED: &str = "Acesso do dispositivo revogado.";
 const NOTICE_INVALID: &str = "Código inválido ou expirado.";
 
-/// What the page's query asks for: a user code to review, and a notice the
-/// Vault's `303` after a form names (`docs/protocol/internal-devices-v1.md`).
-/// Unknown notice keys are ignored.
-fn page_query(query: Option<&str>) -> (Option<String>, Option<&'static str>) {
-    let mut review = None;
+/// The notice the Vault's `303` after a form names
+/// (`docs/protocol/internal-devices-v1.md`). Unknown keys are ignored. The
+/// query carries nothing else: no code, no pairing.
+fn page_notice(query: Option<&str>) -> Option<&'static str> {
     let mut notice = None;
     for (name, value) in url::form_urlencoded::parse(query.unwrap_or_default().as_bytes()) {
         match (&*name, &*value) {
-            ("review", code) => review = Some(code.to_owned()),
             ("notice", "approved") => notice = Some(NOTICE_APPROVED),
             ("notice", "revoked") => notice = Some(NOTICE_REVOKED),
             ("notice", "invalid") => notice = Some(NOTICE_INVALID),
             _ => {}
         }
     }
-    (review, notice)
+    notice
 }
 
 async fn index(
@@ -286,75 +284,41 @@ async fn index(
     let (session, _) = read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    let (code, notice) = page_query(query.as_deref());
-    let (devices, review) =
-        devices_view(&state, client, &session, &headers, code.as_deref()).await?;
-    // A code that names nothing is the same notice a wrong code gets.
-    let notice = match (notice, code.is_some(), review.is_some()) {
-        (None, true, false) => Some(NOTICE_INVALID),
-        (notice, _, _) => notice,
-    };
-    Ok(render(&session, &devices, review.as_ref(), notice))
+    let devices = devices_view(&state, client, &session, &headers).await?;
+    Ok(render(
+        &session,
+        &devices,
+        None,
+        page_notice(query.as_deref()),
+    ))
 }
 
-/// The devices the page lists, and the pairing a typed `code` names, from the
-/// configured source: the Vault's devices endpoint, or today's queries.
+/// The devices the page lists, from the configured source: the Vault's devices
+/// endpoint, or today's query.
 async fn devices_view(
     state: &Console,
     client: &OidcClient,
     session: &Session,
     headers: &HeaderMap,
-    code: Option<&str>,
-) -> Result<(Vec<String>, Option<Review>), AuthError> {
+) -> Result<Vec<String>, AuthError> {
     match &state.sessions {
-        SessionSource::Database => {
-            let devices = database_devices(state, client, session).await?;
-            let review = match code.and_then(|code| canonical_code(code).ok()) {
-                Some(code) => database_review(state, code).await?,
-                None => None,
-            };
-            Ok((devices, review))
-        }
+        SessionSource::Database => database_devices(state, client, session).await,
         SessionSource::Vault(vault) => {
             let proof = state
                 .origin
                 .cookie_hash(headers, CookieKind::Session)
                 .ok_or(AuthError::Unauthorized)?;
             let list = vault
-                .devices(&proof, code)
+                .devices(&proof)
                 .await?
                 .ok_or(AuthError::Unauthorized)?;
             let mut devices = list.devices;
             devices.extend(list.pending);
             devices.sort();
             devices.dedup();
-            let review = match (list.review, code.and_then(|code| canonical_code(code).ok())) {
-                (Some((pair_id, device)), Some(code)) => Some(Review {
-                    pair_id,
-                    device,
-                    code,
-                }),
-                _ => None,
-            };
-            Ok((devices, review))
+            Ok(devices)
         }
     }
-}
-
-async fn database_review(state: &Console, code: String) -> Result<Option<Review>, AuthError> {
-    let hash = code_hash(&code)?;
-    let found: Option<(Uuid, String)> = sqlx::query_as(
-        "SELECT id, device_id FROM custody.agent_pairings
-         WHERE user_code_hash = $1 AND session_id IS NULL AND expires_at > clock_timestamp()",
-    )
-    .bind(hash.as_ref())
-    .fetch_optional(&state.pool)
-    .await?;
-    Ok(found.map(|(pair_id, device)| Review {
-        pair_id,
-        device,
-        code,
-    }))
 }
 
 #[derive(Deserialize)]
@@ -685,12 +649,6 @@ fn new_user_code() -> Result<String, AuthError> {
 }
 
 fn code_hash(code: &str) -> Result<digest::Digest, AuthError> {
-    let canonical = canonical_code(code)?;
-    Ok(digest::digest(&digest::SHA256, canonical.as_bytes()))
-}
-
-/// The user code in the form it is stored and compared in.
-fn canonical_code(code: &str) -> Result<String, AuthError> {
     let canonical = code.trim().to_ascii_uppercase();
     let bytes = canonical.as_bytes();
     if bytes.len() != 11
@@ -702,12 +660,43 @@ fn canonical_code(code: &str) -> Result<String, AuthError> {
     {
         return Err(AuthError::Input);
     }
-    Ok(canonical)
+    Ok(digest::digest(&digest::SHA256, bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_query_carries_a_notice_and_never_a_code() {
+        assert_eq!(page_notice(Some("notice=approved")), Some(NOTICE_APPROVED));
+        assert_eq!(page_notice(Some("notice=revoked")), Some(NOTICE_REVOKED));
+        assert_eq!(page_notice(Some("notice=invalid")), Some(NOTICE_INVALID));
+        assert_eq!(page_notice(Some("notice=other")), None);
+        assert_eq!(page_notice(Some("review=ABCDE-FGHJK")), None);
+        assert_eq!(page_notice(None), None);
+        // Without a pairing to review, the page has no confirmation form, so a
+        // link cannot carry one (database source: the same `render`).
+        let session = Session {
+            id: Uuid::now_v7(),
+            user_id: Uuid::now_v7(),
+            organization_id: Uuid::now_v7(),
+            is_admin: false,
+            is_auditor: false,
+            oidc_registration: None,
+            oidc_admin_issued_at: None,
+            oidc_auditor_issued_at: None,
+            expires_at: 0,
+            oidc_privileged_until: None,
+            display_name: String::new(),
+            organization_name: String::new(),
+        };
+        let page = render(&session, &[], None, page_notice(Some("review=ABCDE-FGHJK")));
+        let page = page.into_string();
+        assert!(!page.contains("Confirmar dispositivo"));
+        assert!(!page.contains("value=\"approve\""));
+        assert!(!page.contains("ABCDE-FGHJK"));
+    }
 
     #[test]
     fn verification_values_have_distinct_formats() {

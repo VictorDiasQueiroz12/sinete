@@ -115,7 +115,9 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
             .merge(
                 login_pairing_http::routes(&state)
                     .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
-                    .layer(from_fn(login_http::harden)),
+                    .layer(from_fn(login_http::harden))
+                    // Outside `harden`: the confirmation page has a form.
+                    .layer(from_fn(login_pairing_http::form_headers)),
             )
         } else {
             routes
@@ -321,7 +323,10 @@ async fn mutate(
     Ok(())
 }
 
-async fn read_body(body: &mut Body, limit: usize) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
+pub(super) async fn read_body(
+    body: &mut Body,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
     let mut raw = Zeroizing::new(Vec::with_capacity(limit));
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;

@@ -9,8 +9,11 @@
 //!   console's: bearer `sat1.` token, `challenge` and `verifier`, a 5-minute
 //!   pairing and an 8-hour token;
 //! - the browser endpoint for the gateway peer: `POST /devices` (review,
-//!   approve and revoke), with the guards of the other login routes. It answers
-//!   with a `303` back to the page, which the console renders;
+//!   approve and revoke), with the guards of the other login routes. Approve and
+//!   revoke answer with a `303` back to the page, which the console renders.
+//!   Review answers `200` with the confirmation page, rendered here: it is the
+//!   answer to the `POST` that carried the typed code, and no part of the
+//!   pairing goes into an address (decision B9);
 //! - for the console peer: `POST /internal/login/v1/devices`, the transitional
 //!   contract of `docs/protocol/internal-devices-v1.md`.
 //!
@@ -19,12 +22,12 @@
 
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use axum::{
     Router,
-    body::{Body, to_bytes},
+    body::Body,
     extract::{Request, State},
     http::{HeaderMap, HeaderValue, Method, StatusCode, header},
     middleware::{Next, from_fn_with_state},
@@ -36,14 +39,16 @@ use secrecy::SecretString;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use url::form_urlencoded;
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use super::{
-    Custody,
+    Custody, http as custody_http,
     login_http::{self, AuthBudget, InternalError, json_response},
 };
 use crate::login::{
     LoginError,
     oidc::{OidcClient, Origin},
+    pages,
     pairing::{self, Binding, Browser, PairingError, Redeemed},
     proof_hash,
     session::{self, CookieKind, cookie_token},
@@ -62,6 +67,14 @@ pub(super) const DEVICES_INTERNAL_PATH: &str = "/internal/login/v1/devices";
 const MAX_BODY: usize = 1024;
 /// Largest body of the internal devices endpoint.
 const MAX_INTERNAL_BODY: usize = 4 * 1024;
+/// How long a client may take to send a request body.
+const BODY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The confirmation page has a form, so its content policy allows this origin
+/// as a form target; the other Vault pages keep `form-action 'none'`.
+const FORM_CONTENT_POLICY: &str = concat!(
+    "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; ",
+    "base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+);
 
 /// Budgets of the pairing routes, per process, as the console's three: the
 /// machine endpoints are anonymous, and the page's forms have their own.
@@ -131,9 +144,15 @@ enum Refusal {
     Unauthorized,
     /// The form is for another session than the cookie's. `409`.
     Conflict,
+    /// The body is over the limit. `413`.
+    TooLarge,
+    /// The client took too long to send the body. `408`.
+    Timeout,
     /// The budget of this route is spent. `429` with `Retry-After`.
     TooManyRequests,
-    /// No permit for a database transaction is free. `503` with `Retry-After`.
+    /// No permit for a database transaction is free. `429` with a short
+    /// `Retry-After`: the shipped agent retries a `429` and treats any other
+    /// status as an expired pairing, so a burst of logins must not abort one.
     Busy,
     /// Login is not built yet, or this Vault's registration is not the active
     /// one. `503`.
@@ -149,8 +168,10 @@ impl IntoResponse for Refusal {
             Self::Forbidden => StatusCode::FORBIDDEN,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Conflict => StatusCode::CONFLICT,
-            Self::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
-            Self::Busy | Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::Timeout => StatusCode::REQUEST_TIMEOUT,
+            Self::TooManyRequests | Self::Busy => StatusCode::TOO_MANY_REQUESTS,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
         let mut response = (status, status.canonical_reason().unwrap_or("error")).into_response();
@@ -280,20 +301,32 @@ fn has_media_type(headers: &HeaderMap, expected: &str) -> bool {
             .is_some_and(|media| media.trim().eq_ignore_ascii_case(expected))
 }
 
-/// Reads a body of at most `limit` bytes of media type `media_type`.
+/// Reads a body of at most `limit` bytes of media type `media_type`, in a few
+/// seconds, into memory that is cleared when dropped: the token request carries
+/// the verifier.
 async fn read_body(
     headers: &HeaderMap,
     body: Body,
     media_type: &str,
     limit: usize,
-) -> Result<Vec<u8>, Refusal> {
+) -> Result<Zeroizing<Vec<u8>>, Refusal> {
     if !has_media_type(headers, media_type) {
         return Err(Refusal::Input);
     }
-    to_bytes(body, limit)
+    read_limited(body, limit).await
+}
+
+async fn read_limited(mut body: Body, limit: usize) -> Result<Zeroizing<Vec<u8>>, Refusal> {
+    tokio::time::timeout(BODY_TIMEOUT, custody_http::read_body(&mut body, limit))
         .await
-        .map(|bytes| bytes.to_vec())
-        .map_err(|_| Refusal::Input)
+        .map_err(|_| Refusal::Timeout)?
+        .map_err(|status| {
+            if status == StatusCode::PAYLOAD_TOO_LARGE {
+                Refusal::TooLarge
+            } else {
+                Refusal::Input
+            }
+        })
 }
 
 async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Body) -> Result<T, Refusal> {
@@ -433,7 +466,7 @@ fn parse_form(bytes: &[u8]) -> Result<DeviceForm, Refusal> {
 }
 
 /// Where a form's answer sends the browser: the console's page, with a fixed
-/// notice key it knows how to word, or the code to review.
+/// notice key it knows how to word. Nothing else goes into the address.
 fn back_to_the_page(query: &str) -> Response {
     Redirect::to(&format!("{DEVICES_PATH}?{query}")).into_response()
 }
@@ -480,7 +513,20 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
         Action::Review => {
             let code = form.code.as_deref().ok_or(Refusal::Input)?;
             match pairing::review(&mut tx, code).await? {
-                Some(_) => format!("review={}", pairing::canonical_code(code)?),
+                Some((pair_id, device)) => {
+                    // The confirmation is the answer to this request and to
+                    // nothing else: no part of the pairing goes into an address.
+                    let page = pages::device_review(
+                        &session.id.to_string(),
+                        &pair_id.to_string(),
+                        &device,
+                        &pairing::canonical_code(code)?,
+                    );
+                    tx.commit().await?;
+                    let mut response = (StatusCode::OK, page).into_response();
+                    response.extensions_mut().insert(FormPage);
+                    return Ok(response);
+                }
                 None => "notice=invalid".to_owned(),
             }
         }
@@ -503,6 +549,32 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
     Ok(back_to_the_page(&query))
 }
 
+/// Marks the response that is the confirmation page, so that [`form_headers`]
+/// gives it the headers a page with a form needs.
+#[derive(Clone, Copy)]
+struct FormPage;
+
+/// Gives the confirmation page its own policy: `form-action 'self'`, and
+/// `Referrer-Policy: same-origin`, because with `no-referrer` browsers send
+/// `Origin: null` on the form's `POST` and the exact-origin check would refuse
+/// it. The caller layers it outside `login_http::harden`, which sets the
+/// policy of the other pages.
+pub(super) async fn form_headers(request: Request, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if response.extensions().get::<FormPage>().is_some() {
+        let headers = response.headers_mut();
+        headers.insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(FORM_CONTENT_POLICY),
+        );
+        headers.insert(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("same-origin"),
+        );
+    }
+    response
+}
+
 /// What the console asks of the devices endpoint.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -511,15 +583,6 @@ struct DevicesRequest {
     proof: String,
     /// The console's configured public origin.
     origin: String,
-    /// A user code typed on the page, to look up the pairing it names.
-    #[serde(default)]
-    review_code: Option<String>,
-}
-
-#[derive(Serialize)]
-struct ReviewBody {
-    pair_id: Uuid,
-    device_id: String,
 }
 
 #[derive(Serialize)]
@@ -527,7 +590,6 @@ struct DevicesBody {
     status: &'static str,
     devices: Vec<String>,
     pending: Vec<String>,
-    review: Option<ReviewBody>,
 }
 
 #[derive(Serialize)]
@@ -554,7 +616,7 @@ async fn lookup_devices(
     if !has_media_type(headers, "application/json") {
         return Err(InternalError::InvalidRequest);
     }
-    let bytes = to_bytes(body, MAX_INTERNAL_BODY)
+    let bytes = read_limited(body, MAX_INTERNAL_BODY)
         .await
         .map_err(|_| InternalError::InvalidRequest)?;
     let request: DevicesRequest =
@@ -579,15 +641,6 @@ async fn lookup_devices(
         return Ok(json_response(StatusCode::OK, &NoneBody { status: "none" }));
     };
     let listing = pairing::listing(&mut tx, session.user_id, client.registration()).await?;
-    // A malformed code names no pairing; it is not a malformed request.
-    let review = match request.review_code.as_deref() {
-        Some(code) => match pairing::review(&mut tx, code).await {
-            Ok(found) => found,
-            Err(PairingError::Input) => None,
-            Err(error) => return Err(error.into()),
-        },
-        None => None,
-    };
     tx.commit().await?;
     Ok(json_response(
         StatusCode::OK,
@@ -595,7 +648,6 @@ async fn lookup_devices(
             status: "active",
             devices: listing.devices,
             pending: listing.pending,
-            review: review.map(|(pair_id, device_id)| ReviewBody { pair_id, device_id }),
         },
     ))
 }
