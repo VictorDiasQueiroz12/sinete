@@ -58,7 +58,8 @@ async fn launch_arguments(pin: bool) {
             .file_name()
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.starts_with("sinete-browser-")),
-        "{profile:?}"
+        "{}",
+        profile.display()
     );
     assert!(profile.is_dir());
 
@@ -157,7 +158,7 @@ async fn a_client_through_the_proxy_reaches_the_portal_and_refusals_never_reach_
         &format!(
             "GET http://{PORTAL_HOST}/ HTTP/1.1\r\nHost: {PORTAL_HOST}\r\n\
              Proxy-Authorization: Basic {}\r\n\r\n",
-            base64_basic(good.unwrap())
+            base64_basic((user.as_str(), password.as_str()))
         ),
     )
     .await;
@@ -440,7 +441,11 @@ async fn the_portal_engine_reports_the_proxy_credentials_and_the_browser_closing
     assert!(credentials.address().ip().is_loopback());
     let password = credentials.password().expose_secret().to_owned();
     let shown = format!("{credentials:?}");
-    secrets::assert_absent("the credentials' Debug", &shown, &[password.clone()]);
+    secrets::assert_absent(
+        "the credentials' Debug",
+        &shown,
+        std::slice::from_ref(&password),
+    );
 
     // The page is read while `browse` runs.
     let address = credentials.address().to_string();
@@ -453,11 +458,9 @@ async fn the_portal_engine_reports_the_proxy_credentials_and_the_browser_closing
         .await
     };
     tokio::pin!(client);
-    let page = loop {
-        tokio::select! {
-            page = &mut client => break page,
-            result = &mut browse => panic!("browse ended early: {result:?}"),
-        }
+    let page = tokio::select! {
+        page = &mut client => page,
+        result = &mut browse => panic!("browse ended early: {result:?}"),
     };
     assert_eq!(page.unwrap().body, lab.portal.body());
 
@@ -473,7 +476,7 @@ async fn the_portal_engine_reports_the_proxy_credentials_and_the_browser_closing
         secrets::assert_absent(
             "an event's Debug",
             &format!("{event:?}"),
-            &[password.clone()],
+            std::slice::from_ref(&password),
         );
     }
     assert!(closed, "BrowserClosed was not reported");
