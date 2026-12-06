@@ -134,6 +134,8 @@ fn expand(secret: &[u8], info: &[&[u8]], out: &mut [u8]) -> Result<(), A1Error> 
 
 #[cfg(test)]
 mod tests {
+    use std::fmt::Write as _;
+
     use aws_lc_rs::{hmac, rand};
 
     use super::*;
@@ -284,7 +286,10 @@ mod tests {
         let mut info = LABEL.to_vec();
         info.extend_from_slice(kek_id.as_bytes());
         let key_bytes = hkdf_by_hmac(&kek, &info);
-        let hex: String = key_bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let hex = key_bytes.iter().fold(String::new(), |mut hex, byte| {
+            write!(hex, "{byte:02x}").unwrap();
+            hex
+        });
         let list = format!("{key_bytes:?}");
         for output in [&rendered, &pretty] {
             assert!(!output.contains(&hex));

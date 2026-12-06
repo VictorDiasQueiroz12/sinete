@@ -490,7 +490,10 @@ pub(super) async fn configured(
 #[cfg(test)]
 mod tests {
     use super::{
-        super::tests::{TestKek, pending_key},
+        super::{
+            https_url,
+            tests::{TestKek, pending_key},
+        },
         *,
     };
 
