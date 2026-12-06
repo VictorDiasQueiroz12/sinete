@@ -2024,7 +2024,7 @@ mod tests {
         let restored = second.open_pending(state, sealed).unwrap();
         assert!(verify_slices_are_equal(restored.state().as_bytes(), state.as_bytes()).is_ok());
         assert!(restored.require_fresh_auth);
-        assert!(restored.registration == second.registration);
+        assert_eq!(restored.registration, second.registration);
         assert_eq!(restored.expires_at(), login.pending.expires_at());
     }
 

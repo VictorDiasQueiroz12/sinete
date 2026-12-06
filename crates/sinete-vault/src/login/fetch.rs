@@ -510,6 +510,13 @@ mod tests {
     const PUBLIC: &str = "93.184.216.34";
     const LOOPBACK: &str = "127.0.0.1";
 
+    /// An `http` URL, made by changing the scheme of an `https` one.
+    fn plain_http(url: &str) -> reqwest::Url {
+        let mut url = reqwest::Url::parse(url).unwrap();
+        url.set_scheme("http").unwrap();
+        url
+    }
+
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
     }
@@ -892,7 +899,6 @@ mod tests {
         let lookup = Scripted::new(&[&[PUBLIC]]);
         let client = client(&lookup, true, None);
         for (url, error) in [
-            ("http://idp.example.test/jwks", FetchError::Scheme),
             ("https://127.0.0.1:1/jwks", FetchError::Literal),
             ("https://8.8.8.8/jwks", FetchError::Literal),
             ("https://[::1]/jwks", FetchError::Literal),
@@ -902,6 +908,11 @@ mod tests {
             let result = client.fetch(client.get(url), LIMIT).await;
             assert_eq!(result.unwrap_err(), error, "{url}");
         }
+        let plain = client.fetch(
+            client.get(plain_http("https://idp.example.test/jwks")),
+            LIMIT,
+        );
+        assert_eq!(plain.await.unwrap_err(), FetchError::Scheme);
         assert_eq!(lookup.calls(), 0);
     }
 
@@ -992,7 +1003,7 @@ mod tests {
         );
         assert!(
             closed
-                .fetch(closed.get("http://idp.example.test/"), LIMIT)
+                .fetch(closed.get(plain_http("https://idp.example.test/")), LIMIT)
                 .await
                 .is_err()
         );
