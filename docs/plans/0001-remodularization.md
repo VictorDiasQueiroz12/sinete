@@ -195,6 +195,8 @@ Must be ported first (otherwise a security property or a decision-record need ha
 
 Items 3 to 6 are product decisions, not move work. If the owner defers them, S9 only deletes what is listed as lost and records the rest in the ADR.
 
+Note, 2026-12-06: the inventory was redone against the code. `crates/sinete-console` and the chart `deploy/helm/sinete` were removed in the first half of S9 (pull request "refactor!: retire the workspace console and its chart"; ADR 0015 records what was lost). The server-side workspace capabilities stay without a client.
+
 ## 6. Order of work
 
 Each slice is one pull request and keeps `just ci` green (fmt, clippy, nextest, doctest, docs, msrv, deny, typos) and, when it touches the PC side, `just pc`. DB tests need `DATABASE_URL`.

@@ -17,8 +17,8 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Output encoding (HTML) | Implemented | Maud escapes by default (`crates/sinete-console/src/html/`); `tests/raw_html.rs` checks no unescaped output, `tests/pages.rs` escaping cases |
-| Injection (SQL) | Implemented | sqlx bound parameters only (`crates/sinete-db/src/`, `crates/sinete-console/src/postgres.rs`) |
+| Output encoding (HTML) | Implemented | Maud escapes by default (`crates/sinete-custody-console/src/ui.rs`); `crates/sinete-custody-console/tests/markup_guards.rs` checks no unescaped output and no inline style or event handlers. The old console's page-level escaping tests were removed with it |
+| Injection (SQL) | Implemented | sqlx bound parameters only (`crates/sinete-db/src/`, `crates/sinete-custody-console/src/store.rs`) |
 | Injection (OS command, LDAP, XPath) | N/A | No shell, LDAP or XPath |
 | Safe deserialization | Implemented | `serde(deny_unknown_fields)` on every config; strict canonical decoders (`sinete_core::audit::decode`, `change::decode`) with garbage tests |
 | Memory-safe string handling | Implemented | Rust, `unsafe` forbidden outside FFI crates |
@@ -28,17 +28,17 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 | Section | Status | Where |
 |---|---|---|
 | Input validation | Implemented | Typed ids and CHECK constraints in migrations (`crates/sinete-db/migrations/`); pack and config validation (`sinete_packs::packs`, `sinete_vault::config::Config::validate`) |
-| Business logic security | Implemented | Quorum approvals (`sinete_console::approvals`, `sinete_core::webauthn::verify_quorum`), base version check, fail-closed ledger append (`sinete_db::ledger`) |
-| Anti-automation | Partial | Console login rate limit (`auth/rate_limit.rs`, `login_is_rate_limited`); **gap**: no rate limit per user on the edge proxy or the signing path |
+| Business logic security | Implemented | Quorum approval of A1 usage proposals (`sinete_custody_console::approvals`; the vault verifies with `sinete_core::webauthn::verify_quorum`), base version check, fail-closed ledger append (`sinete_db::ledger`). The generic quorum approval of rule, certificate-import and content-access changes had only the removed workspace console as a client and is no longer present in any console (the vault still accepts those change kinds) |
+| Anti-automation | Gap | The password login rate limit went with the removed workspace console; custody sign-in is OIDC only and relies on the identity provider. No rate limit per user on the edge proxy or the signing path |
 
 ## V3 Web Frontend Security
 
 | Section | Status | Where |
 |---|---|---|
-| Security headers, CSP | Implemented | `sinete_console::security`; tests `csp_has_no_unsafe_inline_or_eval`, `assert_security_headers` |
-| Cookie setup | Implemented | `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Strict` (`session.rs`); `duplicate_cookie_is_rejected` |
-| Cross-origin requests, CSRF | Implemented | Synchronizer token plus `Origin`/`Sec-Fetch-Site` (`security.rs`); `cross_origin_post_is_rejected_even_with_token`, `actions_need_csrf_and_sign_in` |
-| Third-party content | Implemented | htmx and fonts vendored with pinned hashes (`assets::verify_integrity`) |
+| Security headers, CSP | Implemented | `harden_response` and `page_headers` in `crates/sinete-custody-console/src/http.rs`; tests `the_content_policy_never_allows_inline_or_eval_code`, `hardening_headers_are_on_every_response_of_an_https_console` |
+| Cookie setup | Implemented | `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Strict` (`crates/sinete-custody-console/src/auth.rs`) |
+| Cross-origin requests, CSRF | Partial | Exact `Origin` check and `Sec-Fetch-Site` refusal (`auth.rs`, `http.rs`); tests `a_cross_origin_post_is_refused_by_the_origin_check`, `a_cross_site_post_is_refused_by_fetch_metadata_despite_the_right_origin`. **Gap**: the custody console has no CSRF synchronizer token (the old console had one) |
+| Third-party content | Implemented | Scripts and styles served from the console's own origin under a CSP of `default-src 'none'; script-src 'self'; style-src 'self'`. The old console's pinned-hash check of vendored htmx and fonts is no longer present |
 | Browser origin separation | Partial | Console on its own origin; **gap**: edge block page served on portal hosts is self-contained but not reviewed against this section |
 
 ## V4 API and Web Service
@@ -60,23 +60,23 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Documentation | Implemented | ADR 0006, `sinete_console::auth` module docs |
-| Password security | Implemented | Argon2id RFC 9106 parameters (`auth/password.rs`); never a password alone |
-| General authentication security | Implemented | Rate limit recorded in the ledger, generic failure messages (`LOGIN_FAILED`) |
+| Documentation | Implemented | ADR 0006 (describes the removed password and TOTP login), `crates/sinete-custody-console/src/oidc_routes.rs` |
+| Password security | N/A | The custody console has no password login. The Argon2id password and TOTP login existed only in the removed workspace console |
+| General authentication security | Implemented | Sign-in is delegated to the OIDC provider; the custody console records admissions in the ledger. The old console's login rate limit is no longer present |
 | Factor lifecycle and recovery | **Gap** | No self-service recovery or passkey revocation flow reviewed; break-glass account (ADR 0006) not built |
-| Multi-factor | Implemented | TOTP single use (`in_memory_totp_enrolls_and_refuses_replays`), passkeys with UV required (`auth/webauthn.rs`) |
+| Multi-factor | Implemented | Passkeys with UV required for approvals (`crates/sinete-custody-console/src/webauthn.rs`). TOTP existed only in the removed workspace console and is no longer present |
 | Out-of-band | N/A | No SMS or e-mail factors (by design) |
-| Cryptographic authentication | Implemented | WebAuthn ES256, counter check, attestation "none" (`auth/webauthn.rs`); device mTLS on the edge (`sinete_portal::identity`) |
-| Authentication with an IdP | Implemented | OIDC with PKCE S256, nonce, `iss`/`aud`/`azp`, alg allow list, `amr`/`acr` step-up (`auth/oidc.rs`, `tests/oidc.rs`) |
+| Cryptographic authentication | Implemented | WebAuthn ES256, counter check, attestation "none" (`crates/sinete-custody-console/src/webauthn.rs`); device mTLS on the edge (`sinete_portal::identity`) |
+| Authentication with an IdP | Implemented | OIDC with PKCE S256, nonce, `iss`/`aud`/`azp`, alg allow list, `amr`/`acr` step-up (`crates/sinete-custody-console/src/oidc.rs`, `src/oidc/`) |
 
 ## V7 Session Management
 
 | Section | Status | Where |
 |---|---|---|
-| Fundamental session security | Implemented | Opaque random id, stored as SHA-256 (`session.rs`) |
-| Session timeout | Implemented | Idle and absolute timeouts (`session_idle_timeout_secs`, `session_absolute_timeout_secs`) |
+| Fundamental session security | Implemented | Opaque random id, stored as SHA-256 (`crates/sinete-custody-console/src/store.rs`, table `custody.console_sessions`) |
+| Session timeout | Partial | Absolute expiry per session (`expires_at` in `custody.console_sessions`). **Gap**: no idle timeout; the old console's idle and absolute timeout settings are no longer present |
 | Session termination | Partial | Logout and id rotation on privilege change; **gap**: "log out all sessions" and termination on account disable not verified |
-| Defenses against session abuse | Implemented | `SameSite=Strict`, CSRF tokens, rotation |
+| Defenses against session abuse | Partial | `SameSite=Strict`, exact `Origin` check, session rotation. No CSRF synchronizer token in the custody console |
 | Federated re-authentication | Partial | `max_auth_age_secs`; ADR 0005 `auth.age_minutes` in policies; **gap**: forced re-authentication before approvals not specified |
 
 ## V8 Authorization
@@ -92,7 +92,7 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Token source and integrity | Implemented | ID tokens: RS256/ES256 only, JWKS, no `none`/HMAC (`auth/oidc.rs`) |
+| Token source and integrity | Implemented | ID tokens: RS256/ES256 only, JWKS, no `none`/HMAC (`crates/sinete-custody-console/src/oidc.rs`) |
 | Token content | Implemented | `exp`, `nbf`, `iat`, `aud`, `nonce` checks |
 | Sinete session tokens | **Gap** | Production `SessionVerifier` not wired (`sinete_vault::session`); format not decided |
 
@@ -100,7 +100,7 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Client | Implemented | Code flow + PKCE, state in constant time, pre-auth cookie (`auth/oidc.rs`) |
+| Client | Implemented | Code flow + PKCE, state in constant time, pre-auth cookie (`crates/sinete-custody-console/src/oidc.rs`) |
 | Resource server, authorization server | N/A | Sinete is only an OIDC client |
 | Consent | N/A | — |
 
@@ -122,13 +122,13 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 |---|---|---|
 | General TLS | Implemented | TLS 1.3 internally (`pki.rs`), TLS 1.2+ outbound (`sinete_tasks::http`) |
 | HTTPS with external services | Implemented | Verified roots for S3, TSA, OTLP, OIDC, portals (`upstream_roots`) |
-| Service-to-service | Partial | mTLS edge/console ↔ vault, verified TLS to Postgres; **gap**: console serves plain HTTP behind the ingress |
+| Service-to-service | Partial | mTLS edge/console ↔ vault, verified TLS to Postgres; the custody console serves native TLS or sits behind the custody gateway (`deploy/custody-gateway/`) |
 
 ## V13 Configuration
 
 | Section | Status | Where |
 |---|---|---|
-| Documentation | Implemented | Config module docs, `deploy/helm/sinete/README.md` |
+| Documentation | Implemented | Config module docs, `deploy/helm/sinete-custody/README.md`, `deploy/custody-gateway/README.md` |
 | Backend communication configuration | Implemented | Per-process Postgres roles (`20261127000001_roles.sql`), secrets from files |
 | Secret management | Partial | Files from Kubernetes Secrets, no secrets inline; **gap**: no HSM/KMS integration yet (sealed file only) |
 | Unintended information leakage | Implemented | No `Debug` on audit types, redacted secret `Debug` (`destination_debug_hides_header_values`) |
@@ -172,9 +172,10 @@ N/A: not used.
 2. Production session token format and verifier (V9).
 3. Admin identities trusted from the console (V8; threat model risk 1).
 4. Per-user rate limits on the edge and signing path (V2).
-5. Console TLS on the pod network (V12).
-6. Single cryptographic inventory; HSM/KMS (V11, V13).
-7. Deletion and crypto-erase (V14).
-8. HTTP smuggling review of the proxy (V4).
-9. No independent verification of any section yet: a level 3 claim needs a
+5. Console TLS on the pod network (V12), now addressed by the custody console's native TLS and the gateway; re-review.
+6. CSRF synchronizer token and idle session timeout, present in the removed workspace console and not in the custody console (V3, V7).
+7. Single cryptographic inventory; HSM/KMS (V11, V13).
+8. Deletion and crypto-erase (V14).
+9. HTTP smuggling review of the proxy (V4).
+10. No independent verification of any section yet: a level 3 claim needs a
    reviewer walking every requirement.
