@@ -157,7 +157,7 @@ impl World {
         let options = passkeys::start(&mut tx, &session, &approver).await.unwrap();
         tx.commit().await.unwrap();
 
-        let auth = SoftAuthenticator::new(&approver.user_handle);
+        let auth = SoftAuthenticator::new();
         let mut tx = vault.begin().await.unwrap();
         let challenge = passkeys::take_challenge(&mut tx, &session, &approver)
             .await
@@ -172,13 +172,19 @@ impl World {
             .unwrap();
         tx.commit().await.unwrap();
 
+        let workspace_org: String =
+            sqlx::query_scalar("SELECT org_id FROM public.console_users WHERE id = $1")
+                .bind(&approver.primary_id)
+                .fetch_one(&owner)
+                .await
+                .unwrap();
         Self {
             owner,
             vault,
             session,
             user_handle: approver.user_handle,
             primary_id: approver.primary_id,
-            workspace_org: approver.workspace_org,
+            workspace_org,
             rp: CoreRelyingParty {
                 id: RP_ID.to_owned(),
                 origins: vec![ORIGIN.to_owned()],
@@ -409,7 +415,7 @@ async fn every_refusal_is_the_same_refusal_and_leaves_the_counter_alone(pool: Pg
             .auth
             .sign_assertion(RP_ID, "https://evil.example.test", &b64(&challenge));
     let other_handle = vec![5_u8; 16];
-    let mut missing_flags = SoftAuthenticator::new(&world.user_handle);
+    let mut missing_flags = SoftAuthenticator::new();
     missing_flags.flags = 0;
     let no_presence = missing_flags.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
 
@@ -473,12 +479,15 @@ async fn a_session_that_no_longer_qualifies_is_refused(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn a_failed_site_insert_after_the_vault_commit_leaves_the_counter_advanced(pool: PgPool) {
+async fn after_a_vault_commit_without_a_site_record_the_counter_stays_advanced_and_a_fresh_assertion_passes(
+    pool: PgPool,
+) {
     let mut world = World::new(pool).await;
     let challenge = challenge();
     let assertion = world.assertion(&challenge);
-    // The Vault commits; the site's insert of the approval row then fails, so
-    // the site records nothing. The counter stays where the Vault left it.
+    // This models the Vault half only: the Vault commits and nothing follows, as
+    // when the site's insert of the approval row fails afterwards. The site's own
+    // insert is not exercised here.
     world.approve(&challenge, &assertion, None).await.unwrap();
     assert_eq!(world.stored_count().await, 2);
     // The same assertion cannot be replayed to retry the site's insert...

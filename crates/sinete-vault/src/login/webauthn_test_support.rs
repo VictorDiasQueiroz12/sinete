@@ -25,8 +25,6 @@ pub(crate) struct SoftAuthenticator {
     key: EcdsaKeyPair,
     /// Credential id.
     pub(crate) credential_id: Vec<u8>,
-    /// User handle returned in assertions.
-    pub(crate) user_handle: Vec<u8>,
     /// Counter of the next assertion is this plus one.
     pub(crate) counter: u32,
     /// Flags set in authenticator data (UP and UV by default).
@@ -35,7 +33,7 @@ pub(crate) struct SoftAuthenticator {
 
 impl SoftAuthenticator {
     /// A new authenticator with a fresh key and a random credential id.
-    pub(crate) fn new(user_handle: &[u8]) -> Self {
+    pub(crate) fn new() -> Self {
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
         let key =
@@ -45,7 +43,6 @@ impl SoftAuthenticator {
         Self {
             key,
             credential_id,
-            user_handle: user_handle.to_vec(),
             counter: 1,
             flags: FLAG_UP | FLAG_UV,
         }

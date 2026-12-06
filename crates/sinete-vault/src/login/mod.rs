@@ -16,6 +16,8 @@
 //!   assertions with the passkey counter, and the registration verifier.
 
 pub(crate) mod approval;
+#[cfg(all(test, sinete_db_tests))]
+mod approval_tests;
 pub(crate) mod fetch;
 pub(crate) mod oidc;
 pub(crate) mod pages;
@@ -27,8 +29,6 @@ pub(crate) mod webauthn;
 mod webauthn_test_support;
 #[cfg(test)]
 mod webauthn_tests;
-#[cfg(all(test, sinete_db_tests))]
-mod approval_tests;
 
 use aws_lc_rs::{
     digest::{SHA256, digest},

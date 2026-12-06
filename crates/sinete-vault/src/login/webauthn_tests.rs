@@ -21,7 +21,7 @@ fn rp() -> RelyingParty {
 }
 
 fn registered() -> (SoftAuthenticator, Vec<u8>) {
-    let auth = SoftAuthenticator::new(b"vault-handle-0123");
+    let auth = SoftAuthenticator::new();
     let challenge = Challenge::random().unwrap();
     let response = auth.register(RP_ID, ORIGIN, &challenge.to_b64());
     let credential = verify_registration(&rp(), &challenge, &response).unwrap();
@@ -153,7 +153,7 @@ fn the_assertion_verifier_gives_the_expected_verdict_on_every_vector() {
 
 #[test]
 fn registration_round_trips_and_keeps_the_key_and_counter() {
-    let auth = SoftAuthenticator::new(b"vault-handle-0123");
+    let auth = SoftAuthenticator::new();
     let challenge = Challenge::random().unwrap();
     let response = auth.register(RP_ID, ORIGIN, &challenge.to_b64());
     let credential = verify_registration(&rp(), &challenge, &response).unwrap();
@@ -165,7 +165,7 @@ fn registration_round_trips_and_keeps_the_key_and_counter() {
 
 #[test]
 fn registration_refuses_what_the_console_refuses() {
-    let auth = SoftAuthenticator::new(b"vault-handle-0123");
+    let auth = SoftAuthenticator::new();
     let challenge = Challenge::random().unwrap();
     let other = Challenge::random().unwrap();
     let cases = [
@@ -188,7 +188,7 @@ fn registration_refuses_what_the_console_refuses() {
             Err(expected)
         );
     }
-    let mut no_verification = SoftAuthenticator::new(b"vault-handle-0123");
+    let mut no_verification = SoftAuthenticator::new();
     no_verification.flags = FLAG_UP;
     let response = no_verification.register(RP_ID, ORIGIN, &challenge.to_b64());
     assert_eq!(

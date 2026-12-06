@@ -32,8 +32,6 @@ const LABEL: &str = "Passkey de aprovação";
 pub(crate) struct Approver {
     /// The Workspace user id, the registry's `user_id`.
     pub(crate) primary_id: String,
-    /// The Workspace organization.
-    pub(crate) workspace_org: String,
     /// The opaque `WebAuthn` user handle.
     pub(crate) user_handle: Vec<u8>,
 }
@@ -60,7 +58,7 @@ pub(crate) async fn approver(
     issuer: &str,
 ) -> Result<Option<Approver>, LoginError> {
     Ok(sqlx::query_as(
-        "SELECT primary_id, workspace_org, user_handle
+        "SELECT primary_id, user_handle
          FROM custody.vault_approver($1, $2, $3, $4)",
     )
     .bind(session.user_id)
