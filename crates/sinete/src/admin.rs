@@ -134,10 +134,7 @@ impl DatabaseConfig {
 )]
 pub(super) async fn policy_status(args: &DatabaseArgs) -> Result<()> {
     let db = args.connect(Process::Console).await?;
-    println!(
-        "{}",
-        sinete_custody_console::active_policy_revision(db.pool()).await?
-    );
+    println!("{}", sinete_site::active_policy_revision(db.pool()).await?);
     Ok(())
 }
 
@@ -145,7 +142,7 @@ pub(super) async fn policy_status(args: &DatabaseArgs) -> Result<()> {
 /// should add them. `database` is `None` for commands that take the database
 /// from their own arguments.
 fn missing_console_keys(
-    console: Option<&sinete_custody_console::Config>,
+    console: Option<&sinete_site::Config>,
     database: Option<&DatabaseConfig>,
 ) -> Vec<&'static str> {
     let mut missing = Vec::new();
@@ -161,7 +158,7 @@ fn missing_console_keys(
 }
 
 fn require_console_keys(
-    console: Option<&sinete_custody_console::Config>,
+    console: Option<&sinete_site::Config>,
     database: Option<&DatabaseConfig>,
 ) -> Result<()> {
     let missing = missing_console_keys(console, database);
@@ -175,15 +172,13 @@ fn require_console_keys(
 }
 
 /// The console configuration, or an error naming the missing keys.
-pub(super) fn custody(
-    config: Option<&sinete_custody_console::Config>,
-) -> Result<&sinete_custody_console::Config> {
+pub(super) fn custody(config: Option<&sinete_site::Config>) -> Result<&sinete_site::Config> {
     require_console_keys(config, None)?;
     config.context("the console is not configured")
 }
 
 pub(super) async fn activate_policy(
-    config: Option<&sinete_custody_console::Config>,
+    config: Option<&sinete_site::Config>,
     args: &DatabaseArgs,
     expected_revision: i64,
     operator: &str,
@@ -191,48 +186,42 @@ pub(super) async fn activate_policy(
     let config = custody(config)?;
     let db = args.connect(Process::Migrate).await?;
     let revision =
-        sinete_custody_console::activate_sso_policy(config, db.pool(), expected_revision, operator)
-            .await?;
+        sinete_site::activate_sso_policy(config, db.pool(), expected_revision, operator).await?;
     tracing::info!(revision, "custody SSO policy activated");
     Ok(())
 }
 
 pub(super) async fn doctor(
-    config: Option<&sinete_custody_console::Config>,
+    config: Option<&sinete_site::Config>,
     database: &DatabaseConfig,
 ) -> Result<()> {
     require_console_keys(config, Some(database))?;
     let config = config.context("the console is not configured")?;
     let db = database.console_db().await?;
-    let _router = sinete_custody_console::authenticated_router(config, db.pool().clone())
+    let _router = sinete_site::authenticated_router(config, db.pool().clone())
         .await
         .context("invalid console SSO configuration")?;
     verify_db(&db).await
 }
 
 pub(super) async fn console(
-    config: Option<sinete_custody_console::Config>,
+    config: Option<sinete_site::Config>,
     database: &DatabaseConfig,
     services: Option<ProcessServices>,
 ) -> Result<()> {
     require_console_keys(config.as_ref(), Some(database))?;
     let config = config.context("the console is not configured")?;
     let db = database.console_db().await?;
-    let vault: Option<Arc<dyn sinete_custody_console::vault::VaultClient>> =
+    let vault: Option<Arc<dyn sinete_site::vault::VaultClient>> =
         match (config.approval_vault_endpoint.as_deref(), services.as_ref()) {
-            (Some(endpoint), Some(identity)) => Some(Arc::new(
-                sinete_custody_console::vault::GrpcVault::new(identity.channel(endpoint).await?),
-            )),
+            (Some(endpoint), Some(identity)) => Some(Arc::new(sinete_site::vault::GrpcVault::new(
+                identity.channel(endpoint).await?,
+            ))),
             (None, None) => None,
             _ => bail!("configure console.approval_vault_endpoint and console_services together"),
         };
-    sinete_custody_console::run_with_approvals(
-        config,
-        db.pool().clone(),
-        vault,
-        super::shutdown_signal(),
-    )
-    .await?;
+    sinete_site::run_with_approvals(config, db.pool().clone(), vault, super::shutdown_signal())
+        .await?;
     Ok(())
 }
 
@@ -362,7 +351,7 @@ mod tests {
 
     #[test]
     fn incomplete_console_section_names_the_origin() {
-        let console = sinete_custody_console::Config::default();
+        let console = sinete_site::Config::default();
         let database = DatabaseConfig {
             console_url_file: Some(PathBuf::from("/run/secrets/console_db_url")),
             ..DatabaseConfig::default()
@@ -376,9 +365,9 @@ mod tests {
 
     #[test]
     fn complete_console_section_passes() {
-        let console = sinete_custody_console::Config {
+        let console = sinete_site::Config {
             origin: Some("https://console.example.com".to_owned()),
-            ..sinete_custody_console::Config::default()
+            ..sinete_site::Config::default()
         };
         let database = DatabaseConfig {
             console_url_file: Some(PathBuf::from("/run/secrets/console_db_url")),

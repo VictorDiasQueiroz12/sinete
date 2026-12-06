@@ -78,7 +78,7 @@ crates/
   sinete-proto     internal gRPC contracts                    AGPL-3.0-only
   sinete-vault     vault process                              AGPL-3.0-only
   sinete-portal    edge process                               AGPL-3.0-only
-  sinete-custody-console  console process (SSO custody console)  AGPL-3.0-only
+  sinete-site      console process (SSO custody console)      AGPL-3.0-only
   sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
   sinete-agent     device agent and paired portal CLI          Apache-2.0

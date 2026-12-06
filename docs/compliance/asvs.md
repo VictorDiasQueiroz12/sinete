@@ -17,8 +17,8 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Output encoding (HTML) | Implemented | Maud escapes by default (`crates/sinete-custody-console/src/ui.rs`); `crates/sinete-custody-console/tests/markup_guards.rs` checks no unescaped output and no inline style or event handlers. The old console's page-level escaping tests were removed with it |
-| Injection (SQL) | Implemented | sqlx bound parameters only (`crates/sinete-db/src/`, `crates/sinete-custody-console/src/store.rs`) |
+| Output encoding (HTML) | Implemented | Maud escapes by default (`crates/sinete-site/src/ui.rs`); `crates/sinete-site/tests/markup_guards.rs` checks no unescaped output and no inline style or event handlers. The old console's page-level escaping tests were removed with it |
+| Injection (SQL) | Implemented | sqlx bound parameters only (`crates/sinete-db/src/`, `crates/sinete-site/src/store.rs`) |
 | Injection (OS command, LDAP, XPath) | N/A | No shell, LDAP or XPath |
 | Safe deserialization | Implemented | `serde(deny_unknown_fields)` on every config; strict canonical decoders (`sinete_core::audit::decode`, `change::decode`) with garbage tests |
 | Memory-safe string handling | Implemented | Rust, `unsafe` forbidden outside FFI crates |
@@ -28,15 +28,15 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 | Section | Status | Where |
 |---|---|---|
 | Input validation | Implemented | Typed ids and CHECK constraints in migrations (`crates/sinete-db/migrations/`); pack and config validation (`sinete_packs::packs`, `sinete_vault::config::Config::validate`) |
-| Business logic security | Implemented | Quorum approval of A1 usage proposals (`sinete_custody_console::approvals`; the vault verifies with `sinete_core::webauthn::verify_quorum`), base version check, fail-closed ledger append (`sinete_db::ledger`). The generic quorum approval of rule, certificate-import and content-access changes had only the removed workspace console as a client and is no longer present in any console (the vault still accepts those change kinds) |
+| Business logic security | Implemented | Quorum approval of A1 usage proposals (`sinete_site::approvals`; the vault verifies with `sinete_core::webauthn::verify_quorum`), base version check, fail-closed ledger append (`sinete_db::ledger`). The generic quorum approval of rule, certificate-import and content-access changes had only the removed workspace console as a client and is no longer present in any console (the vault still accepts those change kinds) |
 | Anti-automation | Gap | The password login rate limit went with the removed workspace console; custody sign-in is OIDC only and relies on the identity provider. No rate limit per user on the edge proxy or the signing path |
 
 ## V3 Web Frontend Security
 
 | Section | Status | Where |
 |---|---|---|
-| Security headers, CSP | Implemented | `harden_response` and `page_headers` in `crates/sinete-custody-console/src/http.rs`; tests `the_content_policy_never_allows_inline_or_eval_code`, `hardening_headers_are_on_every_response_of_an_https_console` |
-| Cookie setup | Implemented | `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Strict` (`crates/sinete-custody-console/src/auth.rs`) |
+| Security headers, CSP | Implemented | `harden_response` and `page_headers` in `crates/sinete-site/src/http.rs`; tests `the_content_policy_never_allows_inline_or_eval_code`, `hardening_headers_are_on_every_response_of_an_https_console` |
+| Cookie setup | Implemented | `__Host-` cookie, `Secure`, `HttpOnly`, `SameSite=Strict` (`crates/sinete-site/src/auth.rs`) |
 | Cross-origin requests, CSRF | Partial | Exact `Origin` check and `Sec-Fetch-Site` refusal (`auth.rs`, `http.rs`); tests `a_cross_origin_post_is_refused_by_the_origin_check`, `a_cross_site_post_is_refused_by_fetch_metadata_despite_the_right_origin`. **Gap**: the custody console has no CSRF synchronizer token (the old console had one) |
 | Third-party content | Implemented | Scripts and styles served from the console's own origin under a CSP of `default-src 'none'; script-src 'self'; style-src 'self'`. The old console's pinned-hash check of vendored htmx and fonts is no longer present |
 | Browser origin separation | Partial | Console on its own origin; **gap**: edge block page served on portal hosts is self-contained but not reviewed against this section |
@@ -60,20 +60,20 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Documentation | Implemented | ADR 0006 (describes the removed password and TOTP login), `crates/sinete-custody-console/src/oidc_routes.rs` |
+| Documentation | Implemented | ADR 0006 (describes the removed password and TOTP login), `crates/sinete-site/src/oidc_routes.rs` |
 | Password security | N/A | The custody console has no password login. The Argon2id password and TOTP login existed only in the removed workspace console |
 | General authentication security | Implemented | Sign-in is delegated to the OIDC provider; the custody console records admissions in the ledger. The old console's login rate limit is no longer present |
 | Factor lifecycle and recovery | **Gap** | No self-service recovery or passkey revocation flow reviewed; break-glass account (ADR 0006) not built |
-| Multi-factor | Implemented | Passkeys with UV required for approvals (`crates/sinete-custody-console/src/webauthn.rs`). TOTP existed only in the removed workspace console and is no longer present |
+| Multi-factor | Implemented | Passkeys with UV required for approvals (`crates/sinete-site/src/webauthn.rs`). TOTP existed only in the removed workspace console and is no longer present |
 | Out-of-band | N/A | No SMS or e-mail factors (by design) |
-| Cryptographic authentication | Implemented | WebAuthn ES256, counter check, attestation "none" (`crates/sinete-custody-console/src/webauthn.rs`); device mTLS on the edge (`sinete_portal::identity`) |
-| Authentication with an IdP | Implemented | OIDC with PKCE S256, nonce, `iss`/`aud`/`azp`, alg allow list, `amr`/`acr` step-up (`crates/sinete-custody-console/src/oidc.rs`, `src/oidc/`) |
+| Cryptographic authentication | Implemented | WebAuthn ES256, counter check, attestation "none" (`crates/sinete-site/src/webauthn.rs`); device mTLS on the edge (`sinete_portal::identity`) |
+| Authentication with an IdP | Implemented | OIDC with PKCE S256, nonce, `iss`/`aud`/`azp`, alg allow list, `amr`/`acr` step-up (`crates/sinete-site/src/oidc.rs`, `src/oidc/`) |
 
 ## V7 Session Management
 
 | Section | Status | Where |
 |---|---|---|
-| Fundamental session security | Implemented | Opaque random id, stored as SHA-256 (`crates/sinete-custody-console/src/store.rs`, table `custody.console_sessions`) |
+| Fundamental session security | Implemented | Opaque random id, stored as SHA-256 (`crates/sinete-site/src/store.rs`, table `custody.console_sessions`) |
 | Session timeout | Partial | Absolute expiry per session (`expires_at` in `custody.console_sessions`). **Gap**: no idle timeout; the old console's idle and absolute timeout settings are no longer present |
 | Session termination | Partial | Logout and id rotation on privilege change; **gap**: "log out all sessions" and termination on account disable not verified |
 | Defenses against session abuse | Partial | `SameSite=Strict`, exact `Origin` check, session rotation. No CSRF synchronizer token in the custody console |
@@ -92,7 +92,7 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Token source and integrity | Implemented | ID tokens: RS256/ES256 only, JWKS, no `none`/HMAC (`crates/sinete-custody-console/src/oidc.rs`) |
+| Token source and integrity | Implemented | ID tokens: RS256/ES256 only, JWKS, no `none`/HMAC (`crates/sinete-site/src/oidc.rs`) |
 | Token content | Implemented | `exp`, `nbf`, `iat`, `aud`, `nonce` checks |
 | Sinete session tokens | **Gap** | Production `SessionVerifier` not wired (`sinete_vault::session`); format not decided |
 
@@ -100,7 +100,7 @@ Status: **Implemented** (code and tests exist), **Partial**, **Gap**, **N/A**.
 
 | Section | Status | Where |
 |---|---|---|
-| Client | Implemented | Code flow + PKCE, state in constant time, pre-auth cookie (`crates/sinete-custody-console/src/oidc.rs`) |
+| Client | Implemented | Code flow + PKCE, state in constant time, pre-auth cookie (`crates/sinete-site/src/oidc.rs`) |
 | Resource server, authorization server | N/A | Sinete is only an OIDC client |
 | Consent | N/A | — |
 
