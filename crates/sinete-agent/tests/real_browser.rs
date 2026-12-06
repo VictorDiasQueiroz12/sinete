@@ -7,11 +7,11 @@
 //! handed a copy of the `sinete-agent-browser-wrapper` helper as its
 //! `browser`. The helper starts the real browser with the agent's
 //! arguments untouched, plus a fixed set that makes it headless, reachable
-//! on a DevTools port the browser picks, and quiet (see its docs and its
+//! on a `DevTools` port the browser picks, and quiet (see its docs and its
 //! test that the added switches touch no certificate, proxy or profile
 //! setting). The proxy asks for a password that a person types into the
 //! browser's prompt; headless has none, so the test answers the challenge
-//! over the DevTools Protocol, from outside the browser.
+//! over the `DevTools` Protocol, from outside the browser.
 //!
 //! Missing browser: on Windows the test fails (the runner has both). On
 //! other systems it prints `SKIPPED` with the reason and passes, because a
@@ -80,7 +80,7 @@ async fn installed(kind: Kind) -> Option<RealBrowser> {
 }
 
 /// One session: the lab, the agent's handler, the real browser behind the
-/// wrapper and a DevTools connection to its page, answering the proxy's
+/// wrapper and a `DevTools` connection to its page, answering the proxy's
 /// challenge with the credential the agent emitted.
 struct Run {
     lab: Lab,

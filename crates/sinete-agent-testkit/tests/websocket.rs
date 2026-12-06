@@ -1,4 +1,4 @@
-//! The WebSocket client is what a real browser's DevTools answers to, so
+//! The WebSocket client is what a real browser's `DevTools` answers to, so
 //! it is tested against a server written here from the RFC: masking,
 //! the three length encodings, fragmentation, ping, close and refusal of
 //! everything a client must refuse.
