@@ -25,8 +25,7 @@ use sinete_keys::a1::LocalA1Vault;
 use crate::login::oidc::OidcFiles;
 
 const DISABLE_LOCAL_DB_TLS_ENV: &str = "SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV";
-/// Names the OIDC policy file when `oidc_config_file` is not set. The Vault
-/// never reads the console's `SINETE_CONSOLE_OIDC_*` variables.
+/// Names the OIDC policy file when `oidc_config_file` is not set.
 const OIDC_CONFIG_ENV: &str = "SINETE_VAULT_OIDC_CONFIG";
 /// Names the identity provider's CA bundle when `oidc_ca_file` is not set.
 const OIDC_CA_ENV: &str = "SINETE_VAULT_OIDC_CA_FILE";

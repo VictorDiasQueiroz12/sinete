@@ -14,12 +14,12 @@ yaml_to_json() {
     ruby -ryaml -rjson -e 'puts JSON.generate(YAML.load_stream(STDIN.read))'
 }
 
-# check_gateway <rendered manifests> <vault|console>
+# check_gateway <rendered manifests>
 check_gateway() {
-    printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" gateway "$2" "$here/../files/default.conf.template" "$compose/default.conf.template"
+    printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" gateway "$here/../files/default.conf.template" "$compose/default.conf.template"
 }
 
-# check_login <rendered manifests> <session_source> <max connections> <with|without> <cidr|selector>
+# check_login <rendered manifests> <max connections> <with|without> <cidr|selector>
 check_login() {
     printf '%s\n' "$1" | yaml_to_json | python3 "$here/test-rendered-config.py" login "${@:2}"
 }
@@ -28,8 +28,8 @@ base=$(render --values "$here/values.yaml")
 [[ "$base" == *'name: EDGE_UPSTREAM, value: "127.0.0.1:1"'* ]]
 [[ "$base" != *'name: sinete-custody-edge'* ]]
 [[ "$base" != *'custody_rpc_only = true'* ]]
-check_login "$base" vault 10 with cidr
-check_gateway "$base" vault
+check_login "$base" 10 with cidr
+check_gateway "$base"
 
 agent=$(render --values "$here/agent-values.yaml")
 [[ "$agent" == *'name: sinete-custody-edge'* ]]
@@ -40,20 +40,37 @@ agent=$(render --values "$here/agent-values.yaml")
 [[ "$agent" == *'cidr: "192.0.2.40/32"'* ]]
 printf '%s\n' "$agent" | ruby -ryaml -rjson -e 'puts JSON.generate(YAML.load_stream(STDIN.read))' \
     | python3 "$here/test-rendered-config.py" helm
-check_login "$agent" vault 10 with cidr
+check_login "$agent" 10 with cidr
 
-# The login wiring: the rollback value, the pool value, optional Secrets unset, in-cluster provider.
-check_login "$(render --values "$here/values.yaml" --set console.sessionSource=database)" database 10 with cidr
-check_login "$(render --values "$here/values.yaml" --set vault.databaseMaxConnections=25)" vault 25 with cidr
-check_login "$(render --values "$here/values.yaml" --set-string secrets.consoleOidcCa= --set-string secrets.consoleOidcClientSecret=)" vault 10 without cidr
-check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" vault 10 with selector private
-check_login "$(render --values "$here/values.yaml" --set vault.oidcAllowPrivateAddresses=true)" vault 10 with cidr private
+# The login wiring: the Console replicas, the pool value, optional Secrets unset,
+# in-cluster provider.
+check_login "$(render --values "$here/values.yaml" --set console.replicas=3)" 10 with cidr replicas=3
+check_login "$(render --values "$here/values.yaml" --set vault.databaseMaxConnections=25)" 25 with cidr
+check_login "$(render --values "$here/values.yaml" --set-string secrets.oidcCa= --set-string secrets.oidcClientSecret=)" 10 without cidr
+check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" 10 with selector private
+check_login "$(render --values "$here/values.yaml" --set vault.oidcAllowPrivateAddresses=true)" 10 with cidr private
 
-# The gateway switch: vault by default, console is the rollback, nothing else renders.
-check_gateway "$(render --values "$here/values.yaml" --set gateway.loginUpstream=console)" console
-check_gateway "$(render --values "$here/agent-values.yaml" --set gateway.loginUpstream=console)" console
+check_gateway "$agent"
 
-for bad in gateway.loginUpstream=other gateway.loginUpstream= gateway.loginUpstream=Vault vault.oidcAllowPrivateAddresses=yes vault.oidcAllowPrivateAddresses=true console.sessionSource=file vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
+# Values removed in this release fail with a message that names them, in every stage.
+for removed in gateway.loginUpstream=vault gateway.loginUpstream=console console.sessionSource=vault \
+    console.sessionSource=database secrets.consoleOidc=x secrets.consoleOidcCa=x secrets.consoleOidcClientSecret=x; do
+    for stage in runtime migration policy; do
+        if message=$(render --values "$here/values.yaml" --set stage="$stage" \
+            --set-string policy.operator=fixture --set-string policy.expectedRevision=0 \
+            --set-string "$removed" 2>&1); then
+            printf 'Rendered the %s stage with the removed value %s.\n' "$stage" "$removed" >&2
+            exit 1
+        fi
+        key=${removed%%=*}
+        if [[ "$message" != *"$key"* ]]; then
+            printf 'The failure for %s does not name the key.\n' "$removed" >&2
+            exit 1
+        fi
+    done
+done
+
+for bad in vault.oidcAllowPrivateAddresses=yes vault.oidcAllowPrivateAddresses=true vault.databaseMaxConnections=0 vault.databaseMaxConnections=101; do
     if render --values "$here/values.yaml" --set-string "$bad" >/dev/null 2>&1; then
         printf 'Rendered with the invalid value %s.\n' "$bad" >&2
         exit 1
@@ -66,8 +83,12 @@ if render --values "$here/agent-values.yaml" --set-json 'networkPolicy.portalEgr
 fi
 
 render --values "$here/agent-values.yaml" --set stage=migration >/dev/null
-render --values "$here/agent-values.yaml" --set stage=policy \
-    --set-string policy.operator=fixture --set-string policy.expectedRevision=0 >/dev/null
+policy_job=$(render --values "$here/agent-values.yaml" --set stage=policy \
+    --set-string policy.operator=fixture --set-string policy.expectedRevision=0)
+[[ "$policy_job" == *'name: SINETE_VAULT_OIDC_CONFIG, value: /run/secrets/sinete/oidc/config.toml'* ]]
+[[ "$policy_job" == *'name: SINETE_VAULT_OIDC_CA_FILE'* ]]
+[[ "$policy_job" != *CONSOLE_OIDC* ]]
+[[ "$base$agent" != *CONSOLE_OIDC* ]]
 
 compose_config=$(
     SINETE_GATEWAY_CONFIG_DIR="$compose" \

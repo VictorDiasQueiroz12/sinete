@@ -15,14 +15,14 @@ use sinete_core::{
     audit::EventKind,
     change::{A1UsageConfirmation, PasskeyChange, hex_lower},
 };
-use sqlx::{PgExecutor, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
     approval_keys,
-    auth::{AuthError, CookieKind},
+    auth::AuthError,
     http::{Console, ConsoleState, required_cookie},
-    store::{Session, audit, user_event},
+    store::{Session, audit, session_issuer, user_event},
     ui::{WorkspacePage, workspace},
     webauthn::b64,
 };
@@ -41,30 +41,22 @@ pub(crate) fn routes() -> Router<Arc<Console>> {
         .layer(DefaultBodyLimit::max(16 * 1024))
 }
 
+/// Whether the session belongs to an administrator of a Workspace organization
+/// with a live lease.
 pub(crate) async fn can_read(state: &Console, session: &Session) -> Result<bool, AuthError> {
-    Ok(primary_org(state, session, &state.pool).await?.is_some())
-}
-
-async fn primary_org<'e>(
-    state: &Console,
-    session: &Session,
-    db: impl PgExecutor<'e>,
-) -> Result<Option<String>, AuthError> {
-    let Some(client) = &state.oidc else {
-        return Ok(None);
-    };
     if !session.is_admin {
-        return Ok(None);
+        return Ok(false);
     }
-    Ok(
+    let issuer = session_issuer(&state.pool, session).await?;
+    let organization: Option<String> =
         sqlx::query_scalar("SELECT custody.primary_admin_org($1, $2, $3, $4)")
             .bind(session.user_id)
             .bind(session.organization_id)
             .bind(session.id)
-            .bind(client.issuer())
-            .fetch_one(db)
-            .await?,
-    )
+            .bind(issuer)
+            .fetch_one(&state.pool)
+            .await?;
+    Ok(organization.is_some())
 }
 
 pub(crate) async fn index(
@@ -72,7 +64,7 @@ pub(crate) async fn index(
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
     // Reject anonymous requests without acquiring a database connection.
-    let _ = required_cookie(&state.origin, &headers, CookieKind::Session)?;
+    let _ = required_cookie(&state.origin, &headers)?;
     let mut tx = state.pool.begin().await?;
     let (session, actor) = approval_keys::scope(&state, &headers, &mut tx).await?;
     let proposals = open_proposals(&mut tx, &actor.org_id, &actor.primary_id).await?;

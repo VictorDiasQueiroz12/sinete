@@ -159,8 +159,6 @@ services:
       CONSOLE_TLS_NAME: console.localhost
       VAULT_UPSTREAM: keycloak:7445
       VAULT_TLS_NAME: vault.localhost
-      # "console" rolls the login routes back to the Console.
-      LOGIN_UPSTREAM: ${SINETE_LOCAL_SSO_LOGIN_UPSTREAM:-vault}
     networks: [custody-gateway]
     ports:
       - "127.0.0.1:7443:8443"
@@ -179,8 +177,6 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
-      SINETE_CONSOLE_OIDC_CONFIG: /etc/sinete/oidc.toml
-      SINETE_CONSOLE_OIDC_CA_FILE: /etc/sinete/ca.pem
       SINETE_RELEASE_CACHE_DIR: /var/lib/sinete/releases
     secrets:
       - console_db_url
@@ -188,14 +184,12 @@ services:
       - ./console.toml:/etc/sinete/console.toml:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/custody-gateway/console:/etc/sinete/custody-gateway:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/ca.pem:/etc/sinete/custody-vault-ca.crt:ro
-      - ./oidc.toml:/etc/sinete/oidc.toml:ro
       - type: bind
         source: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/releases
         target: /var/lib/sinete/releases
         read_only: true
         bind:
           create_host_path: false
-      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/ca.pem:/etc/sinete/ca.pem:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/console.pem:/etc/sinete/console.pem:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/console.key:/etc/sinete/console.key:ro
     read_only: true

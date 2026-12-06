@@ -8,15 +8,10 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
-use secrecy::{ExposeSecret, SecretString};
-use serde::Deserialize;
+use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use crate::{Config, ui::AccessPage};
-
-pub(crate) const SESSION_SECONDS: i64 = 8 * 60 * 60;
-pub(crate) const CEREMONY_SECONDS: i64 = 120;
-pub(crate) const INVITE_SECONDS: i64 = 24 * 60 * 60;
 
 /// An error configuring or using console authentication.
 #[derive(Debug, thiserror::Error)]
@@ -39,23 +34,11 @@ pub enum AuthError {
         "console.custody_gateway requires an HTTPS console.origin and a matching or omitted console.vault_origin"
     )]
     CustodyGatewayOrigin,
-    /// SSO-only mode requires an enabled OIDC provider and an explicit role mapping.
-    #[error("configure a valid OIDC provider and administrator role for SSO-only mode")]
-    RequiredSso,
-    /// The configured issuer could not provide valid discovery metadata.
-    #[error("cannot validate OIDC discovery; check the issuer, HTTPS CA and endpoint metadata")]
-    SsoDiscovery,
-    /// The policy file does not match the active database revision.
-    #[error("the mounted OIDC policy is inactive; check policy-status and the mounted policy")]
-    InactiveSsoPolicy,
-    /// An initialized installation keeps its public origin and organization name.
-    #[error("SSO policy activation requires the installed console origin and organization name")]
-    SsoInstallationMismatch,
-    /// An administrator or organization name did not meet the input rules.
-    #[error("invalid organization, username or display name")]
+    /// A request field did not meet the input rules.
+    #[error("invalid input")]
     Input,
-    /// The bootstrap, account or invitation is already present or has changed.
-    #[error("the requested bootstrap, account or invitation is already present or has changed")]
+    /// The record is already present or has changed.
+    #[error("the record is already present or has changed")]
     Conflict,
     #[doc(hidden)]
     #[error("a valid grant, ceremony or login is required")]
@@ -64,29 +47,8 @@ pub enum AuthError {
     #[error("the operation is not allowed")]
     Forbidden,
     #[doc(hidden)]
-    #[error("this identity has not been granted access to Sinete")]
-    AdmissionDenied,
-    #[doc(hidden)]
-    #[error("an administrator must initialize this installation")]
-    BootstrapRoleRequired,
-    #[doc(hidden)]
-    #[error("your provider must confirm the configured authentication level to sign in")]
-    LoginAssuranceRequired,
-    #[doc(hidden)]
     #[error("confirm your identity to continue this operation")]
     AssuranceRequired,
-    #[doc(hidden)]
-    #[error("this sign-in attempt expired or was already used")]
-    OidcAttemptExpired,
-    #[doc(hidden)]
-    #[error("the sign-in response from your provider could not be accepted")]
-    OidcFailed,
-    #[doc(hidden)]
-    #[error("confirm your identity using the same account")]
-    OidcAccountMismatch,
-    /// A legacy configuration attempts to opt out of required SSO.
-    #[error("local console authentication is disabled; remove console.sso_only = false")]
-    LocalAuthDisabled,
     #[doc(hidden)]
     #[error("unable to generate a secure random value")]
     Random,
@@ -117,15 +79,10 @@ impl From<sqlx::Error> for AuthError {
 impl IntoResponse for AuthError {
     fn into_response(self) -> Response {
         let status = match self {
-            Self::Input | Self::OidcFailed => StatusCode::BAD_REQUEST,
+            Self::Input => StatusCode::BAD_REQUEST,
             Self::Conflict => StatusCode::CONFLICT,
-            Self::Unauthorized | Self::OidcAttemptExpired => StatusCode::UNAUTHORIZED,
-            Self::Forbidden
-            | Self::AdmissionDenied
-            | Self::BootstrapRoleRequired
-            | Self::LoginAssuranceRequired
-            | Self::AssuranceRequired
-            | Self::OidcAccountMismatch => StatusCode::FORBIDDEN,
+            Self::Unauthorized => StatusCode::UNAUTHORIZED,
+            Self::Forbidden | Self::AssuranceRequired => StatusCode::FORBIDDEN,
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -135,22 +92,12 @@ impl IntoResponse for AuthError {
         if status == StatusCode::INTERNAL_SERVER_ERROR {
             tracing::error!(error = %self, "console authentication operation failed");
         }
-        let page = match self {
-            Self::AdmissionDenied => Some(AccessPage::AdmissionDenied),
-            Self::BootstrapRoleRequired => Some(AccessPage::BootstrapRoleRequired),
-            Self::LoginAssuranceRequired => Some(AccessPage::LoginAssuranceRequired),
-            Self::AssuranceRequired => Some(AccessPage::AssuranceRequired),
-            Self::OidcAttemptExpired => Some(AccessPage::OidcAttemptExpired),
-            Self::OidcFailed => Some(AccessPage::OidcFailed),
-            Self::OidcAccountMismatch => Some(AccessPage::OidcAccountMismatch),
-            _ => None,
-        };
         let needs_confirmation = matches!(self, Self::AssuranceRequired);
         let mut response = (status, self.to_string()).into_response();
-        if let Some(page) = page {
-            response.extensions_mut().insert(page);
-        }
         if needs_confirmation {
+            response
+                .extensions_mut()
+                .insert(AccessPage::AssuranceRequired);
             response.headers_mut().insert(
                 "x-sinete-auth-result",
                 HeaderValue::from_static("assurance-required"),
@@ -208,7 +155,7 @@ impl Origin {
             }
         } else if !secure
             || !is_dns_name(host)
-            || (host.ends_with(".localhost") && !(config.sso_only && config.tls.is_some()))
+            || (host.ends_with(".localhost") && config.tls.is_none())
         {
             return Err(AuthError::Origin);
         }
@@ -227,21 +174,18 @@ impl Origin {
             && origins.next().is_none()
     }
 
-    fn cookie_name(&self, kind: CookieKind) -> &'static str {
-        match (self.secure, kind) {
-            (true, CookieKind::Session) => "__Host-sinete-session",
-            (true, CookieKind::Ceremony) => "__Host-sinete-ceremony",
-            (_, CookieKind::Oidc) => "__Host-sinete-oidc",
-            (false, CookieKind::Session) => "sinete-dev-session",
-            (false, CookieKind::Ceremony) => "sinete-dev-ceremony",
+    fn cookie_name(&self) -> &'static str {
+        if self.secure {
+            "__Host-sinete-session"
+        } else {
+            "sinete-dev-session"
         }
     }
 
-    pub(crate) fn cookie_hash(&self, headers: &HeaderMap, kind: CookieKind) -> Option<Vec<u8>> {
-        let name = self.cookie_name(kind);
-        if matches!(kind, CookieKind::Oidc) && !self.secure {
-            return None;
-        }
+    /// The SHA-256 of the session cookie of the request, if it carries exactly
+    /// one well-formed one. The console never sets the cookie: the Vault does.
+    pub(crate) fn cookie_hash(&self, headers: &HeaderMap) -> Option<Vec<u8>> {
+        let name = self.cookie_name();
         let mut tokens = headers
             .get_all(header::COOKIE)
             .iter()
@@ -255,33 +199,6 @@ impl Origin {
             return None;
         }
         proof_hash(value).ok()
-    }
-
-    pub(crate) fn cookie(
-        &self,
-        kind: CookieKind,
-        proof: Option<&SecretString>,
-    ) -> Result<HeaderValue, AuthError> {
-        if matches!(kind, CookieKind::Oidc) && !self.secure {
-            return Err(AuthError::Origin);
-        }
-        let (value, max_age) = match proof {
-            Some(proof) => (proof.expose_secret(), kind.seconds()),
-            None => ("", 0),
-        };
-        let name = self.cookie_name(kind);
-        let secure = if self.secure { "; Secure" } else { "" };
-        let same_site = if matches!(kind, CookieKind::Oidc) {
-            "Lax"
-        } else {
-            "Strict"
-        };
-        let encoded = Zeroizing::new(format!(
-            "{name}={value}; Path=/; Max-Age={max_age}; HttpOnly; SameSite={same_site}{secure}"
-        ));
-        let mut header = HeaderValue::from_str(&encoded).map_err(|_| AuthError::Data)?;
-        header.set_sensitive(true);
-        Ok(header)
     }
 }
 
@@ -310,23 +227,6 @@ fn is_dns_name(host: &str) -> bool {
         })
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum CookieKind {
-    Session,
-    Ceremony,
-    Oidc,
-}
-
-impl CookieKind {
-    fn seconds(self) -> i64 {
-        match self {
-            Self::Session => SESSION_SECONDS,
-            Self::Ceremony => CEREMONY_SECONDS,
-            Self::Oidc => i64::from(crate::oidc::LOGIN_TTL),
-        }
-    }
-}
-
 pub(crate) fn new_proof() -> Result<SecretString, AuthError> {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut random = Zeroizing::new([0u8; 32]);
@@ -350,38 +250,6 @@ pub(crate) fn proof_hash(proof: &str) -> Result<Vec<u8>, AuthError> {
         return Err(AuthError::Unauthorized);
     }
     Ok(digest(&SHA256, proof.as_bytes()).as_ref().to_vec())
-}
-
-#[derive(Deserialize)]
-pub(crate) struct AccountName {
-    pub(crate) username: String,
-    pub(crate) display_name: String,
-}
-
-impl AccountName {
-    pub(crate) fn validate(&self) -> Result<(), AuthError> {
-        let mut bytes = self.username.bytes();
-        if self.username.len() > 64
-            || !bytes
-                .next()
-                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            || !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"._-".contains(&b))
-        {
-            return Err(AuthError::Input);
-        }
-        validate_name(&self.display_name)
-    }
-}
-
-pub(crate) fn validate_name(value: &str) -> Result<(), AuthError> {
-    if value.trim() == value
-        && (1..=120).contains(&value.chars().count())
-        && !value.chars().any(char::is_control)
-    {
-        Ok(())
-    } else {
-        Err(AuthError::Input)
-    }
 }
 
 #[cfg(test)]
@@ -457,53 +325,55 @@ mod tests {
     }
 
     #[test]
-    fn localhost_subdomain_requires_sso_only_and_native_tls() {
+    fn localhost_subdomain_requires_native_tls() {
         let mut config = Config {
             origin: Some("https://console.localhost:7443".to_owned()),
-            sso_only: false,
             tls: Some(crate::TlsConfig {
                 cert_path: "cert.pem".into(),
                 key_path: "key.pem".into(),
             }),
             ..Config::default()
         };
-        assert!(Origin::from_config(&config).is_err());
-        config.sso_only = true;
         assert!(Origin::from_config(&config).is_ok());
         config.tls = None;
         assert!(Origin::from_config(&config).is_err());
     }
 
     #[test]
-    fn https_cookies_are_host_only_and_sensitive() {
+    fn the_session_cookie_is_read_only_when_exactly_one_well_formed_value_is_present() {
         let origin = Origin::from_config(&Config {
             origin: Some("https://console.example.test".to_owned()),
             ..Config::default()
         })
         .unwrap();
         let token = new_proof().unwrap();
-        let cookie = origin.cookie(CookieKind::Session, Some(&token)).unwrap();
-        assert!(cookie.is_sensitive());
-        assert!(
-            cookie
-                .to_str()
-                .unwrap()
-                .starts_with("__Host-sinete-session=")
+        let value = secrecy::ExposeSecret::expose_secret(&token).to_owned();
+        let with = |cookie: String| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::COOKIE, HeaderValue::from_str(&cookie).unwrap());
+            headers
+        };
+        let expected = proof_hash(&value).unwrap();
+        assert_eq!(
+            origin.cookie_hash(&with(format!("__Host-sinete-session={value}"))),
+            Some(expected.clone())
         );
-        assert!(cookie.to_str().unwrap().contains("; Path=/;"));
-        assert!(
-            cookie
-                .to_str()
-                .unwrap()
-                .contains("; HttpOnly; SameSite=Strict; Secure")
+        assert_eq!(
+            origin.cookie_hash(&with(format!("a=b; __Host-sinete-session={value}; c=d"))),
+            Some(expected)
         );
-        assert!(!cookie.to_str().unwrap().contains("Domain="));
-
-        let oidc = origin.cookie(CookieKind::Oidc, Some(&token)).unwrap();
-        let value = oidc.to_str().unwrap();
-        assert!(oidc.is_sensitive());
-        assert!(value.starts_with("__Host-sinete-oidc="));
-        assert!(value.contains("; Path=/; Max-Age=300; HttpOnly; SameSite=Lax; Secure"));
+        for (case, cookie) in [
+            format!("sinete-dev-session={value}"),
+            format!("__Host-sinete-session={value}; __Host-sinete-session={value}"),
+            "__Host-sinete-session=not-a-token".to_owned(),
+            format!("__Host-sinete-session={}", value.to_uppercase()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert!(origin.cookie_hash(&with(cookie)).is_none(), "case {case}");
+        }
+        assert!(origin.cookie_hash(&HeaderMap::new()).is_none());
 
         let insecure = Origin::from_config(&Config {
             origin: Some("http://localhost:7403".to_owned()),
@@ -511,9 +381,14 @@ mod tests {
             ..Config::default()
         })
         .unwrap();
-        assert!(matches!(
-            insecure.cookie(CookieKind::Oidc, Some(&token)),
-            Err(AuthError::Origin)
-        ));
+        assert_eq!(
+            insecure.cookie_hash(&with(format!("sinete-dev-session={value}"))),
+            Some(proof_hash(&value).unwrap())
+        );
+        assert!(
+            insecure
+                .cookie_hash(&with(format!("__Host-sinete-session={value}")))
+                .is_none()
+        );
     }
 }

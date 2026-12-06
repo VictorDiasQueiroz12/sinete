@@ -40,9 +40,7 @@ configs:
       [console]
       listen = "0.0.0.0:7443"
       origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
-      sso_only = true
-      # Browser sessions are read through the Vault. "database" is the rollback.
-      session_source = "vault"
+      # Browser sessions are always read through the Vault (custody_gateway.session_url).
       approval_vault_endpoint = "https://vault:7411"
       usage_approval_quorum = ${SINETE_CUSTODY_APPROVAL_QUORUM:-2}
       application_pack = "/etc/sinete/packs/pack.toml"

@@ -50,9 +50,11 @@ an NGINX gateway serves [Sinete](https://console.localhost:7443) and forwards th
 sign-in routes (`/auth/oidc/login`, `/auth/oidc/callback`, `/auth/oidc/reauth`,
 `/auth/logout`) and the A1 upload to the Vault, which has no public port of its
 own. The [Keycloak admin console](https://localhost:7444/admin/) stays on its
-own port. The registered redirect URI is unchanged. Set
-`SINETE_LOCAL_SSO_LOGIN_UPSTREAM=console` when starting the lab to send the
-sign-in routes back to the Console. On macOS with Chrome,
+own port. The registered redirect URI is unchanged. The Console has no
+login handler and no OIDC input: the identity provider is configured on the
+Vault only. `SINETE_LOCAL_SSO_LOGIN_UPSTREAM`, `console.sso_only` and
+`console.session_source` no longer exist; remove them from a lab state you
+carried over from the previous release. This lab is not run by CI. On macOS with Chrome,
 open the dedicated browser profile with:
 
 ```sh

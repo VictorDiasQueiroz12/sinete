@@ -652,3 +652,174 @@ fn the_fetch_guard_tests_comments_and_other_clients_pass() {
     let other = "use crate::client::VaultClient;\nfn f(_: GuardedClient) {}\n";
     assert!(scan_vault_client_source("crates/sinete-vault/src/login/oidc.rs", other).is_empty());
 }
+
+// ---------------------------------------------------------------------------
+// Rule 6: the console holds no login code (plan 0003, slice L11).
+// ---------------------------------------------------------------------------
+
+/// The console's source tree.
+const SITE_SRC: &str = "crates/sinete-site/src/";
+
+/// Whole words the console's non-test code must not use: the JWT library, the
+/// OIDC client and the provider's discovery document. The Vault is the only
+/// process that reads the policy file and talks to the identity provider.
+const SITE_FORBIDDEN_WORDS: &[&str] = &["jsonwebtoken", "OidcClient", "openid-configuration"];
+
+/// Returns one message per use of a [`SITE_FORBIDDEN_WORDS`] word in
+/// `contents`, the text of the file at `path` (relative to the repository root,
+/// `/` separated). Empty when the file is outside [`SITE_SRC`], is test code,
+/// or has no such use.
+fn scan_site_source(path: &str, contents: &str) -> Vec<String> {
+    if !path.starts_with(SITE_SRC) || is_test_file(path) {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for (n, line) in non_test_lines(contents).into_iter().enumerate() {
+        if let Some(word) = SITE_FORBIDDEN_WORDS.iter().find(|w| has_word(line, w)) {
+            problems.push(format!(
+                "{path}: `{word}` in the console (kept-line {})",
+                n + 1
+            ));
+        }
+    }
+    problems
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "a test helper: a missing repository root must fail the test"
+)]
+fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root")
+}
+
+#[test]
+fn the_console_names_no_jwt_library_and_builds_no_oidc_client() {
+    let root = repository_root();
+    let mut files = Vec::new();
+    rust_files(&root.join(SITE_SRC), &mut files).expect("walk the console directory");
+    assert!(!files.is_empty(), "the scan found no console source");
+    let mut problems = Vec::new();
+    for file in files {
+        let relative = file
+            .strip_prefix(&root)
+            .expect("under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("readable source");
+        problems.extend(scan_site_source(&relative, &contents));
+    }
+    assert!(
+        problems.is_empty(),
+        "login code is back in the console:\n- {}",
+        problems.join("\n- ")
+    );
+    let manifest =
+        std::fs::read_to_string(root.join("crates/sinete-site/Cargo.toml")).expect("manifest");
+    for name in ["jsonwebtoken", "passki"] {
+        assert!(
+            !manifest.contains(name),
+            "crates/sinete-site/Cargo.toml depends on {name}"
+        );
+    }
+}
+
+#[test]
+fn a_jwt_library_or_an_oidc_client_in_the_console_fails() {
+    for src in [
+        "use jsonwebtoken::decode;\n",
+        "fn f(_: &OidcClient) {}\n",
+        "let url = \"/.well-known/openid-configuration\";\n",
+    ] {
+        let problems = scan_site_source("crates/sinete-site/src/http.rs", src);
+        assert_eq!(problems.len(), 1, "{src}: {problems:?}");
+    }
+    assert!(
+        scan_site_source(
+            "crates/sinete-vault/src/login/oidc.rs",
+            "use jsonwebtoken::decode;\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        scan_site_source(
+            "crates/sinete-site/tests/x.rs",
+            "use jsonwebtoken::decode;\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        scan_site_source(
+            "crates/sinete-site/src/http.rs",
+            "/// An OidcClient note.\n"
+        )
+        .is_empty()
+    );
+    let module = "#[cfg(test)]\nmod tests {\n    use jsonwebtoken::decode;\n}\n";
+    assert!(scan_site_source("crates/sinete-site/src/http.rs", module).is_empty());
+}
+
+/// The variable names the console's policy inputs had before the Vault took
+/// them over. Written in two pieces so this file does not contain the name.
+fn removed_console_oidc_variable() -> String {
+    ["SINETE_CONSOLE_", "OIDC"].concat()
+}
+
+/// Collects the files under `dir` that carry a source or deployment
+/// extension, skipping `target`, `node_modules` and hidden directories.
+fn deployable_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    const EXTENSIONS: &[&str] = &[
+        "rs", "toml", "yaml", "yml", "sh", "py", "mjs", "js", "cjs", "tpl", "template", "conf",
+        "json",
+    ];
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if name != "target" && name != "node_modules" && !name.starts_with('.') {
+                deployable_files(&path, out)?;
+            }
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| EXTENSIONS.contains(&e))
+        {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn nothing_reads_the_removed_console_oidc_variables() {
+    let root = repository_root();
+    let needle = removed_console_oidc_variable();
+    let mut files = Vec::new();
+    for dir in ["crates", "deploy"] {
+        deployable_files(&root.join(dir), &mut files).expect("walk the tree");
+    }
+    assert!(!files.is_empty());
+    let mut found = Vec::new();
+    for file in files {
+        // Symlinks that point outside the tree or unreadable files are skipped.
+        let Ok(contents) = std::fs::read_to_string(&file) else {
+            continue;
+        };
+        if contents.contains(&needle) {
+            found.push(
+                file.strip_prefix(&root)
+                    .unwrap_or(&file)
+                    .display()
+                    .to_string(),
+            );
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "the console's OIDC variables were removed; the Vault reads SINETE_VAULT_OIDC_*:\n- {}",
+        found.join("\n- ")
+    );
+}

@@ -17,59 +17,44 @@ map "$request_method:$request_uri" $vault_route {
 }
 
 # The routes the Vault serves for browsers and agents (plan 0003, slices L6 to
-# L9). LOGIN_UPSTREAM is "vault" (the default) or "console" (the rollback); each
-# map matches only for its own value, so any other value routes none of these
-# requests and they get 404. One switch covers every moved route.
+# L9). They go to the Vault unconditionally: the Console has no handler for
+# them.
 #
 # To move another browser route to the Vault, add one line to $vault_login_route
-# (and its media rule to $login_media_allowed), one line to $console_login_route
-# (the rollback) and remove it from $console_route. The machine routes
-# ($vault_machine_route) have their own location and header set below.
+# (and its media rule to $login_media_allowed) and keep it out of
+# $console_route. The machine routes ($vault_machine_route) have their own
+# location and header set below.
 # Routes are selected by method and exact URI,
 # never by prefix, because a path can have a Console method and a Vault method
 # (GET /devices stays with the Console, POST /devices moves).
-map "${LOGIN_UPSTREAM}:$request_method:$request_uri" $vault_login_route {
+map "$request_method:$request_uri" $vault_login_route {
     default 0;
-    ~^vault:POST:/auth/oidc/login$ 1;
-    ~^vault:GET:/auth/oidc/callback(?:\?.*)?$ 1;
-    ~^vault:POST:/auth/oidc/reauth$ 1;
-    ~^vault:POST:/auth/logout$ 1;
-    ~^vault:POST:/admin/users/[0-9A-Fa-f-]+/disable$ 1;
-    ~^vault:POST:/account/passkeys(?:/start)?$ 1;
-    ~^vault:POST:/devices$ 1;
+    ~^POST:/auth/oidc/login$ 1;
+    ~^GET:/auth/oidc/callback(?:\?.*)?$ 1;
+    ~^POST:/auth/oidc/reauth$ 1;
+    ~^POST:/auth/logout$ 1;
+    ~^POST:/admin/users/[0-9A-Fa-f-]+/disable$ 1;
+    ~^POST:/account/passkeys(?:/start)?$ 1;
+    ~^POST:/devices$ 1;
 }
 
 # The agent's pairing calls: no browser is involved, so a different header set.
-map "${LOGIN_UPSTREAM}:$request_method:$request_uri" $vault_machine_route {
+map "$request_method:$request_uri" $vault_machine_route {
     default 0;
-    ~^vault:POST:/agent/pair/(?:start|token)$ 1;
-}
-
-# The same routes as the Console served them before the switch.
-map "${LOGIN_UPSTREAM}:$request_method:$request_uri" $console_login_route {
-    default 0;
-    ~^console:(?:GET|HEAD):/auth/oidc/callback(?:\?.*)?$ 1;
-    ~^console:POST:/auth/(?:logout|oidc/(?:login|reauth))$ 1;
-    ~^console:POST:/(?:account/passkeys(?:/start)?|agent/pair/(?:start|token)|devices)$ 1;
-    ~^console:POST:/admin/users/[0-9A-Fa-f-]+/disable$ 1;
-}
-
-map "$console_route$console_login_route" $console_routed {
-    default 0;
-    ~1 1;
+    ~^POST:/agent/pair/(?:start|token)$ 1;
 }
 
 map "$request_method:$request_uri" $console_route {
     default 0;
-    ~^(?:GET|HEAD):/(?:login|claim|account|auth/(?:session-status|reauth)|admin/(?:users|sso)|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
+    ~^(?:GET|HEAD):/(?:login|account|auth/(?:session-status|reauth)|admin/(?:users|sso)|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
     ~^(?:GET|HEAD):/assets/(?:console\.(?:js|css)|inventory\.(?:js|css)|custody-passkeys\.js|usage\.css)(?:\?.*)?$ 1;
     "~^(?:GET|HEAD):/downloads/[a-z0-9_-]+/[0-9a-f]{64}(?:\?.*)?$" 1;
     ~^(?:GET|HEAD|POST):/(?:certificates/[0-9A-Fa-f-]+/usage|admin/users/[0-9A-Fa-f-]+/certificate-usage)(?:\?.*)?$ 1;
     "~^POST:/approvals/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/(?:approve|apply)$" 1;
     "~^POST:/account/passkey-proposals/[A-Za-z0-9_-]{22,1400}$" 1;
     ~^(?:GET|HEAD):/devices$ 1;
-    ~^POST:/(?:auth/(?:oidc/link|(?:login|enroll)/(?:start|finish))|admin/invites|certificates/(?:a1/grant|a3))$ 1;
-    ~^POST:/(?:admin/invites/[0-9A-Fa-f-]+/revoke|certificates/a3/[0-9A-Fa-f-]+/(?:update|delete))$ 1;
+    ~^POST:/certificates/(?:a1/grant|a3)$ 1;
+    ~^POST:/certificates/a3/[0-9A-Fa-f-]+/(?:update|delete)$ 1;
 }
 
 map "$request_method:$http_content_length:$http_transfer_encoding" $read_has_body {
@@ -191,7 +176,7 @@ server {
     location / {
         if ($vault_login_route = 1) { return 418; }
         if ($vault_machine_route = 1) { return 419; }
-        if ($console_routed = 0) { return 404; }
+        if ($console_route = 0) { return 404; }
         if ($console_media_allowed = 0) { return 415; }
 
         client_max_body_size 32k;

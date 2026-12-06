@@ -242,6 +242,7 @@ mod tests {
         assert!(session.starts_with("__Host-sinete-session="));
         assert!(session.ends_with("; Path=/; Max-Age=28800; HttpOnly; SameSite=Strict; Secure"));
         let oidc = set_cookie(CookieKind::Oidc, Some(&token)).unwrap();
+        assert!(oidc.is_sensitive());
         let oidc = oidc.to_str().unwrap();
         assert!(oidc.starts_with("__Host-sinete-oidc="));
         assert!(oidc.ends_with("; Path=/; Max-Age=300; HttpOnly; SameSite=Lax; Secure"));

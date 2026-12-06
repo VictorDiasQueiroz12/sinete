@@ -9,7 +9,7 @@ The page stays in the site. The pairing itself (`POST /agent/pair/start`, `POST 
 - HTTPS on the custody listener, mTLS. Only the peer whose leaf has the DNS SAN `sinete-custody-console` is served (the `Peer::Console` group, next to the session endpoint). Any other peer, or no client certificate, gets the listener's usual refusal for a route outside its group.
 - JSON in and out, `Content-Type: application/json`, request body limit 4 KiB, every response `Cache-Control: no-store`.
 - The site calls on the same client and with the same limits as the session endpoint: a total timeout of 2 seconds and no retry. It derives the URL from `session_url` by replacing the path with `/internal/login/v1/devices`.
-- The site uses it only when `console.session_source = "vault"`. With the database source it keeps its own queries, which are the ones this endpoint runs.
+- The site always uses it (`[console.custody_gateway] session_url` is required); there is no database source.
 
 ## `POST /internal/login/v1/devices`
 

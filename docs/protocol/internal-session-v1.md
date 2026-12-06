@@ -67,7 +67,7 @@ The Vault performs the lookup, the registration check (`require_current`) and th
 
 - `200 {"ready":true}` only on a Vault that carries the login handlers and whose OIDC policy file matches the active revision.
 - `503 {"ready":false}` when the policy file is absent or does not match.
-- A Vault without this slice answers 404. The site with `session_source = "vault"` reports not ready on anything but 200.
+- A Vault without this slice answers 404. The site reports not ready on anything but 200. There is no database source.
 
 ## Versioning
 

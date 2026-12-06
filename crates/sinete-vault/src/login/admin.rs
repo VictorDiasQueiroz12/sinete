@@ -158,22 +158,16 @@ pub(crate) async fn disable_user(
 const VAULT_POLICY_ENV: &str = "SINETE_VAULT_OIDC_CONFIG";
 /// Variable naming the Vault's identity-provider CA bundle.
 const VAULT_CA_ENV: &str = "SINETE_VAULT_OIDC_CA_FILE";
-/// The console's variables, which the operator's jobs still set until the
-/// console stops reading them (plan 0003, section 4.6).
-const CONSOLE_POLICY_ENV: &str = "SINETE_CONSOLE_OIDC_CONFIG";
-const CONSOLE_CA_ENV: &str = "SINETE_CONSOLE_OIDC_CA_FILE";
 
 /// Where the operator commands find the policy file and how they reach the
 /// identity provider.
 #[derive(Clone, Debug, Default)]
 pub struct PolicyInputs {
     /// The policy file from the settings file (`custody.oidc_config_file`). When
-    /// `None`, `SINETE_VAULT_OIDC_CONFIG` and then `SINETE_CONSOLE_OIDC_CONFIG`
-    /// name it.
+    /// `None`, `SINETE_VAULT_OIDC_CONFIG` names it.
     pub policy: Option<PathBuf>,
     /// The CA bundle from the settings file (`custody.oidc_ca_file`). When
-    /// `None`, `SINETE_VAULT_OIDC_CA_FILE` and then
-    /// `SINETE_CONSOLE_OIDC_CA_FILE` name it.
+    /// `None`, `SINETE_VAULT_OIDC_CA_FILE` names it.
     pub ca: Option<PathBuf>,
     /// Whether loopback and private addresses may host the provider
     /// (`custody.allow_private_addresses`).
@@ -240,25 +234,20 @@ impl PolicyInputs {
     }
 
     /// As [`files`](Self::files) with the environment passed in. A setting of
-    /// the file wins over a variable, the Vault's variable over the console's,
-    /// and an empty variable counts as unset.
+    /// the file wins over a variable, and an empty
+    /// variable counts as unset.
     fn files_with(&self, env: impl Fn(&str) -> Option<OsString>) -> Result<OidcFiles, PolicyError> {
-        let first = |names: [&str; 2]| {
-            names
-                .into_iter()
-                .filter_map(&env)
-                .find(|value| !value.is_empty())
+        let first = |name: &str| {
+            env(name)
+                .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
         };
         let policy = self
             .policy
             .clone()
-            .or_else(|| first([VAULT_POLICY_ENV, CONSOLE_POLICY_ENV]))
+            .or_else(|| first(VAULT_POLICY_ENV))
             .ok_or(PolicyError::NotConfigured)?;
-        let ca = self
-            .ca
-            .clone()
-            .or_else(|| first([VAULT_CA_ENV, CONSOLE_CA_ENV]));
+        let ca = self.ca.clone().or_else(|| first(VAULT_CA_ENV));
         Ok(OidcFiles { policy, ca })
     }
 
@@ -359,20 +348,18 @@ mod tests {
     }
 
     #[test]
-    fn files_prefer_the_settings_then_the_vault_variables_then_the_consoles() {
+    fn files_prefer_the_settings_then_the_vault_variables() {
         let inputs = PolicyInputs::default();
         let both = env(&[
             (VAULT_POLICY_ENV, "/vault/policy.toml"),
-            (CONSOLE_POLICY_ENV, "/console/policy.toml"),
-            (CONSOLE_CA_ENV, "/console/ca.pem"),
+            (VAULT_CA_ENV, "/vault/ca.pem"),
         ]);
         let files = inputs.files_with(both).unwrap();
         assert_eq!(files.policy, PathBuf::from("/vault/policy.toml"));
-        assert_eq!(files.ca, Some(PathBuf::from("/console/ca.pem")));
+        assert_eq!(files.ca, Some(PathBuf::from("/vault/ca.pem")));
 
-        let console_only = env(&[(CONSOLE_POLICY_ENV, "/console/policy.toml")]);
-        let files = inputs.files_with(console_only).unwrap();
-        assert_eq!(files.policy, PathBuf::from("/console/policy.toml"));
+        let policy_only = env(&[(VAULT_POLICY_ENV, "/vault/policy.toml")]);
+        let files = inputs.files_with(policy_only).unwrap();
         assert_eq!(files.ca, None);
 
         let configured = PolicyInputs {
@@ -395,12 +382,9 @@ mod tests {
             Err(PolicyError::NotConfigured)
         ));
         let files = inputs
-            .files_with(env(&[
-                (VAULT_POLICY_ENV, ""),
-                (CONSOLE_POLICY_ENV, "/console/policy.toml"),
-            ]))
+            .files_with(env(&[(VAULT_POLICY_ENV, "/vault/policy.toml")]))
             .unwrap();
-        assert_eq!(files.policy, PathBuf::from("/console/policy.toml"));
+        assert_eq!(files.policy, PathBuf::from("/vault/policy.toml"));
     }
 
     #[test]

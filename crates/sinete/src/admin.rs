@@ -136,7 +136,10 @@ impl DatabaseConfig {
 )]
 pub(super) async fn policy_status(args: &DatabaseArgs) -> Result<()> {
     let db = args.connect(Process::Console).await?;
-    println!("{}", sinete_site::active_policy_revision(db.pool()).await?);
+    println!(
+        "{}",
+        sinete_db::custody_sso::active_revision(db.pool()).await?
+    );
     Ok(())
 }
 
@@ -187,9 +190,6 @@ fn policy_target<'a>(
     vault: &sinete_vault::Config,
 ) -> Result<(&'a str, sinete_vault::login::admin::PolicyInputs)> {
     let console = custody(console)?;
-    if !console.sso_only {
-        bail!("console.sso_only must be true: custody login is SSO only");
-    }
     let origin = console
         .origin
         .as_deref()
@@ -240,9 +240,10 @@ pub(super) async fn doctor(
     require_console_keys(config, Some(database))?;
     let config = config.context("the console is not configured")?;
     let db = database.console_db().await?;
+    // The policy file and the identity provider are the Vault's: `check-policy`
+    // checks them. The console configuration is what this checks.
     let _router = sinete_site::authenticated_router(config, db.pool().clone())
-        .await
-        .context("invalid console SSO configuration")?;
+        .context("invalid console configuration")?;
     verify_db(&db).await
 }
 

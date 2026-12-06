@@ -20,7 +20,7 @@ Kubernetes. At v0.1.0-alpha.5:
 
 - The chart reads 23 `secrets.*` entries (`deploy/helm/sinete-custody/values.yaml:67-91`):
   12 are required without the agent, 20 with it, and 3 are optional
-  (`consoleOidcCa`, `consoleOidcClientSecret`, `postgresCa`).
+  (`oidcCa`, `oidcClientSecret`, `postgresCa`).
   Twelve of them are internal TLS identities or CAs.
 - The chart ships its own NGINX gateway with a `LoadBalancer` Service
   (`deploy/helm/sinete-custody/values.yaml:19-31`,

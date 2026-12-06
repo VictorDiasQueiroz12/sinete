@@ -30,6 +30,8 @@ pub(crate) mod passkeys;
 pub(crate) mod prune;
 pub(crate) mod session;
 pub(crate) mod store;
+#[cfg(all(test, sinete_db_tests))]
+mod store_tests;
 pub(crate) mod webauthn;
 #[cfg(test)]
 pub(crate) mod webauthn_test_support;

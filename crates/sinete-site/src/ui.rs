@@ -3,11 +3,15 @@ use maud::{DOCTYPE, Markup, html};
 use uuid::Uuid;
 
 use crate::{
-    oidc_routes,
     release_catalog::{Catalog, Platform, RELEASES_URL},
     review,
     store::Session,
 };
+
+/// The Vault's sign-in start, which the login page posts to.
+const LOGIN_PATH: &str = "/auth/oidc/login";
+/// The Vault's step-up start, which the confirmation page posts to.
+const REAUTH_PATH: &str = "/auth/oidc/reauth";
 
 fn document(title: &str, content: &Markup, current: Option<WorkspacePage>) -> Markup {
     html! {
@@ -229,7 +233,7 @@ pub(crate) fn reauth() -> Markup {
         "Entre no provedor SSO com a mesma conta e confirme sua identidade. Mantenha aberta a aba onde começou a operação.",
         &html! {
             div class="access-actions" {
-                form method="post" action=(oidc_routes::REAUTH_PATH) {
+                form method="post" action=(REAUTH_PATH) {
                     button class="primary-action" type="submit" { "Confirmar com SSO" }
                 }
             }
@@ -237,123 +241,22 @@ pub(crate) fn reauth() -> Markup {
     )
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ConfirmationOutcome {
-    Privileged,
-    Use,
-    UseAfterDemotion,
-    Session,
-    Demoted,
-    NeedsProof,
-    UseUnavailable,
-}
-
-pub(crate) fn reauth_result(outcome: ConfirmationOutcome) -> Markup {
-    let (title, description) = match outcome {
-        ConfirmationOutcome::Privileged => (
-            "Identidade confirmada",
-            "Volte à aba da operação para continuar. O Sinete vai verificar seu acesso antes de mostrar a edição.",
-        ),
-        ConfirmationOutcome::Use => (
-            "Identidade confirmada",
-            "Volte à operação para usar o certificado autorizado.",
-        ),
-        ConfirmationOutcome::UseAfterDemotion => (
-            "Identidade confirmada",
-            "A confirmação vale para usos autorizados de certificados. Seu acesso às áreas protegidas pelo papel anterior foi encerrado.",
-        ),
-        ConfirmationOutcome::Session => (
-            "Sessão confirmada",
-            "Sua sessão continua disponível. O provedor não atribuiu um papel com permissão para a operação.",
-        ),
-        ConfirmationOutcome::Demoted => (
-            "Seu papel mudou",
-            "Sua sessão continua disponível. O provedor alterou seu papel. Volte ao console para ver as ações disponíveis.",
-        ),
-        ConfirmationOutcome::UseUnavailable => (
-            "MFA indisponível",
-            "As regras de uso que exigem MFA precisam de comprovação adicional do provedor. Sua sessão continua disponível.",
-        ),
-        ConfirmationOutcome::NeedsProof => (
-            "Confirmação adicional necessária",
-            "Sua sessão continua disponível. O provedor precisa comprovar o nível de autenticação configurado para esta operação.",
-        ),
-    };
-    access_page(
-        title,
-        description,
-        &html! {
-            div class="access-actions" {
-                @if matches!(outcome, ConfirmationOutcome::NeedsProof) {
-                    a class="primary-action" href="/auth/reauth" { "Confirmar com SSO" }
-                }
-                a class="secondary-action" href="/" data-session-changed="" {
-                    "Abrir o console nesta aba"
-                }
-            }
-        },
-    )
-}
-
+/// A refusal page the console renders for a request that needs a recent
+/// confirmation.
 #[derive(Clone, Copy)]
 pub(crate) enum AccessPage {
-    AdmissionDenied,
-    BootstrapRoleRequired,
-    LoginAssuranceRequired,
     AssuranceRequired,
-    OidcAttemptExpired,
-    OidcFailed,
-    OidcAccountMismatch,
-    Confirmation(ConfirmationOutcome),
 }
 
 impl AccessPage {
     pub(crate) fn render(self) -> Markup {
-        let (title, description, action, target) = match self {
-            Self::AdmissionDenied => (
-                "Acesso ao Sinete recusado",
-                "A conta corporativa precisa de permissão para entrar no Sinete. Solicite o acesso ao responsável da sua organização.",
-                "Voltar ao console",
-                "/",
-            ),
-            Self::BootstrapRoleRequired => (
-                "Administrador necessário",
-                "Um administrador autorizado pela organização precisa concluir a configuração inicial pelo SSO.",
-                "Voltar ao login",
-                "/",
-            ),
-            Self::LoginAssuranceRequired => (
-                "Confirmação exigida para entrar",
-                "A organização exige que seu provedor comprove o nível de autenticação configurado. Inicie uma nova tentativa pelo SSO.",
-                "Entrar novamente",
-                "/",
-            ),
-            Self::AssuranceRequired => (
-                "Confirme sua identidade",
-                "Esta operação exige uma confirmação recente pelo SSO. Continue com a mesma conta corporativa.",
-                "Confirmar com SSO",
-                "/auth/reauth",
-            ),
-            Self::OidcAttemptExpired => (
-                "Tentativa de login expirada",
-                "Abra o Console para iniciar uma nova tentativa de acesso pelo SSO.",
-                "Entrar novamente",
-                "/",
-            ),
-            Self::OidcFailed => (
-                "Falha na entrada pelo SSO",
-                "O Sinete não conseguiu validar a resposta do provedor. Tente novamente e procure o responsável da sua organização se o erro continuar.",
-                "Voltar ao console",
-                "/",
-            ),
-            Self::OidcAccountMismatch => (
-                "Confirme com a mesma conta",
-                "O provedor confirmou uma conta diferente da conta usada no Console. A sessão anterior continua disponível.",
-                "Confirmar com SSO",
-                "/auth/reauth",
-            ),
-            Self::Confirmation(outcome) => return reauth_result(outcome),
-        };
+        let Self::AssuranceRequired = self;
+        let (title, description, action, target) = (
+            "Confirme sua identidade",
+            "Esta operação exige uma confirmação recente pelo SSO. Continue com a mesma conta corporativa.",
+            "Confirmar com SSO",
+            "/auth/reauth",
+        );
         access_page(
             title,
             description,
@@ -398,21 +301,15 @@ pub(crate) fn access_notice(status: StatusCode) -> Markup {
     )
 }
 
-pub(crate) fn home(session: Option<&Session>, oidc_enabled: bool, can_review: bool) -> Markup {
+pub(crate) fn home(session: Option<&Session>, can_review: bool) -> Markup {
     let Some(session) = session else {
         return access_page(
             "Entrar no Sinete",
             "Acesse o console da sua organização.",
             &html! {
                 div class="access-actions" {
-                    @if oidc_enabled {
-                        form method="post" action=(oidc_routes::LOGIN_PATH) {
-                            button class="primary-action" type="submit" { "Entrar com SSO" }
-                        }
-                    } @else {
-                        button class="secondary-action" type="button" disabled {
-                            "Entrar com SSO"
-                        }
+                    form method="post" action=(LOGIN_PATH) {
+                        button class="primary-action" type="submit" { "Entrar com SSO" }
                     }
                 }
             },
@@ -516,57 +413,6 @@ pub(crate) fn downloads(session: &Session, catalog: Option<&Catalog>) -> Markup 
     )
 }
 
-pub(crate) fn oidc_continue(location: &str, linking: bool) -> Markup {
-    let title = if linking {
-        "Vincular conta externa"
-    } else {
-        "Entrar com SSO"
-    };
-    access_page(
-        title,
-        "Confirme sua identidade no provedor da sua organização.",
-        &html! {
-            div class="access-actions" {
-                a class="primary-action" href=(location) rel="noreferrer" { "Continuar para o provedor" }
-            }
-            p { a href="/" { "Cancelar" } }
-        },
-    )
-}
-
-pub(crate) fn oidc_success(linking: bool) -> Markup {
-    let title = if linking {
-        "Conta externa vinculada"
-    } else {
-        "Acesso confirmado"
-    };
-    access_page(
-        title,
-        "Abra o console para continuar.",
-        &html! {
-            div class="access-actions" {
-                a class="primary-action" href="/" data-session-changed[!linking] { "Abrir console" }
-            }
-        },
-    )
-}
-
-pub(crate) fn claim() -> Markup {
-    access_page(
-        "Crie sua passkey",
-        "Use o link de configuração ou convite para cadastrar sua chave de acesso.",
-        &html! {
-            div class="access-actions" {
-                button class="primary-action" type="button" data-action="enroll" {
-                    span class="key-icon" aria-hidden="true" {}
-                    "Cadastrar passkey"
-                }
-            }
-            p { a href="/" { "Voltar para o login" } }
-        },
-    )
-}
-
 fn role(is_admin: bool, is_auditor: bool) -> &'static str {
     match (is_admin, is_auditor) {
         (true, _) => "Administrador",
@@ -578,26 +424,20 @@ fn role(is_admin: bool, is_auditor: bool) -> &'static str {
 pub(crate) fn admin_users(
     session: &Session,
     users: impl IntoIterator<Item = (Uuid, String, String, bool, bool, bool)>,
-    invites: impl IntoIterator<Item = (Uuid, String, bool)>,
-    sso_only: bool,
 ) -> Markup {
     workspace(
         session,
         WorkspacePage::Users,
         &html! {
             section class="console-card console-card--wide" aria-label="Contas da organização" {
-                @if sso_only {
-                    p class="console-table-note" {
-                        "Os papéis são atribuídos no provedor SSO. A lista mostra o papel do último login."
-                    }
+                p class="console-table-note" {
+                    "Os papéis são atribuídos no provedor SSO. A lista mostra o papel do último login."
                 }
                 details class="role-guide" {
                     summary { "Permissões dos papéis" }
                     dl class="console-facts" {
                         div { dt { "Administrador" } dd { "Gerencia usuários, certificados e histórico." } }
-                        @if sso_only {
-                            div { dt { "Auditor" } dd { "Consulta o histórico da organização." } }
-                        }
+                        div { dt { "Auditor" } dd { "Consulta o histórico da organização." } }
                         div { dt { "Membro" } dd { "Acessa sua sessão no console." } }
                     }
                 }
@@ -652,43 +492,8 @@ pub(crate) fn admin_users(
                     }
                 }
             }
-            @if !sso_only {
-                (invitation_panels(invites))
-            }
         },
     )
-}
-
-fn invitation_panels(invites: impl IntoIterator<Item = (Uuid, String, bool)>) -> Markup {
-    html! {
-        div class="workspace-grid" {
-            section class="console-card console-invite-panel" {
-                h2 { "Convidar usuário" }
-                form id="invite" {
-                    p { label { "Usuário " input name="username" required maxlength="64" autocomplete="off"; } }
-                    p { label { "Nome de exibição " input name="display_name" required maxlength="120"; } }
-                    p { label { input name="is_admin" type="checkbox"; " Administrador" } }
-                    button class="primary-action" type="submit" { "Criar convite" }
-                }
-                p id="invite-result" hidden {
-                    label { "Link de convite " input id="invite-link" type="text" readonly; }
-                    " Compartilhe com o destinatário. O convite expira em 24 horas."
-                }
-            }
-            section class="console-card console-invite-panel" {
-                h2 { "Convites pendentes" }
-                ul id="pending-invites" class="console-invite-list" {
-                    @for (id, username, is_admin) in invites {
-                        li {
-                            (username) " · " (role(is_admin, false)) " "
-                            button type="button" data-action="revoke" data-id=(id) { "Revogar" }
-                        }
-                    }
-                }
-                p class="console-invite-empty" { "Nenhum convite pendente." }
-            }
-        }
-    }
 }
 
 pub(crate) fn stylesheet() -> ([(header::HeaderName, &'static str); 1], &'static str) {
@@ -708,8 +513,7 @@ pub(crate) fn script() -> ([(header::HeaderName, &'static str); 1], &'static str
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{
-        AccessPage, ConfirmationOutcome, WorkspacePage, access_notice, admin_users, claim,
-        downloads, home, oidc_continue, oidc_success, reauth, reauth_result, workspace,
+        AccessPage, WorkspacePage, access_notice, admin_users, downloads, home, reauth, workspace,
     };
     use crate::{
         downloads::tests::{PREVIEW_SHA256, SampleCache, preview_asset},
@@ -816,16 +620,6 @@ pub(crate) mod tests {
         WorkspacePage::UserCertificateUsage,
     ];
 
-    const OUTCOMES: [ConfirmationOutcome; 7] = [
-        ConfirmationOutcome::Privileged,
-        ConfirmationOutcome::Use,
-        ConfirmationOutcome::UseAfterDemotion,
-        ConfirmationOutcome::Session,
-        ConfirmationOutcome::Demoted,
-        ConfirmationOutcome::NeedsProof,
-        ConfirmationOutcome::UseUnavailable,
-    ];
-
     #[test]
     fn the_markup_guard_rejects_what_the_policy_forbids() {
         for (bad, what) in [
@@ -860,20 +654,9 @@ pub(crate) mod tests {
     fn every_rendered_ui_page_is_static_markup() {
         let session = sample_session("Maria Souza", "Organização de teste");
         let mut pages = vec![
-            ("login", home(None, true, false)),
-            ("home", home(Some(&session), true, true)),
-            ("claim", claim()),
+            ("login", home(None, false)),
+            ("home", home(Some(&session), true)),
             ("reauth", reauth()),
-            (
-                "sso continue",
-                oidc_continue("https://idp.example.test/authorize?x=1", false),
-            ),
-            (
-                "link continue",
-                oidc_continue("https://idp.example.test/authorize?x=1", true),
-            ),
-            ("sso success", oidc_success(false)),
-            ("link success", oidc_success(true)),
             ("downloads", downloads(&session, None)),
             (
                 "users",
@@ -887,8 +670,6 @@ pub(crate) mod tests {
                         false,
                         false,
                     )],
-                    [(Uuid::nil(), "joao".into(), false)],
-                    false,
                 ),
             ),
         ];
@@ -898,20 +679,7 @@ pub(crate) mod tests {
                 workspace(&session, page, &html! { p { "conteúdo" } }),
             ));
         }
-        for outcome in OUTCOMES {
-            pages.push(("reauth result", reauth_result(outcome)));
-        }
-        for access in [
-            AccessPage::AdmissionDenied,
-            AccessPage::BootstrapRoleRequired,
-            AccessPage::LoginAssuranceRequired,
-            AccessPage::AssuranceRequired,
-            AccessPage::OidcAttemptExpired,
-            AccessPage::OidcFailed,
-            AccessPage::OidcAccountMismatch,
-        ] {
-            pages.push(("access", access.render()));
-        }
+        pages.push(("access", AccessPage::AssuranceRequired.render()));
         for status in [
             StatusCode::UNAUTHORIZED,
             StatusCode::FORBIDDEN,
@@ -921,7 +689,7 @@ pub(crate) mod tests {
         ] {
             pages.push(("access notice", access_notice(status)));
         }
-        assert!(pages.len() > 30);
+        assert!(pages.len() > 15);
         for (what, page) in pages {
             let html = page.into_string();
             assert!(html.contains("<html"), "{what} is a whole page");
@@ -938,7 +706,7 @@ pub(crate) mod tests {
         let session = sample_session(script, breakout);
         let other = Uuid::from_u128(1);
         let pages = [
-            home(Some(&session), true, true).into_string(),
+            home(Some(&session), true).into_string(),
             workspace(&session, WorkspacePage::Home, &html! { p { "x" } }).into_string(),
             admin_users(
                 &session,
@@ -953,21 +721,15 @@ pub(crate) mod tests {
                         false,
                     ),
                 ],
-                [
-                    (other, script.into(), false),
-                    (Uuid::nil(), breakout.into(), true),
-                ],
-                false,
             )
             .into_string(),
-            oidc_continue(&format!("https://idp.example.test/?x={breakout}"), false).into_string(),
         ];
         for (index, html) in pages.iter().enumerate() {
             assert!(!html.contains("<script>alert"), "page {index}");
             assert!(!html.contains("x\" onmouseover"), "page {index}");
             assert_static_markup(html, "hostile names");
         }
-        // Shown as text, in the header, the user table and the invitation list.
+        // Shown as text, in the header and the user table.
         assert!(pages[0].contains(script_escaped) && pages[0].contains(breakout_escaped));
         assert!(pages[1].contains(script_escaped) && pages[1].contains(breakout_escaped));
         assert!(pages[2].contains(script_escaped) && pages[2].contains(breakout_escaped));
@@ -976,21 +738,17 @@ pub(crate) mod tests {
         assert!(pages[2].contains(&format!(
             "aria-label=\"Uso de certificados de {script_escaped}\""
         )));
-        // The provider address goes into an `href`.
-        assert!(pages[3].contains("x=x&quot; onmouseover=&quot;alert(1)"));
     }
 
     #[test]
-    fn login_offers_only_sso_when_configured() {
-        for oidc_enabled in [false, true] {
-            let html = home(None, oidc_enabled, false).into_string();
-            assert!(html.contains("Entrar com SSO"));
-            assert!(!html.contains("passkey"));
-            assert!(!html.contains("data-action=\"login\""));
-            assert!(!html.contains("href=\"/claim\""));
-            assert!(!html.contains("Aprovações"));
-            assert_eq!(html.contains("action=\"/auth/oidc/login\""), oidc_enabled);
-        }
+    fn login_offers_only_sso() {
+        let html = home(None, false).into_string();
+        assert!(html.contains("Entrar com SSO"));
+        assert!(!html.contains("passkey"));
+        assert!(!html.contains("data-action=\"login\""));
+        assert!(!html.contains("href=\"/claim\""));
+        assert!(!html.contains("Aprovações"));
+        assert!(html.contains("action=\"/auth/oidc/login\""));
     }
 
     #[tokio::test]

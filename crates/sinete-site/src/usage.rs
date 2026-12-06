@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::{
     auth::AuthError,
     http::{Console, ConsoleState, require_admin},
+    store::session_issuer,
     ui::{WorkspacePage, workspace},
 };
 
@@ -208,12 +209,11 @@ async fn user(
 
 async fn index(state: &Console, headers: &HeaderMap, scope: Scope) -> Result<Response, AuthError> {
     let mut tx = state.pool.begin().await?;
-    let admin = require_admin(state, headers, &mut tx).await?;
+    let admin = require_admin(state, headers).await?;
     let page = store::load(&mut tx, admin.organization_id, scope).await?;
-    let can_submit = if let (Some(_), Some(client)) = (state.usage_approval_quorum, &state.oidc) {
-        store::proposer(&mut tx, &admin, client.issuer())
-            .await?
-            .is_some()
+    let can_submit = if state.usage_approval_quorum.is_some() {
+        let issuer = session_issuer(&mut *tx, &admin).await?;
+        store::proposer(&mut tx, &admin, &issuer).await?.is_some()
     } else {
         false
     };
@@ -251,7 +251,7 @@ async fn save(
     change: Change,
 ) -> Result<StatusCode, AuthError> {
     let mut tx = state.pool.begin().await?;
-    let admin = require_admin(state, headers, &mut tx).await?;
+    let admin = require_admin(state, headers).await?;
     match change {
         Change::Add {
             version_id,
@@ -296,8 +296,8 @@ async fn save(
         Change::Publish { draft_id } | Change::Withdraw { draft_id } => {
             let publish = matches!(change, Change::Publish { .. });
             let quorum = state.usage_approval_quorum.ok_or(AuthError::Forbidden)?;
-            let issuer = state.oidc.as_ref().ok_or(AuthError::Forbidden)?.issuer();
-            let author = store::proposer(&mut tx, &admin, issuer)
+            let issuer = session_issuer(&mut *tx, &admin).await?;
+            let author = store::proposer(&mut tx, &admin, &issuer)
                 .await?
                 .ok_or(AuthError::Forbidden)?;
             store::submit(
@@ -307,7 +307,7 @@ async fn save(
                 draft_id,
                 publish,
                 store::Submission {
-                    issuer,
+                    issuer: &issuer,
                     author: &author,
                     quorum,
                     applications: &state.applications,
