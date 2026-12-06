@@ -113,8 +113,8 @@ spec:
               value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|NGINX_LOCAL_RESOLVERS)$"
             {{- $console := include "sinete-custody.serviceHost" (dict "root" $ "component" "console") }}
             {{- $vault := include "sinete-custody.serviceHost" (dict "root" $ "component" "vault") }}
-            - {name: PUBLIC_HOST, value: {{ $.Values.publicHost | quote }}}
-            - {name: PUBLIC_AUTHORITY, value: {{ $.Values.publicHost | quote }}}
+            - {name: PUBLIC_HOST, value: {{ include "sinete-custody.publicHostName" $ | quote }}}
+            - {name: PUBLIC_AUTHORITY, value: {{ include "sinete-custody.publicAuthority" $ | quote }}}
             - {name: CONSOLE_UPSTREAM, value: {{ printf "%s:7403" $console | quote }}}
             - {name: CONSOLE_TLS_NAME, value: {{ $console | quote }}}
             - {name: VAULT_UPSTREAM, value: {{ printf "%s:7445" $vault | quote }}}
@@ -128,10 +128,6 @@ spec:
           image: {{ $.Values.image.reference | quote }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args: ["--config", "/etc/sinete/config/sinete.toml", {{ $component | quote }}]
-          {{- if and (eq $component "console") $values.releaseCacheClaim }}
-          env:
-            - {name: SINETE_RELEASE_CACHE_DIR, value: /var/lib/sinete/releases}
-          {{- end }}
           {{- end }}
           {{- include "sinete-custody.containerSecurity" $ | nindent 10 }}
           ports:
@@ -166,7 +162,7 @@ spec:
             {{- end }}
           readinessProbe:
             {{- if eq $component "console" }}
-            {{- /* The Console's /readyz also asks the Vault's /internal/login/v1/ready, so a Console never goes ready against a Vault Pod without the login endpoints. */}}
+            {{- /* The Console's /readyz also asks the Vault's /internal/login/ready, so a Console never goes ready against a Vault Pod without the login endpoints. */}}
             httpGet: {scheme: HTTPS, path: /readyz, port: https}
             {{- else if has $component (list "edge" "vault") }}
             httpGet: {scheme: HTTP, path: /readyz, port: health}

@@ -13,6 +13,9 @@
 //!    slot or the KEK provider trait (see [`scan_login_source`]).
 //! 5. A third source scan: only `login/fetch.rs` builds an HTTP client in the
 //!    vault (see [`scan_vault_client_source`]).
+//! 6. A fourth source scan: the server crates read exactly three environment
+//!    variables, `SINETE_CONFIG`, `SINETE_LOG_FORMAT` and `RUST_LOG` (see
+//!    [`environment_reads`]).
 //!
 //! All dependency kinds count the same: normal, build and dev. Today no
 //! workspace crate has a build or dev dependency on another workspace crate,
@@ -764,64 +767,268 @@ fn a_jwt_library_or_an_oidc_client_in_the_console_fails() {
     assert!(scan_site_source("crates/sinete-site/src/http.rs", module).is_empty());
 }
 
-/// The variable names the console's policy inputs had before the Vault took
-/// them over. Written in two pieces so this file does not contain the name.
-fn removed_console_oidc_variable() -> String {
-    ["SINETE_CONSOLE_", "OIDC"].concat()
+// ---------------------------------------------------------------------------
+// Rule 6: the environment the server processes read.
+// ---------------------------------------------------------------------------
+
+/// The PC-side crates and their test support. They read the desktop's
+/// environment (`XDG_RUNTIME_DIR`, `TMPDIR`, browser profile locations, the
+/// `CARGO` of the build that runs the tests) and are not server processes.
+const PC_CRATES: &[&str] = &[
+    "crates/sinete-agent/",
+    "crates/sinete-agent-fake-browser/",
+    "crates/sinete-agent-testkit/",
+    "crates/sinete-agent-ui/",
+    "crates/sinete-ksp/",
+    "crates/sinete-pkcs11/",
+];
+
+/// The environment variables non-test code of the server crates may read, and
+/// the only ones. No variable carries a path or switches a behaviour: the file
+/// is named by `SINETE_CONFIG`, the log format is `SINETE_LOG_FORMAT`
+/// (`text` or `json`, validated) and `RUST_LOG` filters the logs. Adding a name
+/// here is a review decision; everything else belongs in `sinete.toml`.
+const ALLOWED_ENVIRONMENT: &[&str] = &["RUST_LOG", "SINETE_CONFIG", "SINETE_LOG_FORMAT"];
+
+/// The name a string literal at the start of `text` holds.
+fn literal_at_start(text: &str) -> Option<String> {
+    let rest = text.trim_start().strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
 }
 
-/// Collects the files under `dir` that carry a source or deployment
-/// extension, skipping `target`, `node_modules` and hidden directories.
-fn deployable_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
-    const EXTENSIONS: &[&str] = &[
-        "rs", "toml", "yaml", "yml", "sh", "py", "mjs", "js", "cjs", "tpl", "template", "conf",
-        "json",
-    ];
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if path.is_dir() {
-            if name != "target" && name != "node_modules" && !name.starts_with('.') {
-                deployable_files(&path, out)?;
-            }
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| EXTENSIONS.contains(&e))
+/// The functions of `std::env` that read the process's environment.
+const ENV_FUNCTIONS: &[&str] = &["var", "var_os", "vars", "vars_os"];
+
+/// The ways non-test code can name the environment functions: the names the
+/// `std::env` module has in the file (`env`, or an alias such as `e` from
+/// `use std::env as e`) and the functions imported by name (`var` from `use
+/// std::env::{var, var_os}`, or an alias such as `read` from `use std::env::var
+/// as read`).
+struct EnvNames {
+    modules: Vec<String>,
+    functions: Vec<String>,
+}
+
+/// Reads the `use std::...` statements of `lines` for the names of
+/// [`EnvNames`].
+fn env_names(lines: &[&str]) -> EnvNames {
+    let mut names = EnvNames {
+        modules: vec!["env".to_owned()],
+        functions: Vec::new(),
+    };
+    for statement in lines.join("\n").split(';') {
+        let statement = statement.trim_start();
+        if !statement.starts_with("use std::") && !statement.starts_with("pub use std::") {
+            continue;
+        }
+        let tokens: Vec<&str> = statement
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|token| !token.is_empty())
+            .collect();
+        let Some(env) = tokens.iter().position(|token| *token == "env") else {
+            continue;
+        };
+        if tokens.get(env + 1) == Some(&"as")
+            && let Some(alias) = tokens.get(env + 2)
         {
-            out.push(path);
+            names.modules.push((*alias).to_owned());
+        }
+        for (at, token) in tokens.iter().enumerate().skip(env + 1) {
+            if !ENV_FUNCTIONS.contains(token) || tokens[at - 1] == "as" {
+                continue;
+            }
+            let name = match (tokens.get(at + 1), tokens.get(at + 2)) {
+                (Some(&"as"), Some(alias)) => alias,
+                _ => token,
+            };
+            names.functions.push((*name).to_owned());
         }
     }
-    Ok(())
+    names
+}
+
+/// The positions just after the `(` of each call of the bare function `name`
+/// in `line`: not a path segment, a method or a definition.
+fn bare_calls(line: &str, name: &str) -> Vec<usize> {
+    let call = format!("{name}(");
+    line.match_indices(&call)
+        .filter(|(at, _)| {
+            let before = &line[..*at];
+            let last = before.chars().next_back();
+            !last.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.'))
+                && !before.trim_end().ends_with("fn")
+        })
+        .map(|(at, _)| at + call.len())
+        .collect()
+}
+
+/// The environment variable names that non-test code in `contents`, the text
+/// of the file at `path` (relative to the repository root, `/` separated),
+/// reads at run time: calls of `env::var`, `env::var_os`, `env::vars` and
+/// `env::vars_os` (through the module, through an alias of the module, or as a
+/// function imported by name), clap's `env = "NAME"`, and the tracing filter's
+/// `try_from_default_env`, `from_env_lossy` (which read `RUST_LOG`),
+/// `EnvFilter::from_env("NAME")`, `EnvFilter::try_from_env("NAME")` and
+/// `with_env_var("NAME")`. The compile-time `env!` and `option_env!` read the
+/// build, not the process, and are not scanned. A call whose argument is not a
+/// string literal reports `<not a literal>`, so a name built at run time
+/// cannot hide. Empty for test code, build scripts, integration tests and the
+/// PC-side crates.
+fn environment_reads(path: &str, contents: &str) -> Vec<String> {
+    const FILTER_CALLS: &[&str] = &[
+        "EnvFilter::from_env(",
+        "EnvFilter::try_from_env(",
+        ".with_env_var(",
+    ];
+    if !path.contains("/src/")
+        || is_test_file(path)
+        || PC_CRATES.iter().any(|prefix| path.starts_with(prefix))
+    {
+        return Vec::new();
+    }
+    let lines = non_test_lines(contents);
+    let env = env_names(&lines);
+    let literal =
+        |text: &str| literal_at_start(text).unwrap_or_else(|| "<not a literal>".to_owned());
+    let mut names = Vec::new();
+    for line in &lines {
+        for module in &env.modules {
+            for function in ENV_FUNCTIONS {
+                let call = format!("{module}::{function}(");
+                for (at, _) in line.match_indices(&call) {
+                    names.push(literal(&line[at + call.len()..]));
+                }
+            }
+        }
+        for function in &env.functions {
+            for after in bare_calls(line, function) {
+                names.push(literal(&line[after..]));
+            }
+        }
+        for call in FILTER_CALLS {
+            for (at, _) in line.match_indices(call) {
+                names.push(literal(&line[at + call.len()..]));
+            }
+        }
+        for (at, marker) in line.match_indices("env = \"") {
+            names.push(literal(&line[at + marker.len() - 1..]));
+        }
+        if line.contains("from_default_env") || line.contains("from_env_lossy") {
+            names.push("RUST_LOG".to_owned());
+        }
+    }
+    names
 }
 
 #[test]
-fn nothing_reads_the_removed_console_oidc_variables() {
+fn the_server_crates_read_exactly_the_allowed_environment() {
     let root = repository_root();
-    let needle = removed_console_oidc_variable();
     let mut files = Vec::new();
-    for dir in ["crates", "deploy"] {
-        deployable_files(&root.join(dir), &mut files).expect("walk the tree");
-    }
-    assert!(!files.is_empty());
-    let mut found = Vec::new();
+    rust_files(&root.join("crates"), &mut files).expect("walk crates/");
+    assert!(!files.is_empty(), "no source files found under crates/");
+    let mut read = std::collections::BTreeSet::new();
     for file in files {
-        // Symlinks that point outside the tree or unreadable files are skipped.
-        let Ok(contents) = std::fs::read_to_string(&file) else {
-            continue;
-        };
-        if contents.contains(&needle) {
-            found.push(
-                file.strip_prefix(&root)
-                    .unwrap_or(&file)
-                    .display()
-                    .to_string(),
-            );
+        let rel = file
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("read source");
+        for name in environment_reads(&rel, &contents) {
+            read.insert((name, rel.clone()));
         }
     }
+    let unexpected: Vec<String> = read
+        .iter()
+        .filter(|(name, _)| !ALLOWED_ENVIRONMENT.contains(&name.as_str()))
+        .map(|(name, file)| format!("{file}: {name}"))
+        .collect();
     assert!(
-        found.is_empty(),
-        "the console's OIDC variables were removed; the Vault reads SINETE_VAULT_OIDC_*:\n- {}",
-        found.join("\n- ")
+        unexpected.is_empty(),
+        "the server crates may read only {ALLOWED_ENVIRONMENT:?}; configuration belongs in sinete.toml:\n- {}",
+        unexpected.join("\n- ")
+    );
+    let names: Vec<&str> = read.iter().map(|(name, _)| name.as_str()).collect();
+    for allowed in ALLOWED_ENVIRONMENT {
+        assert!(
+            names.contains(allowed),
+            "{allowed} is on the allowed list but nothing reads it; remove it"
+        );
+    }
+}
+
+#[test]
+fn the_environment_scan_finds_every_way_to_read_a_variable() {
+    let reads = |source: &str| environment_reads("crates/sinete-vault/src/x.rs", source);
+    assert_eq!(reads("let a = std::env::var(\"A\");\n"), ["A"]);
+    assert_eq!(reads("let a = env::var_os(\"B\");\n"), ["B"]);
+    assert_eq!(reads("for v in std::env::vars() {}\n"), ["<not a literal>"]);
+    assert_eq!(reads("let a = env::var(NAME);\n"), ["<not a literal>"]);
+    // Compile-time macros read the build, not the process.
+    assert!(reads("let a = env!(\"CARGO_PKG_VERSION\");\n").is_empty());
+    assert!(reads("let a = option_env!(\"OUT_DIR\");\n").is_empty());
+    assert_eq!(reads("#[arg(long, env = \"E\", global = true)]\n"), ["E"]);
+    assert_eq!(
+        reads("EnvFilter::try_from_default_env().unwrap();\n"),
+        ["RUST_LOG"]
+    );
+    // A function imported by name, alone, in a group, aliased or over lines.
+    assert_eq!(
+        reads("use std::env::var;\nfn f() { let _ = var(\"C\"); }\n"),
+        ["C"]
+    );
+    assert_eq!(
+        reads("use std::env::{var, var_os};\nfn f() { var_os(\"D\"); var(\"E\"); }\n"),
+        ["E", "D"]
+    );
+    assert_eq!(
+        reads("use std::env::var as read;\nfn f() { read(\"F\"); }\n"),
+        ["F"]
+    );
+    assert_eq!(
+        reads(
+            "use std::{\n    env::{\n        var_os,\n    },\n    io,\n};\nfn f() { var_os(NAME); }\n"
+        ),
+        ["<not a literal>"]
+    );
+    // A module alias.
+    assert_eq!(
+        reads("use std::env as e;\nfn f() { e::var(\"G\"); e::vars(); }\n"),
+        ["G", "<not a literal>"]
+    );
+    assert_eq!(
+        reads("use std::{env as e, io};\nfn f() { e::var_os(\"H\"); }\n"),
+        ["H"]
+    );
+    // The tracing filter, by name and by default.
+    assert_eq!(reads("let f = EnvFilter::from_env(\"I\");\n"), ["I"]);
+    assert_eq!(reads("let f = EnvFilter::try_from_env(\"J\");\n"), ["J"]);
+    assert_eq!(
+        reads("let f = EnvFilter::builder().with_env_var(\"K\").from_env_lossy();\n"),
+        ["K", "RUST_LOG"]
+    );
+    // Names that only look like the functions are not reads.
+    assert!(
+        reads("fn var(name: &str) {}\nfn f() { other::var(\"A\"); x.var(\"B\"); }\n").is_empty()
+    );
+    assert!(reads("use std::env::var;\nfn f() { module::var(\"A\"); x.var(\"B\"); }\n").is_empty());
+}
+
+#[test]
+fn the_environment_scan_skips_tests_comments_build_scripts_and_the_pc_side() {
+    let source = "let a = std::env::var(\"A\");\n";
+    assert!(environment_reads("crates/sinete-vault/tests/x.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-vault/src/tests.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-db/build.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-agent/src/x.rs", source).is_empty());
+    assert!(
+        environment_reads("crates/sinete-vault/src/x.rs", "// std::env::var(\"A\")\n").is_empty()
+    );
+    let module = "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"A\"); }\n}\n";
+    assert!(environment_reads("crates/sinete-vault/src/x.rs", module).is_empty());
+    assert_eq!(
+        environment_reads("crates/sinete-vault/src/x.rs", source),
+        ["A"]
     );
 }

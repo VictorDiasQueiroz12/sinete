@@ -129,7 +129,7 @@ impl LocalA1Vault {
     /// The key that seals the pending state of in-flight logins.
     ///
     /// Derived at load time with HKDF-SHA256 from the wrapping key: empty salt,
-    /// `info` equal to `"sinete login pending v1"` followed by the 16 bytes of
+    /// `info` equal to `"sinete login pending"` followed by the 16 bytes of
     /// [`kek_id`](Self::kek_id). Nothing stores it, so every replica loading the
     /// same wrapping key under the same identifier derives the same key, and it
     /// changes when the mounted key or its identifier changes.

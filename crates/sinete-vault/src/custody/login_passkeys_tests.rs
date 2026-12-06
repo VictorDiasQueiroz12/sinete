@@ -23,7 +23,7 @@ use tower::ServiceExt as _;
 use super::{login_http::LoginSlot, login_passkeys_http::validate_approval, tests::TestMount, *};
 
 const ORIGIN: &str = "https://console.example.test";
-const APPROVAL: &str = "/internal/login/v1/approval";
+const APPROVAL: &str = "/internal/login/approval";
 const START: &str = "/account/passkeys/start";
 const FINISH: &str = "/account/passkeys";
 
@@ -53,9 +53,7 @@ fn router_with_permits(mount: &TestMount, with_login: bool, approval_permits: us
     let state = Arc::new(Custody {
         db,
         vault: Arc::new(LocalA1Vault::from_mounted_kek(Uuid::now_v7(), &kek).unwrap()),
-        console_origin: HeaderValue::from_static(ORIGIN),
-        vault_origin: HeaderValue::from_static(ORIGIN),
-        gateway_mode: true,
+        origin: HeaderValue::from_static(ORIGIN),
         agent_mode: false,
         in_flight: Arc::new(Semaphore::new(2)),
         // An empty slot: login is configured but not built.

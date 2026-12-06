@@ -1,4 +1,4 @@
-# Use dedicated releases for stage=migration and, for OIDC v1, stage=policy.
+# Use dedicated releases for stage=migration and stage=policy.
 # Install or upgrade stage=runtime after the required Jobs succeed.
 stage: runtime
 policy:
@@ -20,6 +20,7 @@ gateway:
   image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
   secretRevision: ""
   replicas: 2
+  # Annotations of the gateway Service. Every value is a string: quote numbers and booleans.
   serviceAnnotations: {}
   loadBalancerClass: ""
   # Enable only if the controller requires forwarding through private node ports.
@@ -50,17 +51,21 @@ vault:
   # Size of the Vault's custody database pool ([vault.custody]
   # database_max_connections), 1 to 100. Every Console page costs one lookup.
   databaseMaxConnections: 10
-  # Installation operator setting for an identity provider inside the cluster
-  # or on a private network. When true the Vault's provider requests may reach
-  # loopback and private ranges (10/8, 172.16/12, 192.168/16, CGNAT, IPv6
-  # unique-local); link-local (cloud metadata) and the other refused ranges stay
-  # refused. Never a tenant setting. With it on, networkPolicy.oidcEgress is
-  # what bounds where the Vault connects: name the provider narrowly (the
-  # selector form or a /32), not a wide CIDR.
-  oidcAllowPrivateAddresses: false
   resources:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {memory: 512Mi}
+
+# Switches that weaken a security property. All off; each one that is on is
+# logged as a warning when the Vault starts. They are settings of the
+# installation, never of a tenant.
+unsafe:
+  # For an identity provider inside the cluster or on a private network. When
+  # true the Vault's provider requests may reach loopback and private ranges
+  # (10/8, 172.16/12, 192.168/16, CGNAT, IPv6 unique-local); link-local (cloud
+  # metadata) and the other refused ranges stay refused. With it on,
+  # networkPolicy.oidcEgress is what bounds where the Vault connects: name the
+  # provider narrowly (the selector form or a /32), not a wide CIDR.
+  privateIdpAddresses: false
 
 agent:
   enabled: false
@@ -87,7 +92,7 @@ secrets:
   consoleDatabase: sinete-custody-console-db
   oidcPolicy: sinete-custody-oidc
   oidcCa: ""
-  # Optional Secret with a client-secret key for a confidential OIDC v1 client.
+  # Optional Secret with a client-secret key for a confidential OIDC client.
   oidcClientSecret: ""
   vaultTls: sinete-custody-vault-tls
   vaultClientCa: sinete-custody-vault-client-ca
@@ -107,6 +112,7 @@ secrets:
 postgres:
   port: 5432
   # Set exactly one of cidrs (external database) or podSelector (in-cluster).
+  # A podSelector is a map of pod labels; every value is a string.
   cidrs: []
   namespace: ""
   podSelector: {}

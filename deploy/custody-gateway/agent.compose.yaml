@@ -37,10 +37,13 @@ services:
 configs:
   agent_console:
     content: |
+      public_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+
       [console]
       listen = "0.0.0.0:7443"
-      origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
       # Browser sessions are always read through the Vault (custody_gateway.session_url).
+      # The release catalog, read-only: console/releases/ of the state directory.
+      release_cache_dir = "/run/sinete/releases"
       approval_vault_endpoint = "https://vault:7411"
       usage_approval_quorum = ${SINETE_CUSTODY_APPROVAL_QUORUM:-2}
       application_pack = "/etc/sinete/packs/pack.toml"
@@ -52,7 +55,7 @@ configs:
 
       [console.custody_gateway]
       delete_url = "https://vault:7445/a1/delete"
-      session_url = "https://vault:7445/internal/login/v1/session"
+      session_url = "https://vault:7445/internal/login/session"
       ca_path = "/run/sinete/vault-ca.crt"
       cert_path = "/run/sinete/client.crt"
       key_path = "/run/sinete/client.key"
@@ -68,6 +71,11 @@ configs:
 
   agent_vault:
     content: |
+      public_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
+
+      [login]
+      policy_file = "/run/sinete-oidc/config.toml"
+
       [vault]
       listen = "127.0.0.1:7412"
       grpc_listen = "0.0.0.0:7411"
@@ -85,8 +93,6 @@ configs:
 
       [vault.approvals]
       required = ${SINETE_CUSTODY_APPROVAL_QUORUM:-2}
-      rp_id = "${SINETE_CUSTODY_HOST:?Set the public DNS name}"
-      origins = ["https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"]
 
       [vault.custody]
       listen = "0.0.0.0:7445"
@@ -97,9 +103,6 @@ configs:
       cert_path = "/run/sinete/server.crt"
       key_path = "/run/sinete/server.key"
       gateway_client_ca = "/run/sinete/client-ca.crt"
-      oidc_config_file = "/run/sinete-oidc/config.toml"
-      console_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
-      public_origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
       application_pack = "/etc/sinete/packs/pack.toml"
       application_ids = ${SINETE_CUSTODY_AGENT_APP_IDS:?Set a TOML array of exact application IDs}
 

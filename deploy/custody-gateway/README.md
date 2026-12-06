@@ -46,15 +46,17 @@ release" below.
 - The identity provider's redirect URI is unchanged: the callback is still
   `https://<public host>/auth/oidc/callback`.
 - The Vault needs the OIDC file (Compose mounts `console/oidc.toml` into it;
-  the Console does not mount or read it) and, for a private provider CA,
-  `oidc_ca_file` (or `SINETE_VAULT_OIDC_CA_FILE`) pointing at a file under `vault/`. Without them it answers `404`/`503` on these routes.
+  the Console does not mount or read it), named by `policy_file` in the
+  top-level `[login]` table, and, for a private provider CA, `ca_file` of the
+  same table pointing at a file under `vault/`. Without `[login]` it answers `404`/`503` on these routes.
 - Start the Vault and the Console from this release together with the gateway
   configuration; the Console's `/readyz` asks the Vault's
-  `/internal/login/v1/ready`.
+  `/internal/login/ready`.
 - Sign-ins in flight at an upgrade or a rollback must start again.
 - `[console.custody_gateway] session_url` is required.
-- Two-origin mode (a separate `vault_origin` host) is not supported with login in
-  the Vault: the `__Host-` session cookie belongs to one host.
+- There is one origin: the `__Host-` session cookie belongs to one host, and
+  the one `public_origin` of the configuration files is also what
+  `PUBLIC_HOST` and `PUBLIC_AUTHORITY` of the gateway are derived from.
 - A further browser route goes in as one line in the `$vault_login_route` map
   (plus its media rule), removed from `$console_route`.
 
@@ -63,8 +65,8 @@ release" below.
 The lab in [`deploy/local-sso`](../local-sso/README.md) runs in this layout:
 Keycloak, the Console and the Vault behind this gateway at one origin,
 `https://console.localhost:7443`. The Vault answers the login routes and has
-`allow_private_addresses = true`, because the lab's identity provider is on a
-loopback address. Two-origin mode is gone from the lab. The lab is not run by CI; only the gateway template, the chart and the
+`[unsafe] private_idp_addresses = true`, because the lab's identity provider is
+on a loopback address. The lab is not run by CI; only the gateway template, the chart and the
 Compose profile are.
 
 Requires Bash, Python 3.9+, OpenSSL with `req -addext`, Docker Compose 2.24.4+
@@ -81,9 +83,11 @@ bash deploy/local-sso/lab.sh compose up -d
 gateway-mode configuration in `custody-gateway/` of the lab state directory
 (it rewrites the Vault configuration on every run).
 
-The lab keeps the alpha.2 OIDC file. Its Keycloak ACR `1` represents a
-password login and is suitable only for this legacy lab profile. Use an
-issuer with a verified MFA class to exercise the v1 privileged flow.
+The lab's OIDC file uses the one policy format with `login` and `privileged`
+set to `provider_session` and no accepted ACR: Keycloak's level 1 is a password
+login, so the lab does not exercise verified MFA. Use an issuer with a verified
+MFA class to exercise that flow. The Vault serves no sign-in until the policy
+is activated: run `lab.sh compose run --rm policy` once after the first start.
 
 In a lab browser, trust the public CA at
 `$SINETE_LOCAL_SSO_STATE/custody-gateway/public-ca.crt` and the Keycloak CA
@@ -105,8 +109,7 @@ bash deploy/custody-gateway/smoke.sh https://console.localhost:7443 \
 ## Compose on a VPS
 
 Use Docker Compose 2.24.4 or later. Provision PostgreSQL 18 with verified TLS
-and one OIDC provider reachable by the browser and Console. Use the v1
-configuration instructions below for a new installation.
+and one OIDC provider reachable by the browser and Console.
 
 Use an external directory with these files. Provide PEM certificate chains
 with the leaf first. Keep the gateway, Vault and Console private keys under
@@ -117,9 +120,14 @@ Sinete runtime image runs as UID 65532.
 | Directory | Required files |
 |---|---|
 | `gateway/` | `public.crt`, `public.key` for the public hostname, `console-ca.crt`, `vault-ca.crt`, `vault-client.crt`, `vault-client.key` |
-| `console/` | `oidc.toml`, `server.crt`, `server.key`, `vault-ca.crt`, `client.crt`, `client.key`, `postgres-ca.crt`, Console runtime `db-url` |
+| `console/` | `oidc.toml`, `server.crt`, `server.key`, `vault-ca.crt`, `client.crt`, `client.key`, `postgres-ca.crt`, Console runtime `db-url`, and the directory `releases/` |
 | `vault/` | `server.crt`, `server.key`, `client-ca.crt`, `postgres-ca.crt`, Vault runtime `db-url`, protected 32-byte `wrapping.key` |
 | `migration/` | Schema owner `db-url` and `postgres-ca.crt`, mounted for migration and manual policy activation |
+
+The Console serves its release catalog from `console/releases/`, which Compose
+mounts read-only at `/run/sinete/releases` and names as `release_cache_dir` in
+its `[console]` table. The directory may be empty, but it must exist: the
+Console refuses to start without it.
 
 Console and Vault server certificates need `serverAuth` and SAN DNS
 `console` and `vault`, respectively. Match each CA file to the corresponding
@@ -127,15 +135,15 @@ issuer. Use a dedicated client CA trusted by Vault and two distinct client
 keys. The gateway client needs EKU `clientAuth` and SAN DNS
 `sinete-custody-gateway`. The Console client needs EKU `clientAuth` and SAN
 DNS `sinete-custody-console`. If your IdP uses a private CA, mount its CA in
-`vault/` and point the Vault at it (`oidc_ca_file`); the Console does not
-reach the provider.
+`vault/` and point the Vault at it (`ca_file` of the `[login]` table); the
+Console does not reach the provider.
 
 Set `SINETE_CUSTODY_HOST` to the public DNS hostname. Compose uses it for
 the gateway and generates the Console and Vault TOML files with the same
 HTTPS origin. Set `SINETE_CUSTODY_KEK_ID` to the stable UUID of the Vault
 wrapping key and retain both across upgrades. Set `SINETE_CUSTODY_STATE`
 to the absolute provisioned directory and `SINETE_CUSTODY_IMAGE` to the
-pinned Sinete image. Use `0.1.0-alpha.3` for v1 OIDC and policy activation.
+pinned Sinete image.
 Set `SINETE_CUSTODY_BIND` to the selected host address
 to allow clients in. Compose defaults to loopback. Set `SINETE_GATEWAY_CONFIG_DIR` to this
 directory's absolute path. Permit TCP 443 to the gateway and permit access
@@ -176,12 +184,14 @@ backups need.
 
 ## Configure OIDC
 
-Copy the [shared v1 TOML sample](oidc-v1.toml) to `console/oidc.toml` in
-the external state directory and replace all example values. Compose passes
-the file to the Vault (`oidc_config_file`); the Console does not read it. Register one client
+Copy the [TOML sample](oidc.toml) to `console/oidc.toml` in
+the external state directory and replace all example values. The file has one
+format and no `version` key; a key that is not in the sample is refused.
+Compose passes the file to the Vault (`policy_file` of the `[login]` table);
+the Console does not read it. Register one client
 for Authorization Code with PKCE S256 and the exact callback
 `https://sinete.example.com/auth/oidc/callback` (use your public origin).
-V1 defaults to a public client. For a confidential client, use
+The default is a public client. For a confidential client, use
 `[oidc.authentication]` with `method = "client_secret_basic"` and point
 `client_secret_file` to a protected file in `vault/` (mounted at `/run/sinete/`). The Vault
 obtains the authorization, token and JWKS endpoints from
@@ -207,7 +217,7 @@ the public Console. Configure the provider to sign ID tokens with RS256.
   `accepted_acr` with the classes the IdP reserves for verified MFA and
   `max_age_seconds` from 1 through 300. Reauthentication must return the
   same issuer and subject as the signed-in session.
-- With alpha.4 or later, `privileged = "provider_session"` explicitly
+- `privileged = "provider_session"` explicitly
   trusts the admitted provider session and signed role for bootstrap and
   administrative actions. Use `accepted_acr = []` when the provider
   has no verified MFA capability. Such a profile cannot satisfy a
@@ -225,14 +235,14 @@ Run the schema migration with the same image as the services and a
 schema-owner login. For upgrades, take a protected database backup, retain
 the original wrapping key and UUID, and rehearse the migration on an
 isolated restore. Drain in-flight uploads and stop old writers before
-migration and v1 activation.
+migration and policy activation.
 
 ```sh
 docker compose -f deploy/custody-gateway/compose.yaml config --quiet
 docker compose -f deploy/custody-gateway/compose.yaml run --rm migrate
 ```
 
-For a v1 file, explicitly activate the policy against the migrated database
+Explicitly activate the policy against the migrated database
 before starting Console and Vault. The policy file is the Vault's: run the
 three commands in the `vault` service, which has its configuration, the policy
 file (and the identity provider's CA, if any) mounted and the egress network
@@ -246,6 +256,10 @@ Before the first activation there is no active policy, so `check-policy`
 without database access only validates the file and the provider; give it the
 Vault's own database login to also compare the file with the active revision
 (it fails after activation if another file is mounted).
+
+The policy commands read the top-level `public_origin`, `[login]` and
+`[unsafe]` of the Vault's configuration, which is the file that names the policy
+file, so they run in the `vault` service. They need no `[console]` table.
 
 ```sh
 docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \
@@ -294,22 +308,20 @@ admission rule, the role mapping, the assurance settings and the revision the
 Vault serves, and answers `503` when the Vault serves no login (no policy
 file, or a file that is not the active revision).
 
-### Compatibility and rollback
+### Rollback and registration
 
-The schema migration starts policy tracking at revision zero. You can first
-upgrade the binary and schema with your existing alpha.2 `enabled` and
-`[provider]` TOML and skip activation. That file keeps its static endpoints,
-authentication method, role mapping and assurance behavior. Use the v1
-file and activate it explicitly when ready to cut over.
+The schema migration starts policy tracking at revision zero, and the Vault
+serves no sign-in until the policy file is activated. The registration
+fingerprint is computed from the policy content, not from the file's text: a
+file activated before the `version` key was removed gives the same fingerprint
+once the key is deleted, so the active registration needs no new activation.
 
 Every activation advances the active revision and revokes Custody sessions,
 their dependent A1 grants and pending logins. The ledger records the change
 in the same transaction. To roll back an OIDC policy, restore a known-good
 file and repeat activation with the current revision from `policy-status`.
 Run `docker compose -f deploy/custody-gateway/compose.yaml up -d --force-recreate console`
-and sign in again. You can explicitly activate the
-previous static file with an alpha.3 image. Keep alpha.3 or later after
-the first activation. An ordinary deployment rollback leaves the schema
+and sign in again. An ordinary deployment rollback leaves the schema
 and active database revision in place.
 
 If restoring a database snapshot, activate the intended policy at a fresh
@@ -330,10 +342,10 @@ Set `NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1` and preserve the configured
 
 ## Enable certificate use from the agent
 
-Start with `compose.yaml`, migrate the database, activate the v1 policy, and
+Start with `compose.yaml`, migrate the database, activate the policy, and
 complete the first administrator login. Then add `agent.compose.yaml` to
 the same Compose project. The agent uses the existing public hostname
-and TCP 443 with TLS ALPN `sinete-edge/1`. NGINX forwards that connection
+and TCP 443 with TLS ALPN `sinete-edge`. NGINX forwards that connection
 to Edge for device mTLS. Port 7404 stays on the Compose network, and Vault
 gRPC stays private at `vault:7411`.
 
@@ -405,18 +417,51 @@ after rotating certificates or updating the application pack, with trust
 updated at both ends. Keep the Vault wrapping key and Edge audit key stable
 when replacing containers.
 
-## Upgrading from the previous release
+## Upgrading
 
-Removed or renamed, with what to do:
+Every key, variable and file removed or renamed, from this release and from
+the one before it. A key that remains in a configuration file stops the
+process at start as an unknown field; the table says what replaced it.
 
 | Was | Now |
 |---|---|
+| `[console] origin`, `[vault.custody] console_origin`, `[vault.custody] public_origin` | top-level `public_origin` (Compose writes it from `SINETE_CUSTODY_HOST`) |
+| `[console] vault_origin` and the two-hostname mode | removed; the Vault is served on `public_origin` |
+| `[vault.approvals] rp_id`, `[vault.approvals] origins` | removed; the relying party id is the host of `public_origin` |
+| `[vault.custody] oidc_config_file`, `[vault.custody] oidc_ca_file` | `[login] policy_file`, `[login] ca_file` (top level) |
+| env `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` | removed; use `[login]` |
+| `[vault.custody] allow_private_addresses` | `[unsafe] private_idp_addresses` (top level) |
+| `[database] disable_tls_for_local_dev`, `[vault.database] disable_tls_for_local_dev`, `[vault.custody] disable_database_tls_for_local_dev` | `[unsafe] database_tls_disabled` |
+| env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
+| `[console] allow_insecure_loopback` | removed; the console serves only HTTPS |
+| env `SINETE_RELEASE_CACHE_DIR` | `[console] release_cache_dir` (an absolute path to an existing directory; Compose sets none) |
+| env `SINETE_DATABASE_URL_FILE` | removed; pass `--database-url-file` |
+| `[vault.custody] gateway_client_ca` (optional) | required: the custody listener always requires mTLS |
+| `[console_services] kek_file` | removed; the console has no audit key |
+| OIDC policy file `version = 1` | removed; delete the line, the fingerprint is unchanged |
+| OIDC `[provider]` file (static endpoints, inline `client_secret`) | removed; use `[oidc]`, `[admission]`, `[roles]` and `[assurance]` and `client_secret_file` |
+| sample `oidc-v1.toml` | `oidc.toml` |
+| `SINETE_LOG_FORMAT` other than `text` or `json` | refused at start |
+| `--config` or `SINETE_CONFIG` naming a missing file | refused at start (it used to mean defaults) |
 | gateway variable `LOGIN_UPSTREAM` | removed; the gateway always sends the login, passkey, user-disable and pairing routes to the Vault (remove it from your gateway environment) |
 | Compose variable `SINETE_CUSTODY_LOGIN_UPSTREAM` | removed |
-| `console.sso_only` in `sinete.toml` | removed; a file that still has it fails at startup as an unknown key |
-| `console.session_source` in `sinete.toml` | removed; same |
-| `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` (or `oidc_config_file` and `oidc_ca_file` in `[vault.custody]`); the Console service no longer sets them |
+| `console.sso_only` in `sinete.toml` | removed |
+| `console.session_source` in `sinete.toml` | removed |
+| `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` of the Vault's configuration; the Console service no longer sets them |
 | `[console.custody_gateway] session_url` | now required |
+| `/internal/login/v1/session`, `/internal/login/v1/ready`, `/internal/login/v1/approval`, `/internal/login/v1/devices` | `/internal/login/session`, `/internal/login/ready`, `/internal/login/approval`, `/internal/login/devices`. Internal between the Console and the Vault, which are released together. a hand-written `session_url` (Compose writes it) must now end in `/internal/login/session` |
+| gRPC package `sinete.v1` (`/sinete.v1.Vault/Sign` and the other service paths) | package `sinete` (`/sinete.Vault/Sign`). Internal between the Edge, the Console and the Vault, which are released together |
+| TLS ALPN `sinete-edge/1` | `sinete-edge`. Update the agent and the server together: an agent that offers the old name is not routed to the Edge |
+| agent token prefix `sat1.` | `sat.`. The Vault stores the SHA-256 of the whole token, prefix included, so every token issued before the upgrade stops validating and its agent pairs again (a session lasts 8 hours at most) |
+| sign-ins in flight at the upgrade | start again: the sealing label and the associated data of a pending login lost their `v1`, so a login begun before the restart cannot be resumed |
+| any key, variable or value in this table that is still in your files | fails as an unknown key or value, with no hint of what replaced it |
+| a `public_origin` that is not a lowercase DNS name with a dot (an IP address, `localhost`, a single label, uppercase letters) | refused at start; `*.localhost` names still pass |
+| `vault.approvals.required` or `console.usage_approval_quorum` above 10, or the two different when one file holds both (the Vault's default, 2, counts when its table does not set it) | refused at start |
+| `vault.database.max_connections` or `vault.custody.database_max_connections` of 0 or above 100 | refused at start |
+| `application_ids` (console or Vault) that names an application the pack does not have, or repeats one | refused at start |
+| `console.release_cache_dir` that is relative or names a directory that does not exist | refused at start (Compose now sets `/run/sinete/releases`: create `console/releases/` in the state directory) |
+| an installation whose active policy revision is 0 | has no sign-in until `activate-policy` runs; there is no configuration that works at revision 0 |
+| gateway stream routing on ALPN `sinete-edge/1` (`agent-routing.conf.template`) | exact match on `sinete-edge`; the template is shipped with the release |
 
 The Console no longer mounts the OIDC policy file or CA and has no need to reach
 the identity provider; only the Vault does. Rolling back means the previous

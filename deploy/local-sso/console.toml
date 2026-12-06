@@ -1,6 +1,14 @@
+# The console of the local SSO lab. The origin, the database switch and the
+# identity provider are the top-level settings of the lab: the Vault's
+# generated vault.toml (see lab.sh) carries the same public_origin.
+public_origin = "https://console.localhost:7443"
+
+[unsafe]
+database_tls_disabled = true
+
 [console]
 listen = "0.0.0.0:7443"
-origin = "https://console.localhost:7443"
+release_cache_dir = "/var/lib/sinete/releases"
 # Sessions are always read through the Vault (custody_gateway.session_url).
 
 [console.tls]
@@ -9,11 +17,10 @@ key_path = "/etc/sinete/console.key"
 
 [console.custody_gateway]
 delete_url = "https://vault.localhost:7445/a1/delete"
-session_url = "https://vault.localhost:7445/internal/login/v1/session"
+session_url = "https://vault.localhost:7445/internal/login/session"
 ca_path = "/etc/sinete/custody-vault-ca.crt"
 cert_path = "/etc/sinete/custody-gateway/client.crt"
 key_path = "/etc/sinete/custody-gateway/client.key"
 
 [database]
-disable_tls_for_local_dev = true
 console_url_file = "/run/secrets/console_db_url"

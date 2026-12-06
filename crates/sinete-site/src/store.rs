@@ -1,5 +1,5 @@
 //! What the console keeps of a signed-in person for the pages and the audit
-//! events it writes. The Vault owns sessions (`docs/protocol/internal-session-v1.md`);
+//! events it writes. The Vault owns sessions (`docs/protocol/internal-session.md`);
 //! the console never creates, rotates or deletes one.
 
 use sinete_core::{

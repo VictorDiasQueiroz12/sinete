@@ -14,9 +14,9 @@
 //! - write one log line per fetch with the host and the outcome, never the URL
 //!   query, a header or the body.
 //!
-//! "Allow private addresses" is an operator setting of the process (see
-//! [`crate::CustodyConfig::allow_private_addresses`]). It is never read from the
-//! policy file, the database or tenant data. It lets loopback and private
+//! "Allow private addresses" is an operator setting of the process: the
+//! `unsafe.private_idp_addresses` switch of `sinete.toml` (see
+//! [`crate::Installation`]). It is never read from the policy file, the database or tenant data. It lets loopback and private
 //! addresses through, for a lab whose identity provider runs on a local host,
 //! and nothing else: link-local (the metadata address), unspecified, multicast,
 //! NAT64, 6to4 and reserved ranges stay refused.
@@ -1172,21 +1172,15 @@ mod tests {
     }
 
     #[test]
-    fn custody_config_defaults_private_addresses_off_and_reads_the_toml_key() {
-        let table = |extra: &str| {
-            format!(
-                "database_url_file = \"/run/db\"\nkek_path = \"/run/kek\"\n\
-                 kek_id = \"0198f1c2-7d5e-7a3b-8c1d-0e2f3a4b5c6d\"\n\
-                 cert_path = \"/run/cert\"\nkey_path = \"/run/key\"\n\
-                 console_origin = \"https://console.example.test\"\n\
-                 public_origin = \"https://vault.example.test\"\n{extra}"
-            )
-        };
-        let default: crate::CustodyConfig = toml::from_str(&table("")).unwrap();
-        assert!(!default.allow_private_addresses);
-        assert!(!default.fetch_guard().allow_private_addresses());
-        let lab: crate::CustodyConfig =
-            toml::from_str(&table("allow_private_addresses = true\n")).unwrap();
-        assert!(lab.fetch_guard().allow_private_addresses());
+    fn custody_config_defaults_private_addresses_off_and_follows_the_installation_switch() {
+        let table = "database_url_file = \"/run/db\"\nkek_path = \"/run/kek\"\n\
+                     kek_id = \"0198f1c2-7d5e-7a3b-8c1d-0e2f3a4b5c6d\"\n\
+                     cert_path = \"/run/cert\"\nkey_path = \"/run/key\"\n\
+                     gateway_client_ca = \"/run/clients\"\n";
+        let mut config: crate::CustodyConfig = toml::from_str(table).unwrap();
+        assert!(!config.installation.private_idp_addresses);
+        assert!(!config.fetch_guard().allow_private_addresses());
+        config.installation.private_idp_addresses = true;
+        assert!(config.fetch_guard().allow_private_addresses());
     }
 }

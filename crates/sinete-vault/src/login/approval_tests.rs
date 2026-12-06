@@ -31,7 +31,7 @@ use sinete_db::{
     ledger::LedgerStore,
 };
 use sinete_keys::kek::KekSlot;
-use sinete_proto::v1::{ApplySignedChangeRequest, WebAuthnAssertion, vault_server::Vault};
+use sinete_proto::sinete::{ApplySignedChangeRequest, WebAuthnAssertion, vault_server::Vault};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use time::{OffsetDateTime, UtcOffset};
 use tonic::{Code, Request};

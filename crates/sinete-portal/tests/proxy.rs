@@ -39,8 +39,8 @@ use secrecy::SecretSlice;
 use sinete_core::audit::EventKind;
 use sinete_core::crypto::LocalKekProvider;
 use sinete_core::signing::{KeyAlgorithm, SignatureAlgorithm, SigningKey};
-use sinete_proto::v1::vault_server::{Vault, VaultServer};
-use sinete_proto::v1::{
+use sinete_proto::sinete::vault_server::{Vault, VaultServer};
+use sinete_proto::sinete::{
     ApplySignedChangeRequest, ApplySignedChangeResponse, CertificateSummary,
     ListAllowedCertificatesRequest, ListAllowedCertificatesResponse, SignRequest, SignResponse,
 };
@@ -566,7 +566,6 @@ async fn harness(opts: Opts) -> Harness {
             port: 443,
             connect_to: Some(portal_addr.to_string()),
             certificate: None,
-            legacy_tls: false,
             observation: opts.observation,
             observe_domains: if opts.observation {
                 vec![PORTAL_HOST.into()]
@@ -575,12 +574,11 @@ async fn harness(opts: Opts) -> Harness {
             },
         },
         AppConfig {
-            host: "legacy.test".into(),
-            id: "br/legacy".into(),
+            host: "draft.test".into(),
+            id: "br/draft".into(),
             port: 443,
             connect_to: Some(portal_addr.to_string()),
             certificate: None,
-            legacy_tls: true,
             observation: false,
             observe_domains: Vec::new(),
         },
@@ -1114,10 +1112,6 @@ async fn refuses_unknown_hosts_with_the_block_page() {
     assert!(body.contains("evil.test:443"));
     let (_, _, body, _) = connect(&h, "portal.test:8443", Some(TOKEN)).await;
     assert!(body.contains("Porta não liberada"));
-    let (code, head, body, _) = connect(&h, "legacy.test:443", Some(TOKEN)).await;
-    assert_eq!(code, 501);
-    assert_block_page(&head, &body);
-    assert!(body.contains("Portal ainda não suportado"));
     assert!(h.vault.signs.lock().unwrap().is_empty());
     assert!(h.portal.lock().unwrap().client_certs.is_empty());
 }
@@ -1136,9 +1130,9 @@ async fn application_allowlist_blocks_drafts_and_observation_before_the_vault() 
             hosts = ["Portal.Test.", "static.portal.test"]
             status = "active"
             [[application]]
-            id = "br/legacy"
-            name = "Legacy"
-            hosts = ["legacy.test"]
+            id = "br/draft"
+            name = "Draft"
+            hosts = ["draft.test"]
             status = "draft"
             [[application]]
             id = "br/unused"
@@ -1152,7 +1146,7 @@ async fn application_allowlist_blocks_drafts_and_observation_before_the_vault() 
     .await;
 
     for target in [
-        "legacy.test:443",
+        "draft.test:443",
         "static.portal.test:443",
         "unused.test:443",
     ] {

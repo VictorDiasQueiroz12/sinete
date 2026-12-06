@@ -1,5 +1,5 @@
 //! The console's client of the Vault's internal approval endpoint
-//! (`docs/protocol/internal-approval-v1.md`): what it sends, and how it reads
+//! (`docs/protocol/internal-approval.md`): what it sends, and how it reads
 //! every answer. A stub Vault stands in for the real one; the Vault's own
 //! behaviour is tested in `sinete-vault`.
 #![allow(
@@ -244,6 +244,6 @@ async fn an_acceptance_for_another_credential_or_user_is_not_recorded() {
 #[test]
 fn the_approval_url_is_the_sibling_path_of_the_session_url() {
     let sessions = sessions_at(SocketAddr::from(([127, 0, 0, 1], 7445)), VAULT_TIMEOUT);
-    assert_eq!(sessions.approval_url.path(), "/internal/login/v1/approval");
+    assert_eq!(sessions.approval_url.path(), "/internal/login/approval");
     assert_eq!(sessions.approval_url.port(), sessions.session_url.port());
 }

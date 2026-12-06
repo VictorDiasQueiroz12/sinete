@@ -16,25 +16,25 @@ other through mutual TLS and a private gRPC API:
 
 - The edge accepts the PC agent on a TLS listener that asks for a device
   certificate from an operator-supplied "device CA", with ALPN
-  `sinete-edge/1`. The verifier allows unauthenticated clients and the
+  `sinete-edge`. The verifier allows unauthenticated clients and the
   proxy answers every `CONNECT` without a valid device certificate with
   `403` (`crates/sinete-edge/src/identity.rs:205-216`,
   `crates/sinete-edge/src/proxy/mod.rs:7-8`).
 - The agent sends `CONNECT host:port` with `Proxy-Authorization: Bearer
-  sat1.…` (`crates/sinete-edge/src/identity.rs:410-420`,
+  sat.…` (`crates/sinete-edge/src/identity.rs:410-420`,
   `crates/sinete-edge/src/proxy/mod.rs:11-16`).
 - The edge and the console reach the Vault over gRPC with mTLS. An allow list
   maps a peer identity to a method
   (`crates/sinete-vault/src/server.rs:259-273`). The methods of the `Vault`
   service are `ListAllowedCertificates`, `Sign` and `ApplySignedChange`
-  (`proto/sinete/v1/vault.proto:11,25,37`). A second service, `VaultAdmin`
+  (`proto/sinete/vault.proto:11,25,37`). A second service, `VaultAdmin`
   (`SealStatus`, `Unseal`, `ImportPkcs12`, `RevokeCertificate`, `RotateKek`,
-  `proto/sinete/v1/vault.proto:120-135`), is allowed only to the peer with
+  `proto/sinete/vault.proto:120-135`), is allowed only to the peer with
   the operator identity (`server.rs:259-273`).
-- The `sat1.` token is a bearer secret. The Vault stores its SHA-256 and looks
+- The `sat.` token is a bearer secret. The Vault stores its SHA-256 and looks
   it up with the device id (`crates/sinete-vault/src/custody/agent.rs:497-531`).
   The request context (`host`, `source_ip`, `device_attested`) is asserted by
-  the edge (`proto/sinete/v1/vault.proto:40-48`).
+  the edge (`proto/sinete/vault.proto:40-48`).
   Anyone who holds the token and a device certificate can use it. The token
   is not bound to a key held by the app.
 - The admin site is the only place that logs people in, pairs devices and
@@ -50,8 +50,8 @@ mutual-TLS gRPC between processes we deploy together.
 
 ## Decision
 
-1. The Vault is the product and the centre (P1). It exposes one public,
-   versioned protocol, defined in `docs/protocol/v1.md`. Everything else is a
+1. The Vault is the product and the centre (P1). It exposes one public
+   protocol, with no version,, defined in `docs/protocol/protocol.md`. Everything else is a
    client of it.
 2. The Vault enforces external SSO (OpenID Connect) itself (P1). Clients do
    not talk to the identity provider on their own account. A client sends the
@@ -125,11 +125,11 @@ mutual-TLS gRPC between processes we deploy together.
 |---|---|
 | gRPC over mTLS between processes is the real API | HTTPS and WebSocket on one origin is the public API; internal calls between the two Vault parts (A4) are not public |
 | Device certificate and device CA | DPoP key per app profile |
-| `sat1.` bearer token | DPoP-bound access token plus rotating refresh token |
+| `sat.` bearer token | DPoP-bound access token plus rotating refresh token |
 | `/agent/pair/start`, `/agent/pair/token` on the console | device authorization grant on the Vault |
 | Console talks to the database and the Vault | Site talks only to the protocol |
-| ALPN `sinete-edge/1`, `CONNECT` over the device-cert TLS | WebSocket tunnel on the public origin |
-| `VaultAdmin` over mTLS to the operator peer | Proposed: `RevokeCertificate` becomes `POST /v1/admin/certificates/{id}/revoke`; `ImportPkcs12` becomes the encrypted import of protocol 7.1; `Unseal` and `RotateKek` stay local to the key part (`sinete` CLI). Not decided in detail |
+| ALPN `sinete-edge`, `CONNECT` over the device-cert TLS | WebSocket tunnel on the public origin |
+| `VaultAdmin` over mTLS to the operator peer | Proposed: `RevokeCertificate` becomes `POST /api/admin/certificates/{id}/revoke`; `ImportPkcs12` becomes the encrypted import of protocol 7.1; `Unseal` and `RotateKek` stay local to the key part (`sinete` CLI). Not decided in detail |
 | Console database writes | Key part only; the site and the exposed part have no database access |
 
 `sinete-proto` becomes the home of the public protocol (A11). It is
@@ -201,8 +201,8 @@ is the licensing ADR at that tag.
   of the isolated profile.
 - Whether the Vault may be asked to proxy portals that restrict by source
   address (see Consequences).
-- Whether the public protocol is versioned by URL prefix only or also by a
-  media type. `docs/protocol/v1.md` proposes the prefix.
+- (Closed 2026-12-06, decision record P8.) The public protocol has no
+  version: no prefix, no media type, no negotiation. Clients must be current.
 
 ## Unverified
 

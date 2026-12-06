@@ -4,7 +4,7 @@
 // + protox).
 syntax = "proto3";
 
-package sinete.v1;
+package sinete;
 
 service Vault {
   // Certificates the user may use for this application right now.

@@ -38,6 +38,7 @@ pub const SET_ID_LEN: usize = 16;
 const SHARE_FORMAT: u8 = 1;
 const SHARE_PREFIX: &str = "sinete-share-1-";
 const CHECKSUM_LEN: usize = 4;
+// Fixed hash and AAD inputs of stored data, not versions: renaming them would stop existing data from verifying or opening.
 const CHECKSUM_DOMAIN: &[u8] = b"sinete.share.v1";
 
 /// Why splitting or combining failed. No variant carries secret data.

@@ -355,7 +355,6 @@ impl Pack {
                     port: app.port,
                     connect_to: None,
                     certificate: None,
-                    legacy_tls: false,
                     observation,
                     // Attach the observed domains once per application.
                     observe_domains: if observation && i == 0 {
@@ -446,7 +445,6 @@ mod tests {
             port: 8443,
             connect_to: None,
             certificate: None,
-            legacy_tls: false,
             observation: false,
             listed: true,
         };

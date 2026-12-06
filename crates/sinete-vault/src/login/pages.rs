@@ -18,8 +18,6 @@ pub(crate) enum ConfirmationOutcome {
     Use,
     /// As [`Use`](Self::Use), after the privileged role was withdrawn.
     UseAfterDemotion,
-    /// The session continues; the provider assigned no role for the operation.
-    Session,
     /// The session continues; the provider changed the person's role.
     Demoted,
     /// The provider must prove the configured authentication level.
@@ -139,10 +137,6 @@ pub(crate) fn reauth_result(outcome: ConfirmationOutcome) -> Markup {
         ConfirmationOutcome::UseAfterDemotion => (
             "Identidade confirmada",
             "A confirmação vale para usos autorizados de certificados. Seu acesso às áreas protegidas pelo papel anterior foi encerrado.",
-        ),
-        ConfirmationOutcome::Session => (
-            "Sessão confirmada",
-            "Sua sessão continua disponível. O provedor não atribuiu um papel com permissão para a operação.",
         ),
         ConfirmationOutcome::Demoted => (
             "Seu papel mudou",
@@ -281,11 +275,10 @@ mod tests {
         AccessPage::OidcAccountMismatch,
     ];
 
-    const OUTCOMES: [ConfirmationOutcome; 7] = [
+    const OUTCOMES: [ConfirmationOutcome; 6] = [
         ConfirmationOutcome::Privileged,
         ConfirmationOutcome::Use,
         ConfirmationOutcome::UseAfterDemotion,
-        ConfirmationOutcome::Session,
         ConfirmationOutcome::Demoted,
         ConfirmationOutcome::NeedsProof,
         ConfirmationOutcome::UseUnavailable,
