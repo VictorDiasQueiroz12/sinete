@@ -706,13 +706,279 @@ pub(crate) fn script() -> ([(header::HeaderName, &'static str); 1], &'static str
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{downloads, home};
+pub(crate) mod tests {
+    use super::{
+        AccessPage, ConfirmationOutcome, WorkspacePage, access_notice, admin_users, claim,
+        downloads, home, oidc_continue, oidc_success, reauth, reauth_result, workspace,
+    };
     use crate::{
         downloads::tests::{PREVIEW_SHA256, SampleCache, preview_asset},
         store::Session,
     };
+    use axum::http::StatusCode;
+    use maud::html;
     use uuid::Uuid;
+
+    /// Names of the attributes of one tag's text (`a href="x" hidden`), skipping
+    /// quoted values so that escaped user text cannot pass for an attribute.
+    fn attribute_names(tag: &str) -> Vec<String> {
+        let mut names = Vec::new();
+        let mut chars = tag.chars().peekable();
+        while chars.next_if(|c| !c.is_whitespace()).is_some() {}
+        loop {
+            while chars.next_if(|c| c.is_whitespace() || *c == '/').is_some() {}
+            let mut name = String::new();
+            while let Some(c) = chars.next_if(|c| !c.is_whitespace() && *c != '=' && *c != '/') {
+                name.push(c.to_ascii_lowercase());
+            }
+            if name.is_empty() {
+                break;
+            }
+            names.push(name);
+            if chars.next_if_eq(&'=').is_some() {
+                match chars.next_if(|c| *c == '"' || *c == '\'') {
+                    Some(quote) => {
+                        while chars.next_if(|c| *c != quote).is_some() {}
+                        chars.next();
+                    }
+                    None => while chars.next_if(|c| !c.is_whitespace()).is_some() {},
+                }
+            }
+        }
+        names
+    }
+
+    /// Fails unless `html` runs no code of its own: scripts only load files
+    /// from `/assets/`, and no tag has an event handler, a `style` attribute
+    /// or a `javascript:` address. The content policy forbids all of these
+    /// at runtime; this keeps them out of the markup.
+    pub(crate) fn assert_static_markup(html: &str, what: &str) {
+        let mut rest = html;
+        while let Some(start) = rest.find('<') {
+            let after = &rest[start + 1..];
+            let end = after.find('>').unwrap_or(after.len());
+            let tag = &after[..end];
+            rest = &after[end..];
+            if tag.starts_with('/') || tag.starts_with('!') {
+                continue;
+            }
+            if tag.split_whitespace().next() == Some("script") {
+                assert!(
+                    tag.contains(" src=\"/assets/") && rest.starts_with("></script>"),
+                    "{what}: inline or foreign script: <{tag}>"
+                );
+            }
+            for name in attribute_names(tag) {
+                let handler = name.len() > 2
+                    && name.starts_with("on")
+                    && name.bytes().all(|byte| byte.is_ascii_lowercase());
+                assert!(!handler, "{what}: inline event handler `{name}` in <{tag}>");
+                assert!(
+                    name != "style" && name != "srcdoc",
+                    "{what}: `{name}` attribute in <{tag}>"
+                );
+            }
+        }
+        assert!(
+            !html.to_ascii_lowercase().contains("javascript:"),
+            "{what}: javascript: address"
+        );
+    }
+
+    pub(crate) fn sample_session(display_name: &str, organization_name: &str) -> Session {
+        Session {
+            id: Uuid::nil(),
+            user_id: Uuid::nil(),
+            organization_id: Uuid::nil(),
+            is_admin: true,
+            is_auditor: true,
+            oidc_registration: Some(vec![]),
+            oidc_admin_issued_at: None,
+            oidc_auditor_issued_at: None,
+            expires_at: 60,
+            oidc_privileged_until: Some(30),
+            display_name: display_name.to_owned(),
+            organization_name: organization_name.to_owned(),
+        }
+    }
+
+    const WORKSPACE_PAGES: [WorkspacePage; 11] = [
+        WorkspacePage::Home,
+        WorkspacePage::Certificates,
+        WorkspacePage::Users,
+        WorkspacePage::History,
+        WorkspacePage::Approvals,
+        WorkspacePage::Account,
+        WorkspacePage::Downloads,
+        WorkspacePage::Devices,
+        WorkspacePage::SsoPolicy,
+        WorkspacePage::CertificateUsage,
+        WorkspacePage::UserCertificateUsage,
+    ];
+
+    const OUTCOMES: [ConfirmationOutcome; 7] = [
+        ConfirmationOutcome::Privileged,
+        ConfirmationOutcome::Use,
+        ConfirmationOutcome::UseAfterDemotion,
+        ConfirmationOutcome::Session,
+        ConfirmationOutcome::Demoted,
+        ConfirmationOutcome::NeedsProof,
+        ConfirmationOutcome::UseUnavailable,
+    ];
+
+    #[test]
+    fn the_markup_guard_rejects_what_the_policy_forbids() {
+        for (bad, what) in [
+            ("<script>alert(1)</script>", "inline script"),
+            (
+                "<script src=\"https://evil.example/x.js\"></script>",
+                "foreign script",
+            ),
+            (
+                "<script src=\"/assets/a.js\">alert(1)</script>",
+                "script with a body",
+            ),
+            ("<p onclick=\"go()\">x</p>", "event handler"),
+            (
+                "<p class=a onmouseover=go()>x</p>",
+                "unquoted event handler",
+            ),
+            ("<p style=\"color: red\">x</p>", "style attribute"),
+            ("<iframe srcdoc=\"x\"></iframe>", "srcdoc"),
+            ("<a href=\"JavaScript:go()\">x</a>", "javascript address"),
+        ] {
+            let caught = std::panic::catch_unwind(|| assert_static_markup(bad, what));
+            assert!(caught.is_err(), "{what} passed the guard");
+        }
+        assert_static_markup(
+            "<script src=\"/assets/console.js\" defer></script><p title=\"a onclick=b\">x</p>",
+            "allowed markup",
+        );
+    }
+
+    #[test]
+    fn every_rendered_ui_page_is_static_markup() {
+        let session = sample_session("Maria Souza", "Organização de teste");
+        let mut pages = vec![
+            ("login", home(None, true, false)),
+            ("home", home(Some(&session), true, true)),
+            ("claim", claim()),
+            ("reauth", reauth()),
+            (
+                "sso continue",
+                oidc_continue("https://idp.example.test/authorize?x=1", false),
+            ),
+            (
+                "link continue",
+                oidc_continue("https://idp.example.test/authorize?x=1", true),
+            ),
+            ("sso success", oidc_success(false)),
+            ("link success", oidc_success(true)),
+            ("downloads", downloads(&session, None)),
+            (
+                "users",
+                admin_users(
+                    &session,
+                    [(
+                        Uuid::nil(),
+                        "maria".into(),
+                        "Maria".into(),
+                        true,
+                        false,
+                        false,
+                    )],
+                    [(Uuid::nil(), "joao".into(), false)],
+                    false,
+                ),
+            ),
+        ];
+        for page in WORKSPACE_PAGES {
+            pages.push((
+                "workspace",
+                workspace(&session, page, &html! { p { "conteúdo" } }),
+            ));
+        }
+        for outcome in OUTCOMES {
+            pages.push(("reauth result", reauth_result(outcome)));
+        }
+        for access in [
+            AccessPage::AdmissionDenied,
+            AccessPage::BootstrapRoleRequired,
+            AccessPage::LoginAssuranceRequired,
+            AccessPage::AssuranceRequired,
+            AccessPage::OidcAttemptExpired,
+            AccessPage::OidcFailed,
+            AccessPage::OidcAccountMismatch,
+        ] {
+            pages.push(("access", access.render()));
+        }
+        for status in [
+            StatusCode::UNAUTHORIZED,
+            StatusCode::FORBIDDEN,
+            StatusCode::BAD_REQUEST,
+            StatusCode::TOO_MANY_REQUESTS,
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ] {
+            pages.push(("access notice", access_notice(status)));
+        }
+        assert!(pages.len() > 30);
+        for (what, page) in pages {
+            let html = page.into_string();
+            assert!(html.contains("<html"), "{what} is a whole page");
+            assert_static_markup(&html, what);
+        }
+    }
+
+    #[test]
+    fn names_from_the_identity_provider_and_the_database_are_escaped() {
+        let script = "<script>alert(1)</script>\"&";
+        let script_escaped = "&lt;script&gt;alert(1)&lt;/script&gt;&quot;&amp;";
+        let breakout = "x\" onmouseover=\"alert(1)";
+        let breakout_escaped = "x&quot; onmouseover=&quot;alert(1)";
+        let session = sample_session(script, breakout);
+        let other = Uuid::from_u128(1);
+        let pages = [
+            home(Some(&session), true, true).into_string(),
+            workspace(&session, WorkspacePage::Home, &html! { p { "x" } }).into_string(),
+            admin_users(
+                &session,
+                [
+                    (other, script.into(), breakout.into(), false, false, false),
+                    (
+                        Uuid::nil(),
+                        breakout.into(),
+                        script.into(),
+                        true,
+                        true,
+                        false,
+                    ),
+                ],
+                [
+                    (other, script.into(), false),
+                    (Uuid::nil(), breakout.into(), true),
+                ],
+                false,
+            )
+            .into_string(),
+            oidc_continue(&format!("https://idp.example.test/?x={breakout}"), false).into_string(),
+        ];
+        for (index, html) in pages.iter().enumerate() {
+            assert!(!html.contains("<script>alert"), "page {index}");
+            assert!(!html.contains("x\" onmouseover"), "page {index}");
+            assert_static_markup(html, "hostile names");
+        }
+        // Shown as text, in the header, the user table and the invitation list.
+        assert!(pages[0].contains(script_escaped) && pages[0].contains(breakout_escaped));
+        assert!(pages[1].contains(script_escaped) && pages[1].contains(breakout_escaped));
+        assert!(pages[2].contains(script_escaped) && pages[2].contains(breakout_escaped));
+        // Used inside attributes (`aria-label`) without breaking out of them.
+        assert!(pages[2].contains(&format!("aria-label=\"Desativar {breakout_escaped}\"")));
+        assert!(pages[2].contains(&format!(
+            "aria-label=\"Uso de certificados de {script_escaped}\""
+        )));
+        // The provider address goes into an `href`.
+        assert!(pages[3].contains("x=x&quot; onmouseover=&quot;alert(1)"));
+    }
 
     #[test]
     fn login_offers_only_sso_when_configured() {
