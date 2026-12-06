@@ -326,18 +326,6 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked $PC_CRATES --all-targets -- -D warnings
       - run: cargo test --locked $PC_CRATES
-      # TEMPORARY (remove before the PR is ready): repeat the browser tests.
-      - name: loop browser_mode
-        run: |
-          fails=0
-          for i in $(seq 1 30); do
-            if ! cargo test --locked -p sinete-agent --test browser_mode > loop.log 2>&1; then
-              fails=$((fails+1))
-              echo "run $i FAILED"
-              grep -E "panicked|timed out|FAILED|waiting for" loop.log
-            fi
-          done
-          echo "failed runs: $fails of 30"
       # The KSP and PKCS#11 modules ship as DLLs; make sure they link.
       - run: cargo build --locked --release -p sinete-ksp -p sinete-pkcs11
 
