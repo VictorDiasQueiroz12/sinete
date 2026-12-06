@@ -80,7 +80,7 @@
       try {
         if (propose) {
           await post(
-            "/account/passkeys/" + encodeURIComponent(button.dataset.passkeyCredential) + "/proposals",
+            "/account/passkey-proposals/" + encodeURIComponent(button.dataset.passkeyCredential),
             { action: propose },
           );
         } else if (apply) await post("/approvals/" + encodeURIComponent(apply) + "/apply", {});

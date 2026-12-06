@@ -32,7 +32,7 @@ pub(crate) const PATH: &str = "/account";
 pub(crate) const START_PATH: &str = "/account/passkeys/start";
 pub(crate) const FINISH_PATH: &str = "/account/passkeys";
 pub(crate) const SCRIPT_PATH: &str = "/assets/custody-passkeys.js";
-pub(crate) const PROPOSAL_PATH: &str = "/account/passkeys/{id}/proposals";
+pub(crate) const PROPOSAL_PATH: &str = "/account/passkey-proposals/{id}";
 
 pub(crate) fn routes() -> Router<Arc<Console>> {
     Router::new()

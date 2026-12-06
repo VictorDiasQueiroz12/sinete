@@ -150,7 +150,7 @@ def verify_http_routes(port, context):
         ("GET", "/devices"), ("HEAD", "/devices"),
         ("GET", "/approvals"), ("POST", f"/approvals/{proposal}/approve"),
         ("POST", f"/approvals/{proposal}/apply"), ("GET", "/account"),
-        ("POST", f"/account/passkeys/{passkey}/proposals"),
+        ("POST", f"/account/passkey-proposals/{passkey}"),
         ("GET", "/assets/custody-passkeys.js"),
     ]
     for method, path in allowed:
@@ -165,11 +165,11 @@ def verify_http_routes(port, context):
         ("GET", f"/approvals/{proposal}/apply"), ("POST", f"/approvals/{proposal}/Approve"),
         ("POST", f"/approvals/{proposal}%2Fapprove"), ("POST", "/agent/pair/unknown"),
         ("GET", "/agent/pair/token"), ("GET", "/readyz"),
-        ("GET", f"/account/passkeys/{passkey}/proposals"),
-        ("POST", f"/account/passkeys/{passkey}/proposals?x=1"),
-        ("POST", "/account/passkeys/short/proposals"),
-        ("POST", f"/account/passkeys/{passkey}%2Fx/proposals"),
-        ("POST", f"/account/passkeys/{passkey}/proposals/extra"),
+        ("GET", f"/account/passkey-proposals/{passkey}"),
+        ("POST", f"/account/passkey-proposals/{passkey}?x=1"),
+        ("POST", "/account/passkey-proposals/short"),
+        ("POST", f"/account/passkey-proposals/{passkey}%2Fx"),
+        ("POST", f"/account/passkey-proposals/{passkey}/extra"),
     ]
     for method, path in denied:
         status, _ = http_request(port, context, method, path)
