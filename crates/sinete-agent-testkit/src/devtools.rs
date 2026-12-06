@@ -226,7 +226,7 @@ impl Session {
             .await
     }
 
-    /// Waits (for [`PAGE_WAIT`] at most) until the page shows `needle` and
+    /// Waits (for `PAGE_WAIT` at most) until the page shows `needle` and
     /// returns its text. The `Err` is what the page showed last, or the last
     /// protocol error.
     pub async fn wait_for_text(&mut self, needle: &str) -> Result<String, String> {
