@@ -16,9 +16,37 @@ map "$request_method:$request_uri" $vault_route {
     ~^POST:/a1$ 1;
 }
 
+# The login routes (plan 0003, slice L6). LOGIN_UPSTREAM is "vault" (the default)
+# or "console" (the rollback); each map matches only for its own value, so any
+# other value routes no login request at all and the requests get 404.
+#
+# To move another route to the Vault, add one line to $vault_login_route and
+# remove it from $console_route. Routes are selected by method and exact URI,
+# never by prefix, because a path can have a Console method and a Vault method
+# (GET /devices stays with the Console, POST /devices moves).
+map "${LOGIN_UPSTREAM}:$request_method:$request_uri" $vault_login_route {
+    default 0;
+    ~^vault:POST:/auth/oidc/login$ 1;
+    ~^vault:GET:/auth/oidc/callback(?:\?.*)?$ 1;
+    ~^vault:POST:/auth/oidc/reauth$ 1;
+    ~^vault:POST:/auth/logout$ 1;
+}
+
+# The same routes as the Console served them before the switch.
+map "${LOGIN_UPSTREAM}:$request_method:$request_uri" $console_login_route {
+    default 0;
+    ~^console:(?:GET|HEAD):/auth/oidc/callback(?:\?.*)?$ 1;
+    ~^console:POST:/auth/(?:logout|oidc/(?:login|reauth))$ 1;
+}
+
+map "$console_route$console_login_route" $console_routed {
+    default 0;
+    ~1 1;
+}
+
 map "$request_method:$request_uri" $console_route {
     default 0;
-    ~^(?:GET|HEAD):/(?:login|claim|account|auth/(?:session-status|reauth|oidc/callback)|admin/(?:users|sso)|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
+    ~^(?:GET|HEAD):/(?:login|claim|account|auth/(?:session-status|reauth)|admin/(?:users|sso)|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
     ~^(?:GET|HEAD):/assets/(?:console\.(?:js|css)|inventory\.(?:js|css)|custody-passkeys\.js|usage\.css)(?:\?.*)?$ 1;
     "~^(?:GET|HEAD):/downloads/[a-z0-9_-]+/[0-9a-f]{64}(?:\?.*)?$" 1;
     ~^(?:GET|HEAD|POST):/(?:certificates/[0-9A-Fa-f-]+/usage|admin/users/[0-9A-Fa-f-]+/certificate-usage)(?:\?.*)?$ 1;
@@ -26,7 +54,7 @@ map "$request_method:$request_uri" $console_route {
     ~^POST:/account/passkeys(?:/start)?$ 1;
     ~^(?:GET|HEAD|POST):/devices$ 1;
     ~^POST:/agent/pair/(?:start|token)$ 1;
-    ~^POST:/(?:auth/(?:logout|oidc/(?:login|reauth|link)|(?:login|enroll)/(?:start|finish))|admin/invites|certificates/(?:a1/grant|a3))$ 1;
+    ~^POST:/(?:auth/(?:oidc/link|(?:login|enroll)/(?:start|finish))|admin/invites|certificates/(?:a1/grant|a3))$ 1;
     ~^POST:/(?:admin/(?:users/[0-9A-Fa-f-]+/disable|invites/[0-9A-Fa-f-]+/revoke)|certificates/a3/[0-9A-Fa-f-]+/(?:update|delete))$ 1;
 }
 
@@ -37,6 +65,15 @@ map "$request_method:$http_content_length:$http_transfer_encoding" $read_has_bod
 }
 
 map "$request_method:$http_content_type:$http_content_length:$http_transfer_encoding" $console_media_allowed {
+    default 0;
+    ~^(?:GET|HEAD): 1;
+    "~*^POST:application/(?:json|x-www-form-urlencoded)(?:[ ]*;[^:]*)?:" 1;
+    ~^POST::0*:$ 1;
+}
+
+# The login routes take no body that the Vault reads; browsers send an empty
+# form or a small one. Same rule as the Console's.
+map "$request_method:$http_content_type:$http_content_length:$http_transfer_encoding" $login_media_allowed {
     default 0;
     ~^(?:GET|HEAD): 1;
     "~*^POST:application/(?:json|x-www-form-urlencoded)(?:[ ]*;[^:]*)?:" 1;
@@ -97,6 +134,10 @@ server {
     proxy_ssl_protocols TLSv1.2 TLSv1.3;
     proxy_redirect off;
 
+    # Requests that $vault_login_route selects are sent to @vault_login. A named
+    # location keeps the request URI exactly as the client sent it.
+    error_page 418 = @vault_login;
+
     if ($host_allowed = 0) { return 421; }
     if ($origin_form = 0) { return 400; }
     if ($read_has_body = 1) { return 400; }
@@ -121,7 +162,8 @@ server {
     }
 
     location / {
-        if ($console_route = 0) { return 404; }
+        if ($vault_login_route = 1) { return 418; }
+        if ($console_routed = 0) { return 404; }
         if ($console_media_allowed = 0) { return 415; }
 
         client_max_body_size 32k;
@@ -137,5 +179,28 @@ server {
         proxy_set_header X-Real-IP "";
         proxy_set_header Authorization "";
         proxy_pass https://custody_console;
+    }
+
+    # The login routes. Own header set (decision D7): only what the Vault reads.
+    # No Authorization (no login route takes one); Set-Cookie is not hidden
+    # because the Vault sets the session cookie here.
+    location @vault_login {
+        if ($vault_login_route = 0) { return 404; }
+        if ($login_media_allowed = 0) { return 415; }
+
+        client_max_body_size 32k;
+        proxy_ssl_trusted_certificate /etc/nginx/tls/vault-ca.crt;
+        proxy_ssl_name ${VAULT_TLS_NAME};
+        proxy_ssl_certificate /etc/nginx/tls/vault-client.crt;
+        proxy_ssl_certificate_key /etc/nginx/tls/vault-client.key;
+
+        proxy_pass_request_headers off;
+        proxy_set_header Host "${PUBLIC_AUTHORITY}";
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+        proxy_set_header Accept $http_accept;
+        proxy_pass https://custody_vault;
     }
 }
