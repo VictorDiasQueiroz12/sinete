@@ -2,7 +2,11 @@
 //! column, the owner path, the applied `custody.passkey.*` changes and the
 //! roles that must not be able to set the column.
 #![cfg(sinete_db_tests)]
-#![allow(clippy::expect_used, reason = "a malformed fixture must fail its test")]
+#![allow(
+    clippy::expect_used,
+    clippy::too_many_lines,
+    reason = "a malformed fixture must fail its test; the scenarios read better unsplit"
+)]
 
 use secrecy::SecretString;
 use sinete_core::{

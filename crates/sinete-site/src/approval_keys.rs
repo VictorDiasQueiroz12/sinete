@@ -314,6 +314,10 @@ struct PasskeyProposal {
     action: String,
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear sequence of checks and writes, clearer unsplit"
+)]
 /// Opens a proposal that the existing quorum let one of the signed-in
 /// administrator's passkeys count (`enrol`) or stop counting (`remove`). The
 /// Vault applies it only with a quorum that does not include the proposer.

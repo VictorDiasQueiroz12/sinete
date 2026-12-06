@@ -55,6 +55,10 @@ impl From<sqlx::Error> for Error {
 /// # Errors
 ///
 /// Invalid identity, ineligible account, database or audit failure.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one linear sequence of checks and writes, clearer unsplit"
+)]
 pub async fn set_membership(
     pool: &PgPool,
     issuer: &str,
