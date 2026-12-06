@@ -1,11 +1,14 @@
 //! Pins the dependency rules between the workspace crates.
 //!
-//! Two rules are checked against `cargo metadata`:
+//! Three rules are checked. The first two against `cargo metadata`:
 //!
 //! 1. An Apache-2.0 crate never depends on an AGPL-3.0-only crate.
 //! 2. Every edge between workspace crates is on [`ALLOWED_EDGES`], which is
 //!    today's graph. A new edge fails the test until the list is edited in the
 //!    same pull request, so the change is visible to the reviewer.
+//!
+//! 3. A source scan: in non-test code, certificate private-key types appear
+//!    only in `sinete-keys` and `sinete-core` (see [`scan_source`]).
 //!
 //! All dependency kinds count the same: normal, build and dev. Today no
 //! workspace crate has a build or dev dependency on another workspace crate,
@@ -13,6 +16,7 @@
 //! If a dev edge is ever needed, it is listed like any other edge.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const APACHE: &str = "Apache-2.0";
@@ -233,4 +237,225 @@ fn allow_list_is_sorted_and_unique() {
     sorted.sort_unstable();
     sorted.dedup();
     assert_eq!(sorted, ALLOWED_EDGES);
+}
+
+// ---------------------------------------------------------------------------
+// Rule 3: where private-key types may appear.
+// ---------------------------------------------------------------------------
+
+/// Crates (path prefixes) that may name the private-key types.
+const KEY_CRATES: &[&str] = &["crates/sinete-keys/", "crates/sinete-core/"];
+
+/// Whole words that mark a certificate private key.
+const KEY_WORDS: &[&str] = &["SigningKey", "ImportedCertificate"];
+
+/// Text fragments that mark a call into the PKCS#12 parser of `sinete-core`.
+const PKCS12_MARKERS: &[&str] = &["sinete_core::pkcs12", "pkcs12::import_pkcs12"];
+
+/// Known exceptions, as `(path, what it is)`. Each file is exempt from the
+/// whole rule because it only uses the name for something that is not a
+/// certificate private key. Adding a line here is a review decision.
+const KEY_EXCEPTIONS: &[(&str, &str)] = &[
+    // `SigningKey` here is the `rustls::sign::SigningKey` trait, implemented
+    // by `RemoteSigningKey`, whose private half stays in the vault.
+    (
+        "crates/sinete-edge/src/signer.rs",
+        "rustls::sign::SigningKey trait, not sinete_core::signing::SigningKey",
+    ),
+    // Names only the `Pkcs12Error` type of the parser so that the import
+    // error can be returned; it does not call the parser. S4 removes it.
+    (
+        "crates/sinete-db/src/certificates.rs",
+        "Pkcs12Error only, no parser call (S4 removes it)",
+    ),
+];
+
+/// Whether `path` (relative to the repository root, `/` separated) is test
+/// code: under a `tests/` directory, named `tests.rs`, or ending in
+/// `_tests.rs`.
+fn is_test_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    path.split('/').any(|part| part == "tests") || name == "tests.rs" || name.ends_with("_tests.rs")
+}
+
+/// Whether `word` occurs in `line` as a whole identifier.
+fn has_word(line: &str, word: &str) -> bool {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    line.match_indices(word).any(|(at, _)| {
+        let before = line[..at].chars().next_back();
+        let after = line[at + word.len()..].chars().next();
+        !before.is_some_and(is_ident) && !after.is_some_and(is_ident)
+    })
+}
+
+/// Drops line comments and the bodies of `#[cfg(test)]` items from `contents`.
+///
+/// Heuristic, line based: a line starting with `#[cfg(test)]` or
+/// `#[cfg(all(test` skips the item that follows, up to the matching closing
+/// brace (counted per line, so a brace inside a string or comment can fool
+/// it) or up to a `;` for a `mod x;` item. Lines whose first characters are
+/// `//` are dropped, so doc text may name the types.
+fn non_test_lines(contents: &str) -> Vec<&str> {
+    let mut kept = Vec::new();
+    let mut pending_attr = false;
+    let mut depth: usize = 0;
+    for line in contents.lines() {
+        let trimmed = line.trim_start();
+        if depth > 0 {
+            depth = (depth + line.matches('{').count()).saturating_sub(line.matches('}').count());
+            continue;
+        }
+        if trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test") {
+            pending_attr = true;
+            continue;
+        }
+        if pending_attr {
+            if trimmed.starts_with("#[") || trimmed.is_empty() {
+                continue;
+            }
+            let opens = line.matches('{').count();
+            let closes = line.matches('}').count();
+            if opens == 0 {
+                if trimmed.ends_with(';') {
+                    pending_attr = false;
+                }
+                continue;
+            }
+            pending_attr = false;
+            depth = opens.saturating_sub(closes);
+            continue;
+        }
+        if trimmed.starts_with("//") {
+            continue;
+        }
+        kept.push(line);
+    }
+    kept
+}
+
+/// Returns one message per use of a private-key type in `contents`, the text
+/// of the file at `path` (relative to the repository root, `/` separated).
+/// Empty when the file is test code, lives in a [`KEY_CRATES`] crate, is a
+/// listed exception, or has no such use.
+fn scan_source(path: &str, contents: &str) -> Vec<String> {
+    if is_test_file(path)
+        || KEY_CRATES.iter().any(|prefix| path.starts_with(prefix))
+        || KEY_EXCEPTIONS.iter().any(|(exempt, _)| *exempt == path)
+    {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for (n, line) in non_test_lines(contents).into_iter().enumerate() {
+        let hit = KEY_WORDS
+            .iter()
+            .find(|w| has_word(line, w))
+            .copied()
+            .or_else(|| PKCS12_MARKERS.iter().find(|m| line.contains(**m)).copied());
+        if let Some(what) = hit {
+            problems.push(format!(
+                "{path}: `{what}` outside sinete-keys and sinete-core (kept-line {})",
+                n + 1
+            ));
+        }
+    }
+    problems
+}
+
+/// Collects every `.rs` file under `dir`, skipping `target` and hidden
+/// directories.
+fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if path.is_dir() {
+            if name != "target" && !name.starts_with('.') {
+                rust_files(&path, out)?;
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn private_key_types_stay_in_keys_and_core() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root");
+    let mut files = Vec::new();
+    rust_files(&root.join("crates"), &mut files).expect("walk crates/");
+    assert!(!files.is_empty(), "no source files found under crates/");
+    let mut problems = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("read source");
+        problems.extend(scan_source(&rel, &contents));
+    }
+    assert!(
+        problems.is_empty(),
+        "private-key types outside sinete-keys/sinete-core:\n- {}",
+        problems.join("\n- ")
+    );
+}
+
+#[test]
+fn key_type_in_another_crate_fails() {
+    let src = "use sinete_core::signing::SigningKey;\nfn f(_: SigningKey) {}\n";
+    let problems = scan_source("crates/sinete-db/src/x.rs", src);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].contains("crates/sinete-db/src/x.rs"));
+}
+
+#[test]
+fn key_type_in_keys_or_core_passes() {
+    let src = "use sinete_core::signing::SigningKey;\nfn f(_: SigningKey) {}\n";
+    assert!(scan_source("crates/sinete-keys/src/x.rs", src).is_empty());
+    assert!(scan_source("crates/sinete-core/src/x.rs", src).is_empty());
+}
+
+#[test]
+fn imported_certificate_and_parser_calls_fail() {
+    let a = scan_source(
+        "crates/sinete-vault/src/x.rs",
+        "fn f(_: &ImportedCertificate) {}\n",
+    );
+    assert_eq!(a.len(), 1, "{a:?}");
+    let b = scan_source(
+        "crates/sinete-vault/src/x.rs",
+        "let c = sinete_core::pkcs12::import_pkcs12(a, b);\n",
+    );
+    assert_eq!(b.len(), 1, "{b:?}");
+}
+
+#[test]
+fn test_files_comments_and_cfg_test_modules_are_skipped() {
+    let src = "use sinete_core::signing::SigningKey;\n";
+    assert!(scan_source("crates/sinete-db/tests/x.rs", src).is_empty());
+    assert!(scan_source("crates/sinete-db/src/tests.rs", src).is_empty());
+    assert!(scan_source("crates/sinete-db/src/x_tests.rs", src).is_empty());
+    assert!(scan_source("crates/sinete-db/src/x.rs", "/// A `SigningKey` note.\n").is_empty());
+
+    let module = "fn real() {}\n\n#[cfg(test)]\nmod tests {\n    use sinete_core::signing::SigningKey;\n    fn t() {\n        let _ = SigningKey::detect;\n    }\n}\n";
+    assert!(scan_source("crates/sinete-db/src/x.rs", module).is_empty());
+    let declared = "#[cfg(test)]\nmod tests;\nfn f(_: SigningKey) {}\n";
+    assert_eq!(scan_source("crates/sinete-db/src/x.rs", declared).len(), 1);
+}
+
+#[test]
+fn names_that_merely_contain_a_key_word_pass() {
+    let src = "struct RemoteSigningKey;\nfn f(_: SigningKeyId) {}\n";
+    assert!(scan_source("crates/sinete-db/src/x.rs", src).is_empty());
+}
+
+#[test]
+fn listed_exceptions_pass() {
+    let src = "use rustls::sign::SigningKey;\n";
+    assert!(scan_source("crates/sinete-edge/src/signer.rs", src).is_empty());
+    assert_eq!(scan_source("crates/sinete-edge/src/other.rs", src).len(), 1);
 }
