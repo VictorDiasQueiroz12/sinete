@@ -3,6 +3,7 @@
 //! Console authentication uses OIDC single sign-on.
 
 mod approval_keys;
+pub mod approvals;
 mod auth;
 mod custody_gateway;
 mod device_pair;
@@ -14,11 +15,18 @@ mod oidc;
 mod oidc_routes;
 mod policy_admin;
 mod policy_revision;
+pub mod primitives;
+pub mod release_catalog;
 mod review;
 mod store;
 mod tls;
 mod ui;
 mod usage;
+pub mod user_id;
+pub mod vault;
+pub mod webauthn;
+#[cfg(test)]
+mod webauthn_parity;
 
 pub use auth::AuthError;
 pub use custody_gateway::CustodyGatewayConfig;
@@ -177,7 +185,7 @@ pub async fn run_with_pool(
 pub async fn run_with_approvals(
     config: Config,
     pool: PgPool,
-    vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+    vault: Option<Arc<dyn crate::vault::VaultClient>>,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> io::Result<()> {
     if config.usage_approval_quorum.is_some() != vault.is_some()

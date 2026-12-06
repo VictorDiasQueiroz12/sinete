@@ -30,7 +30,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ciborium::value::{Integer, Value};
 use serde::Deserialize;
 
-use crate::store::{RandomError, constant_time_eq, fill_random, sha256};
+use crate::primitives::{RandomError, constant_time_eq, fill_random, sha256};
 
 /// Bytes in a challenge.
 pub const CHALLENGE_LEN: usize = 32;

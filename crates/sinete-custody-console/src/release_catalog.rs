@@ -68,10 +68,10 @@ impl Platform {
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::MacosArm64 => crate::text::DOWNLOADS_MACOS_ARM64,
-            Self::MacosX86_64 => crate::text::DOWNLOADS_MACOS_X86_64,
-            Self::WindowsX86_64 => crate::text::DOWNLOADS_WINDOWS_X86_64,
-            Self::WindowsArm64 => crate::text::DOWNLOADS_WINDOWS_ARM64,
+            Self::MacosArm64 => "macOS · Apple Silicon",
+            Self::MacosX86_64 => "macOS · Intel",
+            Self::WindowsX86_64 => "Windows · x64",
+            Self::WindowsArm64 => "Windows · ARM64",
         }
     }
 }

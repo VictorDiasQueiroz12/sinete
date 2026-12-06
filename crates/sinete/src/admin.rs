@@ -212,11 +212,13 @@ pub(super) async fn console(
     match config {
         ConsoleConfig::Custody(config) => {
             let db = database.console_db().await?;
-            let vault: Option<Arc<dyn sinete_console::vault::VaultClient>> =
+            let vault: Option<Arc<dyn sinete_custody_console::vault::VaultClient>> =
                 match (config.approval_vault_endpoint.as_deref(), services.as_ref()) {
-                    (Some(endpoint), Some(identity)) => Some(Arc::new(
-                        sinete_console::vault::GrpcVault::new(identity.channel(endpoint).await?),
-                    )),
+                    (Some(endpoint), Some(identity)) => {
+                        Some(Arc::new(sinete_custody_console::vault::GrpcVault::new(
+                            identity.channel(endpoint).await?,
+                        )))
+                    }
                     (None, None) => None,
                     _ => bail!(
                         "configure console.approval_vault_endpoint and console_services together"

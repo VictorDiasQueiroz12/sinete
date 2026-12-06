@@ -39,7 +39,7 @@ use crate::{
 };
 
 struct Publication {
-    vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+    vault: Option<Arc<dyn crate::vault::VaultClient>>,
     quorum: Option<u8>,
     applications: Vec<crate::usage::Application>,
 }
@@ -53,7 +53,7 @@ pub(crate) struct Console {
     pub(crate) vault_origin: Option<String>,
     pub(crate) custody_gateway: Option<CustodyGateway>,
     pub(crate) release_cache: Option<PathBuf>,
-    pub(crate) approval_vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+    pub(crate) approval_vault: Option<Arc<dyn crate::vault::VaultClient>>,
     pub(crate) usage_approval_quorum: Option<u8>,
     vault_content_policy: Option<HeaderValue>,
     passkeys: Passki,
@@ -99,7 +99,7 @@ pub(crate) async fn router(
     pool: PgPool,
     origin: Origin,
     config: &Config,
-    approval_vault: Option<Arc<dyn sinete_console::vault::VaultClient>>,
+    approval_vault: Option<Arc<dyn crate::vault::VaultClient>>,
 ) -> Result<Router, AuthError> {
     if config
         .usage_approval_quorum

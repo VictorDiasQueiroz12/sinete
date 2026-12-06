@@ -15,7 +15,6 @@ use time::OffsetDateTime;
 use zeroize::Zeroizing;
 
 use crate::auth::UserId;
-use crate::auth::webauthn::Assertion;
 use crate::store::{BoxFuture, StoreError, sha256};
 use crate::text;
 
@@ -246,14 +245,7 @@ pub struct NewProposal {
     pub grant: Option<(UserId, String)>,
 }
 
-/// An approver's signature over a change.
-#[derive(Clone)]
-pub struct SignedApproval {
-    /// Approver.
-    pub approver: UserId,
-    /// The verified assertion.
-    pub assertion: Assertion,
-}
+pub use sinete_custody_console::approvals::SignedApproval;
 
 /// What [`ApprovalQueue::approve`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

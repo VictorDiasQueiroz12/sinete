@@ -13,8 +13,8 @@ use sinete_proto::v1::{ApplySignedChangeRequest, WebAuthnAssertion};
 use tonic::codegen::{Body, Bytes, StdError};
 
 use crate::approvals::SignedApproval;
-use crate::auth::webauthn::b64;
-use crate::store::BoxFuture;
+use crate::primitives::BoxFuture;
+use crate::webauthn::b64;
 
 /// What the vault answered to an applied change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

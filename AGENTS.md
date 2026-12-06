@@ -19,7 +19,7 @@ the commit fails, the action does not happen.
 | `sinete-db` | sqlx migrations, per-process roles, ledger store, queues | AGPL-3.0-only |
 | `sinete-proto` | Generated gRPC code from `proto/` | Apache-2.0 |
 | `sinete-vault` / `sinete-portal` / `sinete-console` | One process each | AGPL-3.0-only |
-| `sinete-custody-console` | Console pieces for custody (built on `sinete-console`) | AGPL-3.0-only |
+| `sinete-custody-console` | The custody console; also holds the release catalog, vault client and WebAuthn code that `sinete-console` re-exports | AGPL-3.0-only |
 | `sinete-packs` | Country pack data loaders and the application registry (moved out of `sinete-portal`; vault has its own parser module) | AGPL-3.0-only |
 | `sinete-tasks` | Background tasks (upload, checkpoints, export, verify) | AGPL-3.0-only |
 | `sinete-keys` | Server-side key providers: the vault KEK slot (`kek`) and the imported A1 certificate code (`a1`, `import`), all moved out of `sinete-vault` | AGPL-3.0-only |
