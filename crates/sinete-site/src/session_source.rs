@@ -1588,7 +1588,9 @@ session_source = "database"
     /// The page with the Vault source: a Vault that answers the session and
     /// the devices endpoints, and the body of `GET /devices` + `query`.
     async fn devices_page(query: &str) -> (StatusCode, String, Arc<Mutex<Vec<Value>>>) {
-        let session = active(&registration(), false, false);
+        let origin = origin();
+        let client = oidc::tests::versioned_sso_client(&origin);
+        let session = active(client.registration(), false, false);
         let seen = Arc::new(Mutex::new(Vec::new()));
         let record = Arc::clone(&seen);
         let address = serve(
@@ -1616,11 +1618,20 @@ session_source = "database"
                 ),
         )
         .await;
-        let app = router_with(
-            lazy_pool(),
-            SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(5)))),
-            true,
-            true,
+        let sessions = SessionSource::Vault(Box::new(sessions_at(address, Duration::from_secs(5))));
+        let app = console_router(
+            new_console(
+                lazy_pool(),
+                origin,
+                true,
+                Some(client),
+                None,
+                None,
+                sessions,
+                None,
+                None,
+            )
+            .unwrap(),
         );
         let (_, cookie) = cookie();
         let response = app
@@ -1648,10 +1659,11 @@ session_source = "database"
         assert!(!body.contains("value=\"approve\""));
         assert!(!body.contains("ABCDE-FGHJK"));
         // The Vault is not asked about the code.
-        let sent = seen.lock().unwrap();
-        assert_eq!(sent.len(), 1);
-        assert!(sent[0].get("review_code").is_none());
-        drop(sent);
+        {
+            let sent = seen.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].get("review_code").is_none());
+        }
 
         // The notices the Vault's redirect names are worded; others are not.
         let (_, body, _) = devices_page("?notice=approved").await;

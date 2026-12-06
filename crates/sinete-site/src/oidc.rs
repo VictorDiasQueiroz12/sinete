@@ -1296,6 +1296,16 @@ pub(crate) mod tests {
         .unwrap()
     }
 
+    /// As [`sso_client`], with an explicitly versioned policy, which the
+    /// device pairing page requires.
+    pub(crate) fn versioned_sso_client(origin: &Origin) -> OidcClient {
+        OidcClient::new(ProviderConfig {
+            redirect_uri: format!("{}{CALLBACK_PATH}", origin.value),
+            ..versioned_config(settings::LoginAssurance::ProviderSession)
+        })
+        .unwrap()
+    }
+
     fn query(pairs: &[(&str, &str)]) -> String {
         let mut serializer = Serializer::new(String::new());
         serializer.extend_pairs(pairs.iter().copied());

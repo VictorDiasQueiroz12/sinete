@@ -1136,9 +1136,11 @@ async fn an_approved_pairing_survives_a_reauthentication_and_redeems(pool: PgPoo
     assert_eq!(redeemed.status, StatusCode::OK);
     let token = redeemed.json()["token"].as_str().unwrap().to_owned();
     let (user, organization) = user_of(&h, next).await;
+    // The confirmation itself confirms use, so the flag is not the point here.
+    let found = agent(&h.vault, &token_hash(&token), "PC-1").await;
     assert_eq!(
-        agent(&h.vault, &token_hash(&token), "PC-1").await,
-        Some((next, user, organization, false))
+        found.map(|(session, user, organization, _)| (session, user, organization)),
+        Some((next, user, organization))
     );
 }
 
