@@ -210,8 +210,16 @@ mod tests {
     fn debug_output_holds_no_key_material() {
         let kek = LocalKekProvider::generate("local:test").unwrap();
         let sealed = parse_and_seal(&kek, &fixture(), &SecretString::from(PASSWORD)).unwrap();
+        // `Debug` prints bytes as decimal numbers, so look for those.
+        let decimal = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let text = format!("{sealed:?}");
-        assert!(!text.contains("ciphertext"));
-        assert!(!text.contains("envelope"));
+        assert!(!text.contains(&decimal(&sealed.envelope.ciphertext)));
+        assert!(!text.contains(&decimal(&sealed.envelope.dek.bytes)));
     }
 }

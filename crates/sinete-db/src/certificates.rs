@@ -5,8 +5,9 @@
 //! import event in the ledger are one transaction), reads active
 //! certificates with their envelopes, revokes, and rewraps every envelope to
 //! the current KEK after a rotation. This crate never sees a PKCS#12 file or
-//! its password: the caller passes a [`SealedCertificate`]. [`CertificateRepo::list_metadata`] reads only the columns the
-//! console role is granted.
+//! its password: the caller passes a [`SealedCertificate`].
+//! [`CertificateRepo::list_metadata`] reads only the columns the console role
+//! is granted.
 //!
 //! The certificate id is a UUID v7; its hyphenated lowercase text form is
 //! the AAD of the envelope (see `sinete_core::crypto`).
@@ -794,8 +795,16 @@ mod tests {
             certificate: &certificate,
             actor: &actor,
         };
+        // `Debug` prints bytes as decimal numbers, so look for those.
+        let decimal = |bytes: &[u8]| {
+            bytes
+                .iter()
+                .map(u8::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
         let text = format!("{req:?}");
-        assert!(!text.contains("WRAPPEDDEK"));
-        assert!(!text.contains("CIPHERTEXT"));
+        assert!(!text.contains(&decimal(b"WRAPPEDDEK")));
+        assert!(!text.contains(&decimal(b"CIPHERTEXT")));
     }
 }
