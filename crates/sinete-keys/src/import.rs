@@ -49,7 +49,6 @@ impl std::fmt::Debug for SealedImport {
 
 /// Why a file could not be parsed and sealed. No variant carries secret data.
 #[derive(Debug, thiserror::Error)]
-#[non_exhaustive]
 pub enum SealImportError {
     /// The PKCS#12 file was rejected.
     #[error("cannot import the PKCS#12 file: {0}")]

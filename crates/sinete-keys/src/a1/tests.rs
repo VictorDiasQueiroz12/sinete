@@ -4,6 +4,7 @@
         dead_code,
         unused_imports,
         clippy::unwrap_used,
+        clippy::wildcard_imports,
         reason = "compiled outside tests only to expose the `test-support` fixture"
     )
 )]
@@ -70,6 +71,7 @@ fn bundle() -> &'static Zeroizing<Vec<u8>> {
 }
 
 /// The synthetic A1 bundle and its test password.
+#[must_use]
 pub fn synthetic_pkcs12() -> (&'static [u8], &'static str) {
     (bundle().as_slice(), PASSWORD)
 }

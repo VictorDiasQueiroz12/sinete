@@ -27,6 +27,7 @@ pub struct CertificateContext {
 
 impl CertificateContext {
     /// Custody envelopes bind to the immutable version even when the inventory ID is reused.
+    #[must_use]
     pub fn for_version(organization_id: Uuid, version_id: Uuid) -> Self {
         Self {
             organization_id,
@@ -117,6 +118,7 @@ pub enum A1Error {
 
 impl LocalA1Vault {
     /// The operator-provisioned identity of the loaded wrapping key.
+    #[must_use]
     pub fn kek_id(&self) -> Uuid {
         self.kek_id
     }
