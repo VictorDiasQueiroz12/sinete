@@ -13,6 +13,10 @@ use zeroize::Zeroizing;
 
 use crate::{Config, ui::AccessPage};
 
+/// The name of the session cookie. The Vault sets it (`__Host-` prefix, so only
+/// over HTTPS); the console only reads it.
+const SESSION_COOKIE: &str = "__Host-sinete-session";
+
 /// An error configuring or using console authentication.
 #[derive(Debug, thiserror::Error)]
 pub enum AuthError {
@@ -24,9 +28,9 @@ pub enum AuthError {
         "configure a canonical HTTPS console origin or explicitly enable localhost development"
     )]
     Origin,
-    /// The custody gateway URL or mutual TLS configuration is invalid.
+    /// The custody gateway URLs or mutual TLS configuration are invalid or missing.
     #[error(
-        "configure console.custody_gateway with a private HTTPS deletion URL, CA and client identity"
+        "configure console.custody_gateway with delete_url and session_url (private HTTPS URLs ending in /a1/delete and /internal/login/v1/session), ca_path, cert_path and key_path (the CA bundle and the client identity)"
     )]
     CustodyGateway,
     /// The custody gateway needs a single exact HTTPS public origin for both services.
@@ -174,25 +178,16 @@ impl Origin {
             && origins.next().is_none()
     }
 
-    fn cookie_name(&self) -> &'static str {
-        if self.secure {
-            "__Host-sinete-session"
-        } else {
-            "sinete-dev-session"
-        }
-    }
-
     /// The SHA-256 of the session cookie of the request, if it carries exactly
     /// one well-formed one. The console never sets the cookie: the Vault does.
     pub(crate) fn cookie_hash(&self, headers: &HeaderMap) -> Option<Vec<u8>> {
-        let name = self.cookie_name();
         let mut tokens = headers
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|header| header.to_str().ok())
             .flat_map(|cookies| cookies.split(';'))
             .filter_map(|cookie| cookie.trim().split_once('='))
-            .filter(|(key, _)| *key == name)
+            .filter(|(key, _)| *key == SESSION_COOKIE)
             .map(|(_, value)| value);
         let value = tokens.next()?;
         if tokens.next().is_some() {
@@ -381,13 +376,14 @@ mod tests {
             ..Config::default()
         })
         .unwrap();
+        // The Vault sets one cookie name; no origin has another.
         assert_eq!(
-            insecure.cookie_hash(&with(format!("sinete-dev-session={value}"))),
+            insecure.cookie_hash(&with(format!("__Host-sinete-session={value}"))),
             Some(proof_hash(&value).unwrap())
         );
         assert!(
             insecure
-                .cookie_hash(&with(format!("__Host-sinete-session={value}")))
+                .cookie_hash(&with(format!("sinete-dev-session={value}")))
                 .is_none()
         );
     }
