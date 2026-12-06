@@ -116,6 +116,10 @@ async fn checkpoints_are_made_uploaded_and_verified(pool: PgPool) -> TestResult 
     assert_eq!(report.entries, 9);
 
     // The owner rewrites a payload behind the trigger: verification sees it.
+    // `console` left `SET ROLE sinete_console` on this session, and a pooled
+    // connection keeps its role when dropped. Reset it so that the connection
+    // the transaction below may reuse is the owner, whichever one it gets.
+    sqlx::query("RESET ROLE").execute(&mut *conn).await?;
     drop(conn);
     let mut tx = pool.begin().await?;
     sqlx::query("ALTER TABLE ledger_entries DISABLE TRIGGER ledger_entries_append_only")
