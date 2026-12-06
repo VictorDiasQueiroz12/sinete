@@ -99,6 +99,9 @@ pub enum AuthError {
     #[doc(hidden)]
     #[error("console authentication data could not be encoded or decoded")]
     Data,
+    /// The configured session source did not answer; the visitor is not signed out.
+    #[error("the session service is unavailable")]
+    Unavailable,
 }
 
 impl From<sqlx::Error> for AuthError {
@@ -123,8 +126,12 @@ impl IntoResponse for AuthError {
             | Self::LoginAssuranceRequired
             | Self::AssuranceRequired
             | Self::OidcAccountMismatch => StatusCode::FORBIDDEN,
+            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            tracing::warn!("console session source unavailable");
+        }
         if status == StatusCode::INTERNAL_SERVER_ERROR {
             tracing::error!(error = %self, "console authentication operation failed");
         }
