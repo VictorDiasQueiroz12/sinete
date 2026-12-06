@@ -2051,7 +2051,7 @@ mod tests {
     fn real_mode_shows_every_setup_error_with_the_profile() {
         let profile = PathBuf::from("/home/ana/.config/sinete/agent.toml");
         let shown = setup::display(&profile);
-        for error in [
+        for (index, error) in [
             SetupError::ProfileUnreadable(profile.clone()),
             SetupError::ProfileInvalid(profile.clone()),
             SetupError::Certificate(profile.clone()),
@@ -2066,10 +2066,13 @@ mod tests {
                 profile: profile.clone(),
                 message: "cannot generate a secure random value".into(),
             },
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let app = App::live(Some(profile.clone()), Err(error.clone()), Lang::PtBr);
             let texts = app.live_texts();
-            assert!(texts.contains(&shown), "{error:?}: {texts:?}");
+            assert!(texts.contains(&shown), "setup error {index}: {texts:?}");
             assert!(
                 texts
                     .iter()
