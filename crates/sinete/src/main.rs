@@ -53,8 +53,9 @@ enum Cmd {
     },
     /// Check the configured database and primary ledger.
     Doctor,
-    /// Validate the mounted Custody SSO policy and provider discovery.
-    CheckPolicy,
+    /// Validate the mounted Custody SSO policy and provider discovery. With database
+    /// access, also check that the mounted policy is the active revision.
+    CheckPolicy(admin::CheckPolicyArgs),
     /// Print the current Custody SSO revision.
     PolicyStatus(admin::DatabaseArgs),
     /// Activate the mounted policy and revoke previous Custody sessions atomically.
@@ -153,7 +154,9 @@ async fn main() -> Result<()> {
             "local administrator enrollment is disabled; configure OIDC and sign in through SSO"
         ),
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
-        Cmd::CheckPolicy => admin::check_policy(config.console.as_ref(), &config.vault).await,
+        Cmd::CheckPolicy(args) => {
+            admin::check_policy(config.console.as_ref(), &config.vault, &args).await
+        }
         Cmd::ActivatePolicy {
             database,
             expected_revision,
