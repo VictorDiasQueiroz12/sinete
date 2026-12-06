@@ -59,7 +59,19 @@ securityContext:
 {{- fail "set exactly one of postgres.cidrs or postgres.podSelector" -}}
 {{- end -}}
 {{- $s := .Values.secrets -}}
-{{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.consoleOidc $s.consoleOidcCa $s.consoleOidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
+{{- /* Values removed in this release fail with a message instead of being ignored. */ -}}
+{{- if hasKey .Values.gateway "loginUpstream" -}}
+{{- fail "gateway.loginUpstream was removed: the gateway always sends the login routes to the Vault" -}}
+{{- end -}}
+{{- if hasKey .Values.console "sessionSource" -}}
+{{- fail "console.sessionSource was removed: the console always reads sessions from the Vault" -}}
+{{- end -}}
+{{- range $old, $new := dict "consoleOidc" "oidcPolicy" "consoleOidcCa" "oidcCa" "consoleOidcClientSecret" "oidcClientSecret" -}}
+{{- if hasKey $s $old -}}
+{{- fail (printf "secrets.%s was renamed to secrets.%s" $old $new) -}}
+{{- end -}}
+{{- end -}}
+{{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.oidcPolicy $s.oidcCa $s.oidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
 {{- if and .Values.agent.enabled (eq .Values.stage "runtime") -}}
 {{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeAuditKey $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa -}}
 {{- if ne (len (compact $extra)) (len $extra) -}}
@@ -80,12 +92,6 @@ securityContext:
 {{- if eq .Values.stage "runtime" -}}
 {{- if not (kindIs "bool" .Values.vault.oidcAllowPrivateAddresses) -}}
 {{- fail "vault.oidcAllowPrivateAddresses must be true or false" -}}
-{{- end -}}
-{{- if not (has .Values.gateway.loginUpstream (list "vault" "console")) -}}
-{{- fail "gateway.loginUpstream must be vault or console" -}}
-{{- end -}}
-{{- if not (has .Values.console.sessionSource (list "database" "vault")) -}}
-{{- fail "console.sessionSource must be vault or database" -}}
 {{- end -}}
 {{- if not (regexMatch "^([1-9][0-9]?|100)$" (.Values.vault.databaseMaxConnections | toString)) -}}
 {{- fail "vault.databaseMaxConnections must be an integer between 1 and 100" -}}

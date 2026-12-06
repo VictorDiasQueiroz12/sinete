@@ -1,9 +1,7 @@
 [console]
 listen = "0.0.0.0:7443"
 origin = "https://console.localhost:7443"
-sso_only = true
-# Sessions are read through the Vault. "database" is the rollback.
-session_source = "vault"
+# Sessions are always read through the Vault (custody_gateway.session_url).
 
 [console.tls]
 cert_path = "/etc/sinete/console.pem"

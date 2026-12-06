@@ -292,13 +292,40 @@ NEAR_MISSES = [
 ]
 # Pages and routes that stay with the Console.
 STAYS_WITH_CONSOLE = [
-    ("POST", "/auth/oidc/link", "application/x-www-form-urlencoded"),
-    ("POST", "/auth/login/start", "application/json"),
     ("GET", "/auth/reauth", None), ("GET", "/auth/session-status", None),
     ("GET", "/devices", None), ("HEAD", "/devices", None), ("GET", "/account", None),
     ("GET", "/admin/users", None), ("GET", "/admin/sso", None),
     ("GET", "/assets/custody-passkeys.js", None),
 ]
+
+
+# Routes with no handler anywhere after L11 (the Console's local-passkey login,
+# invitations and the OIDC link form), and the Console's own former handling of
+# the moved routes: method, exact URI, Content-Type.
+REMOVED_ROUTES = [
+    ("POST", "/auth/oidc/link", FORM),
+    ("POST", "/auth/login/start", "application/json"),
+    ("POST", "/auth/login/finish", "application/json"),
+    ("POST", "/auth/enroll/start", "application/json"),
+    ("POST", "/auth/enroll/finish", "application/json"),
+    ("POST", "/admin/invites", FORM),
+    ("POST", f"/admin/invites/{USER_ID}/revoke", FORM),
+    ("GET", "/claim", None),
+    ("HEAD", "/claim", None),
+    ("GET", "/claim?invite=x", None),
+    # The Console used to serve the callback for HEAD as well as GET.
+    ("HEAD", "/auth/oidc/callback", None),
+    ("HEAD", "/auth/oidc/callback?code=one-time&state=opaque", None),
+]
+
+
+def verify_removed_routes(port, context, fixture):
+    """Removed routes get 404 and reach neither the Console nor the Vault fixture."""
+    before = len(hits(fixture))
+    for method, path, content_type in REMOVED_ROUTES:
+        status, _, _ = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
+        check(status == 404, method, path, status)
+    check(len(hits(fixture)) == before, "a removed route reached an upstream")
 
 
 def verify_login_to_vault(port, context, fixture):
@@ -426,37 +453,6 @@ def verify_machine_to_vault(port, context, fixture):
         check(status == 415, method, path, status)
 
 
-def verify_login_to_console(port, context, fixture, before):
-    """The rollback: LOGIN_UPSTREAM=console serves the four routes as before the switch."""
-    for method, path, content_type in ALL_MOVED + [("HEAD", "/auth/oidc/callback", None)]:
-        status, _, raw = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
-        check(status == 200, method, path, status)
-        if method != "HEAD":
-            check(raw == f"console fixture {method} {path}".encode("ascii"), method, path, raw)
-    for method, path in [("POST", "/auth/oidc/login?x=1"), ("GET", "/auth/oidc/callback/"),
-                         ("POST", "/auth%2Foidc/login"), ("GET", "/vault/")]:
-        status, _, _ = exchange(port, context, method, path, BROWSER_HEADERS)
-        check(status == 404, method, path, status)
-    status, _, raw = exchange(port, context, "GET", "/a1/upload", BROWSER_HEADERS)
-    check(status == 200 and json.loads(raw)["fixture"] == "vault", status)
-    for method, path, content_type in STAYS_WITH_CONSOLE:
-        status, _, _ = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
-        check(status == 200, method, path, status)
-    seen = hits(fixture)[len(before):]
-    for method, path, _ in ALL_MOVED:
-        check(f"console {method} {path}" in seen, method, path)
-        check(f"vault {method} {path}" not in seen, method, path)
-
-
-def verify_login_unknown_upstream(port, context):
-    """Any other value routes no login request (fail closed) and leaves the rest alone."""
-    for method, path, content_type in ALL_MOVED + [("HEAD", "/auth/oidc/callback", None)]:
-        status, _, _ = exchange(port, context, method, path, BROWSER_HEADERS, content_type)
-        check(status == 404, method, path, status)
-    status, _, raw = exchange(port, context, "GET", "/login", BROWSER_HEADERS)
-    check(status == 200 and raw == b"console fixture GET /login", status)
-
-
 def exchange_edge(port, context, hostname, edge_certificate=None):
     with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
         with context.wrap_socket(connection, server_hostname=hostname) as encrypted:
@@ -512,11 +508,8 @@ def check_routing():
         fixtures = generate_test_pki(scratch)
         project, compose, env = compose_project(scratch)
         gateway = project + "-gateway"
-        rollback = project + "-rollback"
-        unknown = project + "-unknown"
         fixture = project + "-fixture"
         try:
-            # No LOGIN_UPSTREAM here: the Compose default is the Vault.
             port = start_gateway(compose, env, gateway)
             subprocess.run(
                 ["docker", "run", "--rm", "--detach", "--name", fixture,
@@ -538,18 +531,11 @@ def check_routing():
             print("Gateway HTTPS, exact HTTP routes, ALPN passthrough and device mTLS passed.")
 
             verify_login_to_vault(port, browser, fixture)
-            before = hits(fixture)
+            verify_removed_routes(port, browser, fixture)
 
-            console_port = start_gateway(compose, env, rollback, ["LOGIN_UPSTREAM=console"])
-            wait_for_console(console_port, browser)
-            verify_login_to_console(console_port, browser, fixture, before)
-
-            other_port = start_gateway(compose, env, unknown, ["LOGIN_UPSTREAM=other"])
-            wait_for_console(other_port, browser)
-            verify_login_unknown_upstream(other_port, browser)
-            print(f"Login routes: {CHECKS} checks passed (vault, console rollback, unknown value).")
+            print(f"Login routes: {CHECKS} checks passed (Vault routes, removed routes).")
         finally:
-            subprocess.run(["docker", "rm", "--force", fixture, gateway, rollback, unknown],
+            subprocess.run(["docker", "rm", "--force", fixture, gateway],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                            timeout=30)
             subprocess.run(compose + ["down"], env=env, check=True, timeout=30)

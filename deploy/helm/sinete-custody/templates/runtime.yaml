@@ -9,26 +9,20 @@
   (dict "name" $s.consoleTls "items" (dict "tls.crt" "server/tls.crt" "tls.key" "server/tls.key"))
   (dict "name" $s.consoleVaultClient "items" (dict "ca.crt" "vault/ca.crt" "tls.crt" "vault/tls.crt" "tls.key" "vault/tls.key"))
   (dict "name" $s.consoleDatabase "items" (dict "url" "db/url"))
-  (dict "name" $s.consoleOidc "items" (dict "oidc.toml" "oidc/config.toml"))
 }}
-{{- with $s.consoleOidcClientSecret }}
-{{- $consoleSecrets = append $consoleSecrets (dict "name" . "items" (dict "client-secret" "oidc/client-secret")) }}
-{{- end }}
-{{- with $s.consoleOidcCa }}
-{{- $consoleSecrets = append $consoleSecrets (dict "name" . "items" (dict "ca.crt" "oidc/ca.crt")) }}
-{{- end }}
+{{- /* The Console does not read the identity provider's configuration: only the Vault (and the policy Job) do. */ -}}
 {{- $vaultSecrets := list
   (dict "name" $s.vaultTls "items" (dict "tls.crt" "server/tls.crt" "tls.key" "server/tls.key"))
   (dict "name" $s.vaultClientCa "items" (dict "ca.crt" "clients/ca.crt"))
   (dict "name" $s.vaultDatabase "items" (dict "url" "db/url"))
   (dict "name" $s.vaultKek "items" (dict "key" "kek/key"))
-  (dict "name" $s.consoleOidc "items" (dict "oidc.toml" "oidc/config.toml"))
+  (dict "name" $s.oidcPolicy "items" (dict "oidc.toml" "oidc/config.toml"))
 }}
-{{- /* The Vault serves the login, so it reads the same policy file, client secret and CA as the Console (same Secrets, same paths). */ -}}
-{{- with $s.consoleOidcClientSecret }}
+{{- /* The Vault serves the login, so it reads the policy file, client secret and CA. */ -}}
+{{- with $s.oidcClientSecret }}
 {{- $vaultSecrets = append $vaultSecrets (dict "name" . "items" (dict "client-secret" "oidc/client-secret")) }}
 {{- end }}
-{{- with $s.consoleOidcCa }}
+{{- with $s.oidcCa }}
 {{- $vaultSecrets = append $vaultSecrets (dict "name" . "items" (dict "ca.crt" "oidc/ca.crt")) }}
 {{- end }}
 {{- $edgeSecrets := list }}
@@ -75,12 +69,16 @@ metadata:
   labels:
     {{- include "sinete-custody.selector" $ctx | nindent 4 }}
 spec:
-  {{- if eq $component "console" }}
-  # Each Console process encrypts in-flight OIDC logins with its own key.
-  replicas: 1
+  replicas: {{ $values.replicas }}
+  {{- if and (eq $component "console") (eq (int $values.replicas) 1) }}
+  # The Console holds no login state since the login moved to the Vault, so it
+  # no longer has to be a single Pod. The default stays 1 because nothing in
+  # the chart has been measured with more, and with one replica Recreate lets
+  # the optional release-catalog claim (console.releaseCacheClaim, which may be
+  # ReadWriteOnce) move between Pods during an update. Raise console.replicas
+  # (and the claim's access mode if it is used) to run more.
   strategy: {type: Recreate}
   {{- else }}
-  replicas: {{ $values.replicas }}
   strategy:
     rollingUpdate: {maxUnavailable: 0, maxSurge: 1}
   {{- end }}
@@ -112,7 +110,7 @@ spec:
             - {name: NGINX_ENVSUBST_TEMPLATE_DIR, value: /etc/sinete/config}
             - {name: NGINX_ENTRYPOINT_LOCAL_RESOLVERS, value: "1"}
             - name: NGINX_ENVSUBST_FILTER
-              value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|LOGIN_UPSTREAM|NGINX_LOCAL_RESOLVERS)$"
+              value: "^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|NGINX_LOCAL_RESOLVERS)$"
             {{- $console := include "sinete-custody.serviceHost" (dict "root" $ "component" "console") }}
             {{- $vault := include "sinete-custody.serviceHost" (dict "root" $ "component" "vault") }}
             - {name: PUBLIC_HOST, value: {{ $.Values.publicHost | quote }}}
@@ -121,7 +119,6 @@ spec:
             - {name: CONSOLE_TLS_NAME, value: {{ $console | quote }}}
             - {name: VAULT_UPSTREAM, value: {{ printf "%s:7445" $vault | quote }}}
             - {name: VAULT_TLS_NAME, value: {{ $vault | quote }}}
-            - {name: LOGIN_UPSTREAM, value: {{ $.Values.gateway.loginUpstream | quote }}}
             {{- if $.Values.agent.enabled }}
             - {name: EDGE_UPSTREAM, value: {{ printf "%s:7404" (include "sinete-custody.serviceHost" (dict "root" $ "component" "edge")) | quote }}}
             {{- else }}
@@ -131,15 +128,9 @@ spec:
           image: {{ $.Values.image.reference | quote }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           args: ["--config", "/etc/sinete/config/sinete.toml", {{ $component | quote }}]
-          {{- if eq $component "console" }}
+          {{- if and (eq $component "console") $values.releaseCacheClaim }}
           env:
-            - {name: SINETE_CONSOLE_OIDC_CONFIG, value: /run/secrets/sinete/oidc/config.toml}
-            {{- if $values.releaseCacheClaim }}
             - {name: SINETE_RELEASE_CACHE_DIR, value: /var/lib/sinete/releases}
-            {{- end }}
-            {{- if $s.consoleOidcCa }}
-            - {name: SINETE_CONSOLE_OIDC_CA_FILE, value: /run/secrets/sinete/oidc/ca.crt}
-            {{- end }}
           {{- end }}
           {{- end }}
           {{- include "sinete-custody.containerSecurity" $ | nindent 10 }}
@@ -175,7 +166,7 @@ spec:
             {{- end }}
           readinessProbe:
             {{- if eq $component "console" }}
-            {{- /* With session_source = "vault" the Console's /readyz also asks the Vault's /internal/login/v1/ready, so a Console never goes ready against a Vault Pod without the login endpoints. */}}
+            {{- /* The Console's /readyz also asks the Vault's /internal/login/v1/ready, so a Console never goes ready against a Vault Pod without the login endpoints. */}}
             httpGet: {scheme: HTTPS, path: /readyz, port: https}
             {{- else if has $component (list "edge" "vault") }}
             httpGet: {scheme: HTTP, path: /readyz, port: health}

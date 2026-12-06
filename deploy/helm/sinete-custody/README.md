@@ -13,7 +13,7 @@ The [Workspace chart](../sinete/) is a separate installation profile.
 | Gateway | Vault ClusterIP | mTLS for the upload form, its assets and import, and for the login routes |
 | Console | Vault ClusterIP | mTLS for the private `POST /a1/delete` |
 | Console, Vault, migration and policy Jobs | PostgreSQL 18 | TLS with CA and hostname verification |
-| Console, Vault and policy Job | OIDC provider | Verified HTTPS |
+| Vault and policy Job | OIDC provider | Verified HTTPS |
 
 The gateway runs the shared route allowlist and strips browser cookies
 on the Vault proxy path for the upload. The four login routes
@@ -21,14 +21,14 @@ on the Vault proxy path for the upload. The four login routes
 `POST /auth/logout`), user disable, passkey registration, device approval and the
 agent pairing calls go to the Vault with their own header set: `Cookie`,
 `Sec-Fetch-Site` and `Accept` are forwarded and the Vault's `Set-Cookie` reaches
-the browser (`gateway.loginUpstream`, below). The Vault verifies distinct gateway and Console
+the browser. The Vault verifies distinct gateway and Console
 client identities. Health endpoints are private. The chart creates no
 Ingress or Secrets. It uses per-workload NetworkPolicies, non-root pods
 and projected secret files. The Vault alone receives the wrapping key.
-There is one Console replica because the OIDC pending-login key lives
-in-process. The Vault runs two replicas by default: its login state is shared
-through the database and a key derived from the wrapping key. A Console rollout recreates the pod, briefly interrupts
-access and invalidates in-flight logins.
+The Console holds no login state, so `console.replicas` is a value; it
+defaults to 1 and a single replica is updated by recreating the Pod, which
+briefly interrupts the pages. The Vault runs two replicas by default: its login
+state is shared through the database and a key derived from the wrapping key.
 
 ## Prepare the cluster and database
 
@@ -74,9 +74,9 @@ names the chart projects.
 | `consoleTls` | `tls.crt`, `tls.key` for the Console HTTPS server, with serverAuth EKU. |
 | `consoleVaultClient` | `ca.crt` CA bundle for the Vault server, `tls.crt` client chain and `tls.key` client key. The leaf has exact DNS SAN `sinete-custody-console` and clientAuth EKU. |
 | `consoleDatabase` | `url` with the Console runtime database URL. |
-| `consoleOidc` | `oidc.toml` with the Custody OIDC configuration. |
-| `consoleOidcClientSecret` | Optional `client-secret` for a confidential OIDC v1 client. |
-| `consoleOidcCa` | Optional `ca.crt` for a private OIDC CA. |
+| `oidcPolicy` | `oidc.toml` with the Custody OIDC configuration. |
+| `oidcClientSecret` | Optional `client-secret` for a confidential OIDC v1 client. |
+| `oidcCa` | Optional `ca.crt` for a private OIDC CA. |
 | `vaultTls` | `tls.crt`, `tls.key` for the Vault HTTPS server, with serverAuth EKU. |
 | `vaultClientCa` | `ca.crt` for the dedicated CA issuing both client leaves. Keep the CA key outside the cluster. |
 | `vaultDatabase` | `url` with the Vault runtime database URL. |
@@ -100,15 +100,16 @@ UUID stable when replacing pods or restoring the database.
 Register a single client with `https://<publicHost>/auth/oidc/callback`
 and Authorization Code with PKCE S256. Copy the [shared v1 TOML
 sample](files/oidc-v1.toml), replace the example settings, and store it as
-the `oidc.toml` key of `secrets.consoleOidc`. The chart projects the file
-and sets `SINETE_CONSOLE_OIDC_CONFIG` for both Console and the policy Job.
-The Vault Pod mounts the same file, client secret and CA at the same paths and
-reads them through `[vault.custody] oidc_config_file` and `oidc_ca_file`; it
-never reads the `SINETE_CONSOLE_OIDC_*` variables. Set
-`networkPolicy.oidcEgress` so the Console, the Vault and the policy Job can reach the provider's HTTPS
+the `oidc.toml` key of `secrets.oidcPolicy`. The chart projects the file
+and sets `SINETE_VAULT_OIDC_CONFIG` (and `SINETE_VAULT_OIDC_CA_FILE` when
+`secrets.oidcCa` is set) for the policy Job. The Vault Pod mounts the same
+file, client secret and CA and reads them through
+`[vault.custody] oidc_config_file` and `oidc_ca_file`. The Console mounts none
+of them and has no egress to the provider. Set
+`networkPolicy.oidcEgress` so the Vault and the policy Job can reach the provider's HTTPS
 discovery, token and JWKS endpoints. Discovered endpoints must share the
 origin of the configured HTTPS issuer. For a private CA use
-`secrets.consoleOidcCa`.
+`secrets.oidcCa`.
 
 By default the Vault refuses provider addresses that are loopback or private.
 For an identity provider inside the cluster or on a private network, set
@@ -120,7 +121,7 @@ ranges stay refused. With it on, `networkPolicy.oidcEgress` is what bounds
 where the Vault can connect, so name the provider narrowly (the selector form
 or a /32), not a wide CIDR. The Console config never gets this key.
 
-For a confidential v1 client, set `secrets.consoleOidcClientSecret` and
+For a confidential v1 client, set `secrets.oidcClientSecret` and
 configure `[oidc.authentication]` with `method = "client_secret_basic"`
 and `client_secret_file = "/run/secrets/sinete/oidc/client-secret"`.
 
@@ -245,32 +246,18 @@ helm template sinete-policy deploy/helm/sinete-custody \
   --set-string policy.expectedRevision=0
 ```
 
-The Console reads browser sessions from the Vault by default
-(`console.sessionSource: vault`, `session_url` on the Vault's custody listener,
-with the Console's existing client certificate). Its `/readyz` then also needs
-the Vault's `GET /internal/login/v1/ready`, so a new Console stays unready
-until the Vault Pods carry the login endpoints; upgrade both in one release.
-To roll back, set `console.sessionSource: database`. `vault.databaseMaxConnections`
+The Console always reads browser sessions from the Vault (`session_url` on
+the Vault's custody listener, required, with the Console's existing client
+certificate). Its `/readyz` also needs the Vault's
+`GET /internal/login/v1/ready`, so a new Console stays unready until the Vault
+Pods carry the login endpoints. `vault.databaseMaxConnections`
 (default 10, 1 to 100) sizes the Vault's custody database pool; measure it on
-a deployed pair.
+a deployed pair. `console.replicas` (default 1) sets the Console's Pod count.
 
-### Switch the login routes to the Vault
+The identity provider's redirect URI is unchanged
+(`https://<publicHost>/auth/oidc/callback`).
 
-`gateway.loginUpstream` (`vault` by default, or `console`) decides who answers
-the four login routes. The identity provider's redirect URI is unchanged
-(`https://<publicHost>/auth/oidc/callback`), so nothing changes at the provider.
-
-1. Upgrade the Vault and Console Pods first, with `gateway.loginUpstream:
-   console`. Wait until every Vault Pod is ready and the Console reports ready
-   (its `/readyz` asks the Vault's `GET /internal/login/v1/ready`).
-2. Flip the value to `vault` last and upgrade again. Only the gateway Pods
-   roll. A sign-in that was in flight at that moment must start again, because
-   the pending state belongs to the process that began it.
-3. To roll back, set `gateway.loginUpstream: console` and upgrade. The
-   Console's login code and mounts are still present, so no data needs repair.
-   Sign-ins in flight at the rollback also start again.
-
-Any other value fails to render. The same value also moves `POST /admin/users/{id}/disable`,
+The gateway routes `POST /admin/users/{id}/disable`,
 `POST /account/passkeys/start`, `POST /account/passkeys` and `POST /devices` (the
 pages stay with the Console) and the agent's `POST /agent/pair/start` and
 `POST /agent/pair/token`. The agent keeps the same URLs, so agents in the field
@@ -377,3 +364,35 @@ SSO session. When the published rule requires MFA, the user confirms their
 own identity through SSO. Roll certificate and key consumers with their
 `secretRevision` settings after coordinating trust changes. Preserve the
 Vault wrapping key and the separate Edge audit key.
+
+## Upgrading from the previous release
+
+Removed or renamed, with what to do:
+
+| Was | Now |
+|---|---|
+| `console.sso_only` in `sinete.toml` | removed; delete it (the chart no longer writes it) |
+| `console.session_source` in `sinete.toml` | removed; delete it (the chart no longer writes it) |
+| chart value `console.sessionSource` | removed; rendering fails while it is set |
+| chart value `gateway.loginUpstream` | removed; the gateway always sends the login routes to the Vault; rendering fails while it is set |
+| gateway variable `LOGIN_UPSTREAM` | removed |
+| `secrets.consoleOidc` | `secrets.oidcPolicy` (the Secret itself is unchanged) |
+| `secrets.consoleOidcCa` | `secrets.oidcCa` |
+| `secrets.consoleOidcClientSecret` | `secrets.oidcClientSecret` |
+| `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` in the policy Job | `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` (the chart sets them) |
+
+Also:
+
+- `console.sso_only` and `console.session_source` in `sinete.toml` are removed
+  keys. A configuration file that still has either one stops the Console at
+  startup as an unknown key. Delete both lines.
+- `[console.custody_gateway] session_url` is required: the Console reads every
+  session from the Vault.
+- The Console no longer mounts the OIDC policy file, client secret or CA and has
+  no network path to the identity provider. Only the Vault (and the policy Job)
+  reach it.
+- `console.replicas` is new (default 1).
+- Rollback means installing the previous release: its binaries and its
+  configuration files and values. The database grants are untouched until the
+  contract release, so the previous binaries still work. Sign-ins in flight at a
+  rollback start again.

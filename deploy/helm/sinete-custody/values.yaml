@@ -19,11 +19,6 @@ clusterDomain: cluster.local
 gateway:
   image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
   secretRevision: ""
-  # Where the gateway sends the login routes (POST /auth/oidc/login, GET
-  # /auth/oidc/callback, POST /auth/oidc/reauth, POST /auth/logout): "vault"
-  # (the default) or "console". Set it to "console" to roll back. Flip it to
-  # "vault" only after every Vault Pod carries the login endpoints.
-  loginUpstream: vault
   replicas: 2
   serviceAnnotations: {}
   loadBalancerClass: ""
@@ -36,10 +31,9 @@ gateway:
     limits: {memory: 128Mi}
 
 console:
-  # Where the Console reads browser sessions from: "vault" asks the Vault's
-  # /internal/login/v1/session (the default); "database" is the rollback and
-  # reads the tables directly. Removed in a later slice.
-  sessionSource: vault
+  # Number of Console Pods. The Console holds no login state; see the comment
+  # in templates/runtime.yaml for why the default is 1.
+  replicas: 1
   # Optional existing PVC with a populated release catalog, mounted read-only.
   releaseCacheClaim: ""
   # Rollout marker for updates to externally managed Secrets.
@@ -91,10 +85,10 @@ secrets:
   consoleTls: sinete-custody-console-tls
   consoleVaultClient: sinete-custody-console-vault-client
   consoleDatabase: sinete-custody-console-db
-  consoleOidc: sinete-custody-oidc
-  consoleOidcCa: ""
+  oidcPolicy: sinete-custody-oidc
+  oidcCa: ""
   # Optional Secret with a client-secret key for a confidential OIDC v1 client.
-  consoleOidcClientSecret: ""
+  oidcClientSecret: ""
   vaultTls: sinete-custody-vault-tls
   vaultClientCa: sinete-custody-vault-client-ca
   vaultDatabase: sinete-custody-vault-db
@@ -126,7 +120,8 @@ networkPolicy:
       k8s-app: kube-dns
     port: 53
   # Required for runtime and policy. Allow access to OIDC discovery, token and JWKS.
-  # Applies to the Console, the Vault and the policy Job.
+  # Applies to the Vault and the policy Job. The Console does not reach the
+  # identity provider.
   oidcEgress: []
   # Required when the agent is enabled. Keep CIDRs scoped to approved
   # portals and reconcile them with DNS changes.

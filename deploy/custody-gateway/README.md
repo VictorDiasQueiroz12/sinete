@@ -33,30 +33,30 @@ a cross-site `Sec-Fetch-Site`. The gateway never forwards `Cookie` and answers
 originated call), hides `Set-Cookie`, accepts JSON only and bodies up to 1 KiB.
 Agents in the field keep the same URLs and need no change.
 
-`LOGIN_UPSTREAM` (Compose: `SINETE_CUSTODY_LOGIN_UPSTREAM`, default `vault`)
-selects the target. `console` is the rollback: the gateway serves the four
-routes from the Console as before. Any other value routes none of them.
+All of these routes go to the Vault unconditionally; the Console has no handler
+for them. The gateway has no route for the paths nothing serves any more: `POST /auth/oidc/link`, `POST /auth/login/{start,finish}`,
+`POST /auth/enroll/{start,finish}`, `/admin/invites*` and `/claim`; they get
+`404` and reach no upstream.
+
+A rollback is a rollback to the previous release: its binaries and its
+configuration files. The database grants are untouched until the contract
+release, so the previous binaries still work. See "Upgrading from the previous
+release" below.
 
 - The identity provider's redirect URI is unchanged: the callback is still
   `https://<public host>/auth/oidc/callback`.
-- The Vault needs the Console's OIDC file (Compose mounts `console/oidc.toml`
-  into it) and, for a private provider CA, `SINETE_VAULT_OIDC_CA_FILE` pointing
-  at a file under `vault/`. Without them it answers `404`/`503` on these routes.
-- Flip the gateway last: start Console and Vault from this release first (with
-  `SINETE_CUSTODY_LOGIN_UPSTREAM=console` on an existing installation), check
-  that the Vault is ready (`/internal/login/v1/ready` through the Console's
-  `/readyz`), then remove the variable (or set `vault`) and recreate only the
-  gateway: `docker compose up -d --force-recreate gateway`.
-- Sign-ins in flight at the switch, and at a rollback, must start again.
-- Roll back by setting `SINETE_CUSTODY_LOGIN_UPSTREAM=console` and recreating
-  the gateway. The Console's login code is still in place.
+- The Vault needs the OIDC file (Compose mounts `console/oidc.toml` into it;
+  the Console does not mount or read it) and, for a private provider CA,
+  `oidc_ca_file` (or `SINETE_VAULT_OIDC_CA_FILE`) pointing at a file under `vault/`. Without them it answers `404`/`503` on these routes.
+- Start the Vault and the Console from this release together with the gateway
+  configuration; the Console's `/readyz` asks the Vault's
+  `/internal/login/v1/ready`.
+- Sign-ins in flight at an upgrade or a rollback must start again.
+- `[console.custody_gateway] session_url` is required.
 - Two-origin mode (a separate `vault_origin` host) is not supported with login in
   the Vault: the `__Host-` session cookie belongs to one host.
-- `LOGIN_UPSTREAM=console` sends every moved route back to the Console, the
-  agent's pairing calls included; any other value routes none of them.
 - A further browser route goes in as one line in the `$vault_login_route` map
-  (plus its media rule and its rollback line in `$console_login_route`),
-  removed from `$console_route`.
+  (plus its media rule), removed from `$console_route`.
 
 ## Local SSO lab
 
@@ -64,8 +64,8 @@ The lab in [`deploy/local-sso`](../local-sso/README.md) runs in this layout:
 Keycloak, the Console and the Vault behind this gateway at one origin,
 `https://console.localhost:7443`. The Vault answers the login routes and has
 `allow_private_addresses = true`, because the lab's identity provider is on a
-loopback address. Two-origin mode is gone from the lab. The lab is not run by
-CI; only the gateway template, the chart and the Compose profile are.
+loopback address. Two-origin mode is gone from the lab. The lab is not run by CI; only the gateway template, the chart and the
+Compose profile are.
 
 Requires Bash, Python 3.9+, OpenSSL with `req -addext`, Docker Compose 2.24.4+
 and a Sinete image built from a revision that serves the Vault login routes.
@@ -79,9 +79,7 @@ bash deploy/local-sso/lab.sh compose up -d
 
 `lab.sh prepare` also creates the gateway's certificates and the Vault's
 gateway-mode configuration in `custody-gateway/` of the lab state directory
-(it rewrites the Vault configuration on every run). Setting
-`SINETE_LOCAL_SSO_LOGIN_UPSTREAM=console` before `compose up -d` sends the login
-routes to the Console, which is the rollback.
+(it rewrites the Vault configuration on every run).
 
 The lab keeps the alpha.2 OIDC file. Its Keycloak ACR `1` represents a
 password login and is suitable only for this legacy lab profile. Use an
@@ -129,7 +127,8 @@ issuer. Use a dedicated client CA trusted by Vault and two distinct client
 keys. The gateway client needs EKU `clientAuth` and SAN DNS
 `sinete-custody-gateway`. The Console client needs EKU `clientAuth` and SAN
 DNS `sinete-custody-console`. If your IdP uses a private CA, mount its CA in
-`console/` and set `SINETE_CONSOLE_OIDC_CA_FILE` in the Console service.
+`vault/` and point the Vault at it (`oidc_ca_file`); the Console does not
+reach the provider.
 
 Set `SINETE_CUSTODY_HOST` to the public DNS hostname. Compose uses it for
 the gateway and generates the Console and Vault TOML files with the same
@@ -179,12 +178,12 @@ backups need.
 
 Copy the [shared v1 TOML sample](oidc-v1.toml) to `console/oidc.toml` in
 the external state directory and replace all example values. Compose passes
-the file to Console through `SINETE_CONSOLE_OIDC_CONFIG`. Register one client
+the file to the Vault (`oidc_config_file`); the Console does not read it. Register one client
 for Authorization Code with PKCE S256 and the exact callback
 `https://sinete.example.com/auth/oidc/callback` (use your public origin).
 V1 defaults to a public client. For a confidential client, use
 `[oidc.authentication]` with `method = "client_secret_basic"` and point
-`client_secret_file` to a protected file under `/run/sinete/`. Console
+`client_secret_file` to a protected file in `vault/` (mounted at `/run/sinete/`). The Vault
 obtains the authorization, token and JWKS endpoints from
 `<issuer>/.well-known/openid-configuration`. Use the exact HTTPS issuer
 published by the provider. All three endpoints must share the issuer's
@@ -381,3 +380,22 @@ a rule that requires fresh confirmation. Recreate the consuming containers
 after rotating certificates or updating the application pack, with trust
 updated at both ends. Keep the Vault wrapping key and Edge audit key stable
 when replacing containers.
+
+## Upgrading from the previous release
+
+Removed or renamed, with what to do:
+
+| Was | Now |
+|---|---|
+| gateway variable `LOGIN_UPSTREAM` | removed; the gateway always sends the login, passkey, user-disable and pairing routes to the Vault (remove it from your gateway environment) |
+| Compose variable `SINETE_CUSTODY_LOGIN_UPSTREAM` | removed |
+| `console.sso_only` in `sinete.toml` | removed; a file that still has it fails at startup as an unknown key |
+| `console.session_source` in `sinete.toml` | removed; same |
+| `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` (or `oidc_config_file` and `oidc_ca_file` in `[vault.custody]`); the Console service no longer sets them |
+| `[console.custody_gateway] session_url` | now required |
+
+The Console no longer mounts the OIDC policy file or CA and has no need to reach
+the identity provider; only the Vault does. Rolling back means the previous
+release's binaries and its configuration files. The Compose files and the local
+lab in this directory and in `deploy/local-sso` are not run by CI; only the
+gateway template, the chart and the Compose profile render are.

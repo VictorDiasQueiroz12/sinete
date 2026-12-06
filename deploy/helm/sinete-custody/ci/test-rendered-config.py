@@ -21,7 +21,8 @@ def check_agent(contents, storage, console_address, vault_host):
     assert not custody.get("disable_database_tls_for_local_dev", False)
 
     assert console["console"]["listen"] == console_address
-    assert console["console"]["sso_only"] is True
+    # The keys removed from the Console configuration are absent.
+    assert "sso_only" not in console["console"] and "session_source" not in console["console"]
     assert console["console"]["approval_vault_endpoint"] == internal_vault
     assert console["console"]["usage_approval_quorum"] == vault["vault"]["approvals"]["required"] == 2
     assert console["database"]["console_url_file"] == storage["url"]
@@ -110,8 +111,8 @@ def projected_sources(pod):
     }
 
 
-def check_login_wiring(data, session_source, max_connections, optional, oidc, private=False):
-    """The Vault carries the login inputs, the Console keeps its own, and the source is wired.
+def check_login_wiring(data, max_connections, optional, oidc, private=False, replicas=1):
+    """The Vault carries the login inputs, the Console carries none, and the source is wired.
 
     `optional` is "with" when the CA and client-secret Secrets are set, "without" when not.
     `oidc` names which `oidcEgress` form the profile uses (a key of OIDC_RULES).
@@ -121,15 +122,19 @@ def check_login_wiring(data, session_source, max_connections, optional, oidc, pr
     config_paths = "/run/secrets/sinete/oidc"
     with_optional = optional == "with"
 
-    # Replicas (D10): the Vault shares its login state, the Console keeps its own.
+    # Replicas (D10): the Vault shares its login state; the Console's count is a value (default 1).
     console_deployment = resources["Deployment", "sinete-custody-console"]["spec"]
     assert resources["Deployment", "sinete-custody-vault"]["spec"]["replicas"] == 2
-    assert console_deployment["replicas"] == 1
-    assert console_deployment["strategy"] == {"type": "Recreate"}
+    if replicas == 1:
+        assert console_deployment["replicas"] == 1
+        assert console_deployment["strategy"] == {"type": "Recreate"}
+    else:
+        assert console_deployment["replicas"] == replicas
+        assert console_deployment["strategy"]["rollingUpdate"] == {"maxUnavailable": 0, "maxSurge": 1}
 
     # Console configuration: the source and the session endpoint on the custody listener.
     console = tomllib.loads(resources["ConfigMap", "sinete-custody-console"]["data"]["sinete.toml"])
-    assert console["console"]["session_source"] == session_source
+    assert "session_source" not in console["console"] and "sso_only" not in console["console"]
     gateway = console["console"]["custody_gateway"]
     assert gateway["session_url"] == f"https://{vault_host}:7445/internal/login/v1/session"
     assert gateway["delete_url"] == f"https://{vault_host}:7445/a1/delete"
@@ -137,7 +142,7 @@ def check_login_wiring(data, session_source, max_connections, optional, oidc, pr
     assert gateway["cert_path"] == "/run/secrets/sinete/vault/tls.crt"
     assert gateway["key_path"] == "/run/secrets/sinete/vault/tls.key"
 
-    # The Console's readiness is /readyz, which with session_source = "vault" asks the
+    # The Console's readiness is /readyz, which asks the
     # Vault's /internal/login/v1/ready, so it does not go ready against an old Vault Pod.
     console_container = pod_of(resources, "console")["containers"][0]
     assert console_container["readinessProbe"]["httpGet"] == {"scheme": "HTTPS", "path": "/readyz", "port": "https"}
@@ -153,9 +158,9 @@ def check_login_wiring(data, session_source, max_connections, optional, oidc, pr
     assert custody.get("allow_private_addresses") is (True if private else None)
     assert "allow_private_addresses" not in json.dumps(console)
     vault_container = pod_of(resources, "vault")["containers"][0]
-    assert not any(var["name"].startswith("SINETE_CONSOLE_OIDC") for var in vault_container.get("env", []))
+    assert not any("OIDC" in var["name"] for var in vault_container.get("env", []))
 
-    # Mounts: same Secrets and files as the Console, read-only, mode 0440, no environment secrets.
+    # Mounts: read-only, mode 0440, no environment secrets.
     for component in ("console", "vault"):
         container = pod_of(resources, component)["containers"][0]
         assert {"name": "secrets", "mountPath": "/run/secrets/sinete", "readOnly": True} in container["volumeMounts"]
@@ -166,8 +171,10 @@ def check_login_wiring(data, session_source, max_connections, optional, oidc, pr
     if with_optional:
         expected["oidc/ca.crt"] = ("test-oidc-ca", "ca.crt")
         expected["oidc/client-secret"] = ("test-oidc-client-secret", "client-secret")
-    for files in (console_files, vault_files):
-        assert {path: ref for path, ref in files.items() if path.startswith("oidc/")} == expected
+    # The Vault mounts the provider's files; the Console mounts none of them (L11).
+    assert {path: ref for path, ref in vault_files.items() if path.startswith("oidc/")} == expected
+    assert not [path for path in console_files if path.startswith("oidc/")]
+    assert not any("OIDC" in var["name"] for var in console_container.get("env", []))
     # The Vault's own mounts are still there.
     assert {"server/tls.crt", "server/tls.key", "clients/ca.crt", "db/url", "kek/key"} <= vault_files.keys()
     # Secret names appear only as projections, never in a ConfigMap.
@@ -175,22 +182,22 @@ def check_login_wiring(data, session_source, max_connections, optional, oidc, pr
         if name[0] == "ConfigMap":
             assert "test-oidc-client-secret" not in json.dumps(resource)
 
-    # NetworkPolicy: the Vault's only new egress is the oidcEgress rules; the Console keeps them.
+    # NetworkPolicy: the Vault's egress after DNS and the database is the oidcEgress rules; the Console has none of them.
     rules = OIDC_RULES[oidc]
     vault_egress = resources["NetworkPolicy", "sinete-custody-vault"]["spec"]["egress"]
     console_egress = resources["NetworkPolicy", "sinete-custody-console"]["spec"]["egress"]
     assert vault_egress[0]["ports"] == [{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]
     assert vault_egress[1]["ports"] == [{"protocol": "TCP", "port": 5432}]
     assert vault_egress[2:] == rules
-    assert console_egress[-len(rules):] == rules
+    for rule in rules:
+        assert rule not in console_egress
 
 
-def check_gateway(data, upstream, chart_template, compose_template):
-    """The gateway selects the login upstream by one environment value.
+def check_gateway(data, chart_template, compose_template):
+    """The moved routes go to the Vault unconditionally.
 
-    Compose and the chart ship the same NGINX template (the chart's copy is a
-    link to the Compose file; both are read and compared here). The Deployment
-    gets `LOGIN_UPSTREAM`, and the variable is among those NGINX substitutes.
+    Compose and the chart ship the same NGINX template (both are read and
+    compared here). There is no `LOGIN_UPSTREAM` variable and no rollback map.
     """
     resources = {(r["kind"], r["metadata"]["name"]): r for r in data if r}
     with open(chart_template, encoding="utf-8") as chart, open(compose_template, encoding="utf-8") as compose:
@@ -198,31 +205,24 @@ def check_gateway(data, upstream, chart_template, compose_template):
         assert template == compose.read()
     rendered = resources["ConfigMap", "sinete-custody-gateway"]["data"]["default.conf.template"]
     assert rendered.strip() == template.strip()
-    # Both routes of the switch are in the template and keyed on the variable.
-    assert template.count('"${LOGIN_UPSTREAM}:$request_method:$request_uri"') == 3
-    assert "~^vault:POST:/auth/oidc/login$" in template
-    assert "~^console:POST:/auth/(?:logout|oidc/(?:login|reauth))$" in template
+    assert "LOGIN_UPSTREAM" not in template and "console_login_route" not in template
+    assert "~^POST:/auth/oidc/login$" in template
     container = pod_of(resources, "gateway")["containers"][0]
     env = {var["name"]: var.get("value") for var in container["env"]}
-    assert env["LOGIN_UPSTREAM"] == upstream
-    assert "|LOGIN_UPSTREAM|" in env["NGINX_ENVSUBST_FILTER"]
-    # The moved routes are no longer in the Console map: only the selected map serves them.
+    assert "LOGIN_UPSTREAM" not in env
+    assert "LOGIN_UPSTREAM" not in env["NGINX_ENVSUBST_FILTER"]
     console_map = template.split("map \"$request_method:$request_uri\" $console_route {")[1].split("\n}\n")[0]
     for moved in ("auth/oidc/callback", "oidc/(?:login|reauth", "auth/(?:logout", "/disable",
-                  "account/passkeys", "agent/pair", "POST|HEAD", "(?:GET|HEAD|POST):/devices"):
+                  "account/passkeys(?:", "agent/pair", "POST|HEAD", "(?:GET|HEAD|POST):/devices",
+                  "claim", "invites", "oidc/link", "enroll"):
         assert moved not in console_map, moved
     # The pages stay in it, and POST /devices is not matched by it.
     assert "~^(?:GET|HEAD):/devices$ 1;" in console_map
-    # The rollback map gives the Console every moved route back, the Vault maps
-    # list the same routes, and the machine routes have their own map.
-    rollback = template.split('$console_login_route {')[1].split("\n}\n")[0]
     vault_map = template.split('$vault_login_route {')[1].split("\n}\n")[0]
     machine_map = template.split('$vault_machine_route {')[1].split("\n}\n")[0]
-    for route in ("account/passkeys(?:/start)?", "agent/pair/(?:start|token)|devices", "/admin/users/[0-9A-Fa-f-]+/disable"):
-        assert route in rollback, route
     for route in ("/admin/users/[0-9A-Fa-f-]+/disable$", "/account/passkeys(?:/start)?$", "POST:/devices$"):
         assert route in vault_map, route
-    assert "agent/pair/(?:start|token)$" in machine_map and "~^vault:" in machine_map
+    assert "agent/pair/(?:start|token)$" in machine_map
     assert "agent/pair" not in vault_map
 
 
@@ -244,22 +244,24 @@ def check_compose(data):
     assert [str(port["published"]) for port in data["services"]["gateway"]["ports"]] == ["443"]
     # The Compose Vault carries the login endpoints: it reads the Console's OIDC
     # file and the Console reads sessions through it. The gateway sends the login
-    # routes to the Vault unless SINETE_CUSTODY_LOGIN_UPSTREAM says otherwise.
+    # routes to the Vault; no other value of the variable routes them.
     console = tomllib.loads(configs["console"])
-    assert console["console"]["session_source"] == "vault"
+    assert "session_source" not in console["console"]
     assert console["console"]["custody_gateway"]["session_url"] == "https://vault:7445/internal/login/v1/session"
     assert tomllib.loads(configs["vault"])["vault"]["custody"]["oidc_config_file"] == "/run/sinete-oidc/config.toml"
-    assert data["services"]["gateway"]["environment"]["LOGIN_UPSTREAM"] == "vault"
+    assert "LOGIN_UPSTREAM" not in data["services"]["gateway"]["environment"]
     vault_mounts = {mount["target"]: mount["source"] for mount in data["services"]["vault"]["volumes"]}
     assert vault_mounts["/run/sinete-oidc/config.toml"] == "/run/test-custody/console/oidc.toml"
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "login":
-        source, connections, optional, oidc = sys.argv[2:6]
-        private = sys.argv[6:] == ["private"]
-        check_login_wiring(json.load(sys.stdin), source, int(connections), optional, oidc, private)
+        connections, optional, oidc = sys.argv[2:5]
+        extra = sys.argv[5:]
+        private = "private" in extra
+        replicas = next((int(arg.split("=")[1]) for arg in extra if arg.startswith("replicas=")), 1)
+        check_login_wiring(json.load(sys.stdin), int(connections), optional, oidc, private, replicas)
     elif sys.argv[1] == "gateway":
-        check_gateway(json.load(sys.stdin), *sys.argv[2:5])
+        check_gateway(json.load(sys.stdin), *sys.argv[2:4])
     else:
         {"helm": check_helm, "compose": check_compose}[sys.argv[1]](json.load(sys.stdin))

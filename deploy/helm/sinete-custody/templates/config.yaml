@@ -2,7 +2,6 @@
 [console]
 listen = "0.0.0.0:7403"
 {{ include "sinete-custody.consoleOriginConfig" . }}
-session_source = {{ .Values.console.sessionSource | toJson }}
 {{- if .Values.agent.enabled }}
 approval_vault_endpoint = {{ printf "https://%s:7411" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
 usage_approval_quorum = {{ int .Values.agent.approvalQuorum }}
@@ -35,7 +34,6 @@ ca_file = "/run/secrets/sinete/db/ca.crt"
 
 {{- define "sinete-custody.consoleOriginConfig" -}}
 origin = {{ printf "https://%s" .Values.publicHost | toJson }}
-sso_only = true
 {{- end -}}
 
 {{- define "sinete-custody.vaultConfig" -}}
@@ -83,7 +81,7 @@ oidc_config_file = "/run/secrets/sinete/oidc/config.toml"
 {{- if .Values.vault.oidcAllowPrivateAddresses }}
 allow_private_addresses = true
 {{- end }}
-{{- if .Values.secrets.consoleOidcCa }}
+{{- if .Values.secrets.oidcCa }}
 oidc_ca_file = "/run/secrets/sinete/oidc/ca.crt"
 {{- end }}
 cert_path = "/run/secrets/sinete/server/tls.crt"

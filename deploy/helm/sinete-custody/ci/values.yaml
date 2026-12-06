@@ -5,8 +5,8 @@ vault:
   kekId: "444c6932-b565-47f4-a76a-a2db1d2bee78"
 secrets:
   postgresCa: test-postgres-ca
-  consoleOidcCa: test-oidc-ca
-  consoleOidcClientSecret: test-oidc-client-secret
+  oidcCa: test-oidc-ca
+  oidcClientSecret: test-oidc-client-secret
 postgres:
   cidrs: ["192.0.2.10/32"]
 networkPolicy:

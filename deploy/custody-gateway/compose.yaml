@@ -14,8 +14,6 @@ services:
       VAULT_UPSTREAM: vault:7445
       VAULT_TLS_NAME: vault
       EDGE_UPSTREAM: "127.0.0.1:1"
-      # Roll the login routes back to the Console with SINETE_CUSTODY_LOGIN_UPSTREAM=console.
-      LOGIN_UPSTREAM: ${SINETE_CUSTODY_LOGIN_UPSTREAM:-vault}
     networks: [ingress, custody]
     ports:
       - "${SINETE_CUSTODY_BIND:-127.0.0.1}:443:8443"
@@ -29,7 +27,6 @@ services:
       - source: console
         target: /etc/sinete/console.toml
     environment:
-      SINETE_CONSOLE_OIDC_CONFIG: /run/sinete/oidc.toml
       SINETE_RELEASE_CACHE_DIR: /run/sinete/releases
     networks: [custody, egress]
     volumes:
@@ -48,7 +45,7 @@ services:
     networks: [custody, egress]
     volumes:
       - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/vault:/run/sinete:ro
-      # The Vault serves the login routes and reads the Console's OIDC file.
+      # The Vault serves the login routes and reads the OIDC file; the Console does not mount it.
       - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/console/oidc.toml:/run/sinete-oidc/config.toml:ro
     read_only: true
     cap_drop: [ALL]
@@ -72,9 +69,7 @@ configs:
       [console]
       listen = "0.0.0.0:7443"
       origin = "https://${SINETE_CUSTODY_HOST:?Set the public DNS name}"
-      sso_only = true
-      # Browser sessions are read through the Vault. "database" is the rollback.
-      session_source = "vault"
+      # Browser sessions are always read through the Vault (custody_gateway.session_url).
 
       [console.tls]
       cert_path = "/run/sinete/server.crt"
