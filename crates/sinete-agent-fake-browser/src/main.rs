@@ -31,6 +31,11 @@ use std::{
 
 /// First argument of the process that writes into the profile late.
 const LATE_WRITER: &str = "--sinete-late-writer";
+/// First argument of the short-lived process that starts the late writer, so
+/// that the writer is not a child of the browser: it outlives the browser
+/// even when the agent ends the browser's whole process tree, as a helper
+/// that detached itself does.
+const LATE_SPAWNER: &str = "--sinete-late-spawner";
 /// The longest the helper lives without being told to stop.
 const LIFETIME: Duration = Duration::from_secs(180);
 /// How often the helper looks for `quit`.
@@ -52,6 +57,19 @@ fn run() -> io::Result<u8> {
         .ok_or_else(|| io::Error::other("the executable has no directory"))?
         .to_path_buf();
     let arguments: Vec<OsString> = env::args_os().skip(1).collect();
+    if arguments.first().is_some_and(|first| first == LATE_SPAWNER) {
+        let profile = arguments
+            .get(1)
+            .ok_or_else(|| io::Error::other("no profile for the late spawner"))?;
+        Command::new(&executable)
+            .arg(LATE_WRITER)
+            .arg(profile)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        return Ok(0);
+    }
     if arguments.first().is_some_and(|first| first == LATE_WRITER) {
         let profile = arguments
             .get(1)
@@ -76,12 +94,13 @@ fn run() -> io::Result<u8> {
     };
     if let (Some(profile), true) = (&profile, has("late")) {
         Command::new(&executable)
-            .arg(LATE_WRITER)
+            .arg(LATE_SPAWNER)
             .arg(profile)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()?;
+            .spawn()?
+            .wait()?;
     }
     let lines: Vec<String> = arguments
         .iter()
