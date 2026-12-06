@@ -59,7 +59,7 @@ fn refuse(reason: &'static str) -> ApprovalError {
 
 /// A storage or ledger failure of the login code. Its message is fixed and
 /// carries no data.
-fn unavailable(error: super::LoginError) -> ApprovalError {
+fn unavailable(error: &super::LoginError) -> ApprovalError {
     tracing::error!(error = %error, "vault approval storage failed");
     ApprovalError::Unavailable
 }
@@ -103,7 +103,7 @@ pub(crate) async fn verify(
 ) -> Result<Approved, ApprovalError> {
     let approver = passkeys::approver(tx, session, issuer)
         .await
-        .map_err(unavailable)?
+        .map_err(|error| unavailable(&error))?
         .ok_or_else(|| refuse("approver"))?;
     if user_handle
         .is_some_and(|handle| verify_slices_are_equal(handle, &approver.user_handle).is_err())
@@ -178,7 +178,7 @@ pub(crate) async fn verify(
         .with("sign_count", sign_count.to_string()),
     )
     .await
-    .map_err(unavailable)?;
+    .map_err(|error| unavailable(&error))?;
     Ok(Approved {
         credential_id: assertion.credential_id.clone(),
         user_id: approver.primary_id,

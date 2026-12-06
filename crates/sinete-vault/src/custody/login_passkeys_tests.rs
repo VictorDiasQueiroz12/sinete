@@ -310,7 +310,7 @@ async fn an_approval_without_a_free_permit_answers_503_with_retry_after() {
         .body(Body::from(body.clone()))
         .unwrap();
     request.extensions_mut().insert(Arc::clone(&console));
-    let response = busy.oneshot(request).await.unwrap();
+    let response = busy.clone().oneshot(request).await.unwrap();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         response.headers()[header::RETRY_AFTER],
