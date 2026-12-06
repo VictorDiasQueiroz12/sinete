@@ -589,11 +589,15 @@ async fn the_same_assertion_is_accepted_once_for_a_credential_whose_counter_stay
     assert_eq!(world.ledger_head().await, before + 1, "one ledger event");
     assert_eq!(world.stored_count().await, 0);
 
-    // Another challenge with the same credential is another assertion.
+    // A fresh assertion by the same credential is another assertion, whatever
+    // challenge it covers: signing again after a failed record must work.
+    let again = world.auth.sign_assertion(RP_ID, ORIGIN, &b64(&challenge));
+    world.approve(&challenge, &again, None).await.unwrap();
+    assert_eq!(world.ledger_head().await, before + 2);
     let other = self::challenge();
     let second = world.auth.sign_assertion(RP_ID, ORIGIN, &b64(&other));
     world.approve(&other, &second, None).await.unwrap();
-    assert_eq!(world.ledger_head().await, before + 2);
+    assert_eq!(world.ledger_head().await, before + 3);
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
@@ -610,15 +614,14 @@ async fn two_valid_assertions_read_at_the_same_counter_both_succeed_and_a_replay
     // an open transaction holds the credential's row, as that approval would,
     // and commits once the late one is waiting for it.
     let mut open = world.vault.begin().await.unwrap();
-    let advanced: bool = sqlx::query_scalar(
-        "SELECT custody.vault_advance_passkey_counter($1, $2, 1, 2, sha256($3))",
-    )
-    .bind(&world.auth.credential_id)
-    .bind(&world.primary_id)
-    .bind(&first[..])
-    .fetch_one(&mut *open)
-    .await
-    .unwrap();
+    let advanced: bool =
+        sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, 1, 2, $3)")
+            .bind(&world.auth.credential_id)
+            .bind(&world.primary_id)
+            .bind(approval::assertion_fingerprint(&early))
+            .fetch_one(&mut *open)
+            .await
+            .unwrap();
     assert!(advanced);
     let (outcome, ()) = tokio::join!(world.approve(&second, &late, None), async {
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;

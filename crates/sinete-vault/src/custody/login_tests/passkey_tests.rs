@@ -232,8 +232,11 @@ async fn an_approval_on_a_session_of_another_registration_is_refused(pool: PgPoo
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn an_approval_on_an_expired_session_is_refused(pool: PgPool) {
+    // An expired session cannot hold a lease: the table refuses one.
     let seed = Seed {
         expires: "-1 minute",
+        session_role: Held::Nobody,
+        lease: "",
         ..admin_seed()
     };
     refused_for(pool, seed, Mutation::None, ORIGIN).await;
@@ -243,6 +246,7 @@ async fn an_approval_on_an_expired_session_is_refused(pool: PgPool) {
 async fn an_approval_on_a_session_that_is_not_an_administrator_session_is_refused(pool: PgPool) {
     let seed = Seed {
         session_role: Held::Nobody,
+        lease: "",
         ..admin_seed()
     };
     refused_for(pool, seed, Mutation::None, ORIGIN).await;

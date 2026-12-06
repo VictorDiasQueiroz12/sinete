@@ -7,8 +7,8 @@
 //! finds the credential of that user, verifies the assertion with
 //! `sinete_core::webauthn::verify_assertion` against the stored key and the
 //! stored counter, advances the counter with a compare-and-set
-//! (`custody.vault_advance_passkey_counter`), which also records that this
-//! credential signed this challenge so the same assertion is accepted once, even
+//! (`custody.vault_advance_passkey_counter`), which also records a fingerprint of
+//! the assertion so the same assertion is accepted once, even
 //! for an authenticator whose counter stays 0, and links an event into the
 //! ledger. The caller commits all of it or none of it.
 //!
@@ -18,7 +18,7 @@
 
 use aws_lc_rs::{
     constant_time::verify_slices_are_equal,
-    digest::{SHA256, digest},
+    digest::{Context, SHA256, digest},
 };
 use sinete_core::{
     audit::EventKind,
@@ -55,6 +55,24 @@ impl From<sqlx::Error> for ApprovalError {
 fn refuse(reason: &'static str) -> ApprovalError {
     tracing::debug!(reason, "vault approval refused");
     ApprovalError::Refused
+}
+
+/// A SHA-256 of the assertion as the authenticator made it: the authenticator
+/// data, the hash of the client data and the signature, each length-prefixed.
+/// The same assertion presented twice has the same fingerprint; a fresh one over
+/// the same challenge (another signature, usually another counter) does not.
+pub(crate) fn assertion_fingerprint(assertion: &Assertion) -> Vec<u8> {
+    let mut context = Context::new(&SHA256);
+    let client_data = digest(&SHA256, &assertion.client_data_json);
+    for part in [
+        assertion.authenticator_data.as_slice(),
+        client_data.as_ref(),
+        assertion.signature.as_slice(),
+    ] {
+        context.update(&u32::try_from(part.len()).unwrap_or(u32::MAX).to_be_bytes());
+        context.update(part);
+    }
+    context.finish().as_ref().to_vec()
 }
 
 /// A storage or ledger failure of the login code. Its message is fixed and
@@ -110,7 +128,7 @@ pub(crate) async fn verify(
     {
         return Err(refuse("user handle"));
     }
-    let challenge_sha256 = digest(&SHA256, challenge);
+    let fingerprint = assertion_fingerprint(assertion);
     let mut verified = None;
     for attempt in 0..2 {
         let (public_key, stored): (Vec<u8>, i64) = sqlx::query_as(
@@ -142,7 +160,7 @@ pub(crate) async fn verify(
                 .bind(&approver.primary_id)
                 .bind(stored)
                 .bind(i64::from(approval.sign_count))
-                .bind(challenge_sha256.as_ref())
+                .bind(&fingerprint)
                 .fetch_one(&mut **tx)
                 .await?;
         if advanced {

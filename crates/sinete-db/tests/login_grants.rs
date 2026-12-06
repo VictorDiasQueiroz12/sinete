@@ -542,7 +542,7 @@ async fn passkey(pool: &PgPool, id: &str, count: i64) -> Result<Vec<u8>, sqlx::E
     Ok(credential)
 }
 
-/// Calls the counter function with the challenge named by the move, so two
+/// Calls the counter function with the assertion named by the move, so two
 /// different moves present two different assertions.
 async fn advance(
     pool: &PgPool,
@@ -562,14 +562,14 @@ async fn advance(
     .await
 }
 
-/// As [`advance`], for the assertion over the challenge named `challenge`.
+/// As [`advance`], for the assertion named `assertion`.
 async fn advance_with(
     pool: &PgPool,
     credential: &[u8],
     user: &str,
     expected: i64,
     new: i64,
-    challenge: &str,
+    assertion: &str,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4, sha256(convert_to($5, 'UTF8')))",
@@ -578,7 +578,7 @@ async fn advance_with(
     .bind(user)
     .bind(expected)
     .bind(new)
-    .bind(challenge)
+    .bind(assertion)
     .fetch_one(pool)
     .await
 }
@@ -757,14 +757,15 @@ async fn two_calls_with_the_same_expected_counter_let_exactly_one_succeed(
     // A call that waits on the row lock of an open transaction re-reads the
     // row once it commits, and finds the counter moved.
     let mut open = vault.begin().await?;
-    let won: bool =
-        sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4)")
-            .bind(&credential)
-            .bind("user:race")
-            .bind(stored)
-            .bind(stored + 1)
-            .fetch_one(&mut *open)
-            .await?;
+    let won: bool = sqlx::query_scalar(
+        "SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4, sha256('open'::bytea))",
+    )
+    .bind(&credential)
+    .bind("user:race")
+    .bind(stored)
+    .bind(stored + 1)
+    .fetch_one(&mut *open)
+    .await?;
     assert!(won);
     let waiter = {
         let (vault, credential) = (vault.clone(), credential.clone());
@@ -790,14 +791,14 @@ async fn the_same_assertion_is_accepted_once_even_when_the_counter_stays_zero(
     // The same pair again: the counter matches (0 to 0), the pair was seen.
     assert!(!advance_with(&vault, &synced, "user:synced-once", 0, 0, "first").await?);
     assert_eq!(seen(&pool, &synced).await?, 1);
-    // Another challenge with the same credential is another assertion.
+    // Another assertion by the same credential is accepted.
     assert!(advance_with(&vault, &synced, "user:synced-once", 0, 0, "second").await?);
     assert_eq!(seen(&pool, &synced).await?, 2);
     // A refusal for another reason leaves no trace in the table.
     assert!(!advance_with(&vault, &synced, "user:synced-once", 7, 8, "third").await?);
     assert!(!advance_with(&vault, &synced, "user:other", 0, 0, "third").await?);
     assert_eq!(seen(&pool, &synced).await?, 2);
-    // A challenge hash must be 32 bytes.
+    // An assertion hash must be 32 bytes.
     let short: bool = sqlx::query_scalar(
         "SELECT custody.vault_advance_passkey_counter($1, 'user:synced-once', 0, 1, decode('00', 'hex'))",
     )
@@ -826,7 +827,7 @@ async fn the_seen_table_is_closed_to_every_application_role_and_trimmed_after_30
         assert!(!any, "{role} holds a privilege on the seen table");
         for sql in [
             "SELECT * FROM custody.passkey_assertions_seen",
-            "INSERT INTO custody.passkey_assertions_seen (credential_id, challenge_sha256)
+            "INSERT INTO custody.passkey_assertions_seen (credential_id, assertion_sha256)
              VALUES (decode('00', 'hex'), sha256('x'::bytea))",
             "DELETE FROM custody.passkey_assertions_seen",
             "UPDATE custody.passkey_assertions_seen SET seen_at = clock_timestamp()",
@@ -843,7 +844,7 @@ async fn the_seen_table_is_closed_to_every_application_role_and_trimmed_after_30
     let other = passkey(&pool, "user:trim-other", 1).await?;
     for credential in [&old, &other] {
         sqlx::query(
-            "INSERT INTO custody.passkey_assertions_seen (credential_id, challenge_sha256, seen_at)
+            "INSERT INTO custody.passkey_assertions_seen (credential_id, assertion_sha256, seen_at)
              VALUES ($1, sha256('ancient'::bytea), clock_timestamp() - interval '31 days'),
                     ($1, sha256('recent'::bytea), clock_timestamp() - interval '29 days')",
         )

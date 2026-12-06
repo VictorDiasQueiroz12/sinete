@@ -28,34 +28,37 @@ REVOKE ALL ON FUNCTION custody.vault_approver(uuid, uuid, uuid, text)
     FROM PUBLIC, sinete_console, sinete_vault, sinete_edge;
 GRANT EXECUTE ON FUNCTION custody.vault_approver(uuid, uuid, uuid, text) TO sinete_vault;
 
--- Assertions the Vault already accepted, by credential and challenge. An
+-- Assertions the Vault already accepted, by credential and a SHA-256 of the
+-- assertion itself (authenticator data, client data hash and signature). An
 -- authenticator with no counter (synced passkeys) reports 0 forever, so the
 -- counter alone cannot stop the same assertion being presented again: this
 -- table does. No application role can read or write it; only the function
 -- below, which runs as the owner, touches it.
 CREATE TABLE custody.passkey_assertions_seen (
     credential_id    bytea       NOT NULL,
-    challenge_sha256 bytea       NOT NULL CHECK (pg_catalog.octet_length(challenge_sha256) = 32),
+    assertion_sha256 bytea       NOT NULL CHECK (pg_catalog.octet_length(assertion_sha256) = 32),
     seen_at          timestamptz NOT NULL DEFAULT pg_catalog.clock_timestamp(),
-    PRIMARY KEY (credential_id, challenge_sha256)
+    PRIMARY KEY (credential_id, assertion_sha256)
 );
 
 REVOKE ALL ON custody.passkey_assertions_seen
     FROM PUBLIC, sinete_console, sinete_vault, sinete_edge;
 
 -- Moves a passkey's signature counter forward, once per assertion. The caller
--- read `p_expected` and verified an assertion over the challenge whose SHA-256
--- is `p_challenge_sha256`, carrying `p_new`. In one statement sequence, so the
+-- read `p_expected` and verified an assertion, whose SHA-256 is
+-- `p_assertion_sha256`, carrying `p_new`. In one statement sequence, so the
 -- caller's ledger event commits or rolls back with all of it:
 --   1. the credential row is locked and its counter must still be `p_expected`;
 --   2. the WebAuthn rule must hold: the counter grew, or both are 0;
---   3. the pair (credential, challenge) must not have been accepted before;
+--   3. the pair (credential, assertion) must not have been accepted before;
+--      a fresh assertion over the same challenge has other bytes and is a new
+--      approval, so signing again after a failed record works;
 --   4. the pair is recorded, rows of this credential older than 30 days are
 --      deleted, and `sign_count` and `last_used_at` are updated.
 -- It changes no other column and returns whether it changed anything; false
 -- leaves the counter and the table as they were.
 CREATE FUNCTION custody.vault_advance_passkey_counter(
-    p_credential bytea, p_user text, p_expected bigint, p_new bigint, p_challenge_sha256 bytea
+    p_credential bytea, p_user text, p_expected bigint, p_new bigint, p_assertion_sha256 bytea
 ) RETURNS boolean
 LANGUAGE plpgsql VOLATILE SECURITY DEFINER
 SET search_path = pg_catalog, pg_temp
@@ -65,7 +68,7 @@ DECLARE
     recorded bigint;
 BEGIN
     IF p_credential IS NULL OR p_user IS NULL OR p_expected IS NULL OR p_new IS NULL
-        OR p_challenge_sha256 IS NULL OR pg_catalog.octet_length(p_challenge_sha256) <> 32
+        OR p_assertion_sha256 IS NULL OR pg_catalog.octet_length(p_assertion_sha256) <> 32
         OR p_expected < 0 OR p_new < 0 OR p_new > 4294967295
         OR NOT (p_new > p_expected OR (p_new = 0 AND p_expected = 0)) THEN
         RETURN FALSE;
@@ -80,8 +83,8 @@ BEGIN
     DELETE FROM custody.passkey_assertions_seen AS seen
     WHERE seen.credential_id = p_credential
       AND seen.seen_at < pg_catalog.clock_timestamp() - interval '30 days';
-    INSERT INTO custody.passkey_assertions_seen (credential_id, challenge_sha256)
-    VALUES (p_credential, p_challenge_sha256)
+    INSERT INTO custody.passkey_assertions_seen (credential_id, assertion_sha256)
+    VALUES (p_credential, p_assertion_sha256)
     ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS recorded = ROW_COUNT;
     IF recorded <> 1 THEN
