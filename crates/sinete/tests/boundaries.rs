@@ -9,6 +9,8 @@
 //!
 //! 3. A source scan: in non-test code, certificate private-key types appear
 //!    only in `sinete-keys` and `sinete-core` (see [`scan_source`]).
+//! 4. A second source scan: the login code of the vault never names the KEK
+//!    slot or the KEK provider trait (see [`scan_login_source`]).
 //!
 //! All dependency kinds count the same: normal, build and dev. Today no
 //! workspace crate has a build or dev dependency on another workspace crate,
@@ -457,4 +459,98 @@ fn listed_exceptions_pass() {
         scan_source("crates/sinete-portal/src/other.rs", src).len(),
         1
     );
+}
+
+// ---------------------------------------------------------------------------
+// Rule 4: what the login code of the vault may not name.
+// ---------------------------------------------------------------------------
+
+/// The directory of the vault's login code.
+const LOGIN_DIR: &str = "crates/sinete-vault/src/login/";
+
+/// Whole words the login code must not use: the KEK slot and the provider
+/// trait. It receives a `LoginPendingKey` from `sinete-keys` and nothing else.
+const LOGIN_FORBIDDEN_WORDS: &[&str] = &["LocalA1Vault", "KekProvider"];
+
+/// Returns one message per use of a [`LOGIN_FORBIDDEN_WORDS`] word in
+/// `contents`, the text of the file at `path` (relative to the repository
+/// root, `/` separated). Empty when the file is outside [`LOGIN_DIR`], is test
+/// code, or has no such use. Comments and `#[cfg(test)]` items are skipped as
+/// in [`scan_source`].
+fn scan_login_source(path: &str, contents: &str) -> Vec<String> {
+    if !path.starts_with(LOGIN_DIR) || is_test_file(path) {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for (n, line) in non_test_lines(contents).into_iter().enumerate() {
+        if let Some(word) = LOGIN_FORBIDDEN_WORDS.iter().find(|w| has_word(line, w)) {
+            problems.push(format!(
+                "{path}: `{word}` in the login code (kept-line {})",
+                n + 1
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn login_code_never_names_the_kek_slot() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root");
+    let mut files = Vec::new();
+    rust_files(&root.join(LOGIN_DIR), &mut files).expect("walk the login directory");
+    assert!(!files.is_empty(), "no source files found under {LOGIN_DIR}");
+    let mut problems = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("read source");
+        problems.extend(scan_login_source(&rel, &contents));
+    }
+    assert!(
+        problems.is_empty(),
+        "the login code names the KEK slot:\n- {}",
+        problems.join("\n- ")
+    );
+}
+
+#[test]
+fn kek_slot_and_provider_in_the_login_code_fail() {
+    let src = "use sinete_keys::a1::LocalA1Vault;\nfn f(_: &dyn KekProvider) {}\n";
+    let problems = scan_login_source("crates/sinete-vault/src/login/oidc.rs", src);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].contains("LocalA1Vault"));
+    assert!(problems[1].contains("KekProvider"));
+    let nested = scan_login_source("crates/sinete-vault/src/login/oidc/settings.rs", src);
+    assert_eq!(nested.len(), 2, "{nested:?}");
+}
+
+#[test]
+fn kek_slot_outside_the_login_code_or_in_tests_and_comments_passes() {
+    let src = "use sinete_keys::a1::LocalA1Vault;\n";
+    assert!(scan_login_source("crates/sinete-vault/src/custody.rs", src).is_empty());
+    assert!(scan_login_source("crates/sinete-vault/src/loginx/a.rs", src).is_empty());
+    assert!(scan_login_source("crates/sinete-vault/src/login/tests.rs", src).is_empty());
+    assert!(scan_login_source("crates/sinete-vault/tests/login.rs", src).is_empty());
+    let comment = "/// Never holds a `LocalA1Vault`.\n//! Nor a KekProvider.\n";
+    assert!(scan_login_source("crates/sinete-vault/src/login/mod.rs", comment).is_empty());
+    let module =
+        "fn real() {}\n\n#[cfg(test)]\nmod tests {\n    use sinete_keys::a1::LocalA1Vault;\n}\n";
+    assert!(scan_login_source("crates/sinete-vault/src/login/oidc.rs", module).is_empty());
+    let after = "#[cfg(test)]\nmod tests {\n}\nfn f(_: LocalA1Vault) {}\n";
+    assert_eq!(
+        scan_login_source("crates/sinete-vault/src/login/oidc.rs", after).len(),
+        1
+    );
+}
+
+#[test]
+fn names_that_merely_contain_a_login_word_pass() {
+    let src = "struct MyLocalA1Vault;\nfn f(_: KekProviderId) {}\n";
+    assert!(scan_login_source("crates/sinete-vault/src/login/oidc.rs", src).is_empty());
 }
