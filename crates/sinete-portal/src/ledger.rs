@@ -43,7 +43,8 @@ use crate::recorder::{
     RecordError, RecordedHeader, RecordedValue, RequestRecord, RequestRecorder, ResponseBodyRecord,
     ResponseRecord, SessionInfo, SessionRecorder, SessionSummary, hex,
 };
-use crate::signer::{BoxFuture, CertificateId};
+use crate::signer::BoxFuture;
+use sinete_packs::apps::CertificateId;
 
 /// One encrypted object for `content_staging`.
 #[derive(Clone)]
@@ -445,12 +446,12 @@ impl<S: AuditStore> SessionRecorder for LedgerSession<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::AppId;
     use crate::content::open_exchange;
     use crate::identity::DeviceIdentity;
     use crate::recorder::SessionId;
     use bytes::Bytes;
     use sinete_core::crypto::LocalKekProvider;
+    use sinete_packs::apps::AppId;
 
     fn info() -> SessionInfo {
         SessionInfo {
@@ -496,7 +497,7 @@ mod tests {
             body: Bytes::from_static(b"senha=hunter2"),
             body_sha256: crate::recorder::sha256_hex(b"senha=hunter2"),
             body_len: 13,
-            certificate: Some(crate::signer::CertificateId::new("cert-1")),
+            certificate: Some(CertificateId::new("cert-1")),
         };
         session.record_request(&request).await.unwrap();
         session.close(SessionSummary { requests: 1 }).await.unwrap();

@@ -15,7 +15,7 @@ use sinete_core::change::{ApprovedChange, ChangeKind};
 use sinete_core::webauthn::{AdminCredential, RelyingParty, VerifiedApproval};
 pub use sinete_db::changes::AppliedChange;
 
-use crate::kek::KekSlot;
+use sinete_keys::kek::KekSlot;
 
 /// How approvals are checked.
 #[derive(Clone, Debug, PartialEq, Eq)]

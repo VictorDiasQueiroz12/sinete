@@ -10,7 +10,7 @@
 //!    `Proxy-Authorization: Bearer <session token>`. No token: `407`; a
 //!    token the [`SessionVerifier`] refuses: `403`; verifier down: `503`.
 //!    Only configured application hosts are accepted ([`AppRegistry`]),
-//!    plus observed domains in observation mode ([`crate::apps`]); anything
+//!    plus observed domains in observation mode ([`sinete_packs::apps`]); anything
 //!    else gets `403` with the block page.
 //! 3. The edge answers `200`, terminates the browser's TLS with a leaf for
 //!    `host` minted by the company CA ([`LeafCache`]), and opens the
@@ -71,24 +71,24 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
-use crate::apps::{AppError, AppRegistry, Application};
 use crate::ca::{CaError, DevCa, LeafCache, LeafIssuer};
 use crate::config::{ClientAuthConfig, ProxyConfig, UpstreamRoots};
 use crate::identity::{
     ClientAuth, ClientAuthError, DeviceIdentity, SessionError, SessionQuery, SessionVerifier,
     bearer_token, device_from_certificate,
 };
-use crate::packs::{ApplicationPack, PackError, registry_from_config};
 use crate::recorder::{
     RequestRecord, RequestRecorder, ResponseRecord, SessionId, SessionInfo, SessionRecorder,
     SessionSummary, record_headers, sha256_hex,
 };
 use crate::signer::{
-    AllowedCertificate, CertificateId, DEFAULT_SIGN_TIMEOUT, NoClientCert, RemoteClientCert,
-    RemoteSigner, SignError, SigningContext,
+    AllowedCertificate, DEFAULT_SIGN_TIMEOUT, NoClientCert, RemoteClientCert, RemoteSigner,
+    SignError, SigningContext,
 };
 use block::{BlockPage, BlockReason};
 use chooser::{CHOOSE_PATH, ChoiceKey, ChoiceStore, ChooserPage, MAX_FORM, RESERVED_PREFIX};
+use sinete_packs::apps::{AppError, AppRegistry, Application, CertificateId};
+use sinete_packs::packs::{ApplicationPack, PackError, registry_from_parts};
 use tee::TeeBody;
 pub use upstream::{
     DEFAULT_CONNECT_TIMEOUT, RustlsConnector, UpstreamConnector, UpstreamError, UpstreamIo,
@@ -112,6 +112,12 @@ const HOP_BY_HOP: &[&str] = &[
     "transfer-encoding",
     "upgrade",
 ];
+
+/// Builds the registry from `[[edge.proxy.apps]]` plus every enabled pack
+/// application.
+fn registry_from_config(config: &ProxyConfig) -> Result<AppRegistry, PackError> {
+    registry_from_parts(&config.apps, &config.packs)
+}
 
 /// Errors building the proxy.
 #[derive(Debug, thiserror::Error)]
@@ -1284,7 +1290,7 @@ mod tests {
 
     fn app() -> Application {
         Application {
-            id: crate::apps::AppId::new("br/test"),
+            id: sinete_packs::apps::AppId::new("br/test"),
             host: "portal.example".into(),
             port: 443,
             connect_to: None,

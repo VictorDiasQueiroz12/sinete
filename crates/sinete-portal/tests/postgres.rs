@@ -15,7 +15,7 @@ use sinete_core::crypto::LocalKekProvider;
 use sinete_core::ledger::Head;
 use sinete_db::Db;
 use sinete_db::ledger::LedgerStore;
-use sinete_portal::apps::AppId;
+use sinete_packs::apps::AppId;
 use sinete_portal::content::open_exchange;
 use sinete_portal::identity::DeviceIdentity;
 use sinete_portal::ledger::PostgresRecorder;

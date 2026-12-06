@@ -47,12 +47,12 @@ use crate::audit::{AuditSink, PostgresAuditSink};
 use crate::changes::{ApprovalSettings, ChangeStore};
 use crate::config::{Config, ConfigError};
 use crate::custody::agent::CustodySigner;
-use crate::kek::{KekError, KekSlot};
 use crate::pg::{PostgresAdmin, PostgresCertificateStore, PostgresChangeStore};
 use crate::policy::{PolicyHandle, run_reloader};
 use crate::service::{Clock, GeoIp, Parts, SystemClock, UnknownGeoIp, VaultService};
 use crate::session::SessionVerifier;
 use crate::store::CertificateStore;
+use sinete_keys::kek::{KekError, KekSlot};
 
 /// Most simultaneous mTLS connections.
 const MAX_CONNECTIONS: usize = 1024;

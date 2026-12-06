@@ -12,7 +12,7 @@
 //!    signature. If the commit fails, the signature is discarded (fail
 //!    closed).
 //!
-//! While the KEK is sealed ([`crate::kek::KekSlot`]) `Sign` answers
+//! While the KEK is sealed ([`sinete_keys::kek::KekSlot`]) `Sign` answers
 //! `UNAVAILABLE` before doing anything else.
 //!
 //! `ApplySignedChange` accepts a change only with the configured number of
@@ -58,10 +58,10 @@ use tonic::{Request, Response, Status};
 use crate::audit::AuditSink;
 use crate::changes::{ApprovalSettings, ChangeStore, ChangeStoreError};
 use crate::custody::agent::{CustodySigner, TOKEN_PREFIX};
-use crate::kek::KekSlot;
 use crate::policy::PolicyHandle;
 use crate::session::{Session, SessionError, SessionVerifier};
 use crate::store::{CertificateStore, StoredCertificate};
+use sinete_keys::kek::KekSlot;
 
 /// The vault's notion of "now".
 pub trait Clock: Send + Sync + 'static {

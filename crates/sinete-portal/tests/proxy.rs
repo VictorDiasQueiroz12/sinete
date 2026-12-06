@@ -49,10 +49,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tonic::metadata::MetadataValue;
 
-use sinete_portal::ApplicationPack;
-use sinete_portal::apps::AppRegistry;
+use sinete_packs::apps::{AppRegistry, CertificateId};
+use sinete_packs::config::AppConfig;
+use sinete_packs::packs::ApplicationPack;
 use sinete_portal::ca::{DevCa, LeafIssuer};
-use sinete_portal::config::AppConfig;
 use sinete_portal::content::open_exchange;
 use sinete_portal::grpc::{
     DENIAL_DETAIL_KEY, DENIAL_EVENT_KEY, DENIAL_RULE_KEY, DENIAL_TITLE_KEY, GrpcRemoteSigner,
@@ -65,7 +65,7 @@ use sinete_portal::recorder::{
     RecordError, RequestRecord, RequestRecorder, ResponseBodyRecord, ResponseRecord, SessionInfo,
     SessionRecorder, SessionSummary,
 };
-use sinete_portal::signer::{BoxFuture, CertificateId};
+use sinete_portal::signer::BoxFuture;
 
 const PORTAL_HOST: &str = "portal.test";
 const OBSERVED_HOST: &str = "static.portal.test";

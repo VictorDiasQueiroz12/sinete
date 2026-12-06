@@ -30,10 +30,11 @@ use http::{Response, StatusCode};
 
 use super::ProxyBody;
 use super::block::{MARK, STYLE, base64, escape, html_response};
-use crate::apps::AppId;
 use crate::identity::constant_time_eq;
 use crate::recorder::hex;
-use crate::signer::{AllowedCertificate, CertificateId};
+use crate::signer::AllowedCertificate;
+use sinete_packs::apps::AppId;
+use sinete_packs::apps::CertificateId;
 
 /// Paths the edge answers itself inside a tunnel.
 pub const RESERVED_PREFIX: &str = "/.sinete/";

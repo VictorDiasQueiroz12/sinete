@@ -336,3 +336,15 @@ Settled by the decision records and no longer open: licensing and the license of
 - Line numbers and line counts marked "(from the code survey, not re-read)" in sections 4.2 to 4.5.
 - Whether `sinete-edge` and `sinete-console` refuse an incompatible schema at start (not part of this step).
 - Whether any process outside `crates/` (a separate binary, CI) runs `sinete-tasks`.
+
+## Status (2026-12-06)
+
+All slices S1 to S10 are merged or in review. S1 (#16), S2 (#17), S3 (#18), S4 (#19), S5 (#20), S6 (#21), S7 (#22), S8 (#23), S9 (#26 and #27); S10 is the pull request that removes the temporary re-exports and updates the current documentation.
+
+Deviations from the plan above:
+
+- S5 did not add the `KeyProvider` trait to `sinete-core`; the imported certificate code moved to `sinete-keys` without it.
+- `sinete-packs` is AGPL-3.0-only (C14), and the proto crate was relicensed to Apache-2.0 separately.
+- S8 inverted the dependency (`sinete-console` depended on the custody crate and re-exported the moved pieces) and moved the whole WebAuthn file, not only the registration part.
+- S9 was preceded by a hardening change to the custody console (#25: security headers, `Sec-Fetch-Site` check, rendered-page guard) and was split into two pull requests: retire `sinete-console` (#26), then rename the crate to `sinete-site` (#27).
+- `StoredCertificate::seal` was deleted in S6.

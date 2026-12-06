@@ -35,8 +35,8 @@ use x509_cert::der::oid::ObjectIdentifier;
 use x509_cert::ext::pkix::name::GeneralName;
 use x509_cert::ext::pkix::{CertificatePolicies, SubjectAltName};
 
-use crate::apps::AppId;
 use crate::signer::{AllowedCertificate, BoxFuture};
+use sinete_packs::apps::AppId;
 
 /// URI prefix of the device id in a device certificate's `SubjectAltName`.
 pub const DEVICE_URI_PREFIX: &str = "urn:sinete:device:";

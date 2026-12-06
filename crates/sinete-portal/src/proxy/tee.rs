@@ -148,10 +148,10 @@ impl<B> Drop for TeeBody<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::apps::AppId;
     use crate::identity::DeviceIdentity;
     use crate::recorder::{MemoryRecorder, RequestRecorder, SessionId, SessionInfo, sha256_hex};
     use http_body_util::BodyExt;
+    use sinete_packs::apps::AppId;
 
     async fn session() -> (
         Arc<MemoryRecorder>,

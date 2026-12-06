@@ -17,6 +17,7 @@ use sinete_core::pki::{
 };
 use sinete_core::policy::{EXAMPLE_POLICIES, PolicyEngine};
 use sinete_core::sealed_kek::SealedKekFile;
+use sinete_keys::kek::KekSlot;
 use sinete_proto::v1::vault_admin_client::VaultAdminClient;
 use sinete_proto::v1::{ListAllowedCertificatesRequest, SealStatusRequest, UnsealRequest};
 use sinete_vault::Config;
@@ -24,7 +25,6 @@ use sinete_vault::admin::{AdminError, CertificateAdmin, Imported};
 use sinete_vault::audit::InMemoryAuditSink;
 use sinete_vault::changes::InMemoryChangeStore;
 use sinete_vault::client::{self, admin_client, vault_client};
-use sinete_vault::kek::KekSlot;
 use sinete_vault::policy::PolicyHandle;
 use sinete_vault::server::{TlsMaterial, VaultDeps, VaultServer};
 use sinete_vault::service::{SystemClock, UnknownGeoIp};

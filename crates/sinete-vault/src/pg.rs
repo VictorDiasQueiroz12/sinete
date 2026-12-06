@@ -30,9 +30,9 @@ use zeroize::Zeroizing;
 
 use crate::admin::{AdminError, CertificateAdmin, Imported};
 use crate::changes::{ChangeStore, ChangeStoreError};
-use crate::import::{SealImportError, parse_and_seal};
-use crate::kek::KekSlot;
 use crate::store::{CertificateStore, StoreError, StoredCertificate};
+use sinete_keys::import::{SealImportError, parse_and_seal};
+use sinete_keys::kek::KekSlot;
 
 /// Active certificates of one organization.
 #[derive(Clone, Debug)]

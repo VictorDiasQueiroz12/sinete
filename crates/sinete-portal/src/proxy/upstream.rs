@@ -27,8 +27,8 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
-use crate::apps::Application;
 use crate::signer::{BoxFuture, SignError};
+use sinete_packs::apps::Application;
 
 /// Default time to open the TCP connection and finish the TLS handshake.
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(20);

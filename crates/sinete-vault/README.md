@@ -1,6 +1,6 @@
 # Local A1 vault
 
-`sinete_vault::a1` is an in-process component. The vault is the only process
+`sinete_keys::a1` is an in-process component. The vault is the only process
 that may construct it. Optional `[vault.custody]` settings enable the HTTPS
 listener for staging local A1 credentials. Staged credentials are unavailable
 for signing. An active credential requires separate trust validation and the

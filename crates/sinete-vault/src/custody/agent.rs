@@ -25,7 +25,7 @@ use uuid::Uuid;
 use x509_cert::Certificate;
 
 use super::{CustodyConfig, Storage};
-use crate::a1::{
+use sinete_keys::a1::{
     CertificateContext, LocalA1Vault, SignRequest as LocalSignRequest, SignatureScheme,
 };
 
