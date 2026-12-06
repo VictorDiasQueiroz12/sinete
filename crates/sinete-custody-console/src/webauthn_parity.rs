@@ -47,7 +47,7 @@ fn registered() -> (SoftAuthenticator, Vec<u8>) {
         origin: ORIGIN.to_owned(),
     };
     let credential = verify_registration(&rp, &challenge, &response).unwrap();
-    (auth, credential.public_key)
+    (auth, credential.public_key.to_vec())
 }
 
 fn vector(name: &'static str, expect_accept: bool, tweak: impl FnOnce(&mut Vector)) -> Vector {
