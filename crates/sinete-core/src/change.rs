@@ -297,7 +297,9 @@ impl PasskeyChange {
     }
 }
 
-fn hex_lower(bytes: &[u8]) -> String {
+/// Lowercase hex of `bytes`: the form of `credential_id` and `public_key_sha256`.
+#[must_use]
+pub fn hex_lower(bytes: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -307,8 +309,9 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-/// Lowercase hex only, an even number of digits.
-fn unhex_lower(text: &str) -> Option<Vec<u8>> {
+/// Decodes lowercase hex only (an even number of digits); `None` otherwise.
+#[must_use]
+pub fn unhex_lower(text: &str) -> Option<Vec<u8>> {
     let digit = |b: u8| match b {
         b'0'..=b'9' => Some(b - b'0'),
         b'a'..=b'f' => Some(b - b'a' + 10),
@@ -915,7 +918,7 @@ mod tests {
     /// The field set of the A1 usage kind, which existed before the passkey
     /// kinds, is unchanged (`known_vector` pins the bytes of the encoding).
     #[test]
-    fn existing_kinds_keep_their_bytes() {
+    fn a1_usage_field_set_is_unchanged() {
         let grant = A1UsageChange {
             organization_id: Uuid::from_u128(1),
             user_id: Uuid::from_u128(2),
