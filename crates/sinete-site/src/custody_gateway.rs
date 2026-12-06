@@ -43,6 +43,9 @@ pub(crate) struct CustodyGateway {
 pub(crate) const SESSION_PATH: &str = "/internal/login/v1/session";
 /// Path of the Vault's internal login readiness probe.
 pub(crate) const READY_PATH: &str = "/internal/login/v1/ready";
+/// Path of the Vault's internal approval verification (contract
+/// `internal-approval-v1`), on the same authority as the session lookup.
+pub(crate) const APPROVAL_PATH: &str = "/internal/login/v1/approval";
 
 impl CustodyGateway {
     pub(crate) fn new(config: &CustodyGatewayConfig, origin: &Origin) -> Result<Self, AuthError> {

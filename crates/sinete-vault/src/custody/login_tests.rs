@@ -732,6 +732,7 @@ impl Harness {
             in_flight: Arc::new(Semaphore::new(2)),
             login,
             login_permits: Arc::new(Semaphore::new(permits)),
+            approval_permits: Arc::new(Semaphore::new(5)),
         })
     }
 
@@ -2088,3 +2089,4 @@ async fn the_session_endpoint_derives_each_case_from_the_rows(pool: PgPool) {
 }
 
 mod admin_tests;
+mod passkey_tests;

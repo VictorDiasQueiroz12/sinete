@@ -58,7 +58,8 @@ const LOGOUT_PATH: &str = "/auth/logout";
 const SESSION_PATH: &str = "/internal/login/v1/session";
 const READY_PATH: &str = "/internal/login/v1/ready";
 
-/// Largest body a browser route accepts. No handler reads a body at all.
+/// Largest declared body a browser route accepts. Only the passkey registration
+/// reads one.
 const MAX_BROWSER_BODY: u64 = 32 * 1024;
 /// Largest body of the internal session endpoint.
 const MAX_INTERNAL_BODY: usize = 4 * 1024;
@@ -110,7 +111,7 @@ impl AuthBudget {
 /// The built OIDC client and what the handlers need around it.
 pub(super) struct LoginState {
     pub(super) client: OidcClient,
-    origin: Origin,
+    pub(super) origin: Origin,
     /// The registration the policy file computes, before it is bound to the
     /// active revision. `ready` compares the database's answer for it.
     fingerprint: [u8; 32],
@@ -422,9 +423,14 @@ fn origin_accepts(headers: &HeaderMap, origin: &HeaderValue) -> bool {
 
 /// The console's `protect` for the Vault's browser routes: a `POST` needs the
 /// exact origin and a fetch site that is not cross-site, and the sign-in
-/// starters are rate limited. No handler reads a body; a declared length over
-/// the limit is refused.
-async fn guard(State(state): State<Arc<Custody>>, request: Request, next: Next) -> Response {
+/// starters are rate limited. A declared length over the limit is refused here;
+/// the handlers that read a body (the passkey registration) bound it again
+/// themselves.
+pub(super) async fn guard(
+    State(state): State<Arc<Custody>>,
+    request: Request,
+    next: Next,
+) -> Response {
     if request.method() == axum::http::Method::POST {
         let headers = request.headers();
         if !fetch_site_allows(headers) || !origin_accepts(headers, &state.console_origin) {
@@ -940,7 +946,7 @@ struct ErrorBody {
     error: &'static str,
 }
 
-fn json_response(status: StatusCode, body: &impl Serialize) -> Response {
+pub(super) fn json_response(status: StatusCode, body: &impl Serialize) -> Response {
     match serde_json::to_vec(body) {
         Ok(bytes) => (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),

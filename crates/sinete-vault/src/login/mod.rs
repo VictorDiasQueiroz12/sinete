@@ -14,14 +14,25 @@
 //! - `pages`: the pages the login routes render.
 //! - `admin`: disabling a user, and the operator's policy commands.
 //! - `prune`: deleting expired sessions and pending logins.
+//! - `passkeys`, `approval` and `webauthn`: passkey registration, approval
+//!   assertions with the passkey counter, and the registration verifier.
 
 pub mod admin;
+pub(crate) mod approval;
+#[cfg(all(test, sinete_db_tests))]
+mod approval_tests;
 pub(crate) mod fetch;
 pub(crate) mod oidc;
 pub(crate) mod pages;
+pub(crate) mod passkeys;
 pub(crate) mod prune;
 pub(crate) mod session;
 pub(crate) mod store;
+pub(crate) mod webauthn;
+#[cfg(test)]
+pub(crate) mod webauthn_test_support;
+#[cfg(test)]
+mod webauthn_tests;
 
 use aws_lc_rs::{
     digest::{SHA256, digest},
