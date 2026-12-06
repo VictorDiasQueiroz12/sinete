@@ -17,6 +17,7 @@ workspace = true
 sinete-core.workspace = true
 sinete-proto.workspace = true
 sinete-db.workspace = true
+sinete-packs.workspace = true
 sinete-rc2-ffi.workspace = true
 aws-lc-rs = { workspace = true, features = ["legacy-des"] }
 axum = { workspace = true, features = ["http1", "tokio"] }

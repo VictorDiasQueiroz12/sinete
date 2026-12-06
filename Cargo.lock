@@ -5506,6 +5506,7 @@ dependencies = [
  "serde_json",
  "sinete-core",
  "sinete-db",
+ "sinete-packs",
  "sinete-proto",
  "sqlx",
  "thiserror 2.0.21",
@@ -5525,6 +5526,16 @@ dependencies = [
 [[package]]
 name = "sinete-ksp"
 version = "0.1.0-alpha.5"
+
+[[package]]
+name = "sinete-packs"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "rustls-pki-types",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+]
 
 [[package]]
 name = "sinete-pkcs11"
@@ -5607,6 +5618,7 @@ dependencies = [
  "serde",
  "sinete-core",
  "sinete-db",
+ "sinete-packs",
  "sinete-proto",
  "sinete-rc2-ffi",
  "sqlx",

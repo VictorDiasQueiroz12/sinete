@@ -33,6 +33,8 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use secrecy::SecretString;
 use tokio::runtime::{Handle, RuntimeFlavor};
 
+pub use sinete_packs::apps::CertificateId;
+
 use crate::apps::AppId;
 use crate::identity::DeviceIdentity;
 use crate::recorder::SessionId;
@@ -55,24 +57,6 @@ pub const SCHEME_PREFERENCE: &[SignatureScheme] = &[
     SignatureScheme::RSA_PKCS1_SHA384,
     SignatureScheme::RSA_PKCS1_SHA512,
 ];
-
-/// Id of a certificate held by the vault.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct CertificateId(String);
-
-impl CertificateId {
-    /// Wraps a certificate id.
-    #[must_use]
-    pub fn new(id: impl Into<String>) -> Self {
-        Self(id.into())
-    }
-
-    /// The id as text.
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        &self.0
-    }
-}
 
 /// What the signature is for, and who asks. The vault evaluates policy on
 /// this. `Debug` never shows the session token.

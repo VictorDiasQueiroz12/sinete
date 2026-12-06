@@ -36,7 +36,24 @@ use std::sync::Arc;
 use rustls_pki_types::DnsName;
 
 use crate::config::AppConfig;
-use crate::signer::CertificateId;
+
+/// Id of a certificate held by the vault.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CertificateId(String);
+
+impl CertificateId {
+    /// Wraps a certificate id.
+    #[must_use]
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    /// The id as text.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
 
 /// Application id used by policies and the history, such as `br/ecac`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
