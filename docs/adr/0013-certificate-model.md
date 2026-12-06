@@ -215,8 +215,8 @@ OIDs, and applications with exact hosts, status and sources.
 What it must gain:
 
 ```toml
-# New fields, all optional so existing files keep parsing.
-schema = 1                                   # pack format version
+# New fields, all optional so existing files keep parsing. A pack carries no
+# version (decision record P8).
 
 [[trust_anchor]]                             # who issues valid holder certificates
 name = "ICP-Brasil root v10"
@@ -244,9 +244,9 @@ Notes:
   (`packs/eu-eidas/pack.toml:23-25`). For v1 the Brazil anchors are
   pinned in the pack; reading the EU LOTL is later.
 - `deny_unknown_fields` is set on `CertificateProfile`, `PackApplication`
-  and `Pack` (`packs.rs:73`, `:85`, `:108`). The new fields need a schema
-  version so an older Vault refuses a newer pack with a clear error instead
-  of a parse failure.
+  and `Pack` (`packs.rs:73`, `:85`, `:108`). An older Vault refuses
+  a pack with the new fields as an unknown field. The pack carries no version
+  (decision record P8): everyone runs the current release.
 - Pack data is global and read-only. Which packs a tenant enables, and
   which applications, is tenant configuration in the database (A8).
 
