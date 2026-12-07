@@ -289,7 +289,7 @@ async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> 
 }
 
 /// Starts HTTP/1.1 on an established upstream connection.
-async fn start_http(io: Box<dyn UpstreamIo>) -> Result<SendRequest<Full<Bytes>>, UpstreamError> {
+async fn start_http(io: Box<dyn UpstreamIo>) -> Result<SendRequest<ProxyBody>, UpstreamError> {
     let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
     tokio::spawn(async move {
         if let Err(e) = connection.await {

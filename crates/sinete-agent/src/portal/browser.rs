@@ -542,7 +542,6 @@ mod tests {
     };
 
     use super::*;
-    #[cfg(unix)]
     use crate::portal::Session;
 
     #[cfg(windows)]
