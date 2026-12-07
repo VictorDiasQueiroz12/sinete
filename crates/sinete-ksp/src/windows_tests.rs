@@ -703,8 +703,11 @@ fn acquire_like_chrome() -> usize {
     // first simple chain and first element exist for a found chain.
     let certificate = unsafe {
         let context = &*chain;
+        // The test CA is not a trusted root (the runner's Root store is not
+        // touched): that is the only error the chain may have.
         assert_eq!(
-            context.trust_error, 0,
+            context.trust_error & !0x20,
+            0,
             "trust error {:#x}",
             context.trust_error
         );
