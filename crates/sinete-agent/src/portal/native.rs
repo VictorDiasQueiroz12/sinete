@@ -19,6 +19,7 @@ use http::StatusCode;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use url::Url;
+use zeroize::Zeroizing;
 
 use super::key::DeviceKey;
 use super::pair::{self, Session};
@@ -416,9 +417,16 @@ impl NativeClient {
             .ok()
             .and_then(|elapsed| i64::try_from(elapsed.as_secs()).ok())
             .ok_or(NativeError::Proof)?;
-        let mut nonce = [0_u8; NONCE_LEN];
-        rand::fill(&mut nonce).map_err(|_| NativeError::Proof)?;
-        let proof = prove(&self.key, &self.session, path, timestamp, &nonce, fields)?;
+        let mut nonce = Zeroizing::new([0_u8; NONCE_LEN]);
+        rand::fill(&mut nonce[..]).map_err(|_| NativeError::Proof)?;
+        let proof = prove(
+            &self.key,
+            &self.session,
+            path,
+            timestamp,
+            &nonce[..],
+            fields,
+        )?;
         let envelope = Envelope {
             device_id: self.session.device_id(),
             token: self.session.bearer().expose_secret(),
@@ -472,9 +480,9 @@ mod tests {
     use super::*;
 
     fn random<const N: usize>() -> [u8; N] {
-        let mut bytes = [0_u8; N];
-        rand::fill(&mut bytes).unwrap();
-        bytes
+        let mut bytes = Zeroizing::new([0_u8; N]);
+        rand::fill(&mut bytes[..]).unwrap();
+        *bytes
     }
 
     fn session() -> (Session, String) {
