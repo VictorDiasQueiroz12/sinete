@@ -430,6 +430,21 @@ fn this_process_is_identified_from_the_system() {
 }
 
 #[test]
+fn a_leaf_with_a_foreign_key_binding_survives_install_and_remove() {
+    let pki = pki();
+    let id = random_id();
+    let store = CertificateStore::new();
+    store::with_foreign_leaf(&pki.leaf_der, || {
+        assert!(
+            store
+                .install(&id, "Sinete label", std::slice::from_ref(&pki.leaf_der))
+                .is_err()
+        );
+        store.remove(&id).unwrap();
+    });
+}
+
+#[test]
 fn the_store_installs_replaces_and_removes_with_their_intermediates() {
     let pki = pki();
     let (second_der, _) = leaf(&pki.issuer, "Sinete KSP test second leaf");

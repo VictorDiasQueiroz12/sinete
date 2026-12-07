@@ -30,8 +30,6 @@ const CERT_STORE_PROV_SYSTEM_W: usize = 10;
 const CERT_SYSTEM_STORE_CURRENT_USER: u32 = 0x0001_0000;
 /// `CERT_STORE_ADD_NEW`: fail if the certificate is there.
 const CERT_STORE_ADD_NEW: u32 = 1;
-/// `CERT_STORE_ADD_REPLACE_EXISTING`.
-const CERT_STORE_ADD_REPLACE_EXISTING: u32 = 3;
 /// `CERT_KEY_PROV_INFO_PROP_ID`.
 const CERT_KEY_PROV_INFO_PROP_ID: u32 = 2;
 /// `CERT_FRIENDLY_NAME_PROP_ID`.
@@ -287,6 +285,38 @@ fn key_provider(context: *const CERT_CONTEXT) -> Option<(String, String)> {
     Some((provider, container))
 }
 
+fn set_key_provider(
+    context: *const CERT_CONTEXT,
+    provider_name: &str,
+    id: &str,
+) -> Result<(), StoreError> {
+    let mut container = ffi::wide(id);
+    let mut provider = ffi::wide(provider_name);
+    let info = CRYPT_KEY_PROV_INFO {
+        container_name: container.as_mut_ptr(),
+        provider_name: provider.as_mut_ptr(),
+        provider_type: 0,
+        flags: 0,
+        param_count: 0,
+        params: ptr::null_mut(),
+        key_spec: 0,
+    };
+    // SAFETY: `context` is a live context; `info` and the strings it
+    // points to outlive the call, and the system copies them.
+    let ok = unsafe {
+        CertSetCertificateContextProperty(
+            context,
+            CERT_KEY_PROV_INFO_PROP_ID,
+            0,
+            (&raw const info).cast::<c_void>(),
+        )
+    };
+    if ok == 0 {
+        return Err(StoreError::Change);
+    }
+    Ok(())
+}
+
 fn is_ours(provider: &str) -> bool {
     provider.eq_ignore_ascii_case(PROVIDER_NAME)
 }
@@ -374,37 +404,28 @@ impl CertificateStore {
             return Err(StoreError::Change);
         }
         let my = Store::open("MY").map_err(|_| StoreError::Change)?;
-        let context = add(&my, leaf, CERT_STORE_ADD_REPLACE_EXISTING)?;
-        let mut container = ffi::wide(id);
-        let mut provider = ffi::wide(PROVIDER_NAME);
-        let info = CRYPT_KEY_PROV_INFO {
-            container_name: container.as_mut_ptr(),
-            provider_name: provider.as_mut_ptr(),
-            provider_type: 0,
-            flags: 0,
-            param_count: 0,
-            params: ptr::null_mut(),
-            key_spec: 0,
-        };
-        // SAFETY: `context.0` is a live context; `info` and the strings it
-        // points to outlive the call, and the system copies them.
-        let ok = unsafe {
-            CertSetCertificateContextProperty(
-                context.0,
-                CERT_KEY_PROV_INFO_PROP_ID,
-                0,
-                (&raw const info).cast::<c_void>(),
-            )
-        };
-        if ok == 0 {
-            return Err(StoreError::Change);
-        }
         let friendly: Vec<u8> = ffi::wide(label)
             .into_iter()
             .flat_map(u16::to_le_bytes)
             .collect();
-        set_blob(context.0, CERT_FRIENDLY_NAME_PROP_ID, &friendly)?;
-        drop(context);
+        let mut updated = false;
+        my.walk(|existing| {
+            if encoded(existing) != leaf {
+                return Ok(true);
+            }
+            if !key_provider(existing).is_some_and(|(provider, _)| is_ours(&provider)) {
+                return Err(StoreError::Change);
+            }
+            set_key_provider(existing, PROVIDER_NAME, id)?;
+            set_blob(existing, CERT_FRIENDLY_NAME_PROP_ID, &friendly)?;
+            updated = true;
+            Ok(false)
+        })?;
+        if !updated {
+            let context = add(&my, leaf, CERT_STORE_ADD_NEW)?;
+            set_key_provider(context.0, PROVIDER_NAME, id)?;
+            set_blob(context.0, CERT_FRIENDLY_NAME_PROP_ID, &friendly)?;
+        }
 
         if intermediates.is_empty() {
             return Ok(());
@@ -496,4 +517,28 @@ pub(crate) fn intermediate_present(der: &[u8]) -> bool {
         Ok(!present)
     });
     present
+}
+
+#[cfg(test)]
+pub(crate) fn with_foreign_leaf(der: &[u8], check: impl FnOnce()) {
+    let my = Store::open("MY").unwrap();
+    let foreign = add(&my, der, CERT_STORE_ADD_NEW).unwrap();
+    let provider = "Microsoft Software Key Storage Provider";
+    let container = "Existing local key";
+    set_key_provider(foreign.0, provider, container).unwrap();
+    check();
+    let mut found = false;
+    my.walk(|context| {
+        if encoded(context) == der {
+            assert_eq!(
+                key_provider(context),
+                Some((provider.to_owned(), container.to_owned()))
+            );
+            delete(context).unwrap();
+            found = true;
+        }
+        Ok(true)
+    })
+    .unwrap();
+    assert!(found);
 }
