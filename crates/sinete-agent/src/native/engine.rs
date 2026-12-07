@@ -388,6 +388,27 @@ impl Native {
             .map_err(|_| SyncError::Store)
     }
 
+    /// Leftovers the installer does not list: ids the record kept after a
+    /// refused change and that nothing wants now.
+    fn remove_leftovers(
+        &self,
+        current: &mut BTreeSet<String>,
+        held: &BTreeSet<String>,
+        wanted_ids: &BTreeSet<&str>,
+    ) {
+        let leftovers: Vec<String> = current
+            .iter()
+            .filter(|id| !held.contains(*id) && !wanted_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in leftovers {
+            if self.installer.remove(&id).is_ok() {
+                current.remove(&id);
+                self.write_record(current);
+            }
+        }
+    }
+
     fn apply(&self, generation: u64, list: &NativeList) -> Result<SyncReport, SyncError> {
         let mut state = self.lock().ok_or(SyncError::Store)?;
         if state.generation != generation || state.active.is_none() {
@@ -460,19 +481,7 @@ impl Native {
                 removed_labels.push(item.label.as_str());
             }
         }
-        // Leftovers the installer does not list: ids the record kept after a
-        // refused change and that nothing wants now.
-        let leftovers: Vec<String> = current
-            .iter()
-            .filter(|id| !held.contains(*id) && !wanted_ids.contains(id.as_str()))
-            .cloned()
-            .collect();
-        for id in leftovers {
-            if self.installer.remove(&id).is_ok() {
-                current.remove(&id);
-                self.write_record(&current);
-            }
-        }
+        self.remove_leftovers(&mut current, &held, &wanted_ids);
         let replaced = removed_labels
             .iter()
             .filter(|label| added_labels.contains(label))
