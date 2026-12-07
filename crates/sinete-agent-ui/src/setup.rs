@@ -13,7 +13,9 @@
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
+use sinete_agent::native::Installer;
 use sinete_agent::portal::{self, Portal};
 
 use crate::client::{EventFeed, LocalAgent};
@@ -252,7 +254,7 @@ pub(crate) fn start(profile: &Path) -> Result<Engine, SetupError> {
     };
     let portal =
         Portal::open(address, profile, None).map_err(|error| setup_error(profile, &error))?;
-    Ok(start_portal(portal))
+    Ok(launch(portal, profile))
 }
 
 /// Opens the engine for the address the person typed (first run, or after
@@ -273,13 +275,34 @@ pub(crate) fn open_address_with(
         portal::Error::Address => Opened::Problem(AddressProblem::NotASinete),
         other => Opened::Setup(setup_error(profile, &other)),
     })?;
-    Ok(start_portal(portal))
+    Ok(launch(portal, profile))
 }
 
-/// Builds the engine around an opened `portal`.
+/// The installer that puts the organization's certificates into this
+/// operating system's store, or `None` where the system has none yet: the
+/// macOS token extension and the Windows key storage provider come with
+/// their own packages, and each returns its installer here. Without one the
+/// agent keeps native use off and says so on the page.
+#[allow(clippy::unnecessary_wraps)] // the packages of macOS and Windows fill it in
+fn native_installer() -> Option<Arc<dyn Installer>> {
+    None
+}
+
+/// Builds the engine around an opened `portal`, with the native store of
+/// this system when it has one. The agent's record of installed
+/// certificates lives in the data folder `profile`.
+fn launch(portal: Portal, profile: &Path) -> Engine {
+    build(portal, native_installer().map(|installer| (installer, profile)))
+}
+
+/// Builds the engine around an opened `portal` with native use off.
 pub(crate) fn start_portal(portal: Portal) -> Engine {
+    build(portal, None)
+}
+
+fn build(portal: Portal, native: Option<(Arc<dyn Installer>, &Path)>) -> Engine {
     let address = portal.address().to_owned();
-    let (client, feed) = LocalAgent::start(portal);
+    let (client, feed) = LocalAgent::start(portal, native);
     Engine {
         client,
         feed,

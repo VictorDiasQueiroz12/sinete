@@ -17,6 +17,7 @@
 //! In the live mode the app holds, in memory only, the paired session's
 //! device id and expiry. The session token stays inside the engine.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,8 +25,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Subscription, Task, Theme, window};
 use sinete_agent::ipc::protocol::{
-    CertificateId, DeviceFlowInfo, ErrorInfo, Event, Notice, PickCertificateResponse, PickRequest,
-    Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
+    CertificateId, ConfirmRequest, ConfirmUseAnswer, DeviceFlowInfo, ErrorInfo, Event, NativeInfo,
+    Notice, PickCertificateResponse, PickRequest, Request, Response, SessionEndReason, SessionInfo,
+    StatusInfo, UsageReport,
 };
 
 use crate::browser;
@@ -120,6 +122,12 @@ pub(crate) enum Call {
     Usage,
     /// [`Request::SetPaused`].
     SetPaused,
+    /// [`Request::NativeStatus`].
+    Native,
+    /// [`Request::ConfirmUse`].
+    Confirm,
+    /// [`Request::SignOut`].
+    SignOut,
 }
 
 /// Everything that can happen in the app.
@@ -159,6 +167,13 @@ pub(crate) enum Message {
     DeclinePick,
     /// Pause or resume the agent.
     TogglePause,
+    /// "Sair": end the session and take the certificates out of the
+    /// system.
+    SignOut,
+    /// "Permitir": open the window for the certificate asked about.
+    AllowUse,
+    /// "Recusar": refuse the use asked about.
+    DenyUse,
     /// Change the UI language.
     SetLanguage(Lang),
     /// Hide the error banner.
@@ -190,6 +205,9 @@ impl Message {
                 | Self::RetrySetup
                 | Self::AddressChanged(_)
                 | Self::SubmitAddress
+                | Self::SignOut
+                | Self::AllowUse
+                | Self::DenyUse
         )
     }
 }
@@ -220,6 +238,11 @@ pub(crate) struct App {
     pub(crate) address_problem: Option<AddressProblem>,
     /// Live mode: the paired device session.
     pub(crate) session: Option<Paired>,
+    /// Live mode: what the native store holds, as last reported.
+    pub(crate) native: Option<NativeInfo>,
+    /// Live mode: uses a program asked for and the person has not answered;
+    /// the first is on screen.
+    pub(crate) confirms: VecDeque<ConfirmRequest>,
     /// Live mode: how the last pairing or session ended.
     pub(crate) ended: Option<SessionEndReason>,
     pub(crate) connection: Connection,
@@ -289,6 +312,8 @@ impl App {
             address: String::new(),
             address_problem: None,
             session: None,
+            native: None,
+            confirms: VecDeque::new(),
             ended: None,
             connection: Connection::Connecting,
             screen: Screen::Status,
@@ -383,6 +408,9 @@ impl App {
     /// has no notices, usage or pause: only its status is asked for.
     fn refresh(&self) -> Task<Message> {
         let mut tasks = vec![self.call(Call::Status, Request::Status)];
+        if self.is_live() && self.session.is_some() {
+            tasks.push(self.call(Call::Native, Request::NativeStatus));
+        }
         if self.is_demo() {
             match self.screen {
                 Screen::Notices => tasks.push(self.call(Call::Notices, Request::ListNotices)),
@@ -460,6 +488,9 @@ impl App {
                 }
                 _ => Task::none(),
             },
+            Message::SignOut => self.call(Call::SignOut, Request::SignOut),
+            Message::AllowUse => self.answer_confirm(true),
+            Message::DenyUse => self.answer_confirm(false),
             Message::SetLanguage(lang) => {
                 self.lang = lang;
                 self.sync_tray();
@@ -526,19 +557,36 @@ impl App {
                 if self.screen == Screen::Login {
                     self.screen = Screen::Status;
                 }
-                // The user approved in the browser: bring the app back.
-                self.update(Message::ShowWindow)
+                // The user approved in the browser: bring the app back, and
+                // ask what the native store holds.
+                Task::batch([
+                    self.update(Message::ShowWindow),
+                    self.call(Call::Native, Request::NativeStatus),
+                ])
             }
             Event::SessionEnded { reason } => self.session_ended(reason),
+            Event::NativeChanged(info) => {
+                if self.session.is_some() {
+                    self.native = Some(info);
+                }
+                Task::none()
+            }
+            Event::ConfirmUse(request) => {
+                if self.session.is_none() || self.confirms.iter().any(|c| c.id == request.id) {
+                    return Task::none();
+                }
+                self.confirms.push_back(request);
+                self.update(Message::ShowWindow)
+            }
+            Event::ConfirmUseClosed { request } => {
+                self.confirms.retain(|c| c.id != request);
+                Task::none()
+            }
             // The live agent has no certificate choices, notices or pause;
-            // the status poll carries them for other agents. The native
-            // store's events are shown by the screens of the native slice.
-            Event::PickCertificate(_)
-            | Event::Notice(_)
-            | Event::PausedChanged { .. }
-            | Event::NativeChanged(_)
-            | Event::ConfirmUse(_)
-            | Event::ConfirmUseClosed { .. } => Task::none(),
+            // the status poll carries them for other agents.
+            Event::PickCertificate(_) | Event::Notice(_) | Event::PausedChanged { .. } => {
+                Task::none()
+            }
         }
     }
 
@@ -552,11 +600,28 @@ impl App {
             }
             SessionEndReason::Expired | SessionEndReason::Invalid | SessionEndReason::SignedOut => {
                 self.session = None;
+                self.native = None;
+                self.confirms.clear();
                 self.login = Login::Idle;
                 self.login_deadline = None;
                 self.screen = Screen::Login;
                 self.update(Message::ShowWindow)
             }
+        }
+    }
+
+    /// The person answered the use on screen. The question is taken off at
+    /// once, so a second press cannot answer the next one by mistake.
+    fn answer_confirm(&mut self, allow: bool) -> Task<Message> {
+        match self.confirms.pop_front() {
+            Some(request) => self.call(
+                Call::Confirm,
+                Request::ConfirmUse(ConfirmUseAnswer {
+                    request: request.id,
+                    allow,
+                }),
+            ),
+            None => Task::none(),
         }
     }
 
@@ -811,6 +876,17 @@ impl App {
                 self.call(Call::Status, Request::Status)
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
+            (Call::Native, Response::Native(info)) => {
+                if self.session.is_some() {
+                    self.native = Some(info);
+                }
+                Task::none()
+            }
+            // The agent also sends the end of the session as an event; this
+            // is the same end, taken once.
+            (Call::SignOut, Response::Ack) if self.session.is_some() => {
+                self.session_ended(SessionEndReason::SignedOut)
+            }
             // An unsolicited answer is dropped.
             (_, Response::Native(_) | Response::Ack) => Task::none(),
             (call, Response::Error(error)) => self.on_call_error(call, &error),
@@ -837,7 +913,14 @@ impl App {
                 self.clear_pick();
                 error.message.clone()
             }
-            Call::Status | Call::Notices | Call::Usage | Call::SetPaused => error.message.clone(),
+            // The window closed or was answered elsewhere; nothing to tell.
+            Call::Confirm => return Task::none(),
+            Call::Status
+            | Call::Notices
+            | Call::Usage
+            | Call::SetPaused
+            | Call::Native
+            | Call::SignOut => error.message.clone(),
         };
         self.error = Some(message);
         Task::none()

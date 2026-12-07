@@ -9,6 +9,7 @@
 
 use std::future::Future;
 use std::hash::{Hash, Hasher};
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -19,6 +20,7 @@ use sinete_agent::ipc::protocol::{
     ErrorInfo, Event, NativeInfo, NativeState, Notice, NoticeLevel, NoticeList, PickRequest,
     PickRequestId, ProgramInfo, Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
 };
+use sinete_agent::native::{Installer, Native};
 use sinete_agent::portal::Portal;
 use sinete_agent::service::{Handler, PortalHandler};
 use tokio::sync::broadcast;
@@ -59,11 +61,25 @@ pub(crate) struct LocalAgent {
 }
 
 impl LocalAgent {
-    /// Runs `portal`. Returns the client and the feed of the handler's
-    /// events.
-    pub(crate) fn start(portal: Portal) -> (Self, EventFeed) {
+    /// Runs `portal`, with the native store of `native` (an installer and
+    /// the folder of its record) when given. Returns the client and the feed
+    /// of the handler's events.
+    pub(crate) fn start(
+        portal: Portal,
+        native: Option<(Arc<dyn Installer>, &Path)>,
+    ) -> (Self, EventFeed) {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        let handler = PortalHandler::new(portal, events.clone());
+        let handler = match native {
+            Some((installer, folder)) => {
+                let engine = Native::new(installer, folder, events.clone());
+                // What a crash left in the system's store goes first.
+                if engine.recover().is_err() {
+                    tracing::warn!("leftover certificates could not be removed");
+                }
+                PortalHandler::with_native(portal, events.clone(), engine)
+            }
+            None => PortalHandler::new(portal, events.clone()),
+        };
         (
             Self {
                 handler: Arc::new(handler),

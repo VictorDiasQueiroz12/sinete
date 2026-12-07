@@ -66,6 +66,34 @@ pub(crate) fn fill(template: &str, key: &str, value: &str) -> String {
     template.replace(&format!("{{{key}}}"), value)
 }
 
+/// Replaces every `{key}` of `template` in one pass, so a value that itself
+/// contains a placeholder (a program or certificate name) is never filled in
+/// again.
+pub(crate) fn fill_all(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let found = values.iter().find(|(key, _)| {
+            tail.strip_prefix(*key)
+                .is_some_and(|after| after.starts_with('}'))
+        });
+        match found {
+            Some((key, value)) => {
+                out.push_str(value);
+                rest = &tail[key.len() + 1..];
+            }
+            None => {
+                out.push('{');
+                rest = tail;
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// One language's strings.
 #[derive(Debug)]
 // The tray entries are unused when the `tray` feature is off.
@@ -155,6 +183,31 @@ pub(crate) struct Strings {
     pub(crate) back: &'static str,
     /// Template with `{name}`.
     pub(crate) logged_in_as: &'static str,
+    pub(crate) native_org: &'static str,
+    pub(crate) native_address: &'static str,
+    pub(crate) native_computer: &'static str,
+    pub(crate) native_state_ready: &'static str,
+    pub(crate) native_state_waiting: &'static str,
+    pub(crate) native_state_unreachable: &'static str,
+    pub(crate) native_state_off: &'static str,
+    pub(crate) native_waiting_hint: &'static str,
+    pub(crate) native_unreachable_hint: &'static str,
+    pub(crate) native_off_hint: &'static str,
+    pub(crate) native_certs: &'static str,
+    pub(crate) native_certs_none: &'static str,
+    /// Template with `{date}`.
+    pub(crate) native_cert_expires: &'static str,
+    pub(crate) native_cert_installed: &'static str,
+    pub(crate) native_cert_installing: &'static str,
+    pub(crate) native_cert_confirm: &'static str,
+    pub(crate) native_sign_out: &'static str,
+    pub(crate) confirm_eyebrow: &'static str,
+    /// Template with `{program}`, `{certificate}` and `{minutes}`.
+    pub(crate) confirm_question: &'static str,
+    pub(crate) confirm_unknown_program: &'static str,
+    pub(crate) confirm_allow: &'static str,
+    pub(crate) confirm_deny: &'static str,
+    pub(crate) confirm_note: &'static str,
     pub(crate) picker_eyebrow: &'static str,
     pub(crate) picker_none: &'static str,
     /// Template with `{program}`.
@@ -244,12 +297,12 @@ static PT_BR: Strings = Strings {
     session_expires: "expira em {time}",
     ended_pairing: "O pareamento expirou ou foi recusado. Comece de novo.",
     ended_expired: "A sessão expirou. Pareie este computador de novo.",
-    ended_invalid: "O Sinete não aceita mais este computador ou esta sessão (por exemplo, um administrador o removeu). Pareie este computador de novo.",
+    ended_invalid: "O Sinete não aceita mais este computador ou esta sessão (por exemplo, um administrador o removeu). Os certificados já foram retirados deste computador. Pareie de novo.",
     pair_failed: "Não foi possível parear",
     check_device: "Dispositivo atestado",
     check_device_missing: "Dispositivo não atestado",
     device_tpm: "TPM",
-    check_proxy: "Proxy dos portais",
+    check_proxy: "Proxy de acesso",
     check_token: "Token para programas",
     active: "Ativo",
     paused: "Pausado",
@@ -276,6 +329,29 @@ static PT_BR: Strings = Strings {
     login_expired: "O código expirou. Comece de novo.",
     back: "Voltar",
     logged_in_as: "Conectado como {name}",
+    native_org: "Organização",
+    native_address: "Endereço do Sinete",
+    native_computer: "Este computador",
+    native_state_ready: "Liberado",
+    native_state_waiting: "Aguardando um administrador",
+    native_state_unreachable: "Sem contato com o Sinete",
+    native_state_off: "Certificados desligados",
+    native_waiting_hint: "Um administrador precisa liberar este computador. Os certificados aparecem aqui quando isso acontecer.",
+    native_unreachable_hint: "O que já está instalado continua até a conexão voltar.",
+    native_off_hint: "O uso dos certificados neste computador não está ligado.",
+    native_certs: "Certificados",
+    native_certs_none: "Nenhum certificado está disponível para você.",
+    native_cert_expires: "válido até {date}",
+    native_cert_installed: "Instalado neste computador",
+    native_cert_installing: "Instalando…",
+    native_cert_confirm: "Confirme sua identidade de novo para usar",
+    native_sign_out: "Sair",
+    confirm_eyebrow: "Pedido de uso",
+    confirm_question: "Permitir que {program} use o certificado {certificate} pelos próximos {minutes} minutos?",
+    confirm_unknown_program: "um programa deste computador",
+    confirm_allow: "Permitir",
+    confirm_deny: "Recusar",
+    confirm_note: "A chave continua no servidor. Fica registrado quem usou e quando.",
     picker_eyebrow: "Pedido de assinatura",
     picker_none: "Nenhum programa está pedindo um certificado.",
     picker_wants: "{program} quer assinar",
@@ -359,12 +435,12 @@ static ES: Strings = Strings {
     session_expires: "vence en {time}",
     ended_pairing: "La vinculación venció o fue rechazada. Comience de nuevo.",
     ended_expired: "La sesión venció. Vincule este equipo de nuevo.",
-    ended_invalid: "Sinete ya no acepta este equipo ni esta sesión (por ejemplo, un administrador lo quitó). Vincule este equipo de nuevo.",
+    ended_invalid: "Sinete ya no acepta este equipo ni esta sesión (por ejemplo, un administrador lo quitó). Los certificados ya se retiraron de este equipo. Vincule de nuevo.",
     pair_failed: "No se pudo vincular",
     check_device: "Dispositivo atestado",
     check_device_missing: "Dispositivo no atestado",
     device_tpm: "TPM",
-    check_proxy: "Proxy de portales",
+    check_proxy: "Proxy de acceso",
     check_token: "Token para programas",
     active: "Activo",
     paused: "En pausa",
@@ -391,6 +467,29 @@ static ES: Strings = Strings {
     login_expired: "El código venció. Comience de nuevo.",
     back: "Volver",
     logged_in_as: "Sesión iniciada como {name}",
+    native_org: "Organización",
+    native_address: "Dirección de Sinete",
+    native_computer: "Este equipo",
+    native_state_ready: "Liberado",
+    native_state_waiting: "Esperando a un administrador",
+    native_state_unreachable: "Sin contacto con Sinete",
+    native_state_off: "Certificados desactivados",
+    native_waiting_hint: "Un administrador debe liberar este equipo. Los certificados aparecen aquí cuando eso ocurra.",
+    native_unreachable_hint: "Lo que ya está instalado sigue hasta que vuelva la conexión.",
+    native_off_hint: "El uso de los certificados en este equipo no está activado.",
+    native_certs: "Certificados",
+    native_certs_none: "Ningún certificado está disponible para usted.",
+    native_cert_expires: "válido hasta {date}",
+    native_cert_installed: "Instalado en este equipo",
+    native_cert_installing: "Instalando…",
+    native_cert_confirm: "Confirme su identidad de nuevo para usarlo",
+    native_sign_out: "Salir",
+    confirm_eyebrow: "Solicitud de uso",
+    confirm_question: "¿Permitir que {program} use el certificado {certificate} durante los próximos {minutes} minutos?",
+    confirm_unknown_program: "un programa de este equipo",
+    confirm_allow: "Permitir",
+    confirm_deny: "Rechazar",
+    confirm_note: "La clave sigue en el servidor. Queda registrado quién la usó y cuándo.",
     picker_eyebrow: "Pedido de firma",
     picker_none: "Ningún programa está pidiendo un certificado.",
     picker_wants: "{program} quiere firmar",
@@ -474,12 +573,12 @@ static EN: Strings = Strings {
     session_expires: "expires in {time}",
     ended_pairing: "The pairing expired or was refused. Start again.",
     ended_expired: "The session expired. Pair this computer again.",
-    ended_invalid: "Sinete no longer accepts this computer or session (for example, an administrator removed it). Pair this computer again.",
+    ended_invalid: "Sinete no longer accepts this computer or session (for example, an administrator removed it). The certificates were already removed from this computer. Pair again.",
     pair_failed: "Could not pair",
     check_device: "Device attested",
     check_device_missing: "Device not attested",
     device_tpm: "TPM",
-    check_proxy: "Portal proxy",
+    check_proxy: "Access proxy",
     check_token: "Token for programs",
     active: "Active",
     paused: "Paused",
@@ -506,6 +605,29 @@ static EN: Strings = Strings {
     login_expired: "The code expired. Start again.",
     back: "Back",
     logged_in_as: "Signed in as {name}",
+    native_org: "Organization",
+    native_address: "Sinete address",
+    native_computer: "This computer",
+    native_state_ready: "Released",
+    native_state_waiting: "Waiting for an administrator",
+    native_state_unreachable: "Cannot reach Sinete",
+    native_state_off: "Certificates off",
+    native_waiting_hint: "An administrator has to release this computer. The certificates show up here when that happens.",
+    native_unreachable_hint: "What is already installed stays until the connection is back.",
+    native_off_hint: "Using certificates on this computer is not turned on.",
+    native_certs: "Certificates",
+    native_certs_none: "No certificate is available to you.",
+    native_cert_expires: "valid until {date}",
+    native_cert_installed: "Installed on this computer",
+    native_cert_installing: "Installing…",
+    native_cert_confirm: "Confirm your identity again to use it",
+    native_sign_out: "Sign out",
+    confirm_eyebrow: "Use request",
+    confirm_question: "Allow {program} to use the certificate {certificate} for the next {minutes} minutes?",
+    confirm_unknown_program: "a program on this computer",
+    confirm_allow: "Allow",
+    confirm_deny: "Deny",
+    confirm_note: "The key stays on the server. Who used it, and when, is recorded.",
     picker_eyebrow: "Signature request",
     picker_none: "No program is asking for a certificate.",
     picker_wants: "{program} wants to sign",
@@ -639,6 +761,42 @@ mod tests {
                 for word in ["agent.toml", "--config", "password", "contraseña", "senha"] {
                     assert!(!lower.contains(word), "{lang:?}: {text}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fill_all_fills_once_and_never_refills_a_value() {
+        assert_eq!(
+            fill_all(
+                "{a} usa {b} por {c}",
+                &[("a", "{b}"), ("b", "x"), ("c", "10")]
+            ),
+            "{b} usa x por 10"
+        );
+        assert_eq!(fill_all("sem {chave} {", &[]), "sem {chave} {");
+    }
+
+    #[test]
+    fn the_confirmation_question_has_its_three_placeholders_in_every_language() {
+        for lang in Lang::ALL {
+            let s = lang.strings();
+            for key in ["program", "certificate", "minutes"] {
+                assert!(
+                    s.confirm_question.contains(&format!("{{{key}}}")),
+                    "{lang:?}"
+                );
+            }
+            assert!(s.native_cert_expires.contains("{date}"), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn no_portal_text_in_any_language() {
+        for lang in Lang::ALL {
+            let shown = format!("{:?}", lang.strings()).to_lowercase();
+            for word in ["portal", "portais", "portales"] {
+                assert!(!shown.contains(word), "{lang:?} says {word}");
             }
         }
     }

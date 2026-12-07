@@ -17,7 +17,8 @@ use iced::widget::{
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 use sinete_agent::ipc::protocol::{
-    AccessPath, CertificateKind, CertificateSummary, NoticeLevel, PickRequest, UsageEntry, UserInfo,
+    AccessPath, CertificateKind, CertificateSummary, ConfirmRequest, NativeState, NoticeLevel,
+    PickRequest, UsageEntry, UserInfo,
 };
 
 use crate::app::{App, Connection, Login, Message, Screen};
@@ -49,6 +50,105 @@ fn label<'a>(content: impl text::IntoFragment<'a>, size: f32, font: Font, color:
 fn button_label<'a>(content: impl text::IntoFragment<'a>, size: f32) -> El<'a> {
     container(text(content).size(size).font(SEMIBOLD))
         .center_x(Length::Fill)
+        .into()
+}
+
+/// How a line of the released page is coloured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tone {
+    /// Working.
+    Ok,
+    /// Waiting for the person or an administrator.
+    Warn,
+    /// Not working.
+    Bad,
+    /// Nothing to act on.
+    Quiet,
+}
+
+impl Tone {
+    fn color(self) -> Color {
+        match self {
+            Tone::Ok => theme::OK.0,
+            Tone::Warn => theme::WARNING.0,
+            Tone::Bad => theme::BLOCKED.0,
+            Tone::Quiet => theme::MUTED,
+        }
+    }
+}
+
+/// One certificate of the released page: its name, its expiry and where it
+/// stands. Never a holder, a document number or anything secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CertificateLine {
+    /// The name the administrator gave it.
+    pub(crate) label: String,
+    /// "válido até 31/12/2026".
+    pub(crate) expires: String,
+    /// Installed, installing or waiting for the person.
+    pub(crate) status: Option<(String, Tone)>,
+}
+
+/// Everything the released page says, before it is drawn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Released {
+    /// The Sinete's address.
+    pub(crate) address: String,
+    /// The organization's name, when the agent has it.
+    pub(crate) organization: Option<String>,
+    /// "Conectado como ...", when the agent has the name.
+    pub(crate) person: Option<String>,
+    /// This computer's state, as text and colour.
+    pub(crate) computer: (&'static str, Tone),
+    /// What the person can do about the state, if anything.
+    pub(crate) hint: Option<&'static str>,
+    /// Whether the certificate list (or its empty line) is shown.
+    pub(crate) lists_certificates: bool,
+    /// The certificates, by name.
+    pub(crate) certificates: Vec<CertificateLine>,
+    /// "Nenhum certificado está disponível para você."
+    pub(crate) empty: Option<&'static str>,
+    /// "Sessão · expira em ...".
+    pub(crate) session: String,
+}
+
+impl Released {
+    /// Every text of the page, for tests and for the secret check.
+    #[cfg(test)]
+    pub(crate) fn texts(&self) -> Vec<String> {
+        let mut texts = vec![self.address.clone(), self.computer.0.to_owned()];
+        texts.extend(self.organization.clone());
+        texts.extend(self.person.clone());
+        texts.extend(self.hint.map(str::to_owned));
+        texts.extend(self.empty.map(str::to_owned));
+        for line in &self.certificates {
+            texts.push(line.label.clone());
+            texts.push(line.expires.clone());
+            texts.extend(line.status.as_ref().map(|(text, _)| text.clone()));
+        }
+        texts.push(self.session.clone());
+        texts
+    }
+}
+
+/// A line of a card: a quiet name on the left, its value on the right.
+fn detail_row<'a>(name: &'static str, value: El<'a>) -> El<'a> {
+    row![
+        label(name, 13.0, REGULAR, theme::MUTED),
+        space::horizontal(),
+        value
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center)
+    .into()
+}
+
+/// A white card around `content`.
+fn card<'a>(content: Column<'a, Message>) -> El<'a> {
+    container(content)
+        .padding(16)
+        .width(Length::Fill)
+        .style(theme::card)
         .into()
 }
 
@@ -98,6 +198,7 @@ impl App {
     pub(crate) fn view(&self) -> El<'_> {
         let s = self.strings();
         let content = match self.screen {
+            _ if !self.confirms.is_empty() => self.view_confirm(s),
             Screen::Login => self.view_login(s),
             Screen::Picker => self.view_picker(s),
             Screen::Status | Screen::Usage | Screen::Notices => self.view_home(s),
@@ -609,44 +710,234 @@ impl App {
             content = content.push(self.view_address(s));
         } else if let Some(error) = &self.setup {
             content = content.push(self.view_setup(s, error));
-        } else if let Some(session) = &self.session {
-            content = content.push(
-                container(
-                    column![
-                        row![
-                            text(s.paired_title)
-                                .size(14)
-                                .font(SEMIBOLD)
-                                .width(Length::Fill),
-                            label(session.device_id.as_str(), 12.0, MONO, theme::MUTED),
-                        ]
-                        .spacing(12)
-                        .align_y(Alignment::Center),
-                        label(
-                            format!(
-                                "{} · {}",
-                                s.session_label,
-                                strings::fill(
-                                    s.session_expires,
-                                    "time",
-                                    &self.session_left(Instant::now()).unwrap_or_default()
-                                )
-                            ),
-                            13.0,
-                            REGULAR,
-                            theme::MUTED
-                        ),
-                    ]
-                    .spacing(8),
-                )
-                .padding(16)
-                .width(Length::Fill)
-                .style(theme::card),
-            );
+        } else if self.session.is_some() {
+            content = content.push(self.view_released(s));
         } else {
             content = content.push(self.view_pair(s));
         }
         content.push(self.view_settings(s)).into()
+    }
+
+    /// The released computer's page: the organization, this computer's
+    /// state, the certificates by name with their expiry, and "Sair".
+    fn view_released(&self, s: &'static Strings) -> El<'_> {
+        let page = self.released(Instant::now());
+        let mut organization = column![detail_row(
+            s.native_address,
+            label(page.address.clone(), 13.0, MONO, theme::INK)
+        )]
+        .spacing(10);
+        if let Some(name) = &page.organization {
+            organization = organization.push(rule::horizontal(1).style(theme::separator));
+            organization = organization.push(detail_row(
+                s.native_org,
+                label(name.clone(), 13.0, SEMIBOLD, theme::INK),
+            ));
+        }
+        let (state, tone) = page.computer;
+        let mut computer = column![
+            detail_row(
+                s.native_computer,
+                label(state, 13.0, SEMIBOLD, tone.color())
+            ),
+            label(page.session.clone(), 12.0, REGULAR, theme::MUTED),
+        ]
+        .spacing(8);
+        if let Some(hint) = page.hint {
+            computer = computer.push(label(hint, 13.0, REGULAR, theme::TEXT_SOFT));
+        }
+        let mut content = column![card(organization), card(computer)].spacing(12);
+        if page.lists_certificates {
+            let mut certificates =
+                column![label(s.native_certs, 14.0, SEMIBOLD, theme::INK)].spacing(10);
+            if let Some(empty) = page.empty {
+                certificates = certificates.push(label(empty, 13.0, REGULAR, theme::MUTED));
+            }
+            for (index, line) in page.certificates.iter().enumerate() {
+                if index > 0 {
+                    certificates = certificates.push(rule::horizontal(1).style(theme::separator));
+                }
+                let mut entry = column![
+                    label(line.label.clone(), 14.0, SEMIBOLD, theme::INK),
+                    label(line.expires.clone(), 12.0, REGULAR, theme::MUTED),
+                ]
+                .spacing(3);
+                if let Some((status, tone)) = &line.status {
+                    entry = entry.push(label(status.clone(), 12.0, SEMIBOLD, tone.color()));
+                }
+                certificates = certificates.push(entry);
+            }
+            content = content.push(card(certificates));
+        }
+        let mut leave = row![].spacing(12).align_y(Alignment::Center);
+        if let Some(person) = &page.person {
+            leave = leave.push(label(person.clone(), 13.0, REGULAR, theme::TEXT_SOFT));
+        }
+        leave = leave.push(space::horizontal()).push(
+            button(button_label(s.native_sign_out, 14.0))
+                .padding([10, 24])
+                .style(theme::secondary)
+                .on_press(Message::SignOut),
+        );
+        content.push(leave).into()
+    }
+
+    /// The first confirmation waiting: a program wants to sign.
+    fn view_confirm(&self, s: &'static Strings) -> El<'_> {
+        let Some(request) = self.confirms.front() else {
+            return space().into();
+        };
+        let publisher: Option<El<'_>> = request
+            .program
+            .as_ref()
+            .and_then(|program| program.publisher.as_deref())
+            .map(|publisher| {
+                label(
+                    strings::fill(s.picker_signed_by, "publisher", publisher),
+                    13.0,
+                    REGULAR,
+                    theme::OK.0,
+                )
+            });
+        let mut body = column![
+            label(s.confirm_eyebrow.to_uppercase(), 11.0, MONO, theme::LINK),
+            row![
+                container(mark::icon(Glyph::Document, 24.0, theme::INK))
+                    .center(48)
+                    .style(theme::tile),
+                label(self.confirm_question(request), 17.0, BOLD, theme::INK),
+            ]
+            .spacing(14)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(16);
+        if let Some(publisher) = publisher {
+            body = body.push(publisher);
+        }
+        body = body.push(
+            container(
+                row![
+                    mark::icon(Glyph::Lock, 16.0, theme::TEXT_SOFT),
+                    label(s.confirm_note, 12.0, REGULAR, theme::TEXT_SOFT),
+                ]
+                .spacing(10),
+            )
+            .padding([12, 14])
+            .width(Length::Fill)
+            .style(theme::card),
+        );
+        let footer = column![
+            rule::horizontal(1).style(theme::hairline),
+            container(
+                row![
+                    button(button_label(s.confirm_deny, 14.0))
+                        .width(Length::FillPortion(1))
+                        .padding([12, 12])
+                        .style(theme::secondary)
+                        .on_press(Message::DenyUse),
+                    button(button_label(s.confirm_allow, 14.0))
+                        .width(Length::FillPortion(2))
+                        .padding([12, 12])
+                        .style(theme::primary)
+                        .on_press(Message::AllowUse),
+                ]
+                .spacing(10),
+            )
+            .padding(pad(14.0, 16.0, 18.0, 16.0))
+            .width(Length::Fill)
+            .style(theme::bar),
+        ];
+        column![
+            scrollable(container(body).padding(pad(28.0, 20.0, 18.0, 20.0)))
+                .height(Length::Fill)
+                .style(theme::scroll),
+            footer,
+        ]
+        .into()
+    }
+
+    /// The question of `request`, in the person's language.
+    pub(crate) fn confirm_question(&self, request: &ConfirmRequest) -> String {
+        let s = self.strings();
+        let program = request
+            .program
+            .as_ref()
+            .map_or(s.confirm_unknown_program, |program| program.name.as_str());
+        strings::fill_all(
+            s.confirm_question,
+            &[
+                ("program", program),
+                ("certificate", &request.certificate),
+                ("minutes", &request.window_secs.div_ceil(60).to_string()),
+            ],
+        )
+    }
+
+    /// What the released page says, from the state the agent reported.
+    pub(crate) fn released(&self, now: Instant) -> Released {
+        let s = self.strings();
+        let user = self.status.as_ref().and_then(|st| st.user.as_ref());
+        let (computer, hint, lists_certificates) = match self.native.as_ref().map(|n| n.state) {
+            None => ((s.connecting, Tone::Quiet), None, false),
+            Some(NativeState::Off) => (
+                (s.native_state_off, Tone::Quiet),
+                Some(s.native_off_hint),
+                false,
+            ),
+            Some(NativeState::NotReleased) => (
+                (s.native_state_waiting, Tone::Warn),
+                Some(s.native_waiting_hint),
+                false,
+            ),
+            Some(NativeState::Ready) => ((s.native_state_ready, Tone::Ok), None, true),
+            Some(NativeState::Unreachable) => (
+                (s.native_state_unreachable, Tone::Bad),
+                Some(s.native_unreachable_hint),
+                true,
+            ),
+        };
+        let certificates: Vec<CertificateLine> = self
+            .native
+            .as_ref()
+            .filter(|_| lists_certificates)
+            .map_or_else(Vec::new, |native| {
+                native
+                    .certificates
+                    .iter()
+                    .map(|certificate| CertificateLine {
+                        label: certificate.label.clone(),
+                        expires: strings::fill(
+                            s.native_cert_expires,
+                            "date",
+                            &clock::unix_date(self.lang, certificate.not_after_unix),
+                        ),
+                        status: Some(match (certificate.ready, certificate.installed) {
+                            (false, _) => (s.native_cert_confirm.to_owned(), Tone::Warn),
+                            (true, true) => (s.native_cert_installed.to_owned(), Tone::Ok),
+                            (true, false) => (s.native_cert_installing.to_owned(), Tone::Quiet),
+                        }),
+                    })
+                    .collect()
+            });
+        Released {
+            address: self.address.clone(),
+            organization: user.map(|user| user.organization.clone()),
+            person: user.map(|user| strings::fill(s.logged_in_as, "name", &user.display_name)),
+            computer,
+            hint,
+            lists_certificates,
+            empty: (lists_certificates && certificates.is_empty()).then_some(s.native_certs_none),
+            certificates,
+            session: format!(
+                "{} · {}",
+                s.session_label,
+                strings::fill(
+                    s.session_expires,
+                    "time",
+                    &self.session_left(now).unwrap_or_default()
+                )
+            ),
+        }
     }
 
     /// The first screen: one field for the address of the person's Sinete.
