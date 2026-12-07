@@ -18,8 +18,11 @@
 //!    fails, every request in the tunnel gets `503`.
 //! 4. For each HTTP request the edge checks `Host`, resolves the client
 //!    certificate (the vault's `ListAllowedCertificates`; with several, the
-//!    [`chooser`] page) and **awaits the recorder** before anything goes
-//!    upstream. A recorder error means `503` and nothing is forwarded. The
+//!    [`chooser`] page) and **awaits the recorder** before any part of the
+//!    request goes upstream. A recorder error means `503` and nothing is
+//!    forwarded. The only traffic that can reach a portal earlier is the TLS
+//!    handshake that finds out whether it asks for a client certificate: it
+//!    carries no request data, is cached and is limited per device. The
 //!    request body is not read here: it streams to the portal as the browser
 //!    sends it, and only its bytes are counted.
 //! 5. On the first forwarded request the edge connects to the real portal,
@@ -41,6 +44,7 @@ mod connect;
 mod deps;
 mod error;
 mod meter;
+mod probe;
 mod request;
 mod resolve;
 mod response;

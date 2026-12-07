@@ -211,7 +211,9 @@ pub(super) async fn handle_request(
         certificate: certificate.clone(),
         started_unix_ms: exchange.started_unix_ms(),
     };
-    // Fail closed: nothing goes upstream unless the record is durable.
+    // Fail closed: no part of the request goes upstream unless this record is
+    // durable. The probe's TLS handshake (see `probe_portal`) may already have
+    // reached the portal; it carries no request data.
     if let Err(e) = recording.record_request(&record).await {
         tracing::warn!(app = %app.id, error = %e, "request not recorded; not forwarded");
         return response::status(StatusCode::SERVICE_UNAVAILABLE);
@@ -248,11 +250,14 @@ pub(super) async fn handle_request(
 }
 
 /// Finds out, once per tunnel, whether the portal asks for a client
-/// certificate. A portal that does not ask is served over the probe's own
-/// connection, without the vault being consulted: nothing is listed, chosen
-/// or signed for it. A portal that asks keeps the certificate path, which
+/// certificate. The answer is cached per application and host for a few
+/// minutes and probes are limited per device (see the `probe` module). A
+/// portal that does not ask is served over the probe's own connection,
+/// without the vault being consulted: nothing is listed, chosen or signed
+/// for it. A portal that asks keeps the certificate path, which
 /// lists, chooses, records and then signs. Only a TLS handshake reaches the
-/// portal before the request is recorded; no request data does.
+/// portal before the request is recorded; no request data does. The probe
+/// is itself not recorded.
 async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> {
     let app = &tunnel.app;
     if !app.listed || app.passthrough_for.is_some() {
@@ -266,18 +271,37 @@ async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> 
         *asks = Some(true);
         return Ok(());
     }
+    // One handshake serves many tunnels: a fresh answer needs no probe.
+    match state.probes.cached(app.id.as_str(), &app.host) {
+        Some(true) => {
+            *asks = Some(true);
+            return Ok(());
+        }
+        Some(false) => {
+            *tunnel.certificate.lock().await = Some(ClientCertificate::Without);
+            *asks = Some(false);
+            return Ok(());
+        }
+        None => {}
+    }
+    let Some(_permit) = state.probes.acquire(&tunnel.context.device.id) else {
+        tracing::warn!(app = %app.id, "probe limit reached for the device");
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    };
     match state.connector.probe(app).await {
         Ok(Probe::Open(io)) => {
             let sender = start_http(io).await.map_err(|e| {
                 tracing::warn!(app = %app.id, error = %e, "upstream request failed");
                 StatusCode::BAD_GATEWAY
             })?;
+            state.probes.remember(app.id.as_str(), &app.host, false);
             *tunnel.upstream.lock().await = Some(sender);
             *tunnel.certificate.lock().await = Some(ClientCertificate::Without);
             *asks = Some(false);
             Ok(())
         }
         Ok(Probe::AsksForCertificate) => {
+            state.probes.remember(app.id.as_str(), &app.host, true);
             *asks = Some(true);
             Ok(())
         }

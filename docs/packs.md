@@ -87,6 +87,15 @@ signs). A host that does not is served over that connection, without any vault
 call, and its record carries no certificate. So a pack can list every host of
 a login flow and only the hosts that ask cost a signature.
 
+That first connection is a TLS handshake with the portal, and it can happen
+before anything about the request is recorded. It carries no request data (no
+header, path or body), but the portal sees a connection from the Edge's
+address. To keep that small the Edge remembers the answer, asks or does not ask,
+per application and host for ten minutes, so one handshake serves many
+tunnels; and each device may have at most four of these handshakes running and
+thirty per minute, after which the request gets `429`. The request itself is
+recorded before any part of it is sent.
+
 The certificate profile fields are shaped for ICP-Brasil (holder data in
 `otherName` OIDs). Other profiles (Spanish NIF in `serialNumber`, Mexican RFC
 in `x500UniqueIdentifier`, eIDAS semantics identifiers) are written as

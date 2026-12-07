@@ -20,6 +20,7 @@ use super::chooser::ChoiceStore;
 use super::connect;
 use super::deps::ProxyDeps;
 use super::error::ProxyError;
+use super::probe::ProbeGate;
 use super::roots;
 use super::upstream::{DEFAULT_CONNECT_TIMEOUT, UpstreamConnector};
 use crate::ca::{DevCa, LeafCache, LeafIssuer};
@@ -43,6 +44,8 @@ pub(super) struct State {
     pub(super) connector: Arc<dyn UpstreamConnector>,
     pub(super) sign_timeout: Duration,
     pub(super) connect_overrides: HashMap<String, String>,
+    /// The probe's cached answers and per-device limits.
+    pub(super) probes: Arc<ProbeGate>,
 }
 
 /// The TLS proxy. Cheap to clone.
