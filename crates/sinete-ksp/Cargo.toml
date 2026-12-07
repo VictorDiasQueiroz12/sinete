@@ -9,10 +9,52 @@ repository.workspace = true
 homepage.workspace = true
 publish.workspace = true
 
-[lints]
-workspace = true
+# The workspace sets `unsafe_code = "forbid"`. This crate is the Windows FFI
+# boundary (the CNG provider, the certificate stores, the named pipe), so it
+# lowers the lint to `deny` and each module that talks to Windows allows
+# `unsafe` for itself, with a `// SAFETY:` comment on every block. The DLL
+# runs inside other programs: no indexing that can panic either.
+[lints.rust]
+unsafe_code = "deny"
+missing_docs = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unreachable_pub = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+indexing_slicing = "warn"
+dbg_macro = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+todo = "warn"
+module_name_repetitions = "allow"
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+# Registers and unregisters the provider; the MSI runs it elevated.
+[[bin]]
+name = "sinete-ksp-setup"
+path = "src/bin/setup.rs"
+
 [dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+# Everything below is Windows only and is never built on Linux or macOS. The
+# DLL itself links none of tokio (only the agent-facing modules use it).
+[target.'cfg(windows)'.dependencies]
+aws-lc-rs.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt", "net"] }
+
+[dev-dependencies]
+rcgen.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "macros", "sync", "time"] }

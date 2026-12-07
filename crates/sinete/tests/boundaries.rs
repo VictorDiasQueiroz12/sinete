@@ -42,6 +42,8 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete", "sinete-site"),
     ("sinete", "sinete-vault"),
     ("sinete-agent", "sinete-agent-testkit"),
+    // The Windows FFI crate: store installer, named pipe, peer lookup.
+    ("sinete-agent", "sinete-ksp"),
     ("sinete-agent-ui", "sinete-agent"),
     ("sinete-agent-ui", "sinete-agent-testkit"),
     ("sinete-db", "sinete-core"),

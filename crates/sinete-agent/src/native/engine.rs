@@ -366,15 +366,15 @@ impl Native {
         }
     }
 
-    /// The computer is not released: nothing stays installed and nothing is
-    /// offered.
-    fn not_released(&self, state: &mut State) -> Result<SyncReport, SyncError> {
+    /// Removes everything and reports `reason` as the state, with no
+    /// certificates.
+    fn withhold(&self, state: &mut State, reason: NativeState) -> Result<SyncReport, SyncError> {
         let removed = self.remove_everything();
         state.ready.clear();
         self.set_info(
             state,
             NativeInfo {
-                state: NativeState::NotReleased,
+                state: reason,
                 certificates: Vec::new(),
                 organization: None,
                 person: None,
@@ -394,7 +394,12 @@ impl Native {
             return Err(SyncError::NoSession);
         }
         if !list.released {
-            return self.not_released(&mut state);
+            return self.withhold(&mut state, NativeState::NotReleased);
+        }
+        if !self.installer.component_ready() {
+            // Nothing can be used without the component: do not put
+            // certificates in the store that would fail to sign.
+            return self.withhold(&mut state, NativeState::ComponentMissing);
         }
         let installed = self.installer.installed().map_err(|_| SyncError::Store)?;
         let today = now();

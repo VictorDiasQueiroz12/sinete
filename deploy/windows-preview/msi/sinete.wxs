@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The Windows installer (plan 0006, slice W). It installs the agent and the
+  key storage provider and registers the provider with CNG.
+
+  The provider's DLL goes into C:\Windows\System32 and is registered by its
+  bare file name: spike S0w found that a full path registers but then fails
+  to open with 0x8009001E. System32 and HKLM need an administrator, so the
+  package is per machine.
+
+  Variables (wix build -d NAME=VALUE): Version (a.b.c.d), BinaryDirectory
+  (the folder with the release executables and sinete_ksp.dll).
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package
+      Name="Sinete"
+      Manufacturer="Ryro"
+      Version="$(Version)"
+      UpgradeCode="6f1d0a7e-5c9b-4d3a-9a52-2c8e4b7f1a30"
+      Scope="perMachine"
+      Compressed="yes">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Sinete is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Sinete" />
+    </StandardDirectory>
+    <!-- C:\Windows\System32 of a 64-bit package, spelled out. -->
+    <StandardDirectory Id="WindowsFolder">
+      <Directory Id="SYSTEMDIR" Name="System32" />
+    </StandardDirectory>
+
+    <Feature Id="Everything" Title="Sinete" Level="1">
+      <Component Id="AgentUi" Directory="INSTALLFOLDER" Guid="*">
+        <File Id="AgentUiExe" Source="$(BinaryDirectory)\sinete-agent-ui.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="Agent" Directory="INSTALLFOLDER" Guid="*">
+        <File Id="AgentExe" Source="$(BinaryDirectory)\sinete-agent.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="KspSetup" Directory="INSTALLFOLDER" Guid="*">
+        <File Id="KspSetupExe" Source="$(BinaryDirectory)\sinete-ksp-setup.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="KspDll" Directory="SYSTEMDIR" Guid="*">
+        <File Id="KspDllFile" Name="sinete_ksp.dll" Source="$(BinaryDirectory)\sinete_ksp.dll" KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- Registration runs elevated (deferred, not impersonated). The rollback
+         action undoes it if the install fails afterwards. -->
+    <CustomAction Id="RegisterKsp" Directory="INSTALLFOLDER"
+        ExeCommand="&quot;[INSTALLFOLDER]sinete-ksp-setup.exe&quot; register"
+        Execute="deferred" Impersonate="no" Return="check" />
+    <CustomAction Id="RegisterKspRollback" Directory="INSTALLFOLDER"
+        ExeCommand="&quot;[INSTALLFOLDER]sinete-ksp-setup.exe&quot; unregister"
+        Execute="rollback" Impersonate="no" Return="ignore" />
+    <CustomAction Id="UnregisterKsp" Directory="INSTALLFOLDER"
+        ExeCommand="&quot;[INSTALLFOLDER]sinete-ksp-setup.exe&quot; unregister"
+        Execute="deferred" Impersonate="no" Return="check" />
+
+    <InstallExecuteSequence>
+      <Custom Action="RegisterKspRollback" After="InstallFiles"
+          Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="RegisterKsp" After="RegisterKspRollback"
+          Condition="NOT REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="UnregisterKsp" Before="RemoveFiles"
+          Condition="REMOVE~=&quot;ALL&quot;" />
+    </InstallExecuteSequence>
+  </Package>
+</Wix>

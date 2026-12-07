@@ -33,6 +33,8 @@ mod peer;
 #[cfg(unix)]
 mod unix;
 mod vault;
+#[cfg(windows)]
+mod windows;
 
 pub use self::broker::{
     BROKER_IO_TIMEOUT, Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse,
@@ -53,3 +55,5 @@ pub use self::peer::{
 #[cfg(unix)]
 pub use self::unix::UnixBroker;
 pub use self::vault::{BoxFuture, NativeVault};
+#[cfg(windows)]
+pub use self::windows::{WindowsBroker, WindowsInstaller};
