@@ -398,7 +398,7 @@ async fn start_apache(
 ServerRoot "{root}"
 DefaultRuntimeDir "{root}/run"
 PidFile "{root}/run/apache.pid"
-Mutex file:"{root}/run"
+Mutex "file:{root}/run"
 ErrorLog "{root}/error.log"
 LogLevel warn
 Listen 127.0.0.1:{port}
