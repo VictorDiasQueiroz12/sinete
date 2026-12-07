@@ -999,3 +999,83 @@ async fn paired_but_unreleased_device_is_refused_with_the_marker(pool: PgPool) -
     assert_not_released(&vault.list(&ctx).await.unwrap_err());
     Ok(())
 }
+
+/// Sets the revision of the person's own rule and the organization's rule,
+/// both letting the person sign now.
+async fn two_rules(pool: &PgPool, fixture: &Fixture, own: i64, organization: i64) -> TestResult {
+    organization_rule(pool, fixture, "provider_session").await?;
+    fixture.grant(pool, "provider_session").await?;
+    for (is_person, revision) in [(true, own), (false, organization)] {
+        sqlx::query(
+            "UPDATE custody.a1_usage_grants SET revision=$1
+             WHERE (user_id IS NOT NULL) = $2",
+        )
+        .bind(revision)
+        .bind(is_person)
+        .execute(pool)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn uses_recorded(pool: &PgPool, needle: &str) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM public.ledger_entries
+         WHERE position(convert_to('sinete.certificate.used', 'UTF8') in payload) > 0
+           AND position(convert_to('usage_audience', 'UTF8') in payload) > 0
+           AND position(convert_to($1, 'UTF8') in payload) > 0",
+    )
+    .bind(needle)
+    .fetch_one(pool)
+    .await
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_signature_uses_the_rule_the_listing_chose(pool: PgPool) -> TestResult {
+    let fixture = fixture(&pool).await?;
+    let vault = &fixture.signer;
+    let ctx = context();
+    two_rules(&pool, &fixture, 4040, 7070).await?;
+
+    // The person's own rule wins, and the listing names its revision.
+    let listed = vault.list(&ctx).await?.certificates;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, fixture.selected(4040));
+    // The organization's revision is not the person's rule: it no longer signs.
+    assert_eq!(
+        vault
+            .sign(&sign_request(fixture.selected(7070)), &ctx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    assert_eq!(uses_recorded(&pool, "7070").await?, 0);
+    vault
+        .sign(&sign_request(listed[0].id.clone()), &ctx)
+        .await?;
+    assert_eq!(uses_recorded(&pool, "4040").await?, 1);
+    assert_eq!(uses_recorded(&pool, "7070").await?, 0);
+
+    // With the person's rule withdrawn, the organization's is the one listed
+    // and the one that signs, and the ledger says whose rule it was.
+    sqlx::query("UPDATE custody.a1_usage_grants SET active=FALSE WHERE user_id IS NOT NULL")
+        .execute(&pool)
+        .await?;
+    let listed = vault.list(&ctx).await?.certificates;
+    assert_eq!(listed[0].id, fixture.selected(7070));
+    assert_eq!(
+        vault
+            .sign(&sign_request(fixture.selected(4040)), &ctx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    vault
+        .sign(&sign_request(listed[0].id.clone()), &ctx)
+        .await?;
+    assert_eq!(uses_recorded(&pool, "7070").await?, 1);
+    assert_eq!(uses_recorded(&pool, "usage_audience").await?, 2);
+    Ok(())
+}
