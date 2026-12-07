@@ -17,6 +17,11 @@
 //! - `admin`: disabling a user, and the operator's policy commands.
 //! - `prune`: deleting expired sessions and pending logins.
 //! - `pairing`: device pairing and the agent session token.
+//! - `device_key`, `device_ca` and `devices`: the agent's public key and the id
+//!   derived from it, the CA that signs its certificate, and the release and
+//!   revocation of a device (plan 0005).
+//! - `discovery` and `portals`: the document at `/.well-known/sinete` and the
+//!   list of portals a released device may open.
 //! - `passkeys`, `approval` and `webauthn`: passkey registration, approval
 //!   assertions with the passkey counter, and the registration verifier.
 
@@ -24,12 +29,17 @@ pub mod admin;
 pub(crate) mod approval;
 #[cfg(all(test, sinete_db_tests))]
 mod approval_tests;
+pub(crate) mod device_ca;
+pub(crate) mod device_key;
+pub(crate) mod devices;
+pub(crate) mod discovery;
 pub(crate) mod error;
 pub(crate) mod fetch;
 pub(crate) mod oidc;
 pub(crate) mod pages;
 pub(crate) mod pairing;
 pub(crate) mod passkeys;
+pub(crate) mod portals;
 pub(crate) mod proof;
 pub(crate) mod prune;
 pub(crate) mod session;

@@ -146,6 +146,10 @@ pub enum SignError {
     /// The vault found an applicable certificate that needs fresh confirmation.
     #[error("recent identity confirmation required")]
     AssuranceRequired,
+    /// The session is valid but its device has not been released by an
+    /// administrator yet.
+    #[error("device not released")]
+    DeviceNotReleased,
     /// The scheme is not supported for this key.
     #[error("unsupported signature scheme")]
     UnsupportedScheme,

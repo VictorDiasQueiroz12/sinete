@@ -84,6 +84,7 @@ pub(super) async fn handle_connect(
             return response::refuse(BlockReason::SessionInvalid, site, StatusCode::FORBIDDEN);
         }
         Err(SessionError::AssuranceRequired) => return response::refuse_for_assurance(site),
+        Err(SessionError::DeviceNotReleased) => return response::refuse_device_not_released(site),
         Err(SessionError::Unavailable(e)) => {
             tracing::warn!(error = %e, "session verifier unavailable");
             return response::refuse(

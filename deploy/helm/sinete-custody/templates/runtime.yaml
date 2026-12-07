@@ -28,6 +28,8 @@
 {{- $edgeSecrets := list }}
 {{- if .Values.agent.enabled }}
 {{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultGrpcTls "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key")) }}
+{{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultDeviceCa "items" (dict "ca.crt" "agent/device-ca.crt" "ca.key" "agent/device-ca.key")) }}
+{{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultDiscovery "items" (dict "edge-ca.crt" "agent/edge-ca.crt" "portal-ca.crt" "agent/portal-ca.crt")) }}
 {{- $consoleSecrets = append $consoleSecrets (dict "name" $s.consoleGrpcIdentity "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key")) }}
 {{- $edgeSecrets = list
     (dict "name" $s.edgeDatabase "items" (dict "url" "db/url"))

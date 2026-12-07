@@ -34,8 +34,8 @@ pub mod session;
 pub mod store;
 
 pub use self::config::{
-    ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig, Installation,
-    KekConfig, LoginConfig, TlsConfig, check_public_origin,
+    AgentConfig, ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig,
+    Installation, KekConfig, LoginConfig, TlsConfig, check_public_origin,
 };
 pub use self::custody::CustodyConfig;
 pub use self::health::{DEFAULT_PORT, router};
