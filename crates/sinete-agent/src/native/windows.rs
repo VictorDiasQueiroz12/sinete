@@ -131,7 +131,7 @@ impl WindowsBroker {
                         let broker = Arc::clone(&self.broker);
                         let identity = peer_identity(client);
                         tokio::spawn(async move {
-                            if let Err(error) = broker.serve(&identity, stream).await {
+                            if let Err(error) = broker.serve_once(&identity, stream).await {
                                 tracing::warn!(%error, "refused a broker connection");
                             }
                             drop(permit);

@@ -648,6 +648,32 @@ async fn a_peer_that_stalls_cannot_hold_the_broker() {
     drop(client);
 }
 
+#[tokio::test]
+async fn a_one_request_connection_replies_once_even_when_a_second_frame_is_queued() {
+    let broker = Broker::new(Arc::new(FakeGateway::default()), extension_policy());
+    let good = identity(501, Some("TEAM123456"), Some("br.com.sinete.token"));
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    for _ in 0..2 {
+        codec::send(&mut client, &BrokerRequest::List)
+            .await
+            .unwrap();
+    }
+    let serving = tokio::spawn(async move { broker.serve_once(&good, server).await });
+    let first = wait::bounded("the one response", codec::read_frame(&mut client))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        serde_json::from_slice(&first).unwrap(),
+        BrokerResponse::Certificates { .. }
+    ));
+    assert_eq!(
+        wait::bounded("the broker closes", serving).await.unwrap(),
+        Ok(())
+    );
+    assert!(codec::read_frame(&mut client).await.unwrap().is_none());
+}
+
 /// A gateway whose one certificate has a chain of about 200 KiB of DER.
 struct BigChainGateway;
 

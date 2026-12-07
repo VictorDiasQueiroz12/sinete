@@ -21,7 +21,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::time;
 
 use super::peer::{Caller, PeerError, PeerIdentity, PeerPolicy};
@@ -329,7 +329,32 @@ impl Broker {
     /// # Errors
     ///
     /// [`PeerError`] when the policy refuses the peer.
-    pub async fn serve<S>(&self, identity: &PeerIdentity, mut stream: S) -> Result<(), PeerError>
+    pub async fn serve<S>(&self, identity: &PeerIdentity, stream: S) -> Result<(), PeerError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        self.serve_connection(identity, stream, false).await
+    }
+
+    /// Serves a single Windows KSP request. Once the answer is sent, the
+    /// client has one second to finish reading it and close its pipe handle.
+    ///
+    /// # Errors
+    ///
+    /// [`PeerError`] when the policy refuses the peer.
+    pub async fn serve_once<S>(&self, identity: &PeerIdentity, stream: S) -> Result<(), PeerError>
+    where
+        S: AsyncRead + AsyncWrite + Unpin,
+    {
+        self.serve_connection(identity, stream, true).await
+    }
+
+    async fn serve_connection<S>(
+        &self,
+        identity: &PeerIdentity,
+        mut stream: S,
+        once: bool,
+    ) -> Result<(), PeerError>
     where
         S: AsyncRead + AsyncWrite + Unpin,
     {
@@ -348,7 +373,18 @@ impl Broker {
                 Err(_) => (failure(BrokerErrorCode::BadRequest), false),
             };
             let sent = time::timeout(self.io_timeout, send_response(&mut stream, &response)).await;
-            if !matches!(sent, Ok(Ok(()))) || !keep_going {
+            if !matches!(sent, Ok(Ok(()))) {
+                return Ok(());
+            }
+            if once {
+                // The client closes the pipe after reading the answer. A
+                // second request is never handled, and a peer that leaves
+                // its handle open cannot keep the connection beyond this grace.
+                let close_timeout = self.io_timeout.min(Duration::from_secs(1));
+                let _ = time::timeout(close_timeout, stream.read_u8()).await;
+                return Ok(());
+            }
+            if !keep_going {
                 return Ok(());
             }
         }
