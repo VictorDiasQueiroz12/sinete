@@ -146,7 +146,7 @@ impl Portal {
     /// Asks the Sinete for a pairing code. Fetches the Sinete's settings
     /// first when none are stored, and makes the device key on the first
     /// pairing. Sends the public key, the computer's name and system, and
-    /// nothing else about the computer. Emits [`PortalEvent::PairingCode`];
+    /// nothing else about the computer. Emits [`PairingCode`](super::PortalEvent::PairingCode);
     /// the caller shows the code and the address, then calls
     /// [`Pairing::complete`].
     ///
