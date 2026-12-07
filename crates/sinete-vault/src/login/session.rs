@@ -13,7 +13,10 @@ use sqlx::{PgExecutor, Postgres, Transaction};
 use zeroize::Zeroizing;
 
 use super::oidc::{LOGIN_TTL, OidcClient};
-use super::{LoginError, SESSION_SECONDS, store};
+use super::{LoginError, store};
+
+/// Lifetime of a browser session.
+pub(crate) const SESSION_SECONDS: i64 = 8 * 60 * 60;
 
 /// The two cookies of the login routes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

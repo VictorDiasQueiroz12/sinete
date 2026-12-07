@@ -14,6 +14,7 @@
 
 use std::sync::OnceLock;
 
+use aws_lc_rs::digest;
 use aws_lc_rs::signature::{
     RSA_PKCS1_2048_8192_SHA256, RSA_PSS_2048_8192_SHA256, UnparsedPublicKey,
 };
@@ -22,8 +23,13 @@ use p12_keystore::{
     EncryptionAlgorithm, KeyStore, KeyStoreEntry, MacAlgorithm, PrivateKey, PrivateKeyChain,
 };
 use rcgen::{CertificateParams, KeyPair, PKCS_ECDSA_P256_SHA256, PKCS_RSA_SHA256};
+use secrecy::SecretString;
+use uuid::Uuid;
 use x509_cert::Certificate;
+use zeroize::Zeroizing;
 
+use super::envelope::KEY_LEN;
+use super::vault::certificate_fingerprint;
 use super::*;
 
 const PASSWORD: &str = "synthetic fixture password";
