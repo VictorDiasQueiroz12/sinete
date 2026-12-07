@@ -2095,9 +2095,9 @@ mod tests {
     /// The in-process engine for the lab's Sinete: its address, a data
     /// folder and the lab's CA (which only the lab's engine takes, never
     /// the app).
-    fn lab_engine(lab: &Lab) -> Result<setup::Engine, SetupError> {
+    fn lab_engine(lab: &Lab) -> setup::Engine {
         let portal = Portal::open(lab.address(), lab.data_dir(), Some(lab.extra_ca())).unwrap();
-        Ok(setup::start_portal(portal))
+        setup::start_portal(portal)
     }
 
     #[tokio::test]
@@ -2105,7 +2105,7 @@ mod tests {
         let mut spec = lab_spec();
         spec.console_origin = Some(lab::closed_origin().await);
         let lab = Lab::start(spec).await;
-        let engine = lab_engine(&lab);
+        let engine = Ok(lab_engine(&lab));
         let mut app = App::live(Some(lab.data_dir().to_path_buf()), engine, Lang::PtBr);
         assert!(app.setup.is_none(), "{:?}", app.setup);
         let _ = app.update(Message::Navigate(Screen::Login));
@@ -2137,7 +2137,7 @@ mod tests {
 
         let lab = Lab::start(lab_spec()).await;
         let origin = lab.console.origin().to_owned();
-        let engine = lab_engine(&lab).unwrap();
+        let engine = lab_engine(&lab);
         // What the app's subscription runs.
         let mut events = Box::pin(client::events(&engine.feed));
         let mut app = App::live(Some(lab.data_dir().to_path_buf()), Ok(engine), Lang::PtBr);
