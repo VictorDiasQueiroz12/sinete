@@ -16,7 +16,10 @@ All workflows share these rules, enforced by the `zizmor` workflow:
 - Every job has `timeout-minutes`; every workflow has a concurrency group
   (pull request runs cancel older ones; runs on `main` and tags never do).
 - Rust caches (`Swatinem/rust-cache`) are written only from `main`, and the
-  release workflow uses no cache at all.
+  package and release workflows use no cache at all.
+- Only a version tag reaches `release.yml`, the one workflow that attests
+  and publishes binaries. Pull requests build the same archives through
+  `package.yml`, which never holds more than `contents: read`.
 
 Run the same checks locally with `just ci` (server crates), `just pc`
 (PC-side crates) and `just zizmor`, or inside the dev container:
@@ -58,8 +61,10 @@ Notes:
 
 ### `image.yml`: runtime container image
 
-Runs on pull requests (build and scan only, nothing pushed), on pushes to
-`main` and on `v*` tags.
+Runs on pull requests that touch what goes into the image (build and scan
+only, nothing pushed), on pushes to `main` and on `v*` tags. Its checks are
+absent on other pull requests, so `ci-ok` is the only check a branch
+protection rule should require.
 
 1. `build and scan`: Buildx builds the `runtime` target, Trivy scans it and
    **fails on fixable HIGH or CRITICAL** vulnerabilities, Syft writes an SPDX
@@ -86,14 +91,29 @@ gh attestation verify oci://ghcr.io/ryro-hq/sinete@sha256:<digest> \
   --repo ryro-hq/sinete --signer-workflow ryro-hq/sinete/.github/workflows/image.yml
 ```
 
+### `package.yml`: the archives a release ships
+
+Runs on pull requests that touch the packaging or the PC-side crates, on
+every push to `main` and `v2`, and on demand. `release.yml` calls it for a
+tag. Outside a release it keeps the archives for seven days as workflow
+artifacts and publishes nothing.
+
+- `server`: `cargo auditable build --release --locked -p sinete` for
+  `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl` (static);
+  tarballs with the binary, `LICENSE`, `LICENSES/`, `README.md`,
+  `SECURITY.md`. No caches.
+- `desktop preview`: the macOS and Windows archives of the agent (skipped
+  for a tag that is not a prerelease). The Windows job unpacks the ZIP and
+  runs what it ships.
+
+A server-only pull request does not run it: a change that breaks the release
+build of the server shows on the push to `main` or `v2`.
+
 ### `release.yml`: release binaries
 
-Runs on `v*` tags. The tag must equal `v` + the workspace `version`.
+Runs only on `v*` tags. The tag must equal `v` + the workspace `version`.
 
-1. `build`: `cargo auditable build --release --locked -p sinete` for
-   `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl` (static);
-   tarballs with the binary, `LICENSE`, `LICENSES/`, `README.md`,
-   `SECURITY.md`. No caches.
+1. `package`: calls `package.yml` with the tag.
 2. `attest`: `SHA256SUMS`, an SPDX SBOM of `Cargo.lock`, build provenance
    and SBOM attestations over every tarball; the provenance bundle is kept as
    `sinete-<tag>.intoto.jsonl`.
