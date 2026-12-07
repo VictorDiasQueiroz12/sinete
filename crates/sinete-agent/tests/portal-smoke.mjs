@@ -1,5 +1,5 @@
 // End-to-end smoke test of the single-origin gateway layout, run by CI (job
-// `smoke` in .github/workflows/ci.yml) and runnable by hand.
+// `test` in .github/workflows/ci.yml).
 //
 // It starts, on loopback and from nothing:
 //   - a disposable PostgreSQL database, migrated by `sinete database migrate`;
@@ -31,17 +31,14 @@
 // it types the code the agent shows and confirms on a POST, because there is no
 // one-click approval link. A paired computer is useless until an administrator
 // releases it (`POST /devices`, `action=release`), so the script does that as
-// the administrator. The script stops there: it checks the pairing, the
-// release and the device session in the database. Plan 0006 removed the
-// portal flow (the agent no longer opens portals); the end-to-end slice of the
-// native certificate rewrites this script.
+// the administrator. A separate protocol client pairs through the same flow
+// and keeps its bearer session in memory for the native list and sign calls.
 //
 // What it needs on the machine (CI provides all of it):
 //   - the two binaries built from the same checkout:
-//       node portal-smoke.mjs <sinete> <sinete-agent> <disposable Postgres port>
-//   - a PostgreSQL 18 server on loopback with the dedicated database
-//     `a3_agent_fixture` (the script refuses any other), user `postgres`, no
-//     password (a throwaway server), and `psql` on the PATH;
+//       node portal-smoke.mjs <sinete> <sinete-agent>
+//   - a disposable PostgreSQL 18 on loopback, with DATABASE_URL pointing to
+//     the `sinete` database as its bootstrap role, and `psql` on the PATH;
 //   - Node.js 20 or later, OpenSSL 3 (`req -addext`) and Docker, for the
 //     gateway image pinned in deploy/custody-gateway/gateway.compose.yaml;
 //   - `console.localhost` and `idp.localhost` resolving to 127.0.0.1. CI adds
@@ -56,7 +53,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
-import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign } from 'node:crypto';
+import { constants, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes, randomUUID, sign, verify, X509Certificate } from 'node:crypto';
 import { lookup as dnsLookup } from 'node:dns/promises';
 import { createServer, request as httpsRequest } from 'node:https';
 import { request as httpRequest } from 'node:http';
@@ -68,11 +65,17 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-const [binArg, agentArg, portArg] = process.argv.slice(2);
-const port = Number(portArg);
-if (!binArg || !agentArg || !/^\d+$/.test(portArg ?? '') || port < 1024 || port > 65535 || port === 5432) {
-  throw new Error('Usage: node portal-smoke.mjs <sinete> <sinete-agent> <disposable Postgres port>');
+const [binArg, agentArg] = process.argv.slice(2);
+if (!binArg || !agentArg || !process.env.DATABASE_URL) {
+  throw new Error('Usage: DATABASE_URL=<disposable Postgres> node portal-smoke.mjs <sinete> <sinete-agent>');
 }
+const managerUrl = URL.canParse(process.env.DATABASE_URL) ? new URL(process.env.DATABASE_URL) : null;
+if (!managerUrl || !['postgres:', 'postgresql:'].includes(managerUrl.protocol) ||
+    !['localhost', '127.0.0.1'].includes(managerUrl.hostname) ||
+    managerUrl.pathname !== '/sinete' || managerUrl.username !== 'sinete' || managerUrl.search || managerUrl.hash) {
+  throw new Error('DATABASE_URL must name the disposable sinete database and role on loopback');
+}
+managerUrl.hostname = '127.0.0.1';
 const bin = resolve(binArg);
 const agent = resolve(agentArg);
 const repository = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
@@ -80,12 +83,10 @@ const gatewayFiles = join(repository, 'deploy', 'custody-gateway');
 const scratch = mkdtempSync(join(tmpdir(), 'sinete-smoke-'));
 const psql = 'psql';
 const openssl = 'openssl';
-const fixtureDatabase = 'a3_agent_fixture';
 const suffix = process.pid + '_' + randomBytes(3).toString('hex');
 const database = 'a3_smoke_' + suffix;
-const ownerUrl = 'postgres://postgres@127.0.0.1:' + port + '/';
-const managerUrl = ownerUrl + fixtureDatabase;
-const databaseUrl = ownerUrl + database;
+const databaseUrl = new URL(managerUrl);
+databaseUrl.pathname = '/' + database;
 const pgEnv = {
   PATH: process.env.PATH, PGCONNECT_TIMEOUT: '3', PGSSLMODE: 'disable',
   PGPASSFILE: join(scratch, 'missing-pgpass'), PGAPPNAME: 'sinete-smoke',
@@ -133,7 +134,11 @@ function run(file, args, options = {}) {
   return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, ...options });
 }
 function sql(statement, target = databaseUrl) {
-  return run(psql, ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', target, '-c', statement], { env: pgEnv }).trim();
+  const url = new URL(target);
+  const password = decodeURIComponent(url.password);
+  url.password = '';
+  return run(psql, ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', url.href, '-c', statement],
+    { env: { ...pgEnv, PGPASSWORD: password } }).trim();
 }
 function shellFile(name, contents) {
   const path = certificate(name);
@@ -455,10 +460,13 @@ const environment = { PATH: process.env.PATH, RUST_LOG: 'warn' };
 
 function loginRole(type) {
   const name = database + '_' + type;
-  sql('CREATE ROLE ' + name + ' LOGIN IN ROLE sinete_' + type, managerUrl);
+  const url = new URL(databaseUrl);
+  url.username = name;
+  url.password = randomBytes(24).toString('base64url');
+  sql('CREATE ROLE ' + name + ' LOGIN PASSWORD ' + quote(url.password) + ' IN ROLE sinete_' + type, managerUrl);
   roles.add(name);
   sql('GRANT CONNECT ON DATABASE ' + database + ' TO ' + name);
-  return shellFile(type + '.url', 'postgres://' + name + '@127.0.0.1:' + port + '/' + database + '\n');
+  return shellFile(type + '.url', url.href + '\n');
 }
 async function cmd(config, ...args) {
   return promisify(execFile)(bin, ['--config', config, ...args], { env: environment, timeout: 60000 }).then(output => output.stdout);
@@ -751,6 +759,11 @@ async function pairAgent(dir, member, label) {
   const [, code, uri] = shown;
   same(uri, origin + '/devices', label + ': the agent shows the pairing page with no code or pairing in the address');
   const device = deviceIdOf(dir);
+  await approvePairing(member, code, device, label);
+  process.device = device;
+  return process;
+}
+async function approvePairing(member, code, device, label) {
   const page = await member.send('/devices');
   status(page, 200, label + ': the person opens the pairing page through the gateway');
   const review = forms(page.body).find(fields => fields.action === 'review');
@@ -773,8 +786,6 @@ async function pairAgent(dir, member, label) {
   const back = await member.send(approved.headers.location);
   status(back, 200, label + ': the browser follows the redirect to the pairing page');
   check(back.body.includes('Pareamento autorizado'), label + ': the page words the approval');
-  process.device = device;
-  return process;
 }
 // The pair command ends once the Sinete issued the device session: it exits
 // with success after printing the session, and the Vault holds one active
@@ -802,6 +813,18 @@ async function releaseDevice(admin, adminIdentity, device, label) {
     label + ': the computer is released');
   const events = ledgerEvents('console.device.released').filter(event => event.attributes.device_id === device);
   same(events.length, 1, label + ': the release is in the ledger');
+}
+async function revokeDevice(member, device) {
+  const devices = await member.send('/devices');
+  status(devices, 200, 'the operator opens the devices page');
+  const revoking = forms(devices.body).find(fields => fields.action === 'revoke' && fields.device_id === device);
+  check(revoking?.session_id, 'the paired computer is listed with a revoke form');
+  const revocation = await member.send('/devices', { method: 'POST', form: revoking });
+  status(revocation, 303, 'the operator revokes the computer');
+  same(revocation.headers.location, '/devices?notice=revoked_own', 'the revocation redirects with a fixed notice');
+  check((await member.send(revocation.headers.location)).body.includes('Seu acesso a este computador foi encerrado.'), 'the page words the revocation');
+  same(sql('SELECT count(*) FROM custody.agent_sessions WHERE device_id = ' + quote(device) + ' AND revoked_at IS NULL'), '0',
+    'no session of the computer remains active');
 }
 async function agentExit(process, label, maxMs = 120000) {
   const timeout = sleep(maxMs).then(() => { throw new Error('Agent did not end: ' + label); });
@@ -909,11 +932,176 @@ function decodeEvent(hex) {
   assert.equal(offset, bytes.length, 'the ledger payload decodes exactly');
   return { kind, actor, attributes };
 }
-// The ledger entries whose payload names `text`, decoded, oldest first.
+// The ledger entries whose payload names `text`, decoded with their receipt sequence.
 function ledgerEvents(text) {
-  const rows = sql("SELECT encode(payload,'hex') FROM public.ledger_entries WHERE position(convert_to(" + quote(text) + ",'UTF8') in payload) > 0 ORDER BY seq");
-  return rows ? rows.split('\n').map(decodeEvent) : [];
+  const rows = sql("SELECT seq, encode(payload,'hex') FROM public.ledger_entries WHERE position(convert_to(" + quote(text) + ",'UTF8') in payload) > 0 ORDER BY seq");
+  return rows ? rows.split('\n').map(row => {
+    const [seq, payload] = row.split('|');
+    return { seq: Number(seq), ...decodeEvent(payload) };
+  }) : [];
 }
+const nativeListPath = '/agent/native/certificates';
+const nativeSignPath = '/agent/native/sign';
+const nativeUseKind = 'sinete.certificate.used_native';
+const unixNow = () => Math.floor(Date.now() / 1000);
+
+function machinePost(path, body) {
+  return fetchLocal(new URL(path, origin), material.ca, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+  });
+}
+
+async function pairNativeClient(member) {
+  const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const publicDer = publicKey.export({ type: 'spki', format: 'der' });
+  const device = base32(hash(publicDer).subarray(0, 16));
+  const verifier = randomBytes(32).toString('base64url');
+  const started = await machinePost('/agent/pair/start', {
+    public_key: publicDer.toString('base64'), device_name: 'Native smoke', os: 'linux',
+    challenge: hash(verifier).toString('base64url'),
+  });
+  status(started, 200, 'the native client starts pairing through the gateway');
+  const { pair_id, user_code, verification_uri } = JSON.parse(started.body);
+  same(verification_uri, origin + '/devices', 'the native client receives the same pairing page');
+  await approvePairing(member, user_code, device, 'native client');
+  const issued = await machinePost('/agent/pair/token', { pair_id, verifier });
+  status(issued, 200, 'the native client redeems the approved pairing through the gateway');
+  const { token } = JSON.parse(issued.body);
+  check(typeof token === 'string' && token.startsWith('sat.'), 'the native client receives an agent session');
+  return { device, privateKey, token };
+}
+
+// The documented machine protocol encodes each proof field with a u32 length.
+function nativeProof(client, path, fields = [], signingKey = client.privateKey) {
+  const timestamp = unixNow();
+  const nonce = randomBytes(24);
+  const parts = ['sinete.native.proof', path, client.device, hash(client.token), String(timestamp), nonce, ...fields];
+  const message = Buffer.concat(parts.flatMap(part => {
+    const bytes = Buffer.from(part);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(bytes.length);
+    return [length, bytes];
+  }));
+  const proof = sign('sha256', message, { key: signingKey, dsaEncoding: 'ieee-p1363' });
+  return { device_id: client.device, token: client.token, timestamp, nonce: nonce.toString('base64url'), proof: proof.toString('base64url') };
+}
+
+async function nativeCertificates(client, released, count, label) {
+  const response = await machinePost(nativeListPath, nativeProof(client, nativeListPath));
+  status(response, 200, label + ': the native list answers through the gateway');
+  const listing = JSON.parse(response.body);
+  same(listing.released, released, label + ': the list reports the device release state');
+  same(listing.certificates.length, count, label + ': the list has the expected certificates');
+  return listing.certificates[0];
+}
+
+function nativeSignBody(client, certificateId, algorithm, digest, program, signingKey) {
+  const fields = [certificateId, algorithm, digest, program.path, program.sha256, program.publisher];
+  return {
+    ...nativeProof(client, nativeSignPath, fields, signingKey),
+    certificate_id: certificateId, algorithm, digest: digest.toString('base64url'), program,
+  };
+}
+
+async function nativeThroughGateway({ admin, adminIdentity, member, memberId, org, a1, usagePath }) {
+  const client = await pairNativeClient(member);
+  await nativeCertificates(client, false, 0, 'before release');
+  await releaseDevice(admin, adminIdentity, client.device, 'native client release');
+  await nativeCertificates(client, true, 0, 'native use is off by default');
+  const change = async (operation, fields) => {
+    status(await admin.send(usagePath, { method: 'POST', accept: 'application/json', json: { operation, ...fields } }),
+      204, 'the administrator applies ' + operation + ' through the gateway');
+  };
+  const setting = (enabled, base_revision) => change('set_native_use', { enabled, base_revision });
+  const subject = { certificate_id: a1.id, user_id: memberId };
+  const grant = () => change('grant_native', { ...subject, confirmation: 'provider_session' });
+  await setting('on', '0');
+  await nativeCertificates(client, true, 0, 'the published portal rule confers no native grant');
+  await grant();
+  const selected = await nativeCertificates(client, true, 1, 'the personal native grant');
+  same(selected.label, 'A1 Synthetic', 'the native list uses the imported label');
+  same(selected.ready, true, 'the provider session satisfies the native grant');
+  const leaf = new X509Certificate(Buffer.from(selected.chain[0], 'base64'));
+  check(leaf.raw.equals(new X509Certificate(pem('a1')).raw), 'the native list returns the imported leaf');
+
+  const message = randomBytes(48);
+  const program = { path: 'C:/Program Files/Example/browser.exe', sha256: hash(randomBytes(32)).toString('hex'), publisher: 'Example Corp' };
+  const algorithm = 'rsa-pss-sha256';
+  const request = (id = selected.id, signingKey) => nativeSignBody(client, id, algorithm, hash(message), program, signingKey);
+  await setting('off', '1');
+  await nativeCertificates(client, true, 0, 'native use switched off with a grant');
+  const off = await machinePost(nativeSignPath, request());
+  status(off, 403, 'native signing is refused when the organization switches it off');
+  same(JSON.parse(off.body), { denied: 'native_off' }, 'the organization switch is the reason for denial');
+  await setting('on', '2');
+
+  const wrongKey = generateKeyPairSync('ec', { namedCurve: 'prime256v1' }).privateKey;
+  status(await machinePost(nativeSignPath, request(selected.id, wrongKey)), 401, 'native signing refuses a proof by another key');
+
+  const session = sql('SELECT session_id FROM custody.agent_sessions WHERE revoked_at IS NULL AND device_id = ' + quote(client.device));
+  const revision = sql('SELECT revision FROM custody.native_use_grants WHERE certificate_id = ' + quote(a1.id) + ' AND user_id = ' + quote(memberId));
+  let signs = 0;
+  for (const [name, padding] of [['pkcs1', constants.RSA_PKCS1_PADDING], ['pss', constants.RSA_PKCS1_PSS_PADDING]]) {
+    for (const digestName of ['sha256', 'sha384', 'sha512']) {
+      const scheme = 'rsa-' + name + '-' + digestName;
+      const digest = createHash(digestName).update(message).digest();
+      const body = nativeSignBody(client, selected.id, scheme, digest, program);
+      const before = unixNow();
+      const response = await machinePost(nativeSignPath, body);
+      status(response, 200, scheme + ': native signing succeeds through the gateway');
+      const signed = JSON.parse(response.body);
+      const options = { key: leaf.publicKey, padding };
+      if (name === 'pss') options.saltLength = constants.RSA_PSS_SALTLEN_DIGEST;
+      check(verify(digestName, message, options, Buffer.from(signed.signature, 'base64url')), scheme + ': the certificate public key verifies the signature');
+
+      const entries = ledgerEvents(nativeUseKind).filter(event => event.kind === nativeUseKind);
+      same(entries.length, ++signs, scheme + ': the successful response added exactly one native use event');
+      const { seq, actor, attributes: { used_at, ...fields } } = entries.at(-1);
+      same(seq, signed.ledger_seq, scheme + ': the receipt names the committed ledger event');
+      same(actor, 'user:' + memberId, scheme + ': the event names the member');
+      check(Number.isInteger(Number(used_at)) && before <= Number(used_at) && Number(used_at) <= unixNow(),
+        scheme + ': the event records the signing time');
+      same(fields, {
+        action: 'native_sign', organization_id: org, session_id: session, device: client.device,
+        certificate_id: a1.id, version_id: a1.version_id, scheme, digest_sha256: hash(digest).toString('hex'),
+        usage_revision: revision, usage_audience: 'person', program_claim_path: program.path,
+        program_claim_sha256: program.sha256, program_claim_publisher: program.publisher,
+      }, scheme + ': the event records the expected facts');
+      if (signs === 1) {
+        status(await machinePost(nativeSignPath, body), 401, 'native signing refuses the same proof twice');
+      }
+    }
+  }
+
+  // Fill this fixture's UTC day allowance without a flood of HTTP requests.
+  const secondsToMidnight = Number(sql("SELECT 86400 - floor(extract(epoch FROM clock_timestamp()))::bigint % 86400"));
+  if (secondsToMidnight <= 5) await sleep(secondsToMidnight * 1000);
+  sql(`INSERT INTO custody.native_certificate_counters (organization_id, user_id, certificate_id, span, window_start, used)
+       VALUES (${quote(org)}, ${quote(memberId)}, ${quote(a1.id)}, 'day',
+               to_timestamp(floor(extract(epoch FROM clock_timestamp()) / 86400) * 86400), 2000)
+       ON CONFLICT (organization_id, user_id, certificate_id, span, window_start) DO UPDATE SET used = EXCLUDED.used`);
+  const exhausted = await machinePost(nativeSignPath, request());
+  status(exhausted, 429, 'native signing refuses a request after the certificate budget is spent');
+  check(Number(exhausted.headers['retry-after']) > 0, 'the budget denial tells the client when to retry');
+
+  await confirm(admin, adminIdentity);
+  await change('withdraw_native', subject);
+  await nativeCertificates(client, true, 0, 'the native grant was withdrawn');
+  const missing = await machinePost(nativeSignPath, request());
+  status(missing, 403, 'native signing is refused without a grant');
+  same(JSON.parse(missing.body), { denied: 'native_grant' }, 'the missing grant is the reason for denial');
+  await grant();
+  const restored = await nativeCertificates(client, true, 1, 'the native grant was restored');
+  await revokeDevice(member, client.device);
+  status(await machinePost(nativeListPath, nativeProof(client, nativeListPath)), 401, 'the revoked device cannot list certificates');
+  status(await machinePost(nativeSignPath, request(restored.id)), 401, 'the revoked device cannot request a signature');
+
+  const denials = ledgerEvents('native_sign').filter(event => event.attributes.action === 'native_sign' && event.attributes.reason);
+  same(denials.map(event => event.attributes.reason), ['native_off', 'budget', 'native_grant'], 'each policy denial has a ledger reason');
+  same(ledgerEvents(nativeUseKind).filter(event => event.kind === nativeUseKind).length, 6, 'the denied requests added no native use events');
+  out('PASS native certificates and six RSA schemes through the gateway, native policy denials, device proofs and ledger receipts');
+}
+
 function stopIfInterrupted() {
   for (const process of children.values()) {
     if (process.exitCode === null) process.kill('SIGTERM');
@@ -934,7 +1122,7 @@ try {
   relay = await startRelay(gatewayPort);
 
   phase = 'disposable database and policy';
-  same(sql("SELECT current_database() WHERE current_user='postgres'", managerUrl), fixtureDatabase, 'the server is the disposable fixture');
+  same(sql("SELECT current_database() WHERE current_user='sinete'", managerUrl), 'sinete', 'the server is the disposable fixture');
   sql('CREATE DATABASE ' + database, managerUrl);
   created = true;
   await cmd(shellFile('migration.toml', ''), 'database', 'migrate', ...dbArgs);
@@ -1134,16 +1322,7 @@ try {
   const revokedDevice = revokedAgent.device;
   await sessionOpened(revokedAgent, 'revoked');
   await releaseDevice(admin, adminIdentity, revokedDevice, 'release of the second computer');
-  const devices = await member.send('/devices');
-  status(devices, 200, 'the operator opens the devices page');
-  const revoking = forms(devices.body).find(fields => fields.action === 'revoke' && fields.device_id === revokedDevice);
-  check(revoking?.session_id, 'the paired computer is listed with a revoke form');
-  const revocation = await member.send('/devices', { method: 'POST', form: revoking });
-  status(revocation, 303, 'the operator revokes the computer');
-  same(revocation.headers.location, '/devices?notice=revoked_own', 'the revocation redirects with a fixed notice');
-  check((await member.send(revocation.headers.location)).body.includes('Seu acesso a este computador foi encerrado.'), 'the page words the revocation');
-  same(sql('SELECT count(*) FROM custody.agent_sessions WHERE device_id = ' + quote(revokedDevice) + ' AND revoked_at IS NULL'), '0',
-    'no session of the computer remains active');
+  await revokeDevice(member, revokedDevice);
   out('PASS a released computer is revoked by its person and its session ends');
 
   phase = 'disabled user';
@@ -1163,12 +1342,15 @@ try {
   same(hits, 0, 'the disabled user reached no portal');
   out('PASS a disabled user is refused by the Console');
 
+  phase = 'native signing through the gateway';
+  await nativeThroughGateway({ admin, adminIdentity, member, memberId, org, a1, usagePath: rule });
+
   phase = 'ledger verification';
   await cmd(firstVault, 'ledger', 'verify', '--database-url-file', consoleUrl, '--disable-tls-for-local-dev');
-  same(ledgerEvents('console.device.released').filter(event => event.attributes.action === 'console.device.released').length, 3, 'the ledger holds one release event for each released computer');
-  same(sql("SELECT count(*) FROM public.ledger_entries WHERE position(convert_to('sinete.certificate.used','UTF8') in payload) > 0"), '0',
-    'no certificate use was recorded: the agent signs nothing and opens no portal');
-  out('PASS the audit chain verifies and records the three releases');
+  same(ledgerEvents('console.device.released').filter(event => event.attributes.action === 'console.device.released').length, 4, 'the ledger holds one release event for each released computer');
+  same(ledgerEvents('sinete.certificate.used').filter(event => event.kind === 'sinete.certificate.used').length, 0,
+    'the desktop pairing smoke recorded no Edge certificate use');
+  out('PASS the audit chain verifies after four device releases and native signing');
   out('smoke: ' + assertions + ' assertions passed');
 } catch (error) {
   const message = error instanceof assert.AssertionError ? error.message.split('\n')[0]
