@@ -78,6 +78,13 @@ unsafe extern "system" {
         len: *mut u32,
     ) -> Bool;
     pub(crate) fn LocalFree(memory: *mut c_void) -> *mut c_void;
+    pub(crate) fn ReadFile(
+        file: Handle,
+        buffer: *mut u8,
+        len: u32,
+        read: *mut u32,
+        overlapped: *mut c_void,
+    ) -> Bool;
     fn SetNamedPipeHandleState(
         pipe: Handle,
         mode: *const u32,

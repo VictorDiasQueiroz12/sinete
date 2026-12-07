@@ -11,7 +11,7 @@
 #![allow(unsafe_code)]
 
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
@@ -197,19 +197,35 @@ fn write_all_by(file: &mut File, mut frame: &[u8], deadline: Instant) -> Result<
     Ok(())
 }
 
-fn read_exact_by(
-    file: &mut File,
-    mut buffer: &mut [u8],
-    deadline: Instant,
-) -> Result<(), ClientError> {
+fn read_exact_by(file: &File, mut buffer: &mut [u8], deadline: Instant) -> Result<(), ClientError> {
     while !buffer.is_empty() {
         remaining(deadline)?;
-        match file.read(buffer) {
-            Ok(0) => return Err(ClientError::Protocol),
-            Ok(read) => buffer = buffer.get_mut(read..).ok_or(ClientError::Protocol)?,
-            Err(error) if error.raw_os_error() == Some(ERROR_NO_DATA) => pause(deadline)?,
-            Err(_) => return Err(ClientError::Protocol),
+        let mut read = 0;
+        let len = u32::try_from(buffer.len()).map_err(|_| ClientError::Protocol)?;
+        // ReadFile preserves ERROR_NO_DATA. std::fs::File maps it to EOF.
+        // SAFETY: the pipe was opened for synchronous I/O, buffer is writable
+        // for len bytes, and read is a valid out pointer.
+        let ok = unsafe {
+            ffi::ReadFile(
+                file.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                len,
+                &raw mut read,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            if io::Error::last_os_error().raw_os_error() == Some(ERROR_NO_DATA) {
+                pause(deadline)?;
+                continue;
+            }
+            return Err(ClientError::Protocol);
         }
+        if read == 0 {
+            return Err(ClientError::Protocol);
+        }
+        let read = usize::try_from(read).map_err(|_| ClientError::Protocol)?;
+        buffer = buffer.get_mut(read..).ok_or(ClientError::Protocol)?;
     }
     Ok(())
 }
@@ -225,10 +241,10 @@ fn exchange(request: &Request, timeout: Duration) -> Result<Response, ClientErro
     })?;
     write_all_by(&mut file, &frame, deadline)?;
     let mut prefix = [0_u8; 4];
-    read_exact_by(&mut file, &mut prefix, deadline)?;
+    read_exact_by(&file, &mut prefix, deadline)?;
     let len = wire::response_frame_len(prefix).map_err(|_| ClientError::Protocol)?;
     let mut body = vec![0_u8; len];
-    read_exact_by(&mut file, &mut body, deadline)?;
+    read_exact_by(&file, &mut body, deadline)?;
     remaining(deadline)?;
     let response = wire::decode_response(&body).map_err(|_| ClientError::Protocol)?;
     match response {
@@ -290,6 +306,12 @@ mod tests {
             .unwrap();
         server.connect().await.unwrap();
         set_nowait(&client).unwrap();
+        let read_deadline = Instant::now() + Duration::from_millis(100);
+        assert_eq!(
+            read_exact_by(&client, &mut [0], read_deadline),
+            Err(ClientError::TimedOut)
+        );
+        assert!(Instant::now() < read_deadline + Duration::from_secs(2));
         let deadline = Instant::now() + Duration::from_millis(100);
         let frame = vec![0_u8; 1024 * 1024];
         assert_eq!(
@@ -298,7 +320,7 @@ mod tests {
         );
         assert!(Instant::now() < deadline + Duration::from_secs(2));
         assert_eq!(
-            read_exact_by(&mut client, &mut [0], deadline),
+            read_exact_by(&client, &mut [0], deadline),
             Err(ClientError::TimedOut)
         );
     }
