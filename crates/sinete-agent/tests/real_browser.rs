@@ -101,7 +101,7 @@ struct Run {
 
 async fn start(real: &RealBrowser, pin: bool) -> Run {
     let mut spec = spec();
-    spec.pin_browser_ca = pin;
+    spec.wrong_portal_ca = !pin;
     let lab = Lab::start(spec).await;
     let dir = TempDir::new("real-browser");
     // Linux runners may forbid the sandbox's namespaces; the fixture only
@@ -134,12 +134,16 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
         "--proxy-bypass-list=<-loopback>".to_owned(),
         format!("--proxy-server=http://{}", proxy.proxy_address),
     ];
-    if pin {
-        expected.push(format!(
-            "--ignore-certificate-errors-spki-list={}",
+    // The pin is always the portal CA the discovery document names; with
+    // `pin` false that is a CA that did not sign the portal's certificate.
+    expected.push(format!(
+        "--ignore-certificate-errors-spki-list={}",
+        if pin {
             lab.pki.portal_ca_pin()
-        ));
-    }
+        } else {
+            lab.pki.other_portal_ca_pin()
+        }
+    ));
     let (last, rest) = started.arguments.split_last().unwrap();
     assert_eq!(*last, portal_url());
     let mut rest = rest.to_vec();
@@ -154,10 +158,11 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
     }
     assert_eq!(passed.last(), Some(last));
     assert!(passed.contains(&"--headless=new".to_owned()));
-    assert!(passed.iter().all(|argument| {
-        argument != "--ignore-certificate-errors"
-            && (pin || !argument.starts_with("--ignore-certificate-errors"))
-    }));
+    assert!(
+        passed
+            .iter()
+            .all(|argument| { argument != "--ignore-certificate-errors" })
+    );
     let credentials = basic(&proxy);
     let mut secrets = lab.secrets();
     secrets.push(credentials.1.clone());
