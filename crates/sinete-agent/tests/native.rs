@@ -541,6 +541,7 @@ async fn broker_refuses_a_peer_that_is_not_the_extension() {
         let (mut client, server) = tokio::io::duplex(64 * 1024);
         // The request is already waiting; the broker must not read it.
         let request = BrokerRequest::Sign {
+            silent: false,
             certificate_id: "c1".into(),
             algorithm: Algorithm::RsaPkcs1Sha256,
             digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -647,6 +648,32 @@ async fn a_peer_that_stalls_cannot_hold_the_broker() {
     drop(client);
 }
 
+#[tokio::test]
+async fn a_one_request_connection_replies_once_even_when_a_second_frame_is_queued() {
+    let broker = Broker::new(Arc::new(FakeGateway::default()), extension_policy());
+    let good = identity(501, Some("TEAM123456"), Some("br.com.sinete.token"));
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    for _ in 0..2 {
+        codec::send(&mut client, &BrokerRequest::List)
+            .await
+            .unwrap();
+    }
+    let serving = tokio::spawn(async move { broker.serve_once(&good, server).await });
+    let first = wait::bounded("the one response", codec::read_frame(&mut client))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        serde_json::from_slice(&first).unwrap(),
+        BrokerResponse::Certificates { .. }
+    ));
+    assert_eq!(
+        wait::bounded("the broker closes", serving).await.unwrap(),
+        Ok(())
+    );
+    assert!(codec::read_frame(&mut client).await.unwrap().is_none());
+}
+
 /// A gateway whose one certificate has a chain of about 200 KiB of DER.
 struct BigChainGateway;
 
@@ -745,6 +772,7 @@ async fn broker_forwards_digest_and_scheme_and_returns_the_signature_unchanged()
         let answer = call(
             &mut client,
             &BrokerRequest::Sign {
+                silent: false,
                 certificate_id: "cert-1".into(),
                 algorithm,
                 digest: URL_SAFE_NO_PAD.encode(&digest),
@@ -777,6 +805,7 @@ async fn broker_forwards_digest_and_scheme_and_returns_the_signature_unchanged()
     let answer = call(
         &mut client,
         &BrokerRequest::Sign {
+            silent: false,
             certificate_id: "cert-1".into(),
             algorithm: Algorithm::RsaPssSha384,
             digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -797,6 +826,7 @@ async fn broker_forwards_digest_and_scheme_and_returns_the_signature_unchanged()
     let answer = call(
         &mut client,
         &BrokerRequest::Sign {
+            silent: false,
             certificate_id: "nope".into(),
             algorithm: Algorithm::RsaPkcs1Sha256,
             digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -828,6 +858,7 @@ async fn broker_forwards_digest_and_scheme_and_returns_the_signature_unchanged()
         let answer = call(
             &mut client,
             &BrokerRequest::Sign {
+                silent: false,
                 certificate_id: "cert-1".into(),
                 algorithm: Algorithm::RsaPkcs1Sha256,
                 digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -856,6 +887,7 @@ async fn a_signature_refused_as_unauthorized_removes_everything() {
     let answer = call(
         &mut client,
         &BrokerRequest::Sign {
+            silent: false,
             certificate_id: "cert-1".into(),
             algorithm: Algorithm::RsaPkcs1Sha256,
             digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -891,6 +923,7 @@ async fn a_declined_confirmation_never_reaches_the_vault() {
         let answer = call(
             &mut client,
             &BrokerRequest::Sign {
+                silent: false,
                 certificate_id: "cert-1".into(),
                 algorithm: Algorithm::RsaPkcs1Sha256,
                 digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -932,6 +965,7 @@ async fn confirmation_window_asks_once_per_window() {
     let (mut client, server) = tokio::io::duplex(64 * 1024);
     let serving = tokio::spawn(async move { broker.serve(&peer, server).await });
     let sign = |certificate: &'static str| BrokerRequest::Sign {
+        silent: false,
         certificate_id: certificate.into(),
         algorithm: Algorithm::RsaPkcs1Sha256,
         digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -958,6 +992,7 @@ async fn confirmation_window_asks_once_per_window() {
 
 fn sign_request(certificate: &str) -> GatewaySign {
     GatewaySign {
+        silent: false,
         certificate_id: certificate.into(),
         algorithm: Algorithm::RsaPkcs1Sha256,
         digest: bytes::<32>().to_vec(),
@@ -1231,6 +1266,7 @@ async fn only_a_verified_browser_shares_the_window_and_every_other_program_asks_
         }),
     };
     let sign = BrokerRequest::Sign {
+        silent: false,
         certificate_id: "cert-1".into(),
         algorithm: Algorithm::RsaPkcs1Sha256,
         digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
@@ -1302,6 +1338,7 @@ async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
     let signature = bytes::<256>().to_vec();
     harness.vault.sign_with(Ok(signature.clone()));
     let request = BrokerRequest::Sign {
+        silent: false,
         certificate_id: "cert-1".into(),
         algorithm: Algorithm::RsaPssSha256,
         digest: URL_SAFE_NO_PAD.encode(&digest),
@@ -1321,6 +1358,7 @@ async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
         format!(
             "{:?}",
             GatewaySign {
+                silent: false,
                 certificate_id: "cert-1".into(),
                 algorithm: Algorithm::RsaPssSha256,
                 digest: digest.clone(),
@@ -1376,4 +1414,36 @@ async fn the_names_of_the_list_reach_the_app_and_unprintable_ones_do_not() {
     harness.native.sync_now().await.unwrap();
     let info = harness.native.info();
     assert_eq!((info.organization, info.person), (None, None));
+}
+
+#[tokio::test]
+async fn silent_signing_requires_its_own_open_window_and_never_prompts() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    let mut events = harness.events.subscribe();
+    let mut request = sign_request("cert-1");
+    request.silent = true;
+    assert_eq!(
+        harness.native.sign(request).await,
+        Err(GatewayError::SilentContext)
+    );
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+    assert_eq!(harness.vault.signed(), 0);
+
+    let (_asked, answerer) = harness.answer_confirmations(true);
+    assert!(harness.native.sign(sign_request("cert-1")).await.is_ok());
+    let mut request = sign_request("cert-1");
+    request.silent = true;
+    assert!(harness.native.sign(request).await.is_ok());
+    let mut other = sign_request("cert-1");
+    other.silent = true;
+    other.caller = Caller::Program;
+    assert_eq!(
+        harness.native.sign(other).await,
+        Err(GatewayError::SilentContext)
+    );
+    assert_eq!(harness.vault.signed(), 2);
+    answerer.abort();
 }

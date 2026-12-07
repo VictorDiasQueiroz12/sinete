@@ -78,15 +78,21 @@ unsafe extern "system" {
         len: *mut u32,
     ) -> Bool;
     pub(crate) fn LocalFree(memory: *mut c_void) -> *mut c_void;
-    pub(crate) fn PeekNamedPipe(
-        pipe: Handle,
-        buffer: *mut c_void,
-        buffer_len: u32,
+    pub(crate) fn ReadFile(
+        file: Handle,
+        buffer: *mut u8,
+        len: u32,
         read: *mut u32,
-        available: *mut u32,
-        left_in_message: *mut u32,
+        overlapped: *mut c_void,
+    ) -> Bool;
+    fn SetNamedPipeHandleState(
+        pipe: Handle,
+        mode: *const u32,
+        max_collection_count: *const u32,
+        collect_data_timeout: *const u32,
     ) -> Bool;
     pub(crate) fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> Bool;
+    pub(crate) fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> Bool;
     #[cfg(test)]
     pub(crate) fn GetLastError() -> u32;
 }
@@ -227,7 +233,7 @@ pub(crate) fn current_user_sid() -> Option<String> {
 pub(crate) fn open_process(pid: u32) -> Option<OwnedKernelHandle> {
     // SAFETY: plain call with values; a null result is handled.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    (!handle.is_null()).then_some(OwnedKernelHandle(handle))
+    (!handle.is_null()).then(|| OwnedKernelHandle(handle))
 }
 
 /// The path of the executable of the process `process`.
@@ -243,6 +249,21 @@ pub(crate) fn process_image_path(process: &OwnedKernelHandle) -> Option<String> 
     }
     let text = buffer.get(..usize::try_from(len).ok()?)?;
     Some(String::from_utf16_lossy(text))
+}
+
+/// Sets the read and wait mode of a pipe.
+pub(crate) fn set_pipe_mode(pipe: &impl std::os::windows::io::AsHandle, mode: u32) -> bool {
+    use std::os::windows::io::AsRawHandle as _;
+    let pipe = pipe.as_handle();
+    // SAFETY: pipe borrows a live handle and mode lives through the call.
+    unsafe {
+        SetNamedPipeHandleState(
+            pipe.as_raw_handle(),
+            &raw const mode,
+            ptr::null(),
+            ptr::null(),
+        ) != 0
+    }
 }
 
 /// The last error of the calling thread, for the tests.

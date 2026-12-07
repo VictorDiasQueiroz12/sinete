@@ -154,6 +154,7 @@ struct Shared {
     chain: Vec<String>,
     seen: Mutex<Vec<Seen>>,
     refuse: AtomicBool,
+    requires_confirmation: AtomicBool,
 }
 
 /// A fake agent and a fake Vault behind the real pipe server.
@@ -173,6 +174,7 @@ impl FakeAgent {
             chain: chain.iter().map(|der| STANDARD.encode(der)).collect(),
             seen: Mutex::new(Vec::new()),
             refuse: AtomicBool::new(false),
+            requires_confirmation: AtomicBool::new(false),
         });
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -280,7 +282,14 @@ fn respond(state: &Shared, request: Request, caller: &ClientIdentity) -> Respons
             certificate_id,
             algorithm,
             digest,
+            silent,
         } if certificate_id == state.id => {
+            if silent && state.requires_confirmation.load(Ordering::SeqCst) {
+                return Response::Error {
+                    code: ErrorCode::SilentContext,
+                    message: "needs confirmation".to_owned(),
+                };
+            }
             let Ok(digest) = URL_SAFE_NO_PAD.decode(digest) else {
                 return not_ready();
             };
@@ -326,7 +335,7 @@ fn the_client_gets_the_chain_and_six_valid_signatures_and_the_agent_sees_the_cal
     assert_eq!(chain, vec![pki.leaf_der.clone(), pki.ca_der.clone()]);
     for scheme in Scheme::ALL {
         let (message, digest) = message_and_digest(scheme);
-        let signature = client::sign(&id, scheme, &digest).unwrap();
+        let signature = client::sign(&id, scheme, &digest, false).unwrap();
         assert!(
             verifies(&pki.leaf_key, scheme, &message, &signature),
             "{scheme:?}"
@@ -368,12 +377,12 @@ fn the_client_reports_what_the_agent_refuses_and_an_absent_agent() {
             Err(ClientError::Agent(ErrorCode::NotReady))
         );
         assert_eq!(
-            client::sign("another-id", Scheme::Pkcs1Sha256, &digest),
+            client::sign("another-id", Scheme::Pkcs1Sha256, &digest, false),
             Err(ClientError::Agent(ErrorCode::NotReady))
         );
         agent.shared.refuse.store(true, Ordering::SeqCst);
         assert_eq!(
-            client::sign(&id, Scheme::Pkcs1Sha256, &digest),
+            client::sign(&id, Scheme::Pkcs1Sha256, &digest, false),
             Err(ClientError::Agent(ErrorCode::Denied))
         );
         assert!(agent.seen().is_empty());
@@ -381,6 +390,30 @@ fn the_client_reports_what_the_agent_refuses_and_an_absent_agent() {
     // The agent is gone and the lock is free: nothing listens.
     let _lock = pipe_lock();
     assert_eq!(client::chain(&id), Err(ClientError::Unavailable));
+}
+
+#[test]
+fn message_type_pipe_delivers_a_chain_across_partial_reads() {
+    let pki = pki();
+    let id = random_id();
+    let chain = vec![pki.leaf_der, vec![0_u8; 150 * 1024]];
+    let _agent = FakeAgent::start(&id, pki.leaf_key, &chain);
+    assert_eq!(client::chain(&id).unwrap(), chain);
+}
+
+#[test]
+fn the_client_refuses_a_pipe_hosted_by_an_unexpected_image() {
+    let pki = pki();
+    let agent = FakeAgent::start(
+        &random_id(),
+        pki.leaf_key,
+        std::slice::from_ref(&pki.leaf_der),
+    );
+    assert_eq!(
+        client::connect_to_installed_agent(),
+        Err(ClientError::Unavailable)
+    );
+    assert!(agent.seen().is_empty());
 }
 
 #[test]
@@ -401,6 +434,13 @@ fn a_second_server_cannot_take_the_pipe_name() {
 }
 
 #[test]
+fn a_failed_open_process_preserves_the_system_error() {
+    // PID 0 is defined to fail with ERROR_INVALID_PARAMETER.
+    assert!(ffi::open_process(0).is_none());
+    assert_eq!(ffi::last_error(), 87);
+}
+
+#[test]
 fn this_process_is_identified_from_the_system() {
     let identity = identity::identify_pid(std::process::id()).unwrap();
     assert_eq!(identity.pid, std::process::id());
@@ -411,6 +451,52 @@ fn this_process_is_identified_from_the_system() {
     assert_eq!(identity.publisher, None);
     // A process that does not exist is not identified.
     assert!(identity::identify_pid(0x00ff_fff0).is_err());
+}
+
+#[test]
+fn a_leaf_with_a_foreign_key_binding_survives_install_and_remove() {
+    let pki = pki();
+    let id = random_id();
+    let store = CertificateStore::new();
+    store::with_foreign_leaf(&pki.leaf_der, || {
+        assert!(
+            store
+                .install(&id, "Sinete label", std::slice::from_ref(&pki.leaf_der))
+                .is_err()
+        );
+        store.remove(&id).unwrap();
+    });
+}
+
+#[test]
+fn a_partial_chain_install_removes_its_additions_and_keeps_existing_entries() {
+    let pki = pki();
+    let other = self::pki();
+    let id = random_id();
+    let second = random_id();
+    let store = CertificateStore::new();
+    store
+        .install(&id, "Existing", &[pki.leaf_der.clone(), pki.ca_der.clone()])
+        .unwrap();
+
+    let chain = [
+        other.leaf_der,
+        pki.ca_der.clone(),
+        other.ca_der.clone(),
+        b"invalid DER".to_vec(),
+    ];
+    assert!(store.install(&second, "Partial", &chain).is_err());
+    assert!(!store::intermediate_present(&other.ca_der));
+    assert!(
+        store
+            .installed()
+            .unwrap()
+            .iter()
+            .all(|item| item.id != second)
+    );
+    assert!(store::intermediate_present(&pki.ca_der));
+    store.remove(&id).unwrap();
+    assert!(!store::intermediate_present(&pki.ca_der));
 }
 
 #[test]
@@ -805,6 +891,15 @@ fn ksp_signs_pkcs1_and_pss_through_ncrypt_and_the_pipe() {
         &message,
         &signature
     ));
+
+    agent
+        .shared
+        .requires_confirmation
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        ncrypt_sign(direct, Scheme::Pkcs1Sha256, None, "SHA256", &digest, 0x40),
+        Err(status(0x8009_0022))
+    );
 
     // The agent got each digest and scheme unchanged, 13 requests in all.
     let seen = agent.seen();

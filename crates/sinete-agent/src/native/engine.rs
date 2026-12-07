@@ -658,13 +658,22 @@ impl Native {
                 listed.label.clone(),
             )
         };
-        let program = peer::program_info(request.program.as_ref());
-        if !self
-            .confirm
-            .ask_as(&request.certificate_id, &label, program, request.caller)
-            .await
-        {
-            return Err(GatewayError::Declined);
+        if request.silent {
+            if !self
+                .confirm
+                .is_open(&request.certificate_id, &request.caller)
+            {
+                return Err(GatewayError::SilentContext);
+            }
+        } else {
+            let program = peer::program_info(request.program.as_ref());
+            if !self
+                .confirm
+                .ask_as(&request.certificate_id, &label, program, request.caller)
+                .await
+            {
+                return Err(GatewayError::Declined);
+            }
         }
         // The person may have answered after the session ended: nothing of
         // that generation goes to the Vault.
