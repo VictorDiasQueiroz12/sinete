@@ -356,6 +356,8 @@ impl FakeAgent {
             Request::NativeStatus => Response::Native(NativeInfo {
                 state: NativeState::Off,
                 certificates: Vec::new(),
+                organization: None,
+                person: None,
             }),
             Request::ConfirmUse(_) => Response::Error(ErrorInfo::new(
                 ErrorCode::UnknownConfirmRequest,

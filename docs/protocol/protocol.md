@@ -1334,7 +1334,8 @@ answer the same `401` with no reason. Unknown fields are `400`.
 Request: the five fields above; the route has no fields of its own. Answer:
 
 ```
-{released, list_revision, certificates: [{id, label, not_after, chain, ready}]}
+{released, list_revision, certificates: [{id, label, not_after, chain, ready}],
+ organization?, person?}
 ```
 
 `released` is `false`, with no certificates, until an administrator releases the
@@ -1348,7 +1349,13 @@ epoch; `chain` is the DER of the leaf then the intermediates, each in standard
 base64, and a certificate outside its validity is left out; `ready` is `false`
 for a grant that needs a recent confirmation of the person's identity
 (`verified_mfa`) that was not given. `list_revision` is the SHA-256 in hex of the
-ids and `ready` flags, and changes when the list changes. At most 128
+ids and `ready` flags, and changes when the list changes.
+`organization` and `person` are the organization's display name and the display
+name of the person behind the session, for the agent's screen. They are sent only
+for a released computer, and each only when it is trimmed, not empty, at most 128
+characters and holds no control character; otherwise the field is absent (the Vault
+never cuts or repairs a name). The agent applies the same rule again to what it
+receives and shows nothing else. They are not part of `list_revision`. At most 128
 certificates and 3 MiB of chains; a larger list is `503`. The agent installs what
 is in the answer and removes what is not. Read-only: no ledger event.
 

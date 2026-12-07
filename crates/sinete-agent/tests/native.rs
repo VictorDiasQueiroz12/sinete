@@ -58,6 +58,8 @@ fn list(released: bool, certificates: Vec<NativeCertificate>) -> NativeList {
         released,
         list_revision: random::hex(8),
         certificates,
+        organization: None,
+        person: None,
     }
 }
 
@@ -858,4 +860,32 @@ async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
     let shown = shown.join("\n");
     secrets::assert_absent("a Debug text or an event", &shown, &hidden);
     secrets::assert_absent("the captured log lines", &logs.text(), &hidden);
+}
+
+#[tokio::test]
+async fn the_names_of_the_list_reach_the_app_and_unprintable_ones_do_not() {
+    let mut named = list(true, vec![cert("a1", "ACME", true)]);
+    named.organization = Some("Empresa Ltda".to_owned());
+    named.person = Some("Ana Lima".to_owned());
+    let harness = Harness::start(named).await;
+    assert_eq!(harness.first.organization.as_deref(), Some("Empresa Ltda"));
+    assert_eq!(harness.first.person.as_deref(), Some("Ana Lima"));
+    assert_eq!(harness.native.info().person.as_deref(), Some("Ana Lima"));
+
+    // A name that is not printable text is dropped even if a fake Vault
+    // hands it over.
+    let mut dirty = list(true, vec![cert("a1", "ACME", true)]);
+    dirty.organization = Some("Empresa\u{7}".to_owned());
+    dirty.person = Some("Ana Lima".to_owned());
+    harness.vault.answer(Ok(dirty));
+    harness.native.sync_now().await.unwrap();
+    let info = harness.native.info();
+    assert_eq!(info.organization, None);
+    assert_eq!(info.person.as_deref(), Some("Ana Lima"));
+
+    // Not released: nobody is named.
+    harness.vault.answer(Ok(list(false, Vec::new())));
+    harness.native.sync_now().await.unwrap();
+    let info = harness.native.info();
+    assert_eq!((info.organization, info.person), (None, None));
 }
