@@ -879,7 +879,8 @@ async fn ledger_event_has_person_device_certificate_scheme_digest_hash_time_and_
     f.grant(f.cert, None, "provider_session").await;
     let digest = sha256_of(b"audited");
     let before = unix_now();
-    let mut signing = Signing::new(&f.token, "PC-1", &f.id_at(1), "rsa-pss-sha256", &digest);
+    let id = f.id_at(1);
+    let mut signing = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
     let program_hash = "b".repeat(64);
     signing.program = Some([
         "C:/Program Files/Browser/browser.exe",
