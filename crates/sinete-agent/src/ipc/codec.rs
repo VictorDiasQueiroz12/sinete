@@ -5,7 +5,8 @@
 //! body is read, so a misbehaving peer cannot make either side allocate an
 //! arbitrary amount of memory.
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::IpcError;
@@ -115,7 +116,12 @@ pub async fn send<W: AsyncWrite + Unpin, T: Serialize>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ipc::protocol::*;
+    use crate::ipc::protocol::{
+        AccessPath, CertificateId, CertificateKind, CertificateSummary, DeviceFlowInfo, ErrorCode,
+        ErrorInfo, Event, Notice, NoticeLevel, NoticeList, PickCertificateResponse, PickRequest,
+        PickRequestId, ProgramInfo, ProxyCredential, Request, Response, ServerMessage,
+        SessionEndReason, SessionInfo, StatusInfo, UsageEntry, UsageReport, UserInfo,
+    };
 
     fn sample_pick() -> PickRequest {
         PickRequest {

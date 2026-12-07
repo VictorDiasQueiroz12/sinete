@@ -192,10 +192,12 @@ async fn call_demo_socket(
     path: &std::path::Path,
     request: Request,
 ) -> Result<Response, ClientError> {
-    use sinete_agent::ipc::{client::IpcClient, paths::validate_macos_demo_socket};
+    use sinete_agent::ipc::client::IpcClient;
+    use sinete_agent::ipc::paths;
     use tokio::net::UnixStream;
 
-    let expected_uid = validate_macos_demo_socket(path).map_err(|_| ClientError::Unreachable)?;
+    let expected_uid =
+        paths::validate_macos_demo_socket(path).map_err(|_| ClientError::Unreachable)?;
     let stream = UnixStream::connect(path)
         .await
         .map_err(|_| ClientError::Unreachable)?;
