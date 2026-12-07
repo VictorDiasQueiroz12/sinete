@@ -232,6 +232,7 @@ fn test_state(path: &Path, db: sqlx::PgPool) -> Arc<Custody> {
         login: None,
         login_permits: Arc::new(Semaphore::new(1)),
         approval_permits: Arc::new(Semaphore::new(1)),
+        agent: None,
     })
 }
 

@@ -1,13 +1,20 @@
-//! Device pairing and the agent session token (plan 0003, slice L9), ported
-//! from the console's `device_pair.rs` to run as the Vault's database role.
+//! Device pairing and the agent session token (plan 0003, slice L9, ported
+//! from the console's `device_pair.rs` to run as the Vault's database role;
+//! plan 0005, slice S1, for the device key and certificate).
 //!
-//! A machine asks for a pairing with a device id and a challenge (the SHA-256
-//! of a verifier it keeps). A signed-in person types the user code and approves
-//! the device. The machine then redeems the pairing with its verifier and gets
-//! an agent session token, a bearer credential of the `sat.` shape that
-//! `custody.agent_session` validates. The database stores only the SHA-256 of
-//! the token. The wire (5-minute pairing, 8-hour token, one-time redemption) is
-//! the console's, unchanged.
+//! A machine asks for a pairing with its own public key, a name, an operating
+//! system and a challenge (the SHA-256 of a verifier it keeps). The Vault
+//! derives the device id from the key ([`DeviceKey`]). A signed-in person types
+//! the user code and approves the device: that records the device (see
+//! [`devices`]) and binds the pairing to the person's session. The machine then
+//! redeems the pairing with its verifier and gets an agent session token, a
+//! bearer credential of the `sat.` shape that `custody.agent_session`
+//! validates, and a device certificate for its key. The database stores only
+//! the SHA-256 of the token. The 5-minute pairing, the 8-hour token and the
+//! one-time redemption are the console's, unchanged.
+//!
+//! The token is not enough to use a certificate: `custody.agent_session` also
+//! requires that an administrator released the device (see [`devices`]).
 //!
 //! Every function that writes takes the caller's transaction or opens its own
 //! and commits it together with its ledger event. The statements are the
@@ -19,10 +26,13 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use secrecy::{ExposeSecret, SecretString};
 use sinete_core::audit::EventKind;
 use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{LoginError, store};
+use super::device_ca::{DeviceCa, IssuedCertificate};
+use super::device_key::DeviceKey;
+use super::{LoginError, devices, store};
 
 /// Prefix of an agent session token.
 pub(crate) const TOKEN_PREFIX: &str = "sat.";
@@ -41,6 +51,9 @@ pub(crate) enum PairingError {
     /// The system random generator failed.
     #[error("could not generate a pairing value")]
     Random,
+    /// The device certificate could not be signed.
+    #[error("could not issue the device certificate")]
+    Certificate,
     /// The login storage or the ledger refused the operation.
     #[error(transparent)]
     Login(#[from] LoginError),
@@ -72,6 +85,20 @@ pub(crate) struct Browser {
     pub(crate) organization: Uuid,
 }
 
+/// What a machine sent to start a pairing, after validation.
+pub(crate) struct NewPairing<'a> {
+    /// The device's public key. The Vault derives the device id from it.
+    pub(crate) key: &'a DeviceKey,
+    /// The computer's name. Display only and untrusted.
+    pub(crate) name: &'a str,
+    /// Its operating system. Display only and untrusted.
+    pub(crate) os: &'a str,
+    /// The address the gateway saw, when it told the Vault.
+    pub(crate) remote_addr: Option<&'a str>,
+    /// Base64url of the SHA-256 of the verifier the machine keeps.
+    pub(crate) challenge: &'a str,
+}
+
 /// A pairing a machine started.
 pub(crate) struct Started {
     /// The pairing id the machine redeems with.
@@ -87,13 +114,55 @@ pub(crate) enum Redeemed {
     /// The pairing exists but no person approved it yet, or the approving
     /// session is gone. The machine asks again.
     Pending,
+    /// The pairing belongs to a device an administrator revoked.
+    Revoked,
     /// The credential was issued. It is not stored anywhere in this form.
     Issued {
         /// The bearer token, shown once.
         token: Zeroizing<String>,
         /// Unix seconds at which it stops working.
         expires_at: i64,
+        /// The device id the Vault derived from the machine's key.
+        device_id: String,
+        /// The certificate for the machine's key.
+        certificate: IssuedCertificate,
     },
+}
+
+/// The columns of a live pairing that redemption reads.
+#[derive(sqlx::FromRow)]
+struct Stored {
+    challenge: Vec<u8>,
+    session_id: Option<Uuid>,
+    public_key: Option<Vec<u8>>,
+}
+
+/// The columns of a pairing a person approved.
+#[derive(sqlx::FromRow)]
+struct Approved {
+    device_id: String,
+    public_key: Vec<u8>,
+    device_name: Option<String>,
+    os: Option<String>,
+    remote_addr: Option<String>,
+}
+
+/// A pairing no person approved yet, as the confirmation page shows it.
+#[derive(sqlx::FromRow)]
+#[allow(dead_code, reason = "the page shows these in slice S4")]
+pub(crate) struct Reviewed {
+    /// The pairing id the confirm form posts back.
+    pub(crate) pair_id: Uuid,
+    /// The device id derived from the machine's key.
+    pub(crate) device_id: String,
+    /// The computer's name, as the agent sent it. Untrusted: escape it.
+    pub(crate) name: String,
+    /// The operating system, as the agent sent it. Untrusted: escape it.
+    pub(crate) os: String,
+    /// The address the gateway saw when the pairing started.
+    pub(crate) remote_addr: Option<String>,
+    /// When the machine started the pairing.
+    pub(crate) requested_at: OffsetDateTime,
 }
 
 /// The devices a person has, as the page lists them.
@@ -107,19 +176,15 @@ pub(crate) struct Listing {
 /// Records a pairing a machine asked for. It lives 5 minutes.
 ///
 /// # Errors
-/// [`PairingError::Input`] for a malformed challenge or device id;
+/// [`PairingError::Input`] for a malformed challenge;
 /// [`LoginError::InactivePolicy`] when `registration` is not the active one;
 /// storage errors.
 pub(crate) async fn start(
     db: &PgPool,
     registration: &[u8],
-    device_id: &str,
-    challenge: &str,
+    request: NewPairing<'_>,
 ) -> Result<Started, PairingError> {
-    let challenge = decode_32(challenge).ok_or(PairingError::Input)?;
-    if !valid_device_id(device_id) {
-        return Err(PairingError::Input);
-    }
+    let challenge = decode_32(request.challenge).ok_or(PairingError::Input)?;
     let code = new_user_code()?;
     let pair_id = Uuid::now_v7();
     let mut tx = db.begin().await?;
@@ -129,13 +194,19 @@ pub(crate) async fn start(
         .await?;
     sqlx::query(
         "INSERT INTO custody.agent_pairings
-             (id, device_id, challenge, user_code_hash, expires_at)
-         VALUES ($1, $2, $3, $4, statement_timestamp() + interval '5 minutes')",
+             (id, device_id, challenge, user_code_hash, expires_at,
+              public_key, device_name, os, remote_addr)
+         VALUES ($1, $2, $3, $4, statement_timestamp() + interval '5 minutes',
+                 $5, $6, $7, $8)",
     )
     .bind(pair_id)
-    .bind(device_id)
+    .bind(request.key.id())
     .bind(&challenge[..32])
     .bind(code_hash(&code)?.as_ref())
+    .bind(request.key.spki())
+    .bind(request.name)
+    .bind(request.os)
+    .bind(request.remote_addr)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -146,16 +217,20 @@ pub(crate) async fn start(
 }
 
 /// Redeems an approved pairing: checks the verifier against the challenge,
-/// issues the agent session token and deletes the pairing, in one transaction
-/// with the `console.device.paired` ledger event.
+/// issues the agent session token and the device certificate and deletes the
+/// pairing, in one transaction with the `console.device.paired` ledger event.
+/// A pairing that carries no key (one the previous release started) is unknown:
+/// the machine starts again.
 ///
 /// # Errors
 /// [`PairingError::Input`] for a malformed verifier;
 /// [`LoginError::InactivePolicy`] when the binding is not the active
-/// registration; storage and audit errors.
+/// registration; [`PairingError::Certificate`] when the certificate cannot be
+/// signed; storage and audit errors.
 pub(crate) async fn redeem(
     db: &PgPool,
     binding: Binding<'_>,
+    ca: &DeviceCa,
     pair_id: Uuid,
     verifier: &SecretString,
 ) -> Result<Redeemed, PairingError> {
@@ -164,14 +239,19 @@ pub(crate) async fn redeem(
     let challenge = digest::digest(&digest::SHA256, verifier.as_bytes());
     let mut tx = db.begin().await?;
     store::require_current(&mut tx, binding.registration).await?;
-    let pairing: Option<(Vec<u8>, Option<Uuid>)> = sqlx::query_as(
-        "SELECT challenge, session_id FROM custody.agent_pairings
+    let pairing: Option<Stored> = sqlx::query_as(
+        "SELECT challenge, session_id, public_key FROM custody.agent_pairings
          WHERE id = $1 AND expires_at > clock_timestamp()",
     )
     .bind(pair_id)
     .fetch_optional(&mut *tx)
     .await?;
-    let Some((expected, session)) = pairing else {
+    let Some(Stored {
+        challenge: expected,
+        session_id: session,
+        public_key,
+    }) = pairing
+    else {
         return Ok(Redeemed::Unknown);
     };
     if constant_time::verify_slices_are_equal(&expected, challenge.as_ref()).is_err() {
@@ -199,12 +279,27 @@ pub(crate) async fn redeem(
         return Ok(Redeemed::Unknown);
     }
 
+    // A pairing with no key cannot get a certificate.
+    let Some(key) = public_key.and_then(|der| DeviceKey::from_der(&der).ok()) else {
+        return Ok(Redeemed::Unknown);
+    };
     let token = new_agent_token()?;
     let token_hash = digest::digest(&digest::SHA256, token.as_bytes());
     let issued = issue(&mut tx, pair_id, session, binding, token_hash.as_ref()).await?;
     let Some((device, user, organization, expires_at)) = issued else {
-        return Ok(Redeemed::Unknown);
+        // The pairing is gone, no longer qualifies, or its device was revoked.
+        return Ok(if devices::is_revoked(&mut tx, key.sha256()).await? {
+            Redeemed::Revoked
+        } else {
+            Redeemed::Unknown
+        });
     };
+    if device != key.id() {
+        return Ok(Redeemed::Unknown);
+    }
+    let certificate = ca
+        .issue(&key, OffsetDateTime::now_utc())
+        .map_err(|_| PairingError::Certificate)?;
     sqlx::query("DELETE FROM custody.agent_pairings WHERE id = $1")
         .bind(pair_id)
         .execute(&mut *tx)
@@ -213,11 +308,18 @@ pub(crate) async fn redeem(
         &mut tx,
         &store::user_event(EventKind::RuleChanged, user, organization)
             .with("action", "console.device.paired")
-            .with("device_id", device),
+            .with("device_id", device.as_str())
+            .with("certificate_serial", certificate.serial.as_str())
+            .with("certificate_not_after", certificate.not_after.to_string()),
     )
     .await?;
     tx.commit().await?;
-    Ok(Redeemed::Issued { token, expires_at })
+    Ok(Redeemed::Issued {
+        token,
+        expires_at,
+        device_id: device,
+        certificate,
+    })
 }
 
 /// Locks the user and then the session row of a live SSO session, the order
@@ -271,6 +373,10 @@ async fn issue(
              WHERE p.id = $2 AND s.id = $3 AND p.expires_at > clock_timestamp()
                AND p.registration = $4 AND s.oidc_registration = $4 AND l.issuer = $5
                AND s.expires_at > clock_timestamp() AND u.disabled_at IS NULL AND l.last_oidc_admitted
+               AND NOT EXISTS (
+                   SELECT 1 FROM custody.devices AS d
+                   WHERE d.organization_id = u.organization_id AND d.device_id = p.device_id
+                     AND d.revoked_at IS NOT NULL)
              RETURNING device_id, session_id, expires_at
          )
          SELECT i.device_id, u.id, u.organization_id, trunc(extract(epoch FROM i.expires_at))::bigint
@@ -287,17 +393,19 @@ async fn issue(
 }
 
 /// Finds the pairing no person approved yet whose user code is `code`, to show
-/// its device before the person confirms. Returns the pairing id and device id.
+/// its device before the person confirms.
 ///
 /// # Errors
 /// [`PairingError::Input`] for a malformed code; storage errors.
 pub(crate) async fn review(
     tx: &mut Transaction<'_, Postgres>,
     code: &str,
-) -> Result<Option<(Uuid, String)>, PairingError> {
+) -> Result<Option<Reviewed>, PairingError> {
     let hash = code_hash(code)?;
     Ok(sqlx::query_as(
-        "SELECT id, device_id FROM custody.agent_pairings
+        "SELECT id AS pair_id, device_id, COALESCE(device_name, '') AS name,
+                COALESCE(os, '') AS os, remote_addr, created_at AS requested_at
+         FROM custody.agent_pairings
          WHERE user_code_hash = $1 AND session_id IS NULL AND expires_at > clock_timestamp()",
     )
     .bind(hash.as_ref())
@@ -306,9 +414,10 @@ pub(crate) async fn review(
 }
 
 /// Binds the pairing `pair_id` (whose user code is `code`) to the person's
-/// session and records `console.device.approved`. `false` when no live,
-/// unapproved pairing matches, or the person's link or session no longer
-/// qualifies.
+/// session, records the device (see [`devices::record_pairing`]) and records
+/// `console.device.approved`. `false` when no live, unapproved pairing with a
+/// key matches, the device was revoked, or the person's link or session no
+/// longer qualifies.
 ///
 /// # Errors
 /// [`PairingError::Input`] for a malformed code; storage and audit errors.
@@ -320,28 +429,58 @@ pub(crate) async fn approve(
     code: &str,
 ) -> Result<bool, PairingError> {
     let hash = code_hash(code)?;
-    let device: Option<String> = sqlx::query_scalar(
+    let paired: Option<Approved> = sqlx::query_as(
         "UPDATE custody.agent_pairings AS p
-         SET session_id = s.id, issuer = l.issuer, subject = l.subject, registration = s.oidc_registration
-         FROM custody.console_sessions AS s
-         JOIN custody.console_users AS u ON u.id = s.user_id
-         JOIN custody.console_oidc_links AS l ON l.user_id = u.id
-         WHERE p.id = $1 AND p.user_code_hash = $2 AND p.session_id IS NULL
-           AND p.expires_at > clock_timestamp() AND s.id = $3
-           AND s.oidc_registration = $4 AND s.expires_at > clock_timestamp()
-           AND l.issuer = $5 AND l.last_oidc_admitted AND u.disabled_at IS NULL
-         RETURNING p.device_id",
-    )
-    .bind(pair_id)
-    .bind(hash.as_ref())
-    .bind(browser.session)
-    .bind(binding.registration)
-    .bind(binding.issuer)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(device) = device else {
+             SET session_id = s.id, issuer = l.issuer, subject = l.subject, registration = s.oidc_registration
+             FROM custody.console_sessions AS s
+             JOIN custody.console_users AS u ON u.id = s.user_id
+             JOIN custody.console_oidc_links AS l ON l.user_id = u.id
+             WHERE p.id = $1 AND p.user_code_hash = $2 AND p.session_id IS NULL
+               AND p.expires_at > clock_timestamp() AND s.id = $3
+               AND s.oidc_registration = $4 AND s.expires_at > clock_timestamp()
+               AND l.issuer = $5 AND l.last_oidc_admitted AND u.disabled_at IS NULL
+               AND p.public_key IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM custody.devices AS d
+                   WHERE d.organization_id = u.organization_id AND d.device_id = p.device_id
+                     AND d.revoked_at IS NOT NULL)
+             RETURNING p.device_id, p.public_key, p.device_name, p.os, p.remote_addr",
+        )
+        .bind(pair_id)
+        .bind(hash.as_ref())
+        .bind(browser.session)
+        .bind(binding.registration)
+        .bind(binding.issuer)
+        .fetch_optional(&mut **tx)
+        .await?;
+    let Some(Approved {
+        device_id: device,
+        public_key,
+        device_name: name,
+        os,
+        remote_addr,
+    }) = paired
+    else {
         return Ok(false);
     };
+    // The key was validated when the pairing started; a row that fails here
+    // was not written by `start`, and the caller rolls the binding back.
+    let key = DeviceKey::from_der(&public_key).map_err(|_| PairingError::Input)?;
+    if key.id() != device {
+        return Err(PairingError::Input);
+    }
+    devices::record_pairing(
+        tx,
+        browser.organization,
+        browser.user,
+        &key,
+        &devices::Described {
+            name: name.as_deref().unwrap_or("Unknown computer"),
+            os: os.as_deref().unwrap_or("unknown"),
+            remote_addr: remote_addr.as_deref(),
+        },
+    )
+    .await?;
     store::audit(
         tx,
         &store::user_event(EventKind::RuleChanged, browser.user, browser.organization)
@@ -460,7 +599,7 @@ fn code_hash(code: &str) -> Result<digest::Digest, PairingError> {
     ))
 }
 
-fn valid_device_id(value: &str) -> bool {
+pub(crate) fn valid_device_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 128
         && !value.starts_with('.')
