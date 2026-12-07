@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -969,6 +969,117 @@ async fn a_certificate_the_vault_no_longer_lists_as_ready_is_not_offered_even_if
     harness.installer.refuse_changes(false);
     harness.native.sync_now().await.unwrap();
     assert!(harness.installer.ids().is_empty());
+}
+
+/// A store whose install fails after it wrote a piece of the chain that it
+/// cannot list, and whose removal can be made to fail.
+#[derive(Default)]
+struct LeakyInstaller {
+    inner: MemoryInstaller,
+    leaked: Mutex<BTreeSet<String>>,
+    fail_install: AtomicBool,
+    fail_remove: AtomicBool,
+}
+
+impl LeakyInstaller {
+    fn leaked(&self) -> BTreeSet<String> {
+        self.leaked.lock().unwrap().clone()
+    }
+}
+
+impl Installer for LeakyInstaller {
+    fn installed(&self) -> Result<Vec<sinete_agent::native::InstalledCertificate>, InstallError> {
+        self.inner.installed()
+    }
+
+    fn install(&self, certificate: &Certificate) -> Result<(), InstallError> {
+        if self.fail_install.load(Ordering::SeqCst) {
+            self.leaked.lock().unwrap().insert(certificate.id.clone());
+            return Err(InstallError::Change);
+        }
+        self.leaked.lock().unwrap().remove(&certificate.id);
+        self.inner.install(certificate)
+    }
+
+    fn remove(&self, id: &str) -> Result<(), InstallError> {
+        if self.fail_remove.load(Ordering::SeqCst) {
+            return Err(InstallError::Change);
+        }
+        self.leaked.lock().unwrap().remove(id);
+        self.inner.remove(id)
+    }
+}
+
+#[tokio::test]
+async fn an_id_stays_recorded_until_its_leftover_is_really_gone() {
+    let dir = TempDir::new("native-leak");
+    let installer = Arc::new(LeakyInstaller::default());
+    let (events, _received) = broadcast::channel(64);
+    let native = Native::with_parts(
+        Arc::clone(&installer) as Arc<dyn Installer>,
+        dir.path(),
+        events.clone(),
+        Timing {
+            interval: Duration::from_hours(1),
+            jitter: Duration::ZERO,
+        },
+        Confirm::new(events),
+    );
+    let vault = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    installer.fail_install.store(true, Ordering::SeqCst);
+    installer.fail_remove.store(true, Ordering::SeqCst);
+    native.begin(Arc::clone(&vault) as Arc<dyn NativeVault>, Arc::new(|_| {}));
+    wait::until("the failed install", || !installer.leaked().is_empty()).await;
+    wait::until("the first look to finish", || {
+        native.info().state == NativeState::Ready
+    })
+    .await;
+    // The piece is in the store and nothing can list it: only the record
+    // knows the id, so it must still be there.
+    assert_eq!(installer.leaked(), BTreeSet::from(["cert-1".to_owned()]));
+    assert_eq!(
+        Record::new(dir.path()).read(),
+        BTreeSet::from(["cert-1".to_owned()])
+    );
+    assert!(native.certificates().is_empty());
+
+    // The Vault no longer wants it and the store lets go: the next look
+    // finds the leftover through the record and removes it.
+    installer.fail_remove.store(false, Ordering::SeqCst);
+    vault.answer(Ok(list(true, Vec::new())));
+    native.sync_now().await.unwrap();
+    assert!(installer.leaked().is_empty());
+    assert!(Record::new(dir.path()).read().is_empty());
+    native.end().unwrap();
+}
+
+#[tokio::test]
+async fn nothing_is_installed_when_the_record_cannot_be_written() {
+    let dir = TempDir::new("native-norecord");
+    // A folder inside a regular file: the record cannot be created.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let installer = Arc::new(MemoryInstaller::new());
+    let (events, _received) = broadcast::channel(64);
+    let native = Native::with_parts(
+        Arc::clone(&installer) as Arc<dyn Installer>,
+        &blocker.join("data"),
+        events.clone(),
+        Timing {
+            interval: Duration::from_hours(1),
+            jitter: Duration::ZERO,
+        },
+        Confirm::new(events),
+    );
+    let vault = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    native.begin(Arc::clone(&vault) as Arc<dyn NativeVault>, Arc::new(|_| {}));
+    wait::until("the first look to finish", || {
+        native.info().state == NativeState::Ready
+    })
+    .await;
+    assert!(installer.ids().is_empty());
+    assert!(native.certificates().is_empty());
+    native.end().unwrap();
 }
 
 #[tokio::test]
