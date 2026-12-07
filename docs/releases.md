@@ -1,6 +1,6 @@
 # Binary releases
 
-The release workflow builds Linux x86_64 server archives for glibc and musl.
+A release ships Linux x86_64 server archives for glibc and musl.
 A published preview release can also offer these desktop archives.
 
 | Platform | Asset | How to start |
@@ -29,7 +29,7 @@ The desktop archives ship without publisher signing or macOS notarization.
 Windows SmartScreen therefore warns on the first start of the unsigned
 executables ("Windows protected your PC": choose **More info**, then **Run
 anyway**, after verifying the checksum). Signing needs the publisher's
-code-signing certificate and is not part of the preview. The release workflow
+code-signing certificate and is not part of the preview. The package workflow
 unpacks the Windows ZIP on a Windows runner and runs what it ships (the CLI's
 version and refusal of a missing profile, and the app in both modes with a
 window), but SmartScreen, antivirus and a real browser profile can be checked

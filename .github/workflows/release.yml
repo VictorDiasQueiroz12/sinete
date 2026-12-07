@@ -1,6 +1,10 @@
-# Build and verify release archives on PRs and manual runs.
-# Version tags also create a draft with SHA256SUMS, an SBOM, and build provenance
-# when GitHub artifact attestations are available. Desktop demos ship in prereleases.
+# Release for a version tag, and nothing else: no pull request and no branch
+# push reaches this workflow.
+#
+# The archives are built by package.yml (the same jobs that run on pull
+# requests and on `main`). This workflow adds SHA256SUMS, an SBOM and build
+# provenance when GitHub artifact attestations are available, and creates a
+# draft release. Desktop previews ship in prereleases only.
 #
 # The container image for the same tag is built by image.yml.
 name: release
@@ -8,221 +12,25 @@ name: release
 on:
   push:
     tags: ["v*"]
-  pull_request:
-    paths:
-      - ".github/workflows/release.yml"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - "rust-toolchain.toml"
-      - "crates/**"
-      - "proto/**"
-      - "packs/**"
-      - "assets/brand/**"
-      - "deploy/macos-preview/**"
-      - "deploy/windows-preview/**"
-      - "LICENSE*"
-      - "LICENSES/**"
-  workflow_dispatch:
 
 permissions: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  SQLX_OFFLINE: "true"
+  cancel-in-progress: false
 
 jobs:
-  linux:
-    name: server (${{ matrix.target }})
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
+  package:
+    name: package
     permissions:
       contents: read
-    strategy:
-      fail-fast: true
-      matrix:
-        target:
-          - x86_64-unknown-linux-gnu
-          - x86_64-unknown-linux-musl
-    env:
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Check that the tag matches the workspace version
-        if: github.event_name == 'push'
-        run: |
-          python3 - <<'PYTHON'
-          import os
-          import re
-          import tomllib
-
-          with open("Cargo.toml", "rb") as manifest:
-              version = tomllib.load(manifest)["workspace"]["package"]["version"]
-          if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*)?", version):
-              raise SystemExit("Expected a workspace version such as 1.2.3 or 1.2.3-rc.1.")
-          if os.environ["GITHUB_REF_NAME"] != f"v{version}":
-              raise SystemExit("Tag must match the workspace version prefixed with v.")
-          PYTHON
-
-      - name: Install toolchain (rust-toolchain.toml) and target
-        run: |
-          rustup toolchain install
-          rustup target add "$TARGET"
-
-      - name: Install musl tools
-        if: endsWith(matrix.target, '-musl')
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends musl-tools
-
-      # cargo-auditable embeds the dependency list in the binary, so scanners
-      # (Trivy, Syft, cargo audit bin) can read it later.
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
-        with:
-          tool: cargo-auditable@0.7.7
-
-      - name: Build
-        run: cargo auditable build --release --locked -p sinete --target "$TARGET"
-
-      - name: Package
-        run: |
-          version="ci-${GITHUB_SHA:0:12}"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            version=$GITHUB_REF_NAME
-          fi
-          name="sinete-${version}-${TARGET}"
-          "target/$TARGET/release/sinete" --version
-          mkdir -p "dist/$name"
-          cp "target/$TARGET/release/sinete" "dist/$name/"
-          cp LICENSE README.md SECURITY.md "dist/$name/"
-          cp -r LICENSES "dist/$name/"
-          tar -C dist --owner=0 --group=0 --numeric-owner \
-            --mtime="@$(git log -1 --format=%ct)" --sort=name \
-            -czf "dist/$name.tar.gz" "$name"
-          rm -rf "dist/$name"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist-${{ matrix.target }}
-          path: dist/*.tar.gz
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-
-  macos:
-    name: desktop preview (macOS Apple Silicon)
-    if: github.event_name != 'push' || contains(github.ref_name, '-')
-    runs-on: macos-15
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: rustup toolchain install
-
-      - name: Test the macOS demo service
-        run: cargo test --locked -p sinete-agent --test service macos_
-
-      - name: Build and package the demo
-        run: |
-          cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
-          mkdir -p dist
-          deploy/macos-preview/package.sh target/release dist
-          deploy/macos-preview/verify.sh dist/sinete-macos-arm64-preview.zip
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist-macos-arm64
-          path: dist/sinete-macos-arm64-preview.zip
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
-
-  windows:
-    name: desktop preview (Windows x64)
-    if: github.event_name != 'push' || contains(github.ref_name, '-')
-    runs-on: windows-2025
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Install Rust
-        run: rustup toolchain install
-
-      - name: Test the Windows agent and demo
-        run: |
-          cargo test --locked -p sinete-agent --bin sinete-agent
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --locked -p sinete-agent-ui --no-default-features windows_demo_uses_simulated_agent_without_socket_and_disables_login
-
-      - name: Build and package the demo
-        run: |
-          cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          ./deploy/windows-preview/package.ps1 -BinaryDirectory target/release -OutputDirectory dist
-
-      - name: Read the workspace version
-        id: version
-        run: |
-          $manifest = Get-Content -Raw Cargo.toml
-          if ($manifest -match '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
-              "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
-          }
-          else {
-              throw 'Cannot read the workspace version from Cargo.toml.'
-          }
-
-      - name: Report the runner image and installed browsers
-        run: ./deploy/windows-preview/browsers.ps1
-
-      # Runs the executables from the ZIP, unpacked into a clean folder:
-      # the version, the missing-profile refusal, and the app (demo and real
-      # mode) alive with a top-level window. Fails if a window cannot be shown.
-      - name: Run the packaged build
-        env:
-          EXPECTED_VERSION: ${{ steps.version.outputs.version }}
-        run: |
-          ./deploy/windows-preview/smoke.ps1 -Archive dist/sinete-windows-x86_64-preview.zip `
-            -ExpectedVersion $env:EXPECTED_VERSION -OutputDirectory smoke
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ !cancelled() }}
-        with:
-          name: windows-smoke
-          path: smoke/
-          if-no-files-found: warn
-          retention-days: 7
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: dist-windows-x86_64
-          path: dist/sinete-windows-x86_64-preview.zip
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
+    uses: $/.github/workflows/package.yml
+    with:
+      release_tag: ${{ github.ref_name }}
 
   attest:
     name: checksums, SBOM and provenance
-    needs: [linux, macos, windows]
-    if: >-
-      !cancelled() && github.event_name == 'push' && needs.linux.result == 'success' &&
-      (needs.macos.result == 'success' || needs.macos.result == 'skipped') &&
-      (needs.windows.result == 'success' || needs.windows.result == 'skipped')
+    needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
