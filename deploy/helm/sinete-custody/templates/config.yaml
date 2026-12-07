@@ -108,6 +108,8 @@ portal_ca = "/run/secrets/sinete/agent/portal-ca.crt"
 portal_url = {{ .Values.agent.portalUrl | toJson }}
 device_ca_cert = "/run/secrets/sinete/agent/device-ca.crt"
 device_ca_key = "/run/secrets/sinete/agent/device-ca.key"
+# The Secret volume is group readable through fsGroup.
+device_ca_key_group_readable = true
 {{- end }}
 {{- end -}}
 

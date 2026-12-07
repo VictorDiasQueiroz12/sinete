@@ -49,7 +49,8 @@
 //! portal_ca = "/etc/sinete/agent/portal-ca.crt"   # public: the CA the Edge signs portal hosts with
 //! portal_url = "https://portal.example.com/"
 //! device_ca_cert = "/etc/sinete/agent/device-ca.crt"  # the CA the Edge trusts for devices
-//! device_ca_key = "/etc/sinete/agent/device-ca.key"   # its private key: signs device certificates
+//! device_ca_key = "/etc/sinete/agent/device-ca.key"   # its private key: signs device certificates (mode 0600)
+//! # device_ca_key_group_readable = true   # allow mode 0640, for a group-readable Secret volume
 //! ```
 //!
 //! Every default is the secure choice: loopback addresses, verified TLS to
@@ -138,6 +139,12 @@ pub struct AgentConfig {
     /// certificate per redeemed pairing with it. It must be the key of
     /// `device_ca_cert`.
     pub device_ca_key: PathBuf,
+    /// Whether the key file may also be readable by its group (mode `0640`).
+    /// Off by default: the Vault refuses to start with a key file readable by
+    /// the group or by others. A Kubernetes Secret volume with `fsGroup` is
+    /// group readable, so the chart turns this on.
+    #[serde(default)]
+    pub device_ca_key_group_readable: bool,
 }
 
 impl AgentConfig {
