@@ -29,16 +29,30 @@ pub(super) struct Edge {
     pub(super) address: String,
     pub(super) name: ServerName<'static>,
     pub(super) tls: Arc<ClientConfig>,
+    /// The portal's own `host:port`.
     pub(super) target: String,
+    /// Further `host:port` authorities the browser may tunnel to: the other
+    /// hosts of the application and its third-party resource hosts.
+    pub(super) authorities: Vec<String>,
     pub(super) session: Session,
 }
 
 impl Edge {
-    pub(super) async fn tunnel(&self) -> Result<TlsStream<TcpStream>, Error> {
+    /// Whether the browser may ask for a tunnel to `authority`: the portal or
+    /// one of the application's other authorities, compared without case.
+    pub(super) fn permits(&self, authority: &str) -> bool {
+        std::iter::once(&self.target)
+            .chain(&self.authorities)
+            .any(|allowed| allowed.eq_ignore_ascii_case(authority))
+    }
+
+    /// Opens a tunnel to `target`, which the caller has checked with
+    /// [`Edge::permits`].
+    pub(super) async fn tunnel(&self, target: &str) -> Result<TlsStream<TcpStream>, Error> {
         if self.session.until <= time::Instant::now() {
             return Err(Error::Expired);
         }
-        let connect = time::timeout(HANDSHAKE_TIMEOUT, self.connect())
+        let connect = time::timeout(HANDSHAKE_TIMEOUT, self.connect(target))
             .await
             .map_err(|_| Error::EdgeConnect)?;
         if self.session.until <= time::Instant::now() {
@@ -47,7 +61,7 @@ impl Edge {
         connect
     }
 
-    async fn connect(&self) -> Result<TlsStream<TcpStream>, Error> {
+    async fn connect(&self, target: &str) -> Result<TlsStream<TcpStream>, Error> {
         let socket = TcpStream::connect(&self.address)
             .await
             .map_err(|_| Error::EdgeConnect)?;
@@ -60,7 +74,7 @@ impl Edge {
         }
         let request = Zeroizing::new(format!(
             "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\nProxy-Authorization: Bearer {1}\r\n\r\n",
-            self.target,
+            target,
             self.session.token.expose_secret()
         ));
         stream

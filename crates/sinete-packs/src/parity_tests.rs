@@ -6,7 +6,9 @@
 //! merged. They agree on every host in [`AGREED`]. They disagree only on
 //! host spelling ([`DIFFER`]): the edge normalizes the host before the lookup,
 //! the vault looks up the text it is given. Both outcomes are pinned as they
-//! are today; neither is a bug to fix here.
+//! are today; neither is a bug to fix here. The one deliberate difference in
+//! content is [`PASSTHROUGH`]: third-party resource hosts that the edge serves
+//! (without a certificate) and the vault never exposes.
 
 use std::path::PathBuf;
 
@@ -51,10 +53,14 @@ fn vault_allows(app: &str, host: &str) -> bool {
 const AGREED: &[(&str, &str, bool)] = &[
     // Confirmed entries.
     ("br/ecac", "cav.receita.fazenda.gov.br", true),
-    ("br/govbr", "sso.acesso.gov.br", true),
+    ("br/ecac", "sso.acesso.gov.br", true),
+    ("br/ecac", "certificado.sso.acesso.gov.br", true),
     ("br/esocial", "login.esocial.gov.br", true),
     ("br/sefaz-sp-nfe", "nfe.fazenda.sp.gov.br", true),
     // Draft entry: hosts not confirmed, never exposed by default.
+    ("br/sp-nfse", "nfe.prefeitura.sp.gov.br", false),
+    // The ids that were merged into br/ecac no longer expose anything.
+    ("br/govbr", "sso.acesso.gov.br", false),
     (
         "br/govbr-certificado",
         "certificado.sso.acesso.gov.br",
@@ -65,7 +71,15 @@ const AGREED: &[(&str, &str, bool)] = &[
     ("br/ecac", "receita.fazenda.gov.br", false),
     ("br/ecac", "evil.cav.receita.fazenda.gov.br", false),
     // A listed host under another application's id.
-    ("br/govbr", "cav.receita.fazenda.gov.br", false),
+    ("br/esocial", "cav.receita.fazenda.gov.br", false),
+    ("br/ecac", "login.esocial.gov.br", false),
+];
+
+/// `(app, host)`: third-party hosts the edge exposes for the application and
+/// the vault does not, so nothing is ever listed or signed for them.
+const PASSTHROUGH: &[(&str, &str)] = &[
+    ("br/ecac", "hcaptcha.com"),
+    ("br/ecac", "newassets.hcaptcha.com"),
 ];
 
 /// `(app, host, edge verdict, vault verdict)`: spellings the parsers treat
@@ -88,5 +102,15 @@ fn parsers_differ_only_on_host_spelling() {
     for (app, host, edge, vault) in DIFFER {
         assert_eq!(edge_allows(app, host), *edge, "edge: {app} {host}");
         assert_eq!(vault_allows(app, host), *vault, "vault: {app} {host}");
+    }
+}
+
+#[test]
+fn pass_through_hosts_are_served_by_the_edge_and_never_exposed_by_the_vault() {
+    for (app, host) in PASSTHROUGH {
+        assert!(edge_allows(app, host), "edge: {app} {host}");
+        assert!(!vault_allows(app, host), "vault: {app} {host}");
+        // Never under another application.
+        assert!(!edge_allows("br/esocial", host), "edge: other app {host}");
     }
 }

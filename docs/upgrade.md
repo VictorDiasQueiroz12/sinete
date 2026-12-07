@@ -211,6 +211,49 @@ The server crates read three environment variables: `RUST_LOG`,
 `SINETE_CONFIG` and `SINETE_LOG_FORMAT`. None carries a path or switches a
 behaviour (`crates/sinete/tests/boundaries.rs` enforces the list).
 
+## Portals with several hosts (portal CA reissue)
+
+This applies only if you use the `br-icp` pack's `br/ecac` application, which
+now lists the gov.br login hosts and the hCaptcha hosts next to
+`cav.receita.fazenda.gov.br`, and replaces the former `br/govbr` and
+`br/govbr-certificado` applications. If you enabled either old id in
+`[[edge.proxy.packs]]` or in `application_ids`, replace it with `br/ecac`
+(the old ids are refused as unknown). Policies and published usage rules that
+named the old ids must be republished for `br/ecac`; nothing migrates them.
+`br/ecac` is also the only application that holds the gov.br hosts, so
+`br/esocial` alone reaches `login.esocial.gov.br` but not the gov.br step of
+its login.
+
+The tenant portal CA must be allowed to issue for every host of the
+application. The name constraint lives in the operator's CA certificate, not
+in the Edge. Reissue it with the same key, so the SPKI pin the agents hold
+stays valid and no agent pairs again:
+
+1. Build a new CA certificate for the existing key with `pathLen` 0 and a
+   name constraint that permits exactly the DNS subtrees of the hosts in the
+   application's `hosts` and `passthrough_hosts` (for `br/ecac`:
+   `cav.receita.fazenda.gov.br`, `sso.acesso.gov.br`,
+   `certificado.sso.acesso.gov.br` and the seven `hcaptcha.com` hosts of the
+   pack, as the pack lists them). Keep the same subject. Do not widen it past
+   those hosts.
+2. Check `openssl x509 -noout -ext nameConstraints,basicConstraints` shows the
+   subtrees and `pathlen:0`, and that `openssl x509 -pubkey -noout` gives the
+   same key as before.
+3. Replace `ca.crt` in the `edgeProxyCa` Secret with the new certificate and
+   restart the Edge. The key stays as it was.
+4. Hand the new certificate to the agents' `browser_portal_ca` only if you
+   pinned the certificate itself; the SPKI pin of the key is unchanged.
+
+Without this, minting for a new host fails at the Edge (a bad gateway on
+`CONNECT`) or Chrome rejects the leaf. Whether Chrome enforces the name
+constraint when the chain is accepted through the SPKI list is unproven
+(`docs/threat-model-v2.md`), so treat the constraint as the operator's own
+limit on the key, not as something the browser guarantees.
+
+If a portal fails TLS verification because it does not send its intermediate
+CA, add that certificate to the pack's `[upstream_trust] intermediates` (see
+`docs/packs.md`); the chain must still end at the configured roots.
+
 ## Rollback
 
 Migrations are forward only. There is no down migration.

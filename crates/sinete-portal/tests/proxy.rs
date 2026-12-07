@@ -72,6 +72,8 @@ use sinete_portal::signer::{BoxFuture, NoClientCert};
 
 const PORTAL_HOST: &str = "portal.test";
 const OBSERVED_HOST: &str = "static.portal.test";
+const QUIET_HOST: &str = "quiet.test";
+const THIRD_PARTY_HOST: &str = "captcha.third.test";
 const EDGE_HOST: &str = "edge.test";
 const TOKEN: &str = "sinete-session-token-secret";
 const BROWSER_COOKIE: &str = "SESSION=browser-secret-cookie";
@@ -280,6 +282,51 @@ async fn fake_portal(
                             .unwrap();
                         Ok::<_, Infallible>(res)
                     }
+                });
+                let _ = hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(tls), service)
+                    .await;
+            });
+        }
+    });
+    (addr, portal_ca, log)
+}
+
+/// A portal that never asks for a client certificate, for `quiet.test` and
+/// the third-party `captcha.third.test`.
+async fn quiet_portal() -> (SocketAddr, CertificateDer<'static>, Arc<Mutex<PortalLog>>) {
+    let (portal_ca, portal_issuer) = ca("Quiet Root CA");
+    let (cert, key, _) = leaf(
+        &portal_issuer,
+        vec![QUIET_HOST.into(), THIRD_PARTY_HOST.into()],
+        QUIET_HOST,
+    );
+    let config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], key)
+        .unwrap();
+    let acceptor = TlsAcceptor::from(Arc::new(config));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let log = Arc::new(Mutex::new(PortalLog::default()));
+    let log2 = Arc::clone(&log);
+    tokio::spawn(async move {
+        loop {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let acceptor = acceptor.clone();
+            let log = Arc::clone(&log2);
+            tokio::spawn(async move {
+                let Ok(tls) = acceptor.accept(tcp).await else {
+                    return;
+                };
+                let peer = tls.get_ref().1.peer_certificates().map(|c| c[0].clone());
+                log.lock().unwrap().client_certs.push(peer);
+                let service = service_fn(|_req: Request<hyper::body::Incoming>| async {
+                    Ok::<_, Infallible>(hyper::Response::new(Full::new(Bytes::from_static(
+                        b"hello from the quiet portal",
+                    ))))
                 });
                 let _ = hyper::server::conn::http1::Builder::new()
                     .serve_connection(TokioIo::new(tls), service)
@@ -511,6 +558,8 @@ struct FakeVault {
     /// outside its pack.
     deny_list: AtomicBool,
     lists: AtomicUsize,
+    /// The host each listing (session verification) was asked about.
+    list_hosts: Mutex<Vec<String>>,
     signs: Mutex<Vec<SignLog>>,
 }
 
@@ -535,6 +584,7 @@ impl Vault for FakeVault {
     ) -> Result<tonic::Response<ListAllowedCertificatesResponse>, tonic::Status> {
         self.lists.fetch_add(1, Ordering::SeqCst);
         let ctx = request.into_inner().context.unwrap();
+        self.list_hosts.lock().unwrap().push(ctx.host.clone());
         self.check(&ctx.session_token)?;
         if self.deny_list.load(Ordering::SeqCst) {
             return Err(tonic::Status::permission_denied("portal not allowed"));
@@ -678,6 +728,10 @@ struct Opts {
     application_pack: Option<&'static str>,
     fail_ledger: bool,
     fail_requests: bool,
+    /// Add `quiet.test` (a host of `br/test` whose portal never asks for a
+    /// certificate) and `captcha.third.test` (a pass-through host of
+    /// `br/test`).
+    multi: bool,
     /// Use the Apache httpd fixture as a portal that renegotiates, and mark
     /// the application `renegotiates`.
     renegotiating: Option<Renegotiation>,
@@ -694,6 +748,7 @@ impl Default for Opts {
             application_pack: None,
             fail_ledger: false,
             fail_requests: false,
+            multi: false,
             renegotiating: None,
         }
     }
@@ -710,6 +765,8 @@ struct Harness {
     company_ca: CertificateDer<'static>,
     client_certs: HashMap<&'static str, CertificateDer<'static>>,
     portal: Arc<Mutex<PortalLog>>,
+    /// The portal behind `quiet.test`, with [`Opts::multi`].
+    quiet: Option<Arc<Mutex<PortalLog>>>,
     vault: Arc<FakeVault>,
     store: Arc<MemoryAuditStore>,
     events: Events,
@@ -753,6 +810,7 @@ async fn harness(opts: Opts) -> Harness {
         down: AtomicBool::new(false),
         deny_list: AtomicBool::new(false),
         lists: AtomicUsize::new(0),
+        list_hosts: Mutex::default(),
         signs: Mutex::default(),
     });
     let options = VaultClientOptions {
@@ -776,7 +834,7 @@ async fn harness(opts: Opts) -> Harness {
         (addr, portal_ca, log, None)
     };
 
-    let apps = AppRegistry::new([
+    let mut configs = vec![
         AppConfig {
             host: PORTAL_HOST.into(),
             id: "br/test".into(),
@@ -789,6 +847,7 @@ async fn harness(opts: Opts) -> Harness {
             } else {
                 Vec::new()
             },
+            passthrough_for: None,
             renegotiates: opts.renegotiating.is_some(),
         },
         AppConfig {
@@ -799,10 +858,31 @@ async fn harness(opts: Opts) -> Harness {
             certificate: None,
             observation: false,
             observe_domains: Vec::new(),
+            passthrough_for: None,
             renegotiates: false,
         },
-    ])
-    .unwrap();
+    ];
+    let mut upstream_cas = vec![portal_ca];
+    let mut quiet = None;
+    if opts.multi {
+        let (addr, quiet_ca, log) = quiet_portal().await;
+        upstream_cas.push(quiet_ca);
+        quiet = Some(log);
+        for (host, passthrough_for) in [(QUIET_HOST, None), (THIRD_PARTY_HOST, Some(PORTAL_HOST))] {
+            configs.push(AppConfig {
+                host: host.into(),
+                id: "br/test".into(),
+                port: 443,
+                connect_to: Some(addr.to_string()),
+                certificate: None,
+                observation: false,
+                observe_domains: Vec::new(),
+                passthrough_for: passthrough_for.map(str::to_owned),
+                renegotiates: false,
+            });
+        }
+    }
+    let apps = AppRegistry::new(configs).unwrap();
 
     let store = Arc::new(MemoryAuditStore::new());
     store.fail_commits(opts.fail_ledger);
@@ -845,7 +925,7 @@ async fn harness(opts: Opts) -> Harness {
         recorder,
     };
     let mut proxy = Proxy::builder(apps, company, deps, client_auth)
-        .upstream_roots(roots(&[&portal_ca]))
+        .upstream_roots(roots(&upstream_cas.iter().collect::<Vec<_>>()))
         .connect_override(OBSERVED_HOST, portal_addr.to_string())
         .build();
     if let Some(text) = opts.application_pack {
@@ -860,6 +940,7 @@ async fn harness(opts: Opts) -> Harness {
         company_ca,
         client_certs,
         portal,
+        quiet,
         vault,
         store,
         events,
@@ -1880,6 +1961,106 @@ async fn session_close_is_recorded() {
     panic!("session close not recorded");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_the_host_that_asks_costs_a_signature() {
+    let h = harness(Opts {
+        multi: true,
+        ..Opts::default()
+    })
+    .await;
+
+    // The host that asks for a certificate: listed, recorded, signed.
+    let mut asking = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(get(&mut asking, "/").await.status, StatusCode::OK);
+    // The host that does not ask: served, with no signature and no certificate.
+    let mut quiet = tunnel(&h, QUIET_HOST).await;
+    let reply = send(&mut quiet, QUIET_HOST, "GET", "/a", b"", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.text(), "hello from the quiet portal");
+    // A second request reuses the probe's connection.
+    let reply = send(&mut quiet, QUIET_HOST, "GET", "/b", b"", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    // The third-party host: served, never signed for.
+    let mut third = tunnel(&h, THIRD_PARTY_HOST).await;
+    let reply = send(&mut third, THIRD_PARTY_HOST, "GET", "/c", b"", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+
+    let signs = h.vault.signs.lock().unwrap().clone();
+    assert_eq!(signs.len(), 1, "{signs:?}");
+    assert_eq!(signs[0].host, PORTAL_HOST);
+    assert_eq!(
+        h.portal.lock().unwrap().client_certs,
+        vec![Some(h.client_certs["cert-1"].clone())]
+    );
+    // The quiet portal saw one completed connection per tunnel, none with a
+    // certificate; the aborted probe at the asking host was never logged.
+    let quiet_log = h.quiet.as_ref().unwrap().lock().unwrap();
+    assert_eq!(quiet_log.client_certs, vec![None, None]);
+    drop(quiet_log);
+
+    // Recorded before it went upstream, with no certificate on the record
+    // for the hosts that do not ask.
+    let events = h.events.lock().unwrap().clone();
+    assert!(events.contains(&"recorded /a".to_owned()), "{events:?}");
+    assert!(events.contains(&"recorded /c".to_owned()), "{events:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn pass_through_hosts_are_verified_as_the_application_and_others_are_refused() {
+    let h = harness(Opts {
+        multi: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut third = tunnel(&h, THIRD_PARTY_HOST).await;
+    assert_eq!(
+        send(&mut third, THIRD_PARTY_HOST, "GET", "/", b"", &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    // The session was checked against the application's own host.
+    assert_eq!(*h.vault.list_hosts.lock().unwrap(), [PORTAL_HOST]);
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+
+    // A host that is neither the application's nor a pass-through host.
+    for target in ["hcaptcha.evil.test:443", "captcha.third.test:8443"] {
+        let (code, head, body, _) = connect(&h, target, Some(TOKEN)).await;
+        assert_eq!(code, 403, "{target}");
+        assert_block_page(&head, &body);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_user_with_no_certificate_is_blocked_only_where_the_portal_asks() {
+    let h = harness(Opts {
+        multi: true,
+        allowed: Vec::new(),
+        ..Opts::default()
+    })
+    .await;
+    let mut asking = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut asking, "/").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_block_page(&reply.head(), &reply.text());
+    // Hosts that do not ask, and the third-party host, still load.
+    let mut quiet = tunnel(&h, QUIET_HOST).await;
+    assert_eq!(
+        send(&mut quiet, QUIET_HOST, "GET", "/", b"", &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let mut third = tunnel(&h, THIRD_PARTY_HOST).await;
+    assert_eq!(
+        send(&mut third, THIRD_PARTY_HOST, "GET", "/", b"", &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
 // ------------------------------------------------- renegotiating portal tests
 
 /// Skips (outside CI) when the Apache fixture is not installed.
@@ -2034,6 +2215,7 @@ async fn through_the_connector(
         observation: false,
         listed: true,
         renegotiates: true,
+        passthrough_for: None,
     };
     let connector =
         RenegotiatingConnector::new(provider(), roots(&[portal_ca]), Duration::from_secs(10));

@@ -30,6 +30,10 @@ pub(crate) const MAX_PORTALS: usize = 64;
 const MAX_ID: usize = 64;
 /// Most characters of a portal name.
 const MAX_NAME: usize = 128;
+/// Most authorities one portal lists.
+pub(crate) const MAX_AUTHORITIES: usize = 32;
+/// Longest authority on the wire: a 253-character host, `:443`.
+const MAX_AUTHORITY: usize = 253 + 4;
 
 /// One portal the agent may offer.
 pub(crate) struct Portal {
@@ -39,6 +43,10 @@ pub(crate) struct Portal {
     pub(crate) name: String,
     /// Where it opens: `https://<first host>/`.
     pub(crate) url: String,
+    /// The `host:443` authorities a browser may tunnel to for this portal:
+    /// the application's listed hosts, then its pass-through hosts, taken
+    /// from the same pack the Edge reads.
+    pub(crate) authorities: Vec<String>,
 }
 
 /// What a token and a device id come to.
@@ -126,7 +134,12 @@ pub(crate) async fn allowed(
         .iter()
         .filter(|application| with_rule.contains(&application.id))
         .filter_map(|application| {
-            Portal::wire(&application.id, &application.name, &application.host)
+            Portal::wire(
+                &application.id,
+                &application.name,
+                &application.host,
+                &application.authorities,
+            )
         })
         .take(MAX_PORTALS)
         .collect())
@@ -140,7 +153,7 @@ impl Portal {
     /// The wire id allows `[A-Za-z0-9._-]` only, and an application id has
     /// `/` between its parts, which the wire cannot carry: the id is sent with
     /// each `/` as `.`. No application id holds a `.`, so it stays unique.
-    fn wire(id: &str, name: &str, host: &str) -> Option<Self> {
+    fn wire(id: &str, name: &str, host: &str, authorities: &[String]) -> Option<Self> {
         let id = id.replace('/', ".");
         let id_ok = (1..=MAX_ID).contains(&id.len())
             && id
@@ -153,12 +166,36 @@ impl Portal {
         let url_ok = url::Url::parse(&url).is_ok_and(|parsed| {
             parsed.scheme() == "https" && parsed.host_str() == Some(host) && parsed.as_str() == url
         });
-        (id_ok && name_ok && url_ok).then(|| Self {
+        let authorities_ok = authorities.len() <= MAX_AUTHORITIES
+            && authorities
+                .iter()
+                .all(|authority| valid_authority(authority));
+        (id_ok && name_ok && url_ok && authorities_ok).then(|| Self {
             id,
             name: name.to_owned(),
             url,
+            authorities: authorities.to_vec(),
         })
     }
+}
+
+/// `host:443` with a lower-case DNS name and nothing else.
+fn valid_authority(authority: &str) -> bool {
+    authority.len() <= MAX_AUTHORITY
+        && authority.strip_suffix(":443").is_some_and(|host| {
+            host.contains('.')
+                && host.split('.').all(|label| {
+                    (1..=63).contains(&label.len())
+                        && !label.starts_with('-')
+                        && !label.ends_with('-')
+                        && label.bytes().all(|byte| {
+                            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                        })
+                })
+                && !host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
+        })
 }
 
 /// The shape of a token: the `sat.` prefix and 43 characters of base64url.
@@ -183,15 +220,50 @@ mod tests {
             "br/ecac",
             "e-CAC (Receita Federal)",
             "cav.receita.fazenda.gov.br",
+            &["cav.receita.fazenda.gov.br:443".to_owned()],
         )
         .unwrap();
+        assert_eq!(portal.authorities, ["cav.receita.fazenda.gov.br:443"]);
         assert_eq!(portal.id, "br.ecac");
         assert_eq!(portal.url, "https://cav.receita.fazenda.gov.br/");
-        assert!(Portal::wire("br/ecac", "", "a.example.test").is_none());
-        assert!(Portal::wire("br/ecac", "bad\nname", "a.example.test").is_none());
-        assert!(Portal::wire("br/ecac", &"x".repeat(129), "a.example.test").is_none());
-        assert!(Portal::wire(&"a".repeat(65), "Name", "a.example.test").is_none());
-        assert!(Portal::wire("br/ecac", "Name", "a.example.test/x").is_none());
+        assert!(Portal::wire("br/ecac", "", "a.example.test", &[]).is_none());
+        assert!(Portal::wire("br/ecac", "bad\nname", "a.example.test", &[]).is_none());
+        assert!(Portal::wire("br/ecac", &"x".repeat(129), "a.example.test", &[]).is_none());
+        assert!(Portal::wire(&"a".repeat(65), "Name", "a.example.test", &[]).is_none());
+        assert!(Portal::wire("br/ecac", "Name", "a.example.test/x", &[]).is_none());
+    }
+
+    #[test]
+    fn authorities_are_bounded_lowercase_host_443_pairs() {
+        let wire = |list: &[String]| Portal::wire("br/ecac", "Name", "a.example.test", list);
+        let one = |text: &str| wire(&[text.to_owned()]);
+        assert!(one("a.example.test:443").is_some());
+        assert!(one("a-b.third.test:443").is_some());
+        for bad in [
+            "a.example.test",
+            "a.example.test:8443",
+            "A.example.test:443",
+            "*.example.test:443",
+            "a.example.test.:443",
+            "127.0.0.1:443",
+            "user@a.example.test:443",
+            "https://a.example.test:443",
+            "localhost:443",
+            "-a.example.test:443",
+            "a..example.test:443",
+        ] {
+            assert!(one(bad).is_none(), "{bad}");
+        }
+        let long = format!("{}.example.test:443", "a".repeat(250));
+        assert!(one(&long).is_none());
+        let many: Vec<String> = (0..MAX_AUTHORITIES)
+            .map(|n| format!("h{n}.example.test:443"))
+            .collect();
+        assert!(wire(&many).is_some());
+        let too_many: Vec<String> = (0..=MAX_AUTHORITIES)
+            .map(|n| format!("h{n}.example.test:443"))
+            .collect();
+        assert!(wire(&too_many).is_none());
     }
 
     #[test]

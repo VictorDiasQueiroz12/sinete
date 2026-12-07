@@ -528,14 +528,14 @@ mod catalog_tests {
     fn grants_and_hosts_use_only_the_active_pack_selection() {
         let default = PortalHosts::parse(BRAZIL, None).unwrap();
         assert!(default.exposes_application("br/ecac"));
-        assert!(!default.exposes_application("br/govbr-certificado"));
-        assert!(!default.allows("br/govbr-certificado", "certificado.sso.acesso.gov.br"));
+        assert!(!default.exposes_application("br/sp-nfse"));
+        assert!(!default.allows("br/sp-nfse", "nfe.prefeitura.sp.gov.br"));
 
         let selected = PortalHosts::parse(BRAZIL, Some(&["br/ecac".into()])).unwrap();
         assert!(selected.exposes_application("br/ecac"));
         assert!(selected.allows("br/ecac", "cav.receita.fazenda.gov.br"));
-        assert!(!selected.exposes_application("br/govbr"));
-        assert!(!selected.allows("br/govbr", "sso.acesso.gov.br"));
+        assert!(!selected.exposes_application("br/esocial"));
+        assert!(!selected.allows("br/esocial", "login.esocial.gov.br"));
         assert!(
             !PortalHosts::parse(BRAZIL, Some(&[]))
                 .unwrap()
@@ -548,7 +548,7 @@ mod catalog_tests {
         for invalid in [
             vec!["br/ecac".into(), "br/ecac".into()],
             vec!["br/missing".into()],
-            vec!["br/govbr-certificado".into()],
+            vec!["br/sp-nfse".into()],
         ] {
             assert_eq!(
                 PortalHosts::parse(BRAZIL, Some(&invalid))

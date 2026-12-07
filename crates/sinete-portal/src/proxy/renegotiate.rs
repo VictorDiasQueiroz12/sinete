@@ -41,7 +41,7 @@ use rustls_pki_types::{CertificateDer, ServerName, UnixTime};
 use sinete_reneg_ffi::{ClientCertificate, Config, Handshake, SignFuture, SignRefused, TlsStream};
 use tokio::net::TcpStream;
 
-use super::upstream::{UpstreamConnector, UpstreamError, UpstreamIo};
+use super::upstream::{Probe, UpstreamConnector, UpstreamError, UpstreamIo};
 use crate::signer::{BoxFuture, SCHEME_PREFERENCE};
 use sinete_packs::apps::Application;
 
@@ -213,6 +213,19 @@ impl RoutingConnector {
 }
 
 impl UpstreamConnector for RoutingConnector {
+    /// A portal that renegotiates sends no `CertificateRequest` in its first
+    /// handshake, so a probe over rustls would find it "open" and the edge
+    /// would serve it without a certificate: such applications always take
+    /// the certificate path, and the renegotiating connector signs only when
+    /// the portal asks.
+    fn probe<'a>(&'a self, app: &'a Application) -> BoxFuture<'a, Result<Probe, UpstreamError>> {
+        if app.renegotiates {
+            Box::pin(async { Ok(Probe::AsksForCertificate) })
+        } else {
+            self.rustls.probe(app)
+        }
+    }
+
     fn connect<'a>(
         &'a self,
         app: &'a Application,

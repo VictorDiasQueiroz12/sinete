@@ -63,6 +63,8 @@ pub(super) struct Tunnel {
     pub(super) upstream: tokio::sync::Mutex<Option<Upstream>>,
     /// The resolved client certificate, once known.
     pub(super) certificate: tokio::sync::Mutex<Option<ClientCertificate>>,
+    /// Whether the portal asks for a client certificate, once probed.
+    pub(super) asks: tokio::sync::Mutex<Option<bool>>,
     /// The vault's list, once fetched.
     pub(super) allowed: tokio::sync::Mutex<Option<Vec<AllowedCertificate>>>,
     /// The session's recording; `None` if it could not be opened.

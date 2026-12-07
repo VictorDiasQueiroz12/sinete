@@ -20,7 +20,7 @@ observation = []             # ids (among `applications`) in observation mode
 
 | Pack | Applications | Confirmed | Notes |
 |---|---|---|---|
-| `br-icp` | e-CAC, gov.br, eSocial, SEFAZ-SP NF-e, Prefeitura de São Paulo NFS-e | 5 of 7 | ICP-Brasil profile in `[certificate_profile]` |
+| `br-icp` | e-CAC with its gov.br login hosts, eSocial, SEFAZ-SP NF-e (production and homologation), NFS-e São Paulo (draft) | 4 of 5 | ICP-Brasil profile in `[certificate_profile]` |
 | `es-fnmt` | FNMT-RCM sede, AEAT sede, AEAT procedure hosts | 2 of 3 | FNMT policy OIDs in comments |
 | `eu-eidas` | none | — | EU trust list pointers and the ETSI qualified profile, as comments |
 | `pt` | Portal das Finanças, acesso.gov.pt, Autenticação.gov | 0 of 3 | Logins use Cartão de Cidadão / Chave Móvel Digital, not TLS client certificates |
@@ -57,7 +57,36 @@ status = "confirmed"      # required: "confirmed" or "draft"
 sources = ["https://..."] # required (https://) for confirmed; optional for draft
 observe_domains = ["portal.xx"]  # optional: domains recorded in observation mode
 renegotiates = false      # optional: the portal asks for the certificate in a TLS 1.2 renegotiation
+passthrough_hosts = ["captcha.third.example"]  # optional: see below
+
+[upstream_trust]          # optional
+intermediates = ["-----BEGIN CERTIFICATE-----\n..."]  # PEM intermediate CAs
 ```
+
+`passthrough_hosts` are exact third-party hosts a portal loads resources from
+(a captcha script, for example). The edge serves them through the same tunnel
+machinery as the application, so the history records them and the browser has
+no other path to the internet, but they never get a client certificate and the
+vault never lists or signs for them (the vault's parser does not read this
+field). The session is verified against the application's first host. A host
+may appear once in the whole pack, in `hosts` or in `passthrough_hosts`.
+Their names also have to be inside the tenant portal CA's name constraints
+(see `docs/upgrade.md`).
+
+`[upstream_trust] intermediates` lists intermediate CA certificates that real
+portals fail to send. The edge adds them to the chain a portal sent and then
+verifies as usual: the chain must still end at a configured trust anchor, and
+name, validity and signatures are still checked. They are never trust anchors.
+Take a missing intermediate from the `caIssuers` entry of the portal's leaf
+certificate.
+
+The edge asks for a client certificate only where the portal does: for each
+listed host it first opens a connection that sends no certificate. A host that
+sends a `CertificateRequest` in the handshake takes the certificate path (the
+vault lists, the user chooses if needed, the request is recorded, the vault
+signs). A host that does not is served over that connection, without any vault
+call, and its record carries no certificate. So a pack can list every host of
+a login flow and only the hosts that ask cost a signature.
 
 `renegotiates = true` marks a portal whose first handshake has no
 CertificateRequest: it sends a HelloRequest after the first request and asks
