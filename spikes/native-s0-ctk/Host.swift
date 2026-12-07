@@ -24,7 +24,7 @@ for attempt in 1...60 where !registered {
     let drivers = TKTokenDriver.Configuration.driverConfigurations
     print("HOST attempt \(attempt) drivers=\(Array(drivers.keys))")
     if let drv = drivers[extID] {
-        print("HOST existing token configs: \(drv.tokenConfigurations.map(\.instanceID))")
+        print("HOST existing token configs: \(Array(drv.tokenConfigurations.keys))")
         let tc = drv.addTokenConfiguration(for: tokenID)
         var items: [TKTokenKeychainItem] = []
         if let c = TKTokenKeychainCertificate(certificate: leaf, objectID: "leaf-cert") { items.append(c) }
