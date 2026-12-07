@@ -1,4 +1,6 @@
-use std::{fmt, net::SocketAddr, time::Duration};
+use std::fmt;
+use std::net::SocketAddr;
+use std::time::Duration;
 
 use secrecy::SecretString;
 use tokio::sync::mpsc;
@@ -129,7 +131,8 @@ pub(super) fn emit(events: &EventSender, event: PortalEvent) {
 
 #[cfg(test)]
 mod tests {
-    use std::{net::Ipv4Addr, sync::Arc};
+    use std::net::Ipv4Addr;
+    use std::sync::Arc;
 
     use secrecy::ExposeSecret;
 

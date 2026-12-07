@@ -1,27 +1,24 @@
-use std::{
-    fmt, fs,
-    path::Path,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::fmt;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::{
-    digest::{SHA256, digest},
-    rand,
-};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use aws_lc_rs::digest::{self, SHA256};
+use aws_lc_rs::rand;
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http::StatusCode;
 use secrecy::{ExposeSecret, SecretString};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use tokio::time::{Instant, sleep, timeout_at};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use tokio::time::{self, Instant};
 use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{
-    Error,
-    event::{self, EventSender, PairingCode, PortalEvent},
-};
+use super::Error;
+use super::event::{self, EventSender, PairingCode, PortalEvent};
 
 /// What every device session token starts with.
 pub const TOKEN_PREFIX: &str = "sat.";
@@ -121,7 +118,7 @@ impl Pairing {
             pair_id: self.pair_id,
             verifier: self.verifier.expose_secret(),
         };
-        let result = timeout_at(
+        let result = time::timeout_at(
             self.until,
             redeem(&self.client, self.token.clone(), &payload),
         )
@@ -174,7 +171,8 @@ pub(super) async fn start(
     events: &EventSender,
 ) -> Result<Pairing, Error> {
     let verifier = random_secret::<32>()?;
-    let challenge = URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.expose_secret().as_bytes()));
+    let challenge =
+        URL_SAFE_NO_PAD.encode(digest::digest(&SHA256, verifier.expose_secret().as_bytes()));
     let start = console
         .join("/agent/pair/start")
         .map_err(|_| Error::Config)?;
@@ -221,7 +219,7 @@ async fn redeem(
     payload: &Redeem<'_>,
 ) -> Result<Session, Error> {
     loop {
-        sleep(Duration::from_secs(2)).await;
+        time::sleep(Duration::from_secs(2)).await;
         let response = client
             .post(url.clone())
             .json(payload)
@@ -231,7 +229,7 @@ async fn redeem(
         match response.status() {
             StatusCode::ACCEPTED => {}
             StatusCode::OK => return session(read_json(response).await?),
-            StatusCode::TOO_MANY_REQUESTS => sleep(Duration::from_secs(5)).await,
+            StatusCode::TOO_MANY_REQUESTS => time::sleep(Duration::from_secs(5)).await,
             _ => return Err(Error::PairExpired),
         }
     }
