@@ -169,9 +169,10 @@ PY
     --virtual-time-budget=5000 --dump-dom chrome://policy > "$OUT/chrome-policy.html" 2>/dev/null
   grep -o -i 'AutoSelectCertificateForUrls[^<]*' "$OUT/chrome-policy.html" | head -3 | tee -a "$OUT/summary.txt"
   ls -la "/Library/Managed Preferences/" 2>&1 | tee -a "$OUT/summary.txt"
-  for ver in tls1_3-none tls1_3-root tls1_2-none tls1_2-root; do
+  cat "$W/root.pem" "$W/inter.pem" > "$W/trusted.pem"
+  for ver in tls1_3-none tls1_2-none; do
     v=${ver%%-*}; cas=${ver##*-}
-    if [ "$cas" = root ]; then CAFLAG="-CAfile $W/roots.pem"; else CAFLAG="-verifyCAfile $W/roots.pem"; fi
+    if [ "$cas" = root ]; then CAFLAG="-CAfile $W/roots.pem"; else CAFLAG="-verifyCAfile $W/trusted.pem -partial_chain"; fi
     echo "--- server $ver" | tee -a "$OUT/summary.txt"
     "$OSSL" s_server -accept 8443 -"$v" -cert "$W/srv.pem" -key "$W/srv.key" $CAFLAG \
       -Verify 3 -verify_return_error -www -msg > "$OUT/server-$ver.txt" 2>&1 &
