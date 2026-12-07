@@ -16,19 +16,22 @@
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
-use std::os::windows::io::AsRawHandle;
-use std::ptr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use crate::ffi::{self, PeekNamedPipe};
+use crate::ffi;
 use crate::scheme::Scheme;
 use crate::wire::{self, ErrorCode, FrameError, Request, Response};
 
 /// How long to look for a free pipe instance.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long to wait for the agent's answer.
-const RESPONSE_TIMEOUT: Duration = Duration::from_secs(100);
+const SIGN_TIMEOUT: Duration = Duration::from_secs(100);
+/// Chain lookup requires no confirmation and does no network I/O.
+const CHAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
+const ERROR_NO_DATA: i32 = 232;
+const PIPE_NOWAIT: u32 = 1;
 /// `SECURITY_IDENTIFICATION`: the server may learn who the client is but
 /// not act as it.
 const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
@@ -55,86 +58,91 @@ fn pipe_path() -> Option<&'static str> {
         .as_deref()
 }
 
-fn connect() -> Result<File, ClientError> {
+fn connect(deadline: Instant) -> Result<File, ClientError> {
     let path = pipe_path().ok_or(ClientError::Unavailable)?;
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+    let deadline = deadline.min(Instant::now() + CONNECT_TIMEOUT);
     loop {
+        remaining(deadline)?;
         let opened = OpenOptions::new()
             .read(true)
             .write(true)
             .security_qos_flags(SECURITY_IDENTIFICATION)
             .open(path);
         match opened {
-            Ok(file) => return Ok(file),
+            Ok(file) => {
+                set_nowait(&file)?;
+                return Ok(file);
+            }
             Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-                if Instant::now() >= deadline {
-                    return Err(ClientError::TimedOut);
-                }
-                std::thread::sleep(Duration::from_millis(10));
+                pause(deadline)?;
             }
             Err(_) => return Err(ClientError::Unavailable),
         }
     }
 }
 
-/// Reads exactly `buffer.len()` bytes before `deadline`, without ever
-/// blocking in the kernel: it asks how many bytes are waiting first.
-fn read_exact_by(file: &mut File, buffer: &mut [u8], deadline: Instant) -> Result<(), ClientError> {
-    let mut filled = 0_usize;
-    let mut pause = Duration::from_millis(1);
-    while filled < buffer.len() {
-        let mut available = 0_u32;
-        // SAFETY: the handle is the open pipe held by `file`; the buffer
-        // arguments are null with length zero and `available` is a valid out
-        // pointer.
-        let peeked = unsafe {
-            PeekNamedPipe(
-                file.as_raw_handle(),
-                ptr::null_mut(),
-                0,
-                ptr::null_mut(),
-                &raw mut available,
-                ptr::null_mut(),
-            )
-        };
-        if peeked == 0 {
-            // The agent closed the pipe before it answered.
-            return Err(ClientError::Protocol);
+fn remaining(deadline: Instant) -> Result<Duration, ClientError> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or(ClientError::TimedOut)
+}
+
+fn pause(deadline: Instant) -> Result<(), ClientError> {
+    std::thread::sleep(POLL_INTERVAL.min(remaining(deadline)?));
+    Ok(())
+}
+
+fn set_nowait(file: &File) -> Result<(), ClientError> {
+    if ffi::set_pipe_mode(file, PIPE_NOWAIT) {
+        Ok(())
+    } else {
+        Err(ClientError::Unavailable)
+    }
+}
+
+fn write_all_by(file: &mut File, mut frame: &[u8], deadline: Instant) -> Result<(), ClientError> {
+    while !frame.is_empty() {
+        remaining(deadline)?;
+        // In PIPE_NOWAIT the OS returns immediately. A full message-type pipe
+        // reports zero bytes written, and leaves no pending operation.
+        match file.write(frame) {
+            Ok(0) => pause(deadline)?,
+            Ok(written) => frame = frame.get(written..).ok_or(ClientError::Protocol)?,
+            Err(_) => return Err(ClientError::Unavailable),
         }
-        if available == 0 {
-            if Instant::now() >= deadline {
-                return Err(ClientError::TimedOut);
-            }
-            std::thread::sleep(pause);
-            pause = (pause * 2).min(Duration::from_millis(20));
-            continue;
-        }
-        let want = buffer.len().saturating_sub(filled);
-        let take = want.min(usize::try_from(available).unwrap_or(want));
-        let chunk = buffer
-            .get_mut(filled..filled.saturating_add(take))
-            .ok_or(ClientError::Protocol)?;
-        let read = file.read(chunk).map_err(|_| ClientError::Protocol)?;
-        if read == 0 {
-            return Err(ClientError::Protocol);
-        }
-        filled = filled.saturating_add(read);
-        pause = Duration::from_millis(1);
     }
     Ok(())
 }
 
-fn exchange(request: &Request) -> Result<Response, ClientError> {
+fn read_exact_by(
+    file: &mut File,
+    mut buffer: &mut [u8],
+    deadline: Instant,
+) -> Result<(), ClientError> {
+    while !buffer.is_empty() {
+        remaining(deadline)?;
+        match file.read(buffer) {
+            Ok(0) => return Err(ClientError::Protocol),
+            Ok(read) => buffer = buffer.get_mut(read..).ok_or(ClientError::Protocol)?,
+            Err(error) if error.raw_os_error() == Some(ERROR_NO_DATA) => pause(deadline)?,
+            Err(_) => return Err(ClientError::Protocol),
+        }
+    }
+    Ok(())
+}
+
+fn exchange(request: &Request, timeout: Duration) -> Result<Response, ClientError> {
+    let deadline = Instant::now() + timeout;
     let frame = wire::encode_request(request).map_err(|_: FrameError| ClientError::Protocol)?;
-    let mut file = connect()?;
-    file.write_all(&frame)
-        .map_err(|_| ClientError::Unavailable)?;
-    let deadline = Instant::now() + RESPONSE_TIMEOUT;
+    let mut file = connect(deadline)?;
+    write_all_by(&mut file, &frame, deadline)?;
     let mut prefix = [0_u8; 4];
     read_exact_by(&mut file, &mut prefix, deadline)?;
     let len = wire::response_frame_len(prefix).map_err(|_| ClientError::Protocol)?;
     let mut body = vec![0_u8; len];
     read_exact_by(&mut file, &mut body, deadline)?;
+    remaining(deadline)?;
     let response = wire::decode_response(&body).map_err(|_| ClientError::Protocol)?;
     match response {
         Response::Error { code, .. } => Err(ClientError::Agent(code)),
@@ -144,9 +152,12 @@ fn exchange(request: &Request) -> Result<Response, ClientError> {
 
 /// The public chain of the certificate `certificate_id`, leaf first.
 pub(crate) fn chain(certificate_id: &str) -> Result<Vec<Vec<u8>>, ClientError> {
-    exchange(&Request::Chain {
-        certificate_id: certificate_id.to_owned(),
-    })?
+    exchange(
+        &Request::Chain {
+            certificate_id: certificate_id.to_owned(),
+        },
+        CHAIN_TIMEOUT,
+    )?
     .chain_der()
     .filter(|chain| !chain.is_empty())
     .ok_or(ClientError::Protocol)
@@ -159,7 +170,43 @@ pub(crate) fn sign(
     digest: &[u8],
     silent: bool,
 ) -> Result<Vec<u8>, ClientError> {
-    exchange(&Request::sign(certificate_id, scheme, digest, silent))?
-        .signature_bytes()
-        .ok_or(ClientError::Protocol)
+    exchange(
+        &Request::sign(certificate_id, scheme, digest, silent),
+        SIGN_TIMEOUT,
+    )?
+    .signature_bytes()
+    .ok_or(ClientError::Protocol)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::windows::named_pipe::ServerOptions;
+
+    #[tokio::test]
+    async fn pipe_writes_and_reads_respect_the_same_absolute_deadline() {
+        let path = format!(r"\\.\pipe\sinete-deadline-test-{}", std::process::id());
+        let server = ServerOptions::new()
+            .in_buffer_size(4096)
+            .create(&path)
+            .unwrap();
+        let mut client = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        server.connect().await.unwrap();
+        set_nowait(&client).unwrap();
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let frame = vec![0_u8; 1024 * 1024];
+        assert_eq!(
+            write_all_by(&mut client, &frame, deadline),
+            Err(ClientError::TimedOut)
+        );
+        assert!(Instant::now() < deadline + Duration::from_secs(2));
+        assert_eq!(
+            read_exact_by(&mut client, &mut [0], deadline),
+            Err(ClientError::TimedOut)
+        );
+    }
 }
