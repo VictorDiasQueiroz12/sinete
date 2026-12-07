@@ -35,6 +35,9 @@
 //!    duration is written. No header, query string or body is ever recorded
 //!    (decision record G13).
 //!
+//! Portals that ask for the certificate in a TLS 1.2 renegotiation (marked
+//! `renegotiates` in the pack) are reached by [`renegotiate`].
+//!
 //! The edge speaks HTTP/1.1 on both sides for now.
 
 pub mod block;
@@ -45,6 +48,7 @@ mod deps;
 mod error;
 mod meter;
 mod probe;
+pub mod renegotiate;
 mod request;
 mod resolve;
 mod response;
@@ -59,6 +63,7 @@ pub use self::error::ProxyError;
 pub use self::response::ProxyBody;
 pub use self::roots::{pem_root_store, webpki_root_store};
 pub use self::server::Proxy;
+pub use renegotiate::{RenegotiatingConnector, RoutingConnector};
 pub use upstream::{
     DEFAULT_CONNECT_TIMEOUT, RustlsConnector, UpstreamConnector, UpstreamError, UpstreamIo,
 };

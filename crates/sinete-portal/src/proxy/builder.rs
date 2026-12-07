@@ -10,9 +10,10 @@ use sinete_packs::apps::AppRegistry;
 use super::chooser::ChoiceStore;
 use super::deps::ProxyDeps;
 use super::probe::ProbeGate;
+use super::renegotiate::{RenegotiatingConnector, RoutingConnector};
 use super::roots;
 use super::server::{Proxy, State};
-use super::upstream::RustlsConnector;
+use super::upstream::{RustlsConnector, UpstreamConnector};
 use crate::ca::{LeafCache, LeafIssuer};
 use crate::identity::ClientAuth;
 /// Builds a [`Proxy`].
@@ -93,10 +94,20 @@ impl ProxyBuilder {
         let roots = self
             .roots
             .unwrap_or_else(|| Arc::new(roots::webpki_root_store()));
-        let connector = Arc::new(
-            RustlsConnector::new(Arc::clone(&provider), roots, self.connect_timeout)
-                .with_intermediates(self.intermediates),
+        let rustls: Arc<dyn UpstreamConnector> = Arc::new(
+            RustlsConnector::new(
+                Arc::clone(&provider),
+                Arc::clone(&roots),
+                self.connect_timeout,
+            )
+            .with_intermediates(self.intermediates),
         );
+        let renegotiating: Arc<dyn UpstreamConnector> = Arc::new(RenegotiatingConnector::new(
+            Arc::clone(&provider),
+            roots,
+            self.connect_timeout,
+        ));
+        let connector = Arc::new(RoutingConnector::new(rustls, renegotiating));
         Proxy {
             state: Arc::new(State {
                 apps: self.apps,

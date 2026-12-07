@@ -51,6 +51,9 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete-portal", "sinete-db"),
     ("sinete-portal", "sinete-packs"),
     ("sinete-portal", "sinete-proto"),
+    // The renegotiating upstream connector (TLS 1.2 client over AWS-LC's
+    // libssl) is the only unsafe code of the Edge, kept in its own crate.
+    ("sinete-portal", "sinete-reneg-ffi"),
     ("sinete-site", "sinete-core"),
     ("sinete-site", "sinete-db"),
     ("sinete-site", "sinete-proto"),

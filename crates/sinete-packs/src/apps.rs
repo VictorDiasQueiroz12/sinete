@@ -97,6 +97,9 @@ pub struct Application {
     /// False for an unlisted host tunneled in observation mode: such a
     /// tunnel never presents a client certificate.
     pub listed: bool,
+    /// The portal asks for the client certificate through a TLS 1.2
+    /// renegotiation after the first request. Never set on an unlisted host.
+    pub renegotiates: bool,
     /// For a third-party resource host of an application (a pack's
     /// `passthrough_hosts`): the application's first listed host, against
     /// which the session is verified. Such a host never gets a client
@@ -177,6 +180,7 @@ impl AppRegistry {
                 certificate: app.certificate.map(CertificateId::new),
                 observation: app.observation,
                 listed: true,
+                renegotiates: app.renegotiates,
                 passthrough_for,
             });
             for domain in &app.observe_domains {
@@ -247,6 +251,7 @@ impl AppRegistry {
             certificate: None,
             observation: true,
             listed: false,
+            renegotiates: false,
             passthrough_for: None,
         }))
     }
@@ -292,6 +297,7 @@ mod tests {
             certificate: None,
             observation: false,
             observe_domains: Vec::new(),
+            renegotiates: false,
             passthrough_for: None,
         }
     }
