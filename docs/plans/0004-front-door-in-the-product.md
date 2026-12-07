@@ -1,6 +1,6 @@
 # Plan 0004: the product's front door replaces the gateway
 
-Status: proposed, revised after an independent review (decisions F1 to F18 of the [decision record](0000-decision-record.md), part F)
+Status: proposed, not started; revised after an independent review and the owner's direction on sequencing (decisions F1 to F21 of the [decision record](0000-decision-record.md), part F)
 
 Checked against: main at the tag `v0.1.0-alpha.7` (87d9fa1). Paths are relative to the repository root. The first draft was read at 85d7ea7 (alpha.6); between the two, only module files were split (the style cleanup), the version moved, and `crates/sinete/tests/style.rs` was added. Every `deploy/`, `docs/` and `.github/` line cited here is unchanged between the two commits; every Rust citation was re-opened at 87d9fa1.
 
@@ -9,6 +9,15 @@ Every deployment of the product puts an NGINX in front of it: the Compose file, 
 Provenance: citations written `path:line` were opened in the worktree at the commit above. Citations of the form `hyper-1.13.0/src/...`, `httparse-1.10.1/src/lib.rs`, `rustls-0.23.46/src/...` are to the source of the crates at exactly the versions in `Cargo.lock`, downloaded from `static.crates.io` and read for this revision; no claim about those libraries is made that was not read. Anything not opened is marked "Unverified:" and collected at the end. Nothing here was built, run or measured: no cargo, docker, helm or browser was used, and NGINX was not run (statements about NGINX that rest on its documented defaults say "not run").
 
 Decisions cited as P<n>, A<n>, B<n>, C<n>, D<n>, E<n> and F<n> are in the decision record. The studies that prompted this step are `sinete-rewrite-notes/musa-gateway-and-config-study.md`, `musa-k8s-cilium-envoy-review.md` and `plan-0004-review.md` (outside this repository). Their facts about the Musa cluster are not re-verified here.
+
+## When this starts, and what it waits for
+
+No code of this plan starts before two gates, both outside this repository, have passed (F19):
+
+1. The Musa installation runs `v0.1.0-alpha.7` with the product's NGINX gateway.
+2. The agent pilot there has passed end to end: pairing from a Mac, and one certificate use through the tunnel.
+
+Why: the pilot is the first real use of the entry path and of the tunnel. What it finds (a header a real browser sends that the table does not know, a timeout a real network cuts, a behaviour of the agent through the platform's path) belongs in this plan before the security-relevant slices are written. So the plan is re-read against the pilot's findings before S3 (the first slice that writes the validator), and its text, tables and open questions change then. Until the gates pass this document is a plan and nothing else: no branch `feat/front-door` is opened, and no slice is started, including the two that only add tests (S1, S2). Nobody has run either gate yet.
 
 ## 1. Goal and rule
 
@@ -19,6 +28,7 @@ Rule (F5, P9): one release, no selector. The work lands on an integration branch
 - Existing tests keep their assertions. `deploy/custody-gateway/test-startup.py` and `crates/sinete-agent/tests/portal-smoke.mjs` are the specification of the fence: every assertion in them is a requirement (section 2.2) and is carried to a Rust test or kept in the smoke script before NGINX is deleted. A test may change its target when the code under test moves (plan 0001, section 1).
 - No version in a key, a path, an ALPN name, a token or a file, no negotiation and no alias (P8, P9). The inputs this step removes are named only in `docs/upgrade.md` and the READMEs' upgrade tables.
 - Libraries (F18): the front door adds no third-party crate and builds on the stack the workspace already runs on (section 4.2).
+- The agent is unchanged by this plan (F20). The tunnel behaves as today, and the heartbeat belongs to the protocol and agent step (4.12, 3.4).
 
 ## 2. Today, precisely
 
@@ -189,7 +199,7 @@ After the merge of the integration branch. Each names a test; section 7.3 maps e
 - H15. Availability (F11): at least two replicas by default, a PodDisruptionBudget and anti-affinity, a drain with a deadline, `preStop` and a grace period sized to it; the front crate denies `unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and `arithmetic_side_effects`. Tests: `shutdown_keeps_accepting_for_the_drain_delay`, `shutdown_finishes_requests_in_flight`, `shutdown_cuts_after_the_deadline`, render tests `the_front_deployment_has_two_replicas_a_budget_and_anti_affinity` and `the_grace_period_covers_the_drain`, and `clippy -D warnings` with the denies.
 - H16. A memory budget per connection times the caps, and a container limit derived from it (F12). Test: `held_connections_stay_within_the_memory_budget`.
 - H17. Observability (F14): counters by outcome and reason, one connection-level log line, rate-limited refusal logs, a warning before the certificate expires, readiness that does not fail near expiry. Tests: `counters_count_outcomes_and_reasons`, `one_connection_line_without_path_or_header`, `refusal_logs_are_rate_limited`, `expiry_warning_is_logged_ahead`, `readiness_stays_ok_near_expiry`.
-- H18. An idle tunnel is never silent on the wire for more than 120 seconds in either direction, and a tunnel silent for 300 seconds is closed by both ends (F17), agent and tunnel process changed together. Tests: `an_idle_tunnel_carries_pings_in_both_directions`, `a_silent_tunnel_is_closed`, `the_edge_refuses_a_tunnel_without_the_marker_with_426`, `framed_data_round_trips_inner_tls`.
+- H18. The agent is unchanged (F20): no file of the agent crates changes in this plan, so an alpha.7 agent works against the front door, pairing and tunnel included. Tests: the existing `crates/sinete-agent/tests/tunnel.rs` and the portal tests with unchanged assertions, `sinete_edge_is_passed_untouched`, and `smoke` (the real agent, the real Edge, the front door) with unchanged assertions. An idle tunnel is closed by the front door's splice idle limit (`agent_idle_timeout_s`, 10 minutes as NGINX's `proxy_timeout` today), and the agent opens a new tunnel for the next `CONNECT` (`agent_idle_limit`).
 - H19. The front door adds no third-party crate beyond the list of 4.2 (F18). Tests: `the_front_crate_uses_only_the_listed_third_party_crates`, `cargo deny check`.
 - H20. After the merge, no configuration, chart value, Compose file, code or workflow names the removed inputs, and an old key is refused as unknown. Tests: the chart's unknown-value test (`ci/test-render.sh:63-81`, extended), settings tests, the Vault's `gateway_client_ca` refusal, `no_nginx_in_code_deploy_chart_workflows`.
 - H21. Overload answers per class (F15): `429` with `Retry-After` on machine routes; `503` with `Retry-After` on the other classes. Tests: `machine_routes_answer_429_on_overload`, `other_routes_answer_503_on_overload`.
@@ -216,13 +226,38 @@ B17: the front scope has no database access, so it is the first form of the expo
 - A TLS certificate shared between the public listener and the tunnel listener. They are two certificates for one name today and stay so.
 - Renaming the client certificate name `sinete-custody-gateway` (4.8, open question 3).
 
+### 3.4 The entry path across plans, in order (F21)
+
+What the front of the product is at each step, and which plan owns it, so nothing is built twice. Steps after this plan are named by the decisions that define them; none has a plan yet except plan 0002 (the chart), reconciled below.
+
+| Step | The front of the product | Adds | Deletes | What an operator changes | Owner |
+|---|---|---|---|---|---|
+| Today (alpha.7) | The NGINX gateway: TLS ends there, route fence in 11 `map` tables, `stream` split by ALPN to the Edge; the Console trusts the network | nothing | nothing | nothing | the shipped templates (`deploy/custody-gateway`) |
+| Plan 0004 | `sinete front`: TLS ends there, typed route table, raw-head validator, mTLS to the Console and the Vault; the tunnel is spliced by ALPN `sinete-edge` with device mTLS, unchanged; the Console authenticates the front door | crate `sinete-front`, the route table in `sinete-core`, the `front` Deployment, the Console's `client_ca` and health listener | NGINX, its templates and test, the gateway Deployment and Compose service, `test_gateway_origin.py` | reuse the three gateway Secrets, add the Console's client CA, Compose key ownership 65532, renamed values and directory, TLS must be passed through by the platform | this plan |
+| Protocol and agent step (A3, A1, the protocol draft) | the tunnel moves to the origin's own routes (WebSocket on the protocol's paths, DPoP), ALPN `sinete-edge` and device mTLS go; the tunnel gets its heartbeat (ping every 20 s, close after 60 s, `docs/threat-model-v2.md:378`) | table rows for the protocol's routes (one line and one test case each) | the splice, `[front.tunnel]`, the ClientHello read for ALPN, the device CA and the tunnel's listener certificate and Secrets; agents of the old shape (clients must be current, P8) | replace the agents, retire the device CA | the protocol and agent plan (not written) |
+| B1 and B17 (exposed part and key part of the Vault) | the front scope and the tunnel's recording become the exposed part, with no database; the key part holds the credentials and answers over the socket | the socket and the key part; the tunnel's ledger writes go through it | the tunnel's `sinete_edge` database role, its audit key and its CA key | the Pod gains the second container or split mode (A4), database roles change (B18) | the socket plan (not written) |
+| Tenancy by host (C4, A8) | the front door resolves the tenant by `Host` and SNI through the key part (cached at most 60 s) instead of one `public_origin` | the resolver, per-tenant limits, a generic 503 for unknown hosts | the single-origin assumption of the certificate resolver and the `Host` check | host names and certificates per tenant | the tenancy plan (not written) |
+
+"Platform ends TLS" is reconsidered at the A3 step, not before. This plan removes it as a supported layout for three reasons (3.2): cookies and the PKCS#12 password in a shared proxy, no routing by ALPN, and header filters that cannot keep a set. When the tunnel moves to the origin's own routes the second reason is gone; the first remains until the PKCS#12 and its password reach the server only as ciphertext (B4), and the third until the owner accepts what an HTTP gateway's filters can express. The decision then is the owner's, with the pilot's and the A3 step's findings.
+
+Plan 0002 (the single chart) conflicts with this plan where it removes the gateway and leaves public TLS to the platform. This document does not edit it. Its own revision should amend these places, which were opened for this plan:
+
+- the goal at `docs/plans/0002-single-chart.md:22`, "no gateway": it becomes "no NGINX; a `front` Deployment of the Sinete image (plan 0004) until the exposed part exists, which it then becomes";
+- the Secret table at `:84-90,99`: `gatewayPublicTls` stays an operator-provided `kubernetes.io/tls` Secret, but a Sinete container (`front`) mounts it, so the sentence "no Sinete container mounts" public TLS is wrong until A3 and the platform may no longer end TLS;
+- the values at `:287-309` and the templates at `:351-353`: `ingress.*`, `gatewayApi.*`, `ingress.yaml` and `httproute.yaml` give way to `front.service` (`LoadBalancer` or `ClusterIP`), `front.replicas`, `front.resources` and a documented `TLSRoute` passthrough example; `certificate.yaml` stays and issues the Secret the front reads (its `enabled` key no longer hangs under `ingress.tls`); `networkPolicy.ingressFrom` (`:309,472`) becomes the front's `sourceCidrs` or the front pods;
+- `:362`, "Dropped: the NGINX gateway": NGINX is dropped, a front Deployment is kept;
+- `:442` and `:687-689`: the cut-over step creates no Ingress or `HTTPRoute`; it points DNS or the load balancer at the `front` Service, and the certificate comes from a `Certificate` object, not from an Ingress;
+- `:553-554`, the customisation table: the Ingress class and Gateway API rows are replaced by the Service type and the `TLSRoute` example.
+
+When the B1 and B17 step is planned, the `front` Deployment and the exposed part merge, and the amendments above are revisited.
+
 ## 4. Design
 
 ### 4.1 Where the code runs
 
 The front role is `sinete front` (F2): its own subcommand (`Cmd::Front` in `crates/sinete/src/cli.rs`, `Scope::Front` in `scope.rs`, one more entry in the list of start commands the scope test checks, `main.rs:96`), its own Deployment, its own top-level table `[front]` in `sinete.toml`, and no part of `sinete all` (`run_all.rs:17` is not changed: a single container runs the Vault, the Console and the Edge; the front door is a separate container, in Compose too, as the gateway is today). It replaces the gateway Deployment one for one: gateway, Console, Vault and the optional tunnel (`edge`). The tunnel keeps its role and its name.
 
-Its code is a new crate, `sinete-front` (AGPL-3.0-only), with these workspace edges and no others: `sinete-front -> sinete-core` and `sinete -> sinete-front` (two lines in `ALLOWED_EDGES`, `crates/sinete/tests/boundaries.rs:38-64`, and the crate in the workspace `default-members`, `Cargo.toml:6-17`). Why a crate and not a module of `sinete-portal`: `sinete-portal` links `sinete-db`, `sqlx` and the CA code (`crates/sinete-portal/Cargo.toml`), so a source scan over one directory of it would prove little; a crate whose manifest cannot name a database, KEK or CA type makes H12 a compile-time fact (the review's finding 14). The first draft rejected a separate subcommand for needing "a crate and edges"; a subcommand needs neither, and the crate is chosen here for the property above, not out of necessity (open question 14). The front crate takes the route table from `sinete-core`, the one place the Vault, the Console and the front door can all read.
+Its code is a new crate, `sinete-front` (AGPL-3.0-only), with these workspace edges and no others: `sinete-front -> sinete-core` and `sinete -> sinete-front` (two lines in `ALLOWED_EDGES`, `crates/sinete/tests/boundaries.rs:38-64`, and the crate in the workspace `default-members`, `Cargo.toml:6-17`). Why a crate and not a module of `sinete-portal`: `sinete-portal` links `sinete-db`, `sqlx` and the CA code (`crates/sinete-portal/Cargo.toml`), so a source scan over one directory of it would prove little; a crate whose manifest cannot name a database, KEK or CA type makes H12 a compile-time fact (the review's finding 14). The first draft rejected a separate subcommand for needing "a crate and edges"; a subcommand needs neither, and the crate is chosen here for the property above, not out of necessity (open question 13). The front crate takes the route table from `sinete-core`, the one place the Vault, the Console and the front door can all read.
 
 Why not inside the tunnel's process (the first draft's reasons stand, now a decision, F2): the tunnel is stateful and has one replica (`ChoiceStore`, 2.3), the gateway has two; the tunnel holds a database login, the audit key and a CA key; `panic = "abort"` in the release profile (`Cargo.toml:144-148`) would let a panic in the public parser end the tunnels; and without the agent there is no tunnel at all. It becomes reasonable when the tunnel has no per-process state and no database.
 
@@ -273,7 +308,7 @@ Considered and left out:
 | `hyper-util` legacy client and pool | connection reuse across clients is excluded (F4) |
 | `h2` and hyper's `http2` | HTTP/2 is not spoken (H5) |
 | `arc-swap` (1.9.5, in the lock file through another crate, not a workspace dependency) | `std::sync::RwLock<Arc<_>>` is enough for the certificate swap; it would be a new direct dependency |
-| `socket2` (0.6.5, in the lock file) | would be needed to tune TCP keep-alive; the keep-alive is at the application layer (4.12). I did not open tokio's socket API to see whether it exposes tuning (Unverified) |
+| `socket2` (0.6.5, in the lock file) | would be needed to tune TCP keep-alive; no TCP keep-alive tuning is done in this step (4.12). I did not open tokio's socket API to see whether it exposes tuning (Unverified) |
 | `notify` and other file watchers | a new crate; the certificate is polled (4.3.2) |
 | `governor` and other rate-limit crates; `metrics` and `prometheus` crates | new crates; the counters and the refusal-log limiter are a few atomics and one token bucket (4.11) |
 | `rustls-pemfile` | superseded by `rustls-pki-types`' PEM support, which the portal already uses |
@@ -302,7 +337,7 @@ The first draft listed "the Edge's TLS no longer asks every client for a device 
 #### 4.3.1 Splice
 
 - The target is the configured `[front.tunnel] address`, fixed in configuration. The SNI never selects a destination.
-- Dial limit 5 s, resolved with the 10-second cache of 4.7 (G6, G23). The buffered ClientHello is written first, then bytes are copied both ways with an idle limit between bytes (default 10 minutes, G6; the tunnel keep-alive of 4.12 keeps a live tunnel under it).
+- Dial limit 5 s, resolved with the 10-second cache of 4.7 (G6, G23). The buffered ClientHello is written first, then bytes are copied both ways with an idle limit between bytes (default 10 minutes, G6, as NGINX's `proxy_timeout` today). An idle tunnel is closed at that limit and the agent opens a new one; no heartbeat is added (4.12).
 - Half-close: when one side ends, the front door shuts down the write side of the other and keeps draining it for at most `splice_linger` (default 5 s), then closes both. The first draft held the permit up to the idle limit after a FIN; this releases it within seconds.
 - It has its own connection permits (4.10), so a flood of agent connections cannot take the HTTPS permits and the reverse.
 
@@ -472,23 +507,21 @@ The client address, per topology: with a `LoadBalancer` Service and `externalTra
 - Counters, hand-written atomics (no metrics crate, 4.2), served as text on the health listener's `/metrics`: connections by outcome (`https`, `splice`, `refused_no_permit`, `probe`, `handshake_failed`, `clienthello_timeout`), requests by route id, class and status, refusals by reason (`host`, `origin_form`, `framing`, `route`, `media`, `body`, `cookie`), upstream failures by upstream, permit saturation, reloads by result, seconds to the certificate's `notAfter`. The health listener is plain HTTP on the Pod network and is not published.
 - One connection-level line by default, at `info`: the peer address as seen, the SNI (lower-cased, truncated to 253 bytes, anything outside hostname characters replaced by a marker), the ALPN, the outcome. No path, no query, no header, no body (G25, H11). It exists because no hop records who connected today (the Musa review found none: the NLB writes no access log for a TCP listener).
 - Refusal reasons are logged through a token bucket per reason (default 10 per second, then a count of suppressed lines each minute), so an attack cannot flood the log.
-- Certificate: a `warn` line when less than 14 days remain, repeated every hour; an `error` line on a failed reload. Readiness does not fail near expiry. It does not fail on an expired certificate either (all replicas would leave the Service together, and clients already fail with a certificate error); it fails only before the first certificate has loaded and during shutdown. The metric gives the alert (open question 15).
+- Certificate: a `warn` line when less than 14 days remain, repeated every hour; an `error` line on a failed reload. Readiness does not fail near expiry. It does not fail on an expired certificate either (all replicas would leave the Service together, and clients already fail with a certificate error); it fails only before the first certificate has loaded and during shutdown. The metric gives the alert (open question 14).
 - `refusals_log_no_request_data` runs at TRACE for every target, because operators can set `RUST_LOG` (`boundaries.rs:791`).
 - Health: `[front] health_listen` (default `127.0.0.1:7402`; the chart sets `0.0.0.0:7402`), plain HTTP, `/livez`, `/readyz`, `/metrics`. The chart's probes use it instead of the TCP socket (`runtime.yaml:151,161,170`). A load balancer's own health check should use a TCP check on the traffic port or on the health port; the README says which. It does not call the upstreams: a Console that is down would otherwise take login and pairing out with it (open question 8).
 
-### 4.12 The tunnel keep-alive (F17)
+### 4.12 The tunnel heartbeat is not in this plan (F20)
 
-What the path does (`musa-k8s-cilium-envoy-review.md`): an AWS NLB drops a connection idle for 350 s with a reset; the Cilium passthrough listener closes at one hour without bytes in either direction (keep-alive probes are not bytes); it caps 1,024 connections per backend. Nothing on the tunnel path sends bytes when the browser is silent (2.3). So the tunnel needs a heartbeat below 350 seconds, on the agent and in the tunnel process, in the same release as everything else (the integration branch merges as a whole).
+Facts recorded, so the owning step starts from them. From `musa-k8s-cilium-envoy-review.md` (not re-checked here): an AWS NLB resets a connection idle for 350 s (TCP keep-alive packets restart its timer); the Cilium passthrough listener closes a connection with no bytes in either direction for one hour (keep-alive probes are not bytes); it caps 1,024 connections per backend. Nothing on the tunnel path sends bytes when the browser is silent (2.3). From the source at the locked versions: TLS 1.3 `KeyUpdate` cannot be the heartbeat, because a rustls peer fails a connection after 32 received key updates without application data in between (`rustls-0.23.46/src/common_state.rs:1029-1055`, counter reset by `received_app_data`); and tuning TCP keep-alive would need a crate the front door does not use (4.2).
 
-Options, read at the locked versions:
+Which step owns it: the protocol and agent step (A3). Decision A3 replaces ALPN `sinete-edge` and device mTLS with a tunnel on the protocol's own routes, and the threat model already gives that tunnel a ping every 20 s and a close after 60 s without a pong (`docs/threat-model-v2.md:378`, protocol 8.4 and 8.8). A framing change on today's tunnel would force every agent to be replaced for a tunnel that step removes, and would be thrown out with it.
 
-- TLS 1.3 `KeyUpdate` on the outer connection (`refresh_traffic_keys`, `rustls-0.23.46/src/conn.rs:574`): rejected. A rustls peer allows at most 32 received key updates without application data in between, then fails the connection (`common_state.rs:1029-1055`); an idle tunnel would die after 32 pings, about two hours at four minutes. The same cap applies to browsers on the inner connection.
-- TCP keep-alive: it restarts an NLB's idle timer (AWS documentation, quoted in the Musa review) but is not bytes for Envoy's one-hour limit, and tuning it needs `socket2`, which F18 leaves out.
-- A heartbeat at the tunnel layer: chosen. After the Edge's `200` to `CONNECT`, the stream carries frames instead of raw bytes: one type byte (`data`, `ping`, `pong`) and a two-byte length, `data` frames up to 16,384 bytes. When nothing has been sent in a direction for 120 s, that end sends `ping` and the other answers `pong`; both ends close a tunnel that has received nothing for 300 s. The browser's inner TLS bytes ride inside `data` frames unchanged. The overhead is three bytes per frame and one copy.
-- No negotiation and no version (P8): the new Edge always frames; the agent marks its `CONNECT` with a header the new Edge requires, and the Edge answers a `CONNECT` without it with `426` and `update_required`, the fixed answer P8 prescribes, instead of misreading an old agent. An old agent fails loudly, as P8 intends: clients must be current.
-- Both ends change together: `crates/sinete-agent/src/portal/edge.rs` (the stream after `CONNECT`, `:36-62`) and the engine that relays to the browser (not read: Unverified), and `crates/sinete-portal/src/proxy/tunnel.rs` (`run_tunnel`, `:124`, which runs the inner TLS over the upgraded stream). The framing is an I/O wrapper over `Upgraded` on one side and over the `TlsStream` on the other, with `Unpin` inner streams.
-- The front door's splice idle limit (10 minutes) is then never reached by a live tunnel, and the front door passes the frames as the opaque bytes they are.
-- Unverified: how the agent's engine copies between the loopback socket and the tunnel (so the exact change), and whether the agent's own tests (`crates/sinete-agent/tests/tunnel.rs`, which uses `EDGE_ALPN`) exercise a silent tunnel. The Musa-specific facts (one hour, 350 s, 1,024) are the review's, not re-checked.
+What this plan does meanwhile: nothing. The tunnel behaves as today. An idle tunnel is closed by the front door's splice idle limit (`agent_idle_timeout_s`, 10 minutes, as NGINX's `proxy_timeout` does today, G6), or earlier by a platform's own limit, and the agent opens a new one: each `CONNECT` from the browser makes `Edge::tunnel()` open its own TLS connection (`crates/sinete-agent/src/portal/edge.rs:36-62`). Unverified: how a browser reacts to a tunnel cut while it was idle (it should open a new `CONNECT`).
+
+What in this plan depended on the heartbeat, checked: the splice idle limit (4.3.1, `agent_idle_timeout_s`) does not depend on it, because it is the limit NGINX has today and a live tunnel is only cut by it when idle; G6 is unchanged; the memory budget (4.10) and the 1,024-connection sizing do not depend on it; the only rows that did were the former H18, its slice and its matrix row, which are gone, and two sentences (4.3.1 and the "Idle tunnels" bullet of section 6), which now say the tunnel is closed at the limit.
+
+The agent is then unchanged: no slice touches `crates/sinete-agent*`, so an alpha.7 agent keeps working against the front door. Proven by H18: the existing tunnel and portal tests with unchanged assertions, and `smoke`, which runs the real agent and the real Edge with the front door in the path.
 
 ### 4.13 The Edge's database access and role
 
@@ -559,7 +592,7 @@ reload_interval_s        = 30
 
 The component names keep their count: `gateway` becomes `front`; `console`, `vault` and the optional tunnel `edge` stay.
 
-Chart, in the switch slice (S7): the `gateway` Deployment, Service, NetworkPolicy, ConfigMap and its `files/` symlinks are replaced by `front`. No selector. The front Deployment: command `["--config", "/etc/sinete/config/sinete.toml", "front"]` of the Sinete image (no second image); the ConfigMap holds the TOML of 4.15 rendered from `publicHost` and the service hosts (the helpers of `_helpers.tpl:14-31`); Secrets mounted: the public certificate, the Console's CA, the Vault's CA, the client certificate and key (the three Secrets the gateway reads today, so existing installations reuse them; only their projected paths change); probes on the health port; `replicas: 2`; a PodDisruptionBudget; preferred anti-affinity; `preStop` and `terminationGracePeriodSeconds` (4.10); resources 96Mi request and 256Mi limit (4.10); the gateway's `serviceAnnotations`, `loadBalancerClass`, `allocateLoadBalancerNodePorts`, `externalTrafficPolicy` and `sourceCidrs` carry over. NetworkPolicy: ingress `sourceCidrs` on 8443; egress DNS, the Console 7403, the Vault 7445, the tunnel 7404 only with `agent.enabled`, no Postgres. The tunnel's and the Console's ingress admit the front pods. The Console gets `health_listen`, the client CA mount and probes on the health port (S2). Render tests: the front Deployment mounts only its own Secrets, two replicas, the budget, the grace period covers the drain, the `LoadBalancer` and `ClusterIP` forms, no Ingress or `HTTPRoute` template, unknown values refused.
+Chart, in the switch slice (S6): the `gateway` Deployment, Service, NetworkPolicy, ConfigMap and its `files/` symlinks are replaced by `front`. No selector. The front Deployment: command `["--config", "/etc/sinete/config/sinete.toml", "front"]` of the Sinete image (no second image); the ConfigMap holds the TOML of 4.15 rendered from `publicHost` and the service hosts (the helpers of `_helpers.tpl:14-31`); Secrets mounted: the public certificate, the Console's CA, the Vault's CA, the client certificate and key (the three Secrets the gateway reads today, so existing installations reuse them; only their projected paths change); probes on the health port; `replicas: 2`; a PodDisruptionBudget; preferred anti-affinity; `preStop` and `terminationGracePeriodSeconds` (4.10); resources 96Mi request and 256Mi limit (4.10); the gateway's `serviceAnnotations`, `loadBalancerClass`, `allocateLoadBalancerNodePorts`, `externalTrafficPolicy` and `sourceCidrs` carry over. NetworkPolicy: ingress `sourceCidrs` on 8443; egress DNS, the Console 7403, the Vault 7445, the tunnel 7404 only with `agent.enabled`, no Postgres. The tunnel's and the Console's ingress admit the front pods. The Console gets `health_listen`, the client CA mount and probes on the health port (S2). Render tests: the front Deployment mounts only its own Secrets, two replicas, the budget, the grace period covers the drain, the `LoadBalancer` and `ClusterIP` forms, no Ingress or `HTTPRoute` template, unknown values refused.
 
 Compose (F16): the front service runs as the image's user, 65532, not 101. The key files under `gateway/` (`public.key`, `vault-client.key`) were readable only by UID 101 (README, "Compose on a VPS"), so the process would refuse to start. The upgrade notes tell the operator to change their ownership (or group) to 65532 and name the renamed directory (`gateway/` becomes `front/` in the state layout, `deploy/custody-gateway/` becomes `deploy/custody/`) and the removed variable `SINETE_GATEWAY_CONFIG_DIR` (the front service takes its TOML from a Compose `config`, as the Vault and the Console do, `compose.yaml:67-109`). The topology stays: networks `ingress` and `custody`, the published `${SINETE_CUSTODY_BIND:-127.0.0.1}:443:8443`, read-only root, no capabilities, `no-new-privileges`, and a `healthcheck` on the health port (there is none today). `agent.compose.yaml` keeps the `edge` service; its `EDGE_UPSTREAM` environment goes and `[front.tunnel] address` points at `edge:7404`.
 
@@ -578,7 +611,7 @@ For the Musa cluster the path becomes NLB, Cilium passthrough Gateway, `TLSRoute
 
 ## 5. Slices
 
-All slices go on the integration branch `feat/front-door`, in this order, each one a pull request into it that keeps `just ci` green and says what changes for an operator. At every commit the chart, the Compose files and the lab use exactly one of NGINX and the front door: NGINX until S7, the front door after. NGINX's files stay in the tree until S8 as the subject of the agreement tests. The branch merges to `main` as a whole, as `v2` did (F5). `ALLOWED_EDGES` gains two lines in S3 (`sinete -> sinete-front`, `sinete-front -> sinete-core`) and nothing else.
+None starts before the two gates of the section "When this starts, and what it waits for" have passed (F19), and the plan is re-read against the pilot's findings before S3. All slices go on the integration branch `feat/front-door`, in this order, each one a pull request into it that keeps `just ci` green and says what changes for an operator. At every commit the chart, the Compose files and the lab use exactly one of NGINX and the front door: NGINX until S6, the front door after. NGINX's files stay in the tree until S7 as the subject of the agreement tests. The branch merges to `main` as a whole, as `v2` did (F5). `ALLOWED_EDGES` gains two lines in S3 (`sinete -> sinete-front`, `sinete-front -> sinete-core`) and nothing else.
 
 | Slice | Subject |
 |---|---|
@@ -587,11 +620,10 @@ All slices go on the integration branch `feat/front-door`, in this order, each o
 | S3 | `sinete-front` crate: the raw-head validator on `httparse`, the byte-level matrix, the seeded mutation test, fuzz targets outside the workspace, lints, crate edges and the crate-list test |
 | S4 | The fence engine: matcher use, header sets, body limits and progress timeouts, upstream mTLS client with one connection per client connection, response rules, status table, counters, logging |
 | S5 | The listener: TLS, ClientHello through rustls's acceptor, splice, reload, permits, drain, health and metrics; `sinete front` subcommand, `Scope::Front`, `[front]` settings |
-| S6 | The tunnel keep-alive: frames and pings in `sinete-agent` and in the tunnel process, `426` without the marker |
-| S7 | The switch: chart, Compose, lab and smoke use the front door; the NGINX gateway Deployment and Compose service go; upgrade notes |
-| S8 | Delete NGINX, its templates, its tests and the agreement tests; renames; `docs/upgrade.md` rescoped; threat model, architecture and ADR text updated |
+| S6 | The switch: chart, Compose, lab and smoke use the front door; the NGINX gateway Deployment and Compose service go; upgrade notes |
+| S7 | Delete NGINX, its templates, its tests and the agreement tests; renames; `docs/upgrade.md` rescoped; threat model, architecture and ADR text updated |
 
-Existing tests that must stay green with unchanged assertions in all slices: those named in plan 0003 section 5, `deploy/custody-gateway/test-startup.py` (until S8, with the Console fixture changed in S2), `portal-smoke.mjs` (edited in S2, retargeted in S7), `deploy/helm/sinete-custody/ci/test-render.sh`.
+Existing tests that must stay green with unchanged assertions in all slices: those named in plan 0003 section 5, `deploy/custody-gateway/test-startup.py` (until S7, with the Console fixture changed in S2), `portal-smoke.mjs` (edited in S2, retargeted in S6), `deploy/helm/sinete-custody/ci/test-render.sh`.
 
 ### S1. The route table and the agreement tests
 
@@ -632,24 +664,17 @@ Existing tests that must stay green with unchanged assertions in all slices: tho
 - Rollback: revert; the chart does not start it yet.
 - Risk: medium; resource bounds depend on the library behaviours pinned in S3 and S4.
 
-### S6. The tunnel keep-alive
-
-- Scope: frames and pings on the tunnel (4.12) in the agent (`crates/sinete-agent/src/portal/edge.rs` and the relay) and in the tunnel process (`crates/sinete-portal/src/proxy/tunnel.rs`); the marker on `CONNECT` and `426` without it; docs.
-- Acceptance: `an_idle_tunnel_carries_pings_in_both_directions` (short intervals injected), `a_silent_tunnel_is_closed`, `the_edge_refuses_a_tunnel_without_the_marker_with_426`, `framed_data_round_trips_inner_tls`, `a_ping_does_not_disturb_inner_tls`, the existing `crates/sinete-agent/tests/tunnel.rs` and the portal tests with their assertions, and `smoke` (which runs the real agent and Edge) green.
-- Rollback: revert on the branch; after the merge, the previous release. Both ends change together, so an agent and an Edge of different releases fail loudly.
-- Risk: medium; it changes what flows between agent and tunnel. The agent's relay code was not read for this plan.
-
-### S7. The switch
+### S6. The switch
 
 - Scope: chart, Compose and lab replace the NGINX gateway with `front` as in 4.16; `portal-smoke.mjs` starts `sinete front`; `docs/upgrade.md` gets the operator steps (reuse the three Secrets, add the Console's client CA, change key ownership to 65532 in Compose, `helm upgrade`, DNS unchanged); `docs/ci.md` and the READMEs describe the front door and the two ways of exposing it. NGINX's files stay in the tree for the agreement tests only; no chart, Compose or lab file references them.
 - Acceptance: the render tests of 4.16 (`the_front_deployment_mounts_only_its_own_secrets`, `the_front_deployment_has_two_replicas_a_budget_and_anti_affinity`, `the_grace_period_covers_the_drain`, no Ingress or `HTTPRoute`, unknown values refused); `smoke` green on the front door with every assertion; `test-startup.py` still green on NGINX as the agreement subject.
-- Risk: the real change. Before the branch merges, the owner runs the whole thing against a real installation (a real certificate, a real load balancer or passthrough route with ALPN `sinete-edge` end to end, a real identity provider) with pass criteria written down: sign-in, pairing, an upload, a tunnel idle for ten minutes, a certificate renewal, a rollout without refused connections. CI proves none of these (section 7).
+- Risk: the real change. Before the branch merges, the owner runs the whole thing against a real installation (a real certificate, a real load balancer or passthrough route with ALPN `sinete-edge` end to end, a real identity provider) with pass criteria written down: sign-in, pairing, an upload, a tunnel idle past the ten-minute limit (it is closed and the next `CONNECT` opens a new one), an alpha.7 agent against the front door, a certificate renewal, a rollout without refused connections. CI proves none of these (section 7).
 
-### S8. Delete NGINX
+### S7. Delete NGINX
 
 - Scope: delete `default.conf.template`, `agent-routing.conf.template`, `nginx.conf`, `gateway.compose.yaml`, `tls-fixture.js`, `test-startup.py`, `route-cases.json`, `route-exceptions.json` and `nginx_maps_accept_only_routes_in_the_table` (the Rust tests keep generating the cases in memory), the chart's `files/` symlinks, the NGINX image reference, `local-sso/test_gateway_origin.py`, the `check_startup` and `check_routing` steps of the CI `test` job, `test-render.sh`'s gateway comparison, the NGINX start in the smoke script. Rename what names the gateway: `deploy/custody-gateway` to `deploy/custody`, the chart value table `gateway` to `front`, the Secret values to `frontPublicTls`, `frontConsoleCa`, `frontClient`, the Compose state directory `gateway/` to `front/`, `[vault.custody] gateway_client_ca` to `client_ca`, `Peer::Gateway` to `Peer::FrontDoor` (the certificate name stays, 4.8). An old key is refused as unknown (P9). `docs/upgrade.md` is rescoped: its title and first paragraph name one release; it becomes a document with one section per release, newest first, and the table of removed inputs gains this release's entries (AGENTS.md keeps removed inputs named only there and in the READMEs' upgrade tables). The threat model (including the stale `default.conf.template:100` citation at `threat-model-v2.md:266`), `docs/architecture.md:21-29`, ADRs 0009 and 0012 and plans 0002 and 0003 are updated.
 - Acceptance: remaining tests pass; `no_nginx_in_code_deploy_chart_workflows` (a search of `crates/`, `deploy/`, the chart and `.github/` for `nginx`, `PUBLIC_AUTHORITY`, `EDGE_UPSTREAM`, `agent-routing`, outside the upgrade tables; documents and plans are excluded because they name the history); the chart refuses the removed values (`ci/test-render.sh:63-81` extended with `gateway.replicas`, `gatewayPublicTls`); the Vault refuses `gateway_client_ca`.
-- Rollback: the previous release, with the operator's previous values and files (the renames mean the previous release's values must be restored with it; the S8 notes say so).
+- Rollback: the previous release, with the operator's previous values and files (the renames mean the previous release's values must be restored with it; the S7 notes say so).
 - Risk: operator-visible renames, all refused loudly; no wire change.
 
 ## 6. Security analysis
@@ -677,7 +702,7 @@ Worse, or new, with how each is tested:
 - **Availability.** `panic = "abort"` plus a crafted request that panics is the worst case; the controls are the denied lints, the fuzz targets, two replicas and a budget, and the cost is stated in 4.10. A TCP load balancer sends new connections to a terminating pod until it deregisters, so shutdown keeps accepting for `drain_delay`. Every spliced tunnel is cut at each rollout, as with NGINX.
 - **The public private key and the client key move into a Sinete process.** The NGINX pods hold the same two. The scope has no database, KEK, CA or audit key (H12). C5's exception is permanent and recorded (3.2).
 - **Source address in the ledger.** The tunnel records the peer address it sees (2.3); with the splice it is the front door's, as it is the gateway's today; the front door passes no PROXY header. Unchanged, and now said.
-- **Idle tunnels.** The splice's 10-minute idle limit is never reached by a live tunnel once the keep-alive of 4.12 exists. Without it a silent tunnel is cut at 10 minutes (as today), by the NLB at 350 s, and by Envoy at one hour.
+- **Idle tunnels.** No heartbeat is added (F20, 4.12). A silent tunnel is closed at the splice's 10-minute idle limit, as NGINX closes it today, by an NLB at 350 s unless something keeps its timer alive, and by Envoy at one hour; the agent opens a new tunnel. The heartbeat is the protocol and agent step's.
 - **T-exposed-1, Host or SNI mismatch picks the wrong tenant (`:266`):** one tenant and one name; `Host` mismatch is `421`, SNI mismatch fails the handshake.
 - **T-socket-1 and B6:** not reached; there is no socket. The front door grants no authority: the Vault authorizes by cookie or token and by the peer name, never by the front door's word (B6 holds, 2.4).
 - **The checks that end up in one place only**, and the test that keeps each honest: `Host` equals the authority (the front only; neither upstream reads `Host`), header scrubbing (the front only; `upstreams_read_only_their_class_headers` keeps a later upstream from starting to read `X-Forwarded-For`), `Set-Cookie` hiding on upload and machine routes (the front only; `set_cookie_is_hidden_where_the_route_says`), and `X-Sinete-Workspace` (the Console only; forwarded now, F8). Everything else is repeated by the upstream: the Console's body limits and its `Origin` and fetch-site checks, the Vault's upload size and its machine-route `Cookie` refusal (2.4).
@@ -690,16 +715,16 @@ What this step does not attempt: to bring the tunnel into line with B1 or B17; t
 
 | Property | Proven by | Status |
 |---|---|---|
-| H1, H2 (table against routers and against NGINX, in both directions, exceptions listed) | tests in `sinete-core`, `sinete-vault`, `sinete-site` and the Docker step of job `test` | New (S1); the NGINX part ends in S8 |
+| H1, H2 (table against routers and against NGINX, in both directions, exceptions listed) | tests in `sinete-core`, `sinete-vault`, `sinete-site` and the Docker step of job `test` | New (S1); the NGINX part ends in S7 |
 | H3, H4, H5, H8, H9, H11, H21, H22 (fence, headers, framing, bounds, upstream, status table) | `crates/sinete-front/tests/head_matrix.rs` and `engine.rs` with fake upstreams | New (S3, S4) |
 | H6, H7, H10, H13, H14, H15, H16, H17 (TLS, ALPN, reload, listener, drain, memory, observability) | `crates/sinete-front/tests/listener.rs` on loopback sockets with `rcgen` certificates and short limits | New (S5) |
-| H12, H19, H20 (scope and crate contents, library list, removed inputs) | `boundaries.rs` tests, settings tests, render tests | New (S3, S5, S7, S8) |
-| H18 (tunnel keep-alive) | agent and tunnel tests with injected intervals | New (S6) |
-| End to end, through the real agent, two authenticators, upload, Edge on ALPN | job `smoke` | Exists; edited in S2, retargeted in S7 |
+| H12, H19, H20 (scope and crate contents, library list, removed inputs) | `boundaries.rs` tests, settings tests, render tests | New (S3, S5, S6, S7) |
+| H18 (the agent is unchanged) | the existing `tunnel.rs` and portal tests, `smoke` | Exists, unchanged |
+| End to end, through the real agent, two authenticators, upload, Edge on ALPN | job `smoke` | Exists; edited in S2, retargeted in S6 |
 
 ### 7.2 What CI will not prove
 
-- A real browser, a real identity provider, a real load balancer, `TLSRoute` passthrough on Cilium or any platform with ALPN `sinete-edge` end to end, a real renewal by cert-manager (the reload test rewrites files and swaps a directory link; H10's "without dropping a connection" is shown for open test connections only), a rollout behind a real NLB. The rehearsal before the merge is manual, with the pass criteria of S7.
+- A real browser, a real identity provider, a real load balancer, `TLSRoute` passthrough on Cilium or any platform with ALPN `sinete-edge` end to end, a real renewal by cert-manager (the reload test rewrites files and swaps a directory link; H10's "without dropping a connection" is shown for open test connections only), a rollout behind a real NLB. The rehearsal before the merge is manual, with the pass criteria of S6.
 - Behaviour under load: the limits are proposals, no benchmark exists and none is proposed in CI; the memory budget is a test of buffers, not a soak.
 - Inputs nobody listed: two fuzz targets run for a bounded time in a CI job, and that is not exhaustive.
 - That `hyper`, `httparse` and `rustls` keep their behaviour across upgrades: the named tests pin it at the locked versions, only for behaviours someone wrote a test for (the first draft's expectations were not the library's).
@@ -768,18 +793,18 @@ Every requirement of 2.2 and every property of 3.1. A requirement with no automa
 | H15 | `shutdown_keeps_accepting_for_the_drain_delay`, `shutdown_finishes_requests_in_flight`, `shutdown_cuts_after_the_deadline`, the render tests for replicas, budget, anti-affinity and grace, `clippy -D warnings` for the denied lints; a rollout behind a real load balancer: none |
 | H16 | `held_connections_stay_within_the_memory_budget`; a soak: none |
 | H17 | `counters_count_outcomes_and_reasons`, `one_connection_line_without_path_or_header`, `refusal_logs_are_rate_limited`, `expiry_warning_is_logged_ahead`, `readiness_stays_ok_near_expiry` |
-| H18 | `an_idle_tunnel_carries_pings_in_both_directions`, `a_silent_tunnel_is_closed`, `the_edge_refuses_a_tunnel_without_the_marker_with_426`, `framed_data_round_trips_inner_tls`; through a real NLB or Envoy: none |
+| H18 | the existing `crates/sinete-agent/tests/tunnel.rs` and portal tests unchanged, `sinete_edge_is_passed_untouched`, `agent_idle_limit`, and `smoke`; a real NLB or Envoy idle cut: none |
 | H19 | `the_front_crate_uses_only_the_listed_third_party_crates`, `cargo deny check` |
 | H20 | the chart's unknown-value test, settings tests, the Vault's `gateway_client_ca` refusal, `no_nginx_in_code_deploy_chart_workflows` |
 | H21 | `machine_routes_answer_429_on_overload`, `other_routes_answer_503_on_overload` |
 | H22 | `a_download_streams_past_the_page_deadline` |
 
-Counts: 39 requirements (G1 to G39) and 22 properties (H1 to H22), 61 rows. Rows with no automated test: G30 (a recorded change), G37 (the by-hand script; its cases are in the case file), G38 (Compose UID and networks), and the parts of H10, H15, H16 and H18 that need a real renewal, load balancer, soak or NLB. G22's depth knob has no equivalent to test. Every other row names at least one test.
+Counts: 39 requirements (G1 to G39) and 22 properties (H1 to H22), 61 rows. Rows with no automated test: G30 (a recorded change), G37 (the by-hand script; its cases are in the case file), G38 (Compose UID and networks), and the parts of H10, H15, H16 and H18 that need a real renewal, load balancer, soak or NLB or Envoy. G22's depth knob has no equivalent to test. Every other row names at least one test.
 
 ## 8. Open questions
 
 1. Confirm F5: one release, rollback is the previous release, NGINX deleted on the same branch. Needs the owner (listed at the top of part F).
-2. Confirm that platform-terminated TLS stops being a supported layout (3.2, 4.14); it amends A2 and plan 0002's "drop the gateway". Needs the owner.
+2. Confirm that platform-terminated TLS stops being a supported layout for this plan (3.2, 4.14); it amends A2. Section 3.4 says it is reconsidered at the protocol and agent step (A3). Needs the owner.
 3. The client certificate name `sinete-custody-gateway` stays (4.8). Rename it to say what the peer is, at the cost of every operator reissuing the certificate in the Vault's window? Needs the owner.
 4. The route table in `sinete-core` is a layering exception to A11 (the lowest crate knows the Console's paths). Keep it there, or put it in a crate of its own with the edge lines that costs, or give the Vault and Console tests a dev-dependency on the front crate?
 5. The Console's header set becomes an allow-list that includes `X-Sinete-Workspace` (F8). Confirm that dropping `User-Agent`, `Referer`, `Accept-Language`, `Accept-Encoding`, `If-*` and `Range` towards the Console is acceptable.
@@ -787,12 +812,11 @@ Counts: 39 requirements (G1 to G39) and 22 properties (H1 to H22), 61 rows. Rows
 7. One request per client connection (4.4) costs a TLS handshake per request. The alternative is keep-alive with a second chunk decoder to find request boundaries. Which does the owner prefer?
 8. Should `/readyz` include a recent successful connection to the Console and the Vault? The plan says no, so one upstream's outage does not remove the other's routes.
 9. The defaults of 4.4 and 4.10 are proposals. Who measures them on a deployed pair, and before which point?
-10. Who rehearses the switch on a real installation before the branch merges, and with which authorization? The pass criteria are in S7; they include ALPN `sinete-edge` end to end through the platform path, which the Musa review did not test.
+10. The pilot of F19 is the first real use of the entry path. Who rehearses the switch itself on a real installation before the branch merges, and with which authorization? The pass criteria are in S6; they include ALPN `sinete-edge` end to end through the platform path, which the Musa review did not test.
 11. Coverage-guided fuzzing needs `libfuzzer-sys` and a nightly toolchain, kept outside the workspace so the front crate adds no crate (F18). Is that reading acceptable, and does the bounded fuzz job join CI?
-12. Plan 0002's chart (one chart, no gateway, Ingress by the platform) conflicts with this plan. Reconcile in that plan's revision.
-13. Keep TLS 1.2 on the public listener (parity, G1) or drop it? The agent's and the browsers' minimum versions were not checked.
-14. The new crate `sinete-front` (4.1) instead of a module of `sinete-portal` turns H12 into a compile-time fact, at the price of two lines in `ALLOWED_EDGES`. Confirm.
-15. Readiness never fails on an expired certificate (4.11); an alert on the metric is the control. Confirm.
+12. Keep TLS 1.2 on the public listener (parity, G1) or drop it? The agent's and the browsers' minimum versions were not checked.
+13. The new crate `sinete-front` (4.1) instead of a module of `sinete-portal` turns H12 into a compile-time fact, at the price of two lines in `ALLOWED_EDGES`. Confirm.
+14. Readiness never fails on an expired certificate (4.11); an alert on the metric is the control. Confirm.
 
 ## Unverified
 
@@ -803,7 +827,7 @@ Counts: 39 requirements (G1 to G39) and 22 properties (H1 to H22), 61 rows. Rows
 - The swap latency of a projected Secret after cert-manager renews.
 - That no client other than the front door reaches the Console's HTTPS port; `deploy/local-sso/entry.mjs` and the smoke script's use of the Console were not read in full.
 - Whether `check_listeners` treats `[::]:8443` and `0.0.0.0:8443` as the same listener.
-- `crates/sinete-portal/src/ledger.rs`, `recorder.rs`, `signer.rs`, `grpc.rs`, `ca.rs`, `content.rs`, `proxy/tee.rs`, `proxy/block.rs` and `proxy/upstream.rs` beyond the lines quoted; `crates/sinete-portal/tests/*.rs`, the agent's relay code and `crates/sinete-agent/tests/tunnel.rs` were not opened. The agent's pairing loop (`pair.rs:220-234`) was opened for that range only.
+- `crates/sinete-portal/src/ledger.rs`, `recorder.rs`, `signer.rs`, `grpc.rs`, `ca.rs`, `content.rs`, `proxy/tee.rs`, `proxy/block.rs` and `proxy/upstream.rs` beyond the lines quoted; `crates/sinete-portal/tests/*.rs`, the agent's relay code and `crates/sinete-agent/tests/tunnel.rs` were not opened, so that the existing tests cover an unchanged agent through the front door rests on `smoke` (which runs the real agent) and not on a reading of them; how a browser reacts to a tunnel cut while idle is not verified. The agent's pairing loop (`pair.rs:220-234`) was opened for that range only.
 - `deploy/helm/sinete-custody/README.md` and `deploy/custody-gateway/README.md` were read in part; `templates/migration.yaml`, `ci/test-rendered-config.py` and `values.schema.json` were not opened. `deploy/local-sso/lab.sh` was read where it names the gateway (`:106-126`).
 - The rules `sinete_vault::check_public_origin` applies (a lowercase DNS host; decision record E23 states them, the function was not opened).
 - The Musa cluster facts (Cilium, Envoy, the NLB, `TLSRoute`, the 350 s, one hour and 1,024 figures, the NLB's deregistration timing) are the studies' and were not re-checked.
