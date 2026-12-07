@@ -13,7 +13,8 @@ use riptering::algorithm::HashAlgorithm;
 use riptering::pkcs12::{self, ID_IV, ID_KEY, ID_MAC};
 use zeroize::Zeroizing;
 
-use super::{A1Error, IMPORT_LIMITS};
+use super::limits::IMPORT_LIMITS;
+use crate::a1::A1Error;
 
 const DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
 const ENCRYPTED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.6");

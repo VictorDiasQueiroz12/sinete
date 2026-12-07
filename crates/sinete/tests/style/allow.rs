@@ -16,7 +16,6 @@ pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
     ("crates/sinete-agent/src/portal.rs", 364),
     ("crates/sinete-agent/src/service.rs", 237),
     ("crates/sinete-core/src/audit.rs", 153),
-    ("crates/sinete-keys/src/a1/pkcs12.rs", 173),
     ("crates/sinete-portal/src/proxy/mod.rs", 944),
     ("crates/sinete-site/src/lib.rs", 138),
     ("crates/sinete-site/src/review.rs", 298),
@@ -35,7 +34,6 @@ pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[];
 
 /// Calls of free functions imported by name, per file (see `bare_function_calls`).
 pub(super) const BARE_CALLS: &[(&str, usize)] = &[
-    ("crates/sinete-keys/src/a1/pkcs12.rs", 1),
     ("crates/sinete-portal/src/proxy/mod.rs", 1),
     ("crates/sinete-rc2-ffi/src/lib.rs", 6),
     ("crates/sinete-vault/src/login/oidc.rs", 4),
