@@ -1,4 +1,191 @@
-# Upgrading to the release that moves login into the Vault
+# Upgrading to v0.1.0-alpha.8: the agent's first run
+
+This part is for an operator who runs a Custody installation and upgrades from
+v0.1.0-alpha.7. It lists every removed or added setting and what every computer
+has to do again. The guide for alpha.7 (login moves into the Vault) follows it
+unchanged; read it too if you come from an older release.
+
+Nothing here was run on a real installation: CI runs the whole flow on loopback
+(the `smoke` job) and the parts on fixtures. Sections for rules and portals that
+renegotiate describe the release as built; confirm them against your own
+deployment.
+
+## What changes
+
+- A person types only the address of the company's Sinete. The agent reads
+  `/.well-known/sinete`, makes its own device key, pairs with the public key and
+  receives a 24-hour device certificate that the Vault signs. There is no
+  `agent.toml`, no CA file, no device certificate and no device key to hand out.
+- A paired computer is useless until one administrator releases it
+  (`POST /devices`, `action=release`). Release alone lets nobody use a
+  certificate: a published usage rule still names the person.
+- The Vault tells the agent which portals the person may open
+  (`POST /agent/portals`): the pack's applications with a published rule.
+- The proxy password is answered over the browser's control pipe. Nobody types it.
+- The Edge records metadata only, never a body or a query string.
+- One administrator publishes or withdraws a usage rule at once, with no second
+  approver ("Publicar agora" on the certificate's page). A rule can name every
+  person admitted to the organization ("Todos os usuarios da organizacao") and
+  follows certificate renewals: a renewed certificate keeps its rules. A rule
+  is for the certificate, not for one version of it, and the use event still
+  records the version that signed. Deleting a certificate deletes its rules and
+  drafts.
+- The **Computadores** page shows an administrator the computers waiting for
+  release (name, system, address as seen by the server, time in UTC, who
+  confirmed the code) with "Liberar", and the released ones with "Revogar". The
+  confirmation page a person sees after typing a code shows the same four
+  lines, escaped. A person without the administrator role keeps only their own
+  list and their own revoke.
+- The real e-CAC login hosts are reached through the Edge, and portals that
+  renegotiate for the client certificate can be reached.
+
+## What stops working at the upgrade
+
+- **Every agent session.** The migration replaces `custody.agent_session`: a
+  session works only for a device that has a record, is released and is not
+  revoked. Sessions of earlier releases have no device record, and a pairing
+  started before the migration cannot be redeemed.
+- **Every computer pairs again and must be released.** The old `agent.toml`, the
+  operator-issued device certificate and key and the CA files are not read. Each
+  person opens the new agent, types the address, pairs with a code, and an
+  administrator releases the computer on **Computadores**. A released device
+  keeps its release when the same key pairs again.
+- **Old agents.** The pairing start no longer takes `device_id`; an old agent is
+  refused. Update agents and server together.
+- **Usage rules of older certificate versions** are removed by the migration;
+  open usage proposals are closed as refused. Rules of the current version stay
+  and now follow renewals. The usage-rule quorum is gone: the `a1_usage` change
+  kind, its review-page branch and the Vault's publication check are removed.
+  The ledger records `console.a1_usage.published_by_administrator` and
+  `console.a1_usage.withdrawn_by_administrator` with
+  `approval = administrator_without_second_approver`. The quorum for passkey
+  enrolment is unchanged.
+- **The contract release** (next) drops `custody.apply_a1_usage_grant`,
+  `custody.lock_a1_usage_grant`, `custody.a1_usage_proposals` and the
+  `version_id` columns of the usage tables; they stay now, unused, so the
+  previous release's tests pass.
+- **Previously recorded content.** Rows already in `content_staging` stay
+  wrapped by the old Edge audit key and nothing reads or uploads them any more;
+  keep that key if you may need the old content.
+
+## Before you start
+
+1. Back up the database and keep the wrapping key, as in the guide below.
+2. Find the key of your device CA. The Edge already trusts its certificate
+   (`edgeDeviceCa`, or `edge/devices/ca.crt`); now the Vault signs with its key,
+   so the key must be provisioned too. The Vault stops at start if the
+   certificate is not one valid PEM certificate, the key does not parse or does
+   not match it, or the CA subject uses a name type it cannot reproduce (only
+   single-valued common name, country, locality, state, organization and unit,
+   as PrintableString or UTF8String). An EC P-256 key in PKCS#8 is what CI uses.
+3. Collect two public files: the CA certificate that signs the Edge listener's
+   certificate, and the public half of the portal CA (`edgeProxyCa`). Neither
+   may contain a private key; the Vault stops if one does.
+4. Decide the https address of the portal an agent opens by default.
+
+## Configuration, before and after
+
+| Before | After |
+|---|---|
+| (none) | Vault table `[vault.agent]` with `edge_address` (`host:port`, the host of `public_origin`), `edge_ca`, `portal_ca`, `portal_url`, `device_ca_cert`, `device_ca_key`. Without it discovery answers 404 and pairing cannot be redeemed |
+| chart: no agent values | `agent.portalUrl` (required, https), `agent.edgePort` (public TCP port of the Edge, default 443) |
+| chart: `edgeDeviceCa` only | add `secrets.vaultDeviceCa` (`ca.crt`, `ca.key`; only the Vault mounts it; `ca.crt` is the certificate `edgeDeviceCa` holds) and `secrets.vaultDiscovery` (`edge-ca.crt`, `portal-ca.crt`, public) |
+| Compose: no agent directory | `agent/` in the state directory, mounted only on the Vault at `/run/sinete-agent`: `device-ca.crt`, `device-ca.key`, `edge-ca.crt`, `portal-ca.crt`; variables `SINETE_CUSTODY_PORTAL_URL` (required) and `SINETE_CUSTODY_EDGE_PORT` (default 443) |
+| gateway template without discovery | the template of this release adds `GET /.well-known/sinete`, `POST /agent/portals`, the 3 KiB body limit on the machine routes, the `X-Sinete-Client-Address` header the gateway sets, and `notice=released` on `/devices`. Replace it with the Vault (the chart carries it; recreate the gateway in Compose). Behind a load balancer that hides the client address, that header is the balancer's |
+| `[edge_services.identity].kek_file` | removed (the Edge records no content) |
+| `max_request_body`, `max_recorded_response_body` in `[edge.proxy]` | removed; refused as unknown fields |
+| chart `secrets.edgeAuditKey` (Secret `sinete-custody-edge-audit-key`, mounted at `/run/secrets/sinete/audit/key`) | removed; a leftover value fails the render. Compose: remove the audit key mount and `audit.key` |
+| content upload task and its advisory lock class | removed |
+| `agent.toml`, `Config::load*`, every key of the agent profile (`console_origin`, `console_ca`, `edge_address`, `edge_server_name`, `edge_ca`, `device_cert`, `device_key`, `portal_ca`, `portal_url`, `browser_portal_ca`, `browser`) | removed; the agent reads the Sinete's discovery document and its own folder. `agent.sample.toml` is no longer in the Windows ZIP |
+| macOS launcher defaulting to the simulated UI (`--real` for the real flow) | the launcher starts the real mode by default; `--demo` (or `SINETE_PREVIEW_MODE=demo`) chooses the demonstration |
+| the app's text about creating `agent.toml` | the app asks for the address of the Sinete on the first run and mentions no file |
+| `sinete-agent portal --config <file>` | hidden `portal --sinete <address> [--data-dir <folder>] [--extra-ca <pem>]`; `--extra-ca` is for labs |
+| `sinete-agent-ui --config <file>` | `--data-dir <folder>`; the app never reads an extra CA |
+| agent `portal --browser` printing and needing a typed proxy password | no terminal, no password shown; the app protocol's `portal_opened` carries no `proxy_address`, `username` or `password` |
+| `br/govbr`, `br/govbr-certificado` applications | merged into `br/ecac`; the old ids are refused in `[[edge.proxy.packs]]` and `application_ids` |
+| a pack with no `renegotiates` | optional `renegotiates = true` for a portal that asks for the certificate in a TLS 1.2 renegotiation (`br/sp-nfse` is a draft entry); the removed `legacy_tls` key stays removed |
+| `console.usage_approval_quorum`, `vault.approvals.required` for usage rules | they now govern passkey enrolment only; usage rules need one administrator |
+
+## Order of operations
+
+1. Provision the new Secrets or files (device CA key, the two public CA files)
+   and set `agent.portalUrl` or `SINETE_CUSTODY_PORTAL_URL`. Remove the audit key.
+2. Migrate, then roll the Vault, the Console, the Edge and the gateway
+   together, as in the guide below. New migrations (all expand only):
+   `20261207000001` and `20261207000002` (devices, and `custody.agent_session`
+   with `custody.agent_session_refusal`), and the usage-rule migrations
+   `20261207200001` to `20261207200003`.
+3. Reissue the portal CA if you use `br/ecac` (next section), then restart the
+   Vault so it serves the new `portal-ca.crt`.
+4. Give people the new agent. Each pairs and an administrator releases it.
+
+## Check after
+
+- `curl https://<host>/.well-known/sinete` answers 200 with six fields, no
+  private key, `Cache-Control: max-age=300`.
+- Pair a test computer with the new agent, see it wait ("Waiting for an
+  administrator"), release it on **Computadores**, and open a portal with a
+  synthetic A1. `console.device.released` is in the ledger.
+- Revoke the computer: the next connection is refused as an invalid session.
+
+## Portals with several hosts (portal CA reissue)
+
+This applies only if you use the `br-icp` pack's `br/ecac` application, which
+now lists the gov.br login hosts and the hCaptcha hosts next to
+`cav.receita.fazenda.gov.br`, and replaces the former `br/govbr` and
+`br/govbr-certificado` applications. If you enabled either old id in
+`[[edge.proxy.packs]]` or in `application_ids`, replace it with `br/ecac`
+(the old ids are refused as unknown). Policies and published usage rules that
+named the old ids must be republished for `br/ecac`; nothing migrates them.
+`br/ecac` is also the only application that holds the gov.br hosts, so
+`br/esocial` alone reaches `login.esocial.gov.br` but not the gov.br step of
+its login.
+
+The tenant portal CA must be allowed to issue for every host of the
+application. The name constraint lives in the operator's CA certificate, not
+in the Edge. Reissue it with the same key, so the SPKI pin the agents hold
+stays valid and no agent pairs again:
+
+1. Build a new CA certificate for the existing key with `pathLen` 0 and a
+   name constraint that permits exactly the DNS subtrees of the hosts in the
+   application's `hosts` and `passthrough_hosts` (for `br/ecac`:
+   `cav.receita.fazenda.gov.br`, `sso.acesso.gov.br`,
+   `certificado.sso.acesso.gov.br` and the seven `hcaptcha.com` hosts of the
+   pack, as the pack lists them). Keep the same subject. Do not widen it past
+   those hosts.
+2. Check `openssl x509 -noout -ext nameConstraints,basicConstraints` shows the
+   subtrees and `pathlen:0`, and that `openssl x509 -pubkey -noout` gives the
+   same key as before.
+3. Replace `ca.crt` in the `edgeProxyCa` Secret with the new certificate and
+   restart the Edge. The key stays as it was.
+4. Put the same certificate in `portal-ca.crt` (chart `vaultDiscovery`, Compose
+   `agent/`) and restart the Vault. Agents that already paired keep the stored
+   copy and need nothing: the browser pins the SPKI of the key, which did not
+   change. A computer that pairs after this serves the new certificate.
+
+Without this, minting for a new host fails at the Edge (a bad gateway on
+`CONNECT`) or Chrome rejects the leaf. Whether Chrome enforces the name
+constraint when the chain is accepted through the SPKI list is unproven
+(`docs/threat-model-v2.md`), so treat the constraint as the operator's own
+limit on the key, not as something the browser guarantees.
+
+If a portal fails TLS verification because it does not send its intermediate
+CA, add that certificate to the pack's `[upstream_trust] intermediates` (see
+`docs/packs.md`); the chain must still end at the configured roots.
+
+
+## Rollback of alpha.8
+
+Migrations are forward only. Installing the previous binaries leaves
+`custody.agent_session` as this release defines it: a session works only for a
+released device, and alpha.7 creates no device record, so no agent session
+validates until you restore the database backup or ship a forward migration.
+This follows from the migration and was not run. The previous release's tests
+run on these migrations in the `upgrade` job.
+
+---
+
+# Upgrading to v0.1.0-alpha.7: login moves into the Vault
 
 This document is for an operator who runs a Custody installation (the Helm
 chart in `deploy/helm/sinete-custody` or the Compose files in
@@ -210,49 +397,6 @@ an unknown key or value, with no hint of what replaced it.
 The server crates read three environment variables: `RUST_LOG`,
 `SINETE_CONFIG` and `SINETE_LOG_FORMAT`. None carries a path or switches a
 behaviour (`crates/sinete/tests/boundaries.rs` enforces the list).
-
-## Portals with several hosts (portal CA reissue)
-
-This applies only if you use the `br-icp` pack's `br/ecac` application, which
-now lists the gov.br login hosts and the hCaptcha hosts next to
-`cav.receita.fazenda.gov.br`, and replaces the former `br/govbr` and
-`br/govbr-certificado` applications. If you enabled either old id in
-`[[edge.proxy.packs]]` or in `application_ids`, replace it with `br/ecac`
-(the old ids are refused as unknown). Policies and published usage rules that
-named the old ids must be republished for `br/ecac`; nothing migrates them.
-`br/ecac` is also the only application that holds the gov.br hosts, so
-`br/esocial` alone reaches `login.esocial.gov.br` but not the gov.br step of
-its login.
-
-The tenant portal CA must be allowed to issue for every host of the
-application. The name constraint lives in the operator's CA certificate, not
-in the Edge. Reissue it with the same key, so the SPKI pin the agents hold
-stays valid and no agent pairs again:
-
-1. Build a new CA certificate for the existing key with `pathLen` 0 and a
-   name constraint that permits exactly the DNS subtrees of the hosts in the
-   application's `hosts` and `passthrough_hosts` (for `br/ecac`:
-   `cav.receita.fazenda.gov.br`, `sso.acesso.gov.br`,
-   `certificado.sso.acesso.gov.br` and the seven `hcaptcha.com` hosts of the
-   pack, as the pack lists them). Keep the same subject. Do not widen it past
-   those hosts.
-2. Check `openssl x509 -noout -ext nameConstraints,basicConstraints` shows the
-   subtrees and `pathlen:0`, and that `openssl x509 -pubkey -noout` gives the
-   same key as before.
-3. Replace `ca.crt` in the `edgeProxyCa` Secret with the new certificate and
-   restart the Edge. The key stays as it was.
-4. Hand the new certificate to the agents' `browser_portal_ca` only if you
-   pinned the certificate itself; the SPKI pin of the key is unchanged.
-
-Without this, minting for a new host fails at the Edge (a bad gateway on
-`CONNECT`) or Chrome rejects the leaf. Whether Chrome enforces the name
-constraint when the chain is accepted through the SPKI list is unproven
-(`docs/threat-model-v2.md`), so treat the constraint as the operator's own
-limit on the key, not as something the browser guarantees.
-
-If a portal fails TLS verification because it does not send its intermediate
-CA, add that certificate to the pack's `[upstream_trust] intermediates` (see
-`docs/packs.md`); the chain must still end at the configured roots.
 
 ## Rollback
 
