@@ -296,34 +296,7 @@ impl CustodySigner {
         // person's and the organization's rules, then judge by the one the
         // listing prefers (`rule_preference`), and only if the revision the
         // caller selected is that rule's own.
-        sqlx::query("SELECT revision FROM custody.lock_a1_usage_rule($1,$2,$3,$4)")
-            .bind(session.organization_id)
-            .bind(session.user_id)
-            .bind(selected.id)
-            .bind(&ctx.app_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|_| unavailable())?;
-        let rule: Option<UsageRule> = sqlx::query_as(concat!(
-            "SELECT (g.user_id IS NULL) AS organization, g.revision,
-                    (g.confirmation = 'provider_session'
-                     OR COALESCE($5 > pg_catalog.clock_timestamp(), FALSE)) AS authorized
-             FROM custody.a1_usage_grants AS g
-             WHERE g.organization_id = $1 AND g.certificate_id = $3
-               AND g.application_id = $4 AND g.version_id IS NULL
-               AND g.active AND g.revision > 0
-               AND (g.user_id = $2 OR g.user_id IS NULL) ",
-            rule_preference!("pg_catalog.clock_timestamp()"),
-            " LIMIT 1"
-        ))
-        .bind(session.organization_id)
-        .bind(session.user_id)
-        .bind(selected.id)
-        .bind(&ctx.app_id)
-        .bind(session.use_confirmed_until)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|_| unavailable())?;
+        let rule = locked_rule(&mut tx, &session, selected, &ctx.app_id).await?;
         let rule = match rule {
             Some(rule) if rule.revision == selected.revision => rule,
             _ => return Err(deny(tx, &session, selected, ctx, None, "usage_grant").await),
@@ -529,6 +502,44 @@ async fn agent_session(
 
 fn invalid_session() -> Status {
     Status::unauthenticated("invalid agent session")
+}
+
+/// Locks the person's and the organization's rules for the certificate and
+/// portal, then reads the one the listing prefers ([`rule_preference`]).
+async fn locked_rule(
+    tx: &mut Transaction<'_, Postgres>,
+    session: &AgentSession,
+    selected: SelectedCertificate,
+    application: &str,
+) -> Result<Option<UsageRule>, Status> {
+    sqlx::query("SELECT revision FROM custody.lock_a1_usage_rule($1,$2,$3,$4)")
+        .bind(session.organization_id)
+        .bind(session.user_id)
+        .bind(selected.id)
+        .bind(application)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| unavailable())?;
+    sqlx::query_as(concat!(
+        "SELECT (g.user_id IS NULL) AS organization, g.revision,
+                (g.confirmation = 'provider_session'
+                 OR COALESCE($5 > pg_catalog.clock_timestamp(), FALSE)) AS authorized
+         FROM custody.a1_usage_grants AS g
+         WHERE g.organization_id = $1 AND g.certificate_id = $3
+           AND g.application_id = $4 AND g.version_id IS NULL
+           AND g.active AND g.revision > 0
+           AND (g.user_id = $2 OR g.user_id IS NULL) ",
+        rule_preference!("pg_catalog.clock_timestamp()"),
+        " LIMIT 1"
+    ))
+    .bind(session.organization_id)
+    .bind(session.user_id)
+    .bind(selected.id)
+    .bind(application)
+    .bind(session.use_confirmed_until)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| unavailable())
 }
 
 fn unavailable() -> Status {
