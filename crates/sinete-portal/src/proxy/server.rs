@@ -41,8 +41,6 @@ pub(super) struct State {
     pub(super) choices: ChoiceStore,
     pub(super) provider: Arc<CryptoProvider>,
     pub(super) connector: Arc<dyn UpstreamConnector>,
-    pub(super) max_request_body: usize,
-    pub(super) max_recorded_response_body: usize,
     pub(super) sign_timeout: Duration,
     pub(super) connect_overrides: HashMap<String, String>,
 }
@@ -98,8 +96,6 @@ impl Proxy {
             client_auth,
             roots: None,
             leaf_validity: Duration::from_secs(crate::config::DEFAULT_LEAF_VALIDITY_SECS),
-            max_request_body: crate::config::DEFAULT_MAX_REQUEST_BODY,
-            max_recorded_response_body: crate::config::DEFAULT_MAX_RECORDED_RESPONSE_BODY,
             sign_timeout: DEFAULT_SIGN_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             connect_overrides: HashMap::new(),
@@ -144,9 +140,7 @@ impl Proxy {
         };
         Ok(Self::builder(apps, Arc::new(ca), deps, client_auth)
             .upstream_roots(Arc::new(roots))
-            .leaf_validity(Duration::from_secs(config.ca.leaf_validity_secs))
-            .max_request_body(config.max_request_body)
-            .max_recorded_response_body(config.max_recorded_response_body))
+            .leaf_validity(Duration::from_secs(config.ca.leaf_validity_secs)))
     }
 
     /// Accepts connections on `listener` until `shutdown` resolves. Open
