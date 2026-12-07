@@ -40,6 +40,7 @@
 //! The scans are line based and regex free, like the ones in `boundaries.rs`.
 //! Each states its known false positives and misses on its function.
 
+#[path = "style/allow.rs"]
 mod allow;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -837,7 +838,7 @@ fn bare_calls_of_imported_functions_are_counted() {
 }
 
 #[test]
-fn qualified_calls_and_look_alikes_are_not_counted() {
+fn qualified_calls_and_similar_text_are_not_counted() {
     for src in [
         "use std::mem;\nfn f() { mem::swap(a, b); }\n",
         "use std::fs;\nfn f() { fs::read(p); }\n",
@@ -879,7 +880,7 @@ fn uppercase_hex_literals_are_counted() {
 }
 
 #[test]
-fn lowercase_hex_and_look_alikes_are_not_counted() {
+fn lowercase_hex_and_similar_text_are_not_counted() {
     for src in [
         "let a = 0xff;\n",
         "let a = 0xdead_beef;\n",
