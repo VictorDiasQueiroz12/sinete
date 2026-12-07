@@ -650,6 +650,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
     /// (`ssl_private_key_retry`) whenever libssl needs one of them.
     fn poll_io(&mut self, cx: &mut Context<'_>, op: &mut Op<'_>) -> Poll<io::Result<usize>> {
         loop {
+            // Another operation (a write while a read waits for the vault)
+            // must not reach libssl before the signature is ready: libssl
+            // would call `complete` at once and fail the handshake.
+            ready!(self.ssl.poll_signature(cx));
             let ret = self.ssl.run(op);
             let mut code = if ret > 0 {
                 ERROR_NONE
