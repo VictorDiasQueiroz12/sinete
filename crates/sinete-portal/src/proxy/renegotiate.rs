@@ -23,6 +23,9 @@
 //!   blocking-pool thread and awaited through libssl's
 //!   `ssl_private_key_retry`; it is bounded by the signing timeout of
 //!   [`RemoteClientCert`](crate::signer::RemoteClientCert).
+//! - A signature in flight is not cancelled when the connection drops (the
+//!   blocking-pool call is already running and the Vault may already have
+//!   used the certificate and recorded it); the abandoned result is logged.
 //! - The private key is never in this process: libssl gets the public
 //!   chain and a callback.
 
