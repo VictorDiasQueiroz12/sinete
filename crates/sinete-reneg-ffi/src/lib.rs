@@ -57,6 +57,11 @@ const ERROR_WANT_WRITE: c_int = 3;
 const ERROR_ZERO_RETURN: c_int = 6;
 const ERROR_WANT_PRIVATE_KEY_OPERATION: c_int = 13;
 
+/// The only TLS 1.2 cipher suites offered: ECDHE (forward secrecy) with an
+/// AEAD, authenticated by an ECDSA or RSA certificate. No CBC, no static RSA
+/// key exchange.
+const CIPHER_LIST: &CStr = c"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305";
+
 /// ALPN `http/1.1`, in wire format.
 const ALPN_HTTP_1_1: &[u8] = b"\x08http/1.1";
 /// Largest plaintext handed to libssl in one write (one TLS record).
@@ -319,6 +324,10 @@ impl Config {
         };
         if !versions {
             return Err(io::Error::other("cannot limit the protocol to TLS 1.2"));
+        }
+        // SAFETY: As above; the cipher list is a static C string.
+        if unsafe { lc::SSL_CTX_set_strict_cipher_list(raw, CIPHER_LIST.as_ptr()) } != 1 {
+            return Err(io::Error::other("cannot set the cipher list"));
         }
         // SAFETY: As above.
         unsafe {

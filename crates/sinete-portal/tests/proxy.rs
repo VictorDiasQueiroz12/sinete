@@ -348,6 +348,8 @@ enum Renegotiation {
     Tls12,
     /// Offers only TLS 1.3.
     Tls13Only,
+    /// TLS 1.2 with only a CBC cipher suite (ECDHE-ECDSA-AES128-SHA).
+    CbcOnly,
     /// TLS 1.2, but the portal's certificate comes from a CA the Edge does
     /// not trust.
     UntrustedCertificate,
@@ -461,6 +463,11 @@ async fn start_apache(
     } else {
         "-all +TLSv1.2"
     };
+    let cipher = if mode == Renegotiation::CbcOnly {
+        "ECDHE-ECDSA-AES128-SHA"
+    } else {
+        "ECDHE-ECDSA-AES128-GCM-SHA256"
+    };
     let root = dir.display();
     let config = format!(
         r#"ServerName portal.test
@@ -485,7 +492,7 @@ SSLSessionCache "shmcb:{root}/run/scache(512000)"
 <VirtualHost 127.0.0.1:{port}>
     SSLEngine on
     SSLProtocol {protocol}
-    SSLCipherSuite ECDHE-ECDSA-AES128-GCM-SHA256
+    SSLCipherSuite {cipher}
     SSLSessionTickets off
     SSLCertificateFile "{root}/server.pem"
     SSLCertificateKeyFile "{root}/server.key"
@@ -2336,4 +2343,17 @@ async fn the_connector_answers_the_certificate_request_of_the_renegotiation() {
             .unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body, "SECURE-PAGE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_portal_that_offers_only_a_cbc_suite_is_refused() {
+    need_apache!();
+    // The connector offers ECDHE with an AEAD only (no CBC, no static RSA
+    // key exchange): a server with nothing else is refused.
+    let (client_ca, _) = ca("Test ICP-Brasil AC");
+    let (_apache, addr, portal_ca) = start_apache(&client_ca, Renegotiation::CbcOnly).await;
+    let result =
+        through_the_connector(addr, &portal_ca, "/public.html", Arc::new(NoClientCert)).await;
+    let reason = result.unwrap_err();
+    assert!(reason.starts_with("connect:"), "{reason}");
 }
