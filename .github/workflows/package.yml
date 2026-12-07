@@ -28,6 +28,7 @@ on:
       - "crates/sinete-agent-ui/**"
       - "crates/sinete-agent-testkit/**"
       - "crates/sinete-agent-fake-browser/**"
+      - "crates/sinete-ksp/**"
       - "deploy/macos-preview/**"
       - "deploy/windows-preview/**"
   push:
@@ -201,6 +202,32 @@ jobs:
           cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           ./deploy/windows-preview/package.ps1 -BinaryDirectory target/release -OutputDirectory dist
+
+      # The installer: the key storage provider's DLL goes into System32 and
+      # is registered with CNG (plan 0006, slice W). Built unsigned here; the
+      # release signs it. The runner is an administrator in a throwaway VM,
+      # so the MSI is installed, checked and removed.
+      - name: Build the installer
+        run: |
+          cargo build --release --locked -p sinete-ksp
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet tool install --global wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./deploy/windows-preview/build-msi.ps1 -BinaryDirectory target/release -OutputDirectory dist
+
+      - name: Install, check and uninstall the installer
+        run: ./deploy/windows-preview/check-msi.ps1 -Msi dist/sinete-windows-x86_64.msi -LogDirectory msi-logs
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: msi-windows-x86_64
+          path: |
+            dist/sinete-windows-x86_64.msi
+            msi-logs/
+          compression-level: 0
+          if-no-files-found: warn
+          retention-days: 7
 
       - name: Read the workspace version
         id: version
