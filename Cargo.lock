@@ -5210,7 +5210,7 @@ checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
 
 [[package]]
 name = "sinete"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "anyhow",
  "clap",
@@ -5233,7 +5233,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-agent"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -5265,11 +5265,11 @@ dependencies = [
 
 [[package]]
 name = "sinete-agent-fake-browser"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 
 [[package]]
 name = "sinete-agent-testkit"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -5290,7 +5290,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-agent-ui"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "iced",
  "png",
@@ -5306,7 +5306,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-core"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "cedar-policy",
@@ -5329,7 +5329,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-db"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "p12-keystore",
@@ -5345,7 +5345,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-keys"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "der 0.8.3",
@@ -5365,11 +5365,11 @@ dependencies = [
 
 [[package]]
 name = "sinete-ksp"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 
 [[package]]
 name = "sinete-packs"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "rustls-pki-types",
  "serde",
@@ -5379,11 +5379,11 @@ dependencies = [
 
 [[package]]
 name = "sinete-pkcs11"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 
 [[package]]
 name = "sinete-portal"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -5419,7 +5419,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-proto"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "prost",
  "protox",
@@ -5430,7 +5430,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-rc2-ffi"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-sys",
  "zeroize",
@@ -5438,7 +5438,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-site"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "axum",
@@ -5469,7 +5469,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-tasks"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
@@ -5504,7 +5504,7 @@ dependencies = [
 
 [[package]]
 name = "sinete-vault"
-version = "0.1.0-alpha.5"
+version = "0.1.0-alpha.6"
 dependencies = [
  "aws-lc-rs",
  "axum",
