@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -11,6 +12,7 @@ use crate::auth::AuthError;
 use crate::http::{self, Console, ConsoleState};
 use crate::ui::{self, WorkspacePage};
 use crate::usage::change::Change;
+use crate::usage::native;
 use crate::usage::scope::Scope;
 use crate::usage::{store, view};
 
@@ -47,12 +49,28 @@ async fn index(state: &Console, headers: &HeaderMap, scope: Scope) -> Result<Res
     let mut tx = state.pool.begin().await?;
     let page = store::load(&mut tx, admin.organization_id, scope).await?;
     let can_submit = store::proposer(&mut tx, &admin).await?.is_some();
+    let native = match scope {
+        Scope::Certificate(id) => Some(native::load(&mut tx, admin.organization_id, id).await?),
+        Scope::User(_) => None,
+    };
     tx.commit().await?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| {
+            i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX)
+        });
+    let publisher = native::publisher(can_submit, &admin, now);
     let workspace_page = match scope {
         Scope::Certificate(_) => WorkspacePage::CertificateUsage,
         Scope::User(_) => WorkspacePage::UserCertificateUsage,
     };
-    let panel = view::panel(scope, &page, &state.applications, can_submit);
+    let panel = view::panel(
+        scope,
+        &page,
+        &state.applications,
+        publisher,
+        native.as_ref(),
+    );
     Ok(ui::workspace(&admin, workspace_page, &panel).into_response())
 }
 
@@ -96,10 +114,7 @@ async fn save(
             {
                 return Err(AuthError::Input);
             }
-            let user_id = match user_id.as_str() {
-                ORGANIZATION => None,
-                id => Some(Uuid::parse_str(id).map_err(|_| AuthError::Input)?),
-            };
+            let user_id = native::subject(&user_id)?;
             store::add(
                 &mut tx,
                 &admin,
@@ -126,6 +141,54 @@ async fn save(
             )
             .await?;
         }
+        Change::SetNativeUse {
+            enabled,
+            base_revision,
+        } => {
+            scope_certificate(scope, None)?;
+            let enabled = match enabled.as_str() {
+                "on" => true,
+                "off" => false,
+                _ => return Err(AuthError::Input),
+            };
+            let base_revision = base_revision.parse().map_err(|_| AuthError::Input)?;
+            native::set(&mut tx, &admin, enabled, base_revision).await?;
+        }
+        Change::GrantNative {
+            certificate_id,
+            user_id,
+            confirmation,
+        } => {
+            let certificate = scope_certificate(scope, Some(certificate_id))?;
+            native::publish(
+                &mut tx,
+                &admin,
+                certificate,
+                native::subject(&user_id)?,
+                native::Step::Grant(confirmation),
+                None,
+            )
+            .await?;
+        }
+        Change::WithdrawNative {
+            certificate_id,
+            user_id,
+        } => {
+            let certificate = scope_certificate(scope, Some(certificate_id))?;
+            native::publish(
+                &mut tx,
+                &admin,
+                certificate,
+                native::subject(&user_id)?,
+                native::Step::Withdraw,
+                None,
+            )
+            .await?;
+        }
+        Change::ConvertToNative { draft_id } => {
+            let certificate = scope_certificate(scope, None)?;
+            native::convert(&mut tx, &admin, certificate, draft_id).await?;
+        }
         Change::Remove { draft_id } => store::remove(&mut tx, &admin, scope, draft_id).await?,
         Change::Publish { draft_id } | Change::Withdraw { draft_id } => {
             let publish = matches!(change, Change::Publish { .. });
@@ -142,6 +205,15 @@ async fn save(
     }
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// The certificate of a certificate's page. Native use is changed only from
+/// there, and only for the certificate of the page.
+fn scope_certificate(scope: Scope, named: Option<Uuid>) -> Result<Uuid, AuthError> {
+    match scope {
+        Scope::Certificate(id) if named.is_none_or(|named| named == id) => Ok(id),
+        _ => Err(AuthError::Conflict),
+    }
 }
 
 async fn stylesheet() -> ([(header::HeaderName, &'static str); 1], &'static str) {

@@ -163,3 +163,6 @@
     .usage-entry { grid-template-columns: minmax(0, 1fr); }
     .usage-remove { max-width: none; text-align: left; }
 }
+
+.usage-native-setting p { margin: .35rem 0 0; font-size: .88rem; }
+.usage-native-setting .usage-remove { max-width: none; margin-top: .7rem; text-align: left; }
