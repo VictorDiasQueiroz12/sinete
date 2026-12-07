@@ -112,6 +112,11 @@ function Invoke-Browser($label, $exe, $url, $holdLog) {
         $mods = (& tasklist /m sinete_ksp.dll /fo csv 2>&1) | Out-String
         Write-Host "processes with sinete_ksp.dll loaded (tasklist /m):"
         Write-Host $mods
+        Write-Host "browser processes by type (a process without --type= is the browser process):"
+        Get-CimInstance Win32_Process | Where-Object { $_.Name -in 'chrome.exe', 'msedge.exe' } | ForEach-Object {
+            $type = if ($_.CommandLine -match '--type=([\w-]+)') { $Matches[1] } else { 'browser' }
+            Write-Host ("  {0} pid={1} parent={2} type={3}" -f $_.Name, $_.ProcessId, $_.ParentProcessId, $type)
+        }
     }
     if (-not $p.WaitForExit(60000)) { Write-Host "$label did not exit in 60 s, killing"; Get-Process -Id $p.Id -ErrorAction SilentlyContinue | Stop-Process -Force }
     Get-Process -Name chrome, msedge -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
