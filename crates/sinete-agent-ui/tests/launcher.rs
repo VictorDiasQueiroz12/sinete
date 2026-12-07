@@ -11,7 +11,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-/// A copy of the launcher next to stand-ins that record that they ran.
+/// The bundle layout with stand-ins that record that they ran.
 struct Bundle {
     dir: PathBuf,
 }
@@ -21,11 +21,12 @@ impl Bundle {
         let dir =
             std::env::temp_dir().join(format!("sinete-launcher-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
+        fs::create_dir_all(dir.join("Contents/Resources")).unwrap();
+        fs::create_dir_all(dir.join("Contents/MacOS")).unwrap();
         let script =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../deploy/macos-preview/launch.sh");
         let bundle = Self { dir };
-        bundle.install("SinetePreview", &fs::read_to_string(script).unwrap());
+        fs::copy(script, bundle.dir.join("Contents/Resources/launch.sh")).unwrap();
         // The app stand-in writes its arguments; the demo service stand-in
         // only says it was started.
         bundle.install(
@@ -40,7 +41,7 @@ impl Bundle {
     }
 
     fn install(&self, name: &str, text: &str) {
-        let path = self.dir.join(name);
+        let path = self.dir.join("Contents/MacOS").join(name);
         fs::write(&path, text).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
     }
@@ -49,7 +50,7 @@ impl Bundle {
     fn run(&self, args: &[&str], mode: Option<&str>) -> Output {
         let mut command = Command::new("/bin/bash");
         command
-            .arg(self.dir.join("SinetePreview"))
+            .arg(self.dir.join("Contents/Resources/launch.sh"))
             .args(args)
             .env_remove("SINETE_PREVIEW_MODE");
         if let Some(mode) = mode {
@@ -60,13 +61,13 @@ impl Bundle {
 
     /// What the app stand-in was started with, if it ran.
     fn app_ran(&self) -> Option<String> {
-        fs::read_to_string(self.dir.join("ran-app"))
+        fs::read_to_string(self.dir.join("Contents/MacOS/ran-app"))
             .ok()
             .map(|text| text.trim().to_owned())
     }
 
     fn service_ran(&self) -> bool {
-        self.dir.join("ran-service").exists()
+        self.dir.join("Contents/MacOS/ran-service").exists()
     }
 }
 
