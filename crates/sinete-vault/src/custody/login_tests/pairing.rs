@@ -950,7 +950,7 @@ async fn revoking_touches_only_the_signed_in_persons_devices(pool: PgPool) {
         dev("PC-1")
     );
     let reply = form(&h, &app, &second.cookie, &revoke).await;
-    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_some());
     assert_eq!(device_events(&h, "console.device.revoked").await, 0);
 
@@ -2197,4 +2197,65 @@ async fn discovery_is_public_static_and_cached(pool: PgPool) {
             .status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_administrator_with_a_lapsed_lease_cannot_revoke_and_is_told_to_confirm_again(
+    pool: PgPool,
+) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let lapsed = h
+        .seed(&Seed {
+            session_role: Held::Admin,
+            link_role: Held::Admin,
+            lease: "-1 minute",
+            ..Seed::new()
+        })
+        .await;
+    let token = pair(&h, &app, &person, "PC-1").await;
+
+    for action in ["revoke", "release"] {
+        let reply = device_form(&h, &app, &lapsed, action, "PC-1").await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{action}");
+        assert!(
+            reply.body.contains("Confirm your identity again"),
+            "{action}"
+        );
+        assert!(reply.headers.get(header::LOCATION).is_none(), "{action}");
+    }
+    // Nothing was revoked, not even as the lapsed administrator's own access.
+    assert_eq!(device_row(&h, "PC-1").await, (true, false));
+    assert!(
+        agent(&h.vault, &token_hash(&token), &dev("PC-1"))
+            .await
+            .is_some()
+    );
+    assert_eq!(device_events(&h, "console.device.revoked").await, 0);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_non_administrator_revokes_only_their_own_device_and_the_notice_says_so(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let owner = h.seed(&Seed::new()).await;
+    let other = h.seed(&Seed::new()).await;
+    let token = pair(&h, &app, &owner, "PC-1").await;
+    let hash = token_hash(&token);
+
+    // Someone else's device: refused, nothing changes, nothing is recorded.
+    let reply = device_form(&h, &app, &other, "revoke", "PC-1").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_some());
+    assert_eq!(device_events(&h, "console.device.revoked").await, 0);
+
+    // Their own: it ends their access, says "own", and leaves the device
+    // record alone, because only an administrator ends it for everyone.
+    let reply = device_form(&h, &app, &owner, "revoke", "PC-1").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(location(&reply), format!("{DEVICES}?notice=revoked_own"));
+    assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_none());
+    assert_eq!(device_row(&h, "PC-1").await, (true, false));
+    assert_eq!(device_events(&h, "console.device.revoked").await, 1);
 }

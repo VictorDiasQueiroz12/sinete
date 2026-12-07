@@ -533,6 +533,37 @@ pub(crate) async fn revoke(
     Ok(())
 }
 
+/// Whether `device` is one of `user`'s own: the person has or had an agent
+/// session or an approved pairing for it, or confirmed its code first.
+///
+/// # Errors
+/// [`PairingError::Input`] for a malformed device id; storage errors.
+pub(crate) async fn owns_device(
+    tx: &mut Transaction<'_, Postgres>,
+    browser: Browser,
+    device: &str,
+) -> Result<bool, PairingError> {
+    if !valid_device_id(device) {
+        return Err(PairingError::Input);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM custody.agent_sessions AS a
+                        JOIN custody.console_sessions AS s ON s.id = a.session_id
+                        WHERE s.user_id = $1 AND a.device_id = $2)
+             OR EXISTS (SELECT 1 FROM custody.agent_pairings AS p
+                        JOIN custody.console_sessions AS s ON s.id = p.session_id
+                        WHERE s.user_id = $1 AND p.device_id = $2)
+             OR EXISTS (SELECT 1 FROM custody.devices AS d
+                        WHERE d.organization_id = $3 AND d.device_id = $2
+                          AND d.first_paired_by = $1)",
+    )
+    .bind(browser.user)
+    .bind(device)
+    .bind(browser.organization)
+    .fetch_one(&mut **tx)
+    .await?)
+}
+
 /// The devices of `user` under `registration`, as the console's page lists
 /// them: agent sessions that are live, and approved pairings not yet redeemed.
 ///

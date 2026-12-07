@@ -177,6 +177,10 @@ enum Refusal {
     /// The request is not allowed: an `Origin` or `Cookie` on a machine
     /// endpoint, a cross-site fetch, or login that does not serve pairing. `403`.
     Forbidden,
+    /// An administrator whose privileged lease has lapsed: only a fresh
+    /// confirmation of their identity makes the session an administrator's
+    /// again. `403`, and the body says so.
+    AssuranceRequired,
     /// No live session. `401`.
     Unauthorized,
     /// The form is for another session than the cookie's. `409`.
@@ -202,7 +206,7 @@ impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         let status = match self {
             Self::Input => StatusCode::BAD_REQUEST,
-            Self::Forbidden => StatusCode::FORBIDDEN,
+            Self::Forbidden | Self::AssuranceRequired => StatusCode::FORBIDDEN,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
             Self::Conflict => StatusCode::CONFLICT,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
@@ -211,7 +215,11 @@ impl IntoResponse for Refusal {
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
-        let mut response = (status, status.canonical_reason().unwrap_or("error")).into_response();
+        let text = match self {
+            Self::AssuranceRequired => "Confirm your identity again to continue.",
+            _ => status.canonical_reason().unwrap_or("error"),
+        };
+        let mut response = (status, text).into_response();
         match self {
             Self::TooManyRequests => {
                 response
@@ -263,9 +271,10 @@ impl From<AdminError> for Refusal {
     fn from(error: AdminError) -> Self {
         match error {
             AdminError::Unauthorized => Self::Unauthorized,
-            // Not an administrator, or only a fresh confirmation would make
-            // the session one: the page cannot act on the difference here.
-            AdminError::Forbidden | AdminError::AssuranceRequired => Self::Forbidden,
+            AdminError::Forbidden => Self::Forbidden,
+            // Only a fresh confirmation would make the session an
+            // administrator's: say so, so the person confirms again.
+            AdminError::AssuranceRequired => Self::AssuranceRequired,
             AdminError::Conflict => Self::Conflict,
             AdminError::InactivePolicy => Self::Unavailable,
             AdminError::Audit | AdminError::Storage => {
@@ -700,7 +709,9 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
     // The administrator check comes before the session lock: it takes the
     // policy, user and session rows in that order, as every other writer does.
     // A release needs an administrator. A revoke by an administrator ends the
-    // device for everyone; any other person's revoke ends their own access.
+    // device for everyone; a revoke by any other person ends their own access
+    // to a device of theirs. An administrator whose lease has lapsed is refused
+    // with the same notice as for a release, not treated as another person.
     let administrator = match form.action {
         Action::Release => {
             Some(admin::require_admin(&mut tx, client, origin.as_str(), &hash).await?)
@@ -708,7 +719,7 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
         Action::Revoke => {
             match admin::require_admin(&mut tx, client, origin.as_str(), &hash).await {
                 Ok(administrator) => Some(administrator),
-                Err(AdminError::Forbidden | AdminError::AssuranceRequired) => None,
+                Err(AdminError::Forbidden) => None,
                 Err(error) => return Err(error.into()),
             }
         }
@@ -757,11 +768,17 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
             let device = form.device_id.as_deref().ok_or(Refusal::Input)?;
             if administrator.is_some() {
                 devices::revoke(&mut tx, browser, device).await?;
+                // The administrator's own sessions and pairings end as well.
+                pairing::revoke(&mut tx, browser, device).await?;
+                "notice=revoked".to_owned()
+            } else {
+                // Not an administrator: only a device of the person's own.
+                if !pairing::owns_device(&mut tx, browser, device).await? {
+                    return Err(Refusal::Forbidden);
+                }
+                pairing::revoke(&mut tx, browser, device).await?;
+                "notice=revoked_own".to_owned()
             }
-            // The person's own sessions and pairings for the device end in
-            // either case, as before.
-            pairing::revoke(&mut tx, browser, device).await?;
-            "notice=revoked".to_owned()
         }
         Action::Release => {
             let device = form.device_id.as_deref().ok_or(Refusal::Input)?;
