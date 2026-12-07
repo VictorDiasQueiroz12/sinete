@@ -36,6 +36,16 @@ the old Console are history. The operator's view is in
 browser, a login through a real identity provider, and any of this on a deployed
 installation.
 
+**As built, 2026-12-07 (the agent's first run, alpha.8).** The agent takes only
+the Sinete's address, reads `/.well-known/sinete`, makes its own device key and
+receives a device certificate that the Vault signs; an administrator releases
+each computer; the Edge records metadata only; the proxy password is answered
+over the browser's control pipe (plan 0005). Entries changed by that step carry
+a paragraph that starts "As built, alpha.8". The operator's view is in
+[`upgrade.md`](upgrade.md). The end-to-end check is the CI job `smoke`
+(`crates/sinete-agent/tests/portal-smoke.mjs`); what it does not prove is stated
+at the end of each entry.
+
 ## Assets
 
 1. Private keys of imported certificates (A1) and the wrapping keys (KEKs),
@@ -206,7 +216,7 @@ on that instance (Residual risk 2).
 
 | Compromised | Attacker can | What limits the damage | Control state |
 |---|---|---|---|
-| User's PC or agent | Use that user's tunnel and sessions within their rules and hours; read the isolated profile's portal cookies; ride the loopback proxy. With the DPoP key (software keystore, same user) obtain new tokens until revoked | Key never on the PC; DPoP key per Sinete; refresh rotation with reuse detection; revocation by device or user; a newly approved device has no certificate access until named (B9); full history | Revocation and per-call session check exist (`crates/sinete-vault/src/custody/agent.rs:497-530`). DPoP, rotation, hardware-bound key: new. Today the device key is a file (`device_cert`, `device_key`, `crates/sinete-agent/src/portal/config.rs:34-35`) |
+| User's PC or agent | Use that user's tunnel and sessions within their rules and hours; read the isolated profile's portal cookies; ride the loopback proxy. With the DPoP key (software keystore, same user) obtain new tokens until revoked | Key never on the PC; DPoP key per Sinete; refresh rotation with reuse detection; revocation by device or user; a newly approved device has no certificate access until named (B9); full history | Revocation and per-call session check exist (`crates/sinete-vault/src/custody/agent.rs:497-530`). DPoP, rotation, hardware-bound key: new. Today the device key is a file (`device_cert`, `device_key`, `crates/sinete-agent/src/portal/config.rs:34-35`). **As built, alpha.8:** the agent makes a P-256 key and keeps it in `device-key.pem` (mode 0600, in a folder of mode 0700, `crates/sinete-agent/src/portal/key.rs`); the private key is never sent, only the public key is. The Vault signs a 24-hour device certificate for that key. A paired computer gets no certificate access until one administrator releases it and a published rule names the person: `custody.agent_session` refuses an unreleased or revoked device on every connect and signature. Same-user malware can still read the file and ride the session while it lasts |
 | Compromised site | Act as any admin whose browser loads it, within the session's role; show an admin a different description than the bytes signed; collect a PFX and its password only if the upload does not use the import key (B4) | Quorum of passkey assertions over exact bytes verified by the key part; HPKE upload (B4); no database or key in the site | Quorum verification exists (`crates/sinete-core/src/webauthn.rs:1-24`). HPKE: new. "What you see is what you sign" exists nowhere. A site that fetches the import key can be handed a substituted one (T-import-1) |
 | Compromised ingress | Read every token, DPoP proof, device code, authorization code, setup token and passkey assertion body of every tenant; replay a proof inside its window to the same URL and method; drop or reorder traffic; serve a forged discovery document; swap the import key on a first fetch | DPoP; `htu` and `htm` from the tenant's canonical origin; inner TLS of the tunnel runs between browser and exposed part; B12 same-origin rule; B2 pin at pairing; PKCS#12 and password are ciphertext (B4) | Partly new. Today the agent's TLS passes the gateway untouched and cookies and authorization are stripped towards the console (ADR 0012 quoting `deploy/custody-gateway`); that goes away. The ingress terminates public TLS only: it does not see the inner TLS of the tunnel, so it does not see portal traffic in clear unless it also holds the exposed part's inner keys, which it does not |
 | Compromised exposed part | See the section above. In short: portal traffic in clear for live tunnels, live tokens and proofs, signatures for users with open tunnels within rules, leaf keys, false ledger records for traffic it carries; no KEK, no certificate private key, no content decryption key, no database credential | Key part re-checks session and rule on every `Sign`; ledger records each signature; per-tenant limits; signing never retried; B5 structure checks; B3 content encrypted to a public key | Per-call session check exists (`agent.rs:497-530`). The digest weakness exists today (`agent.rs:309-336`: any 32-byte digest is accepted when the purpose is `TlsClientAuth`). Caller-supplied host exists (`proto/sinete/vault.proto:45`) |
@@ -231,13 +241,13 @@ implemented or measured.
 |---|---|---|---|
 | B1 | The exposed part holds no certificate private key, no KEK, no long-lived secret, with two exceptions: the optional listener TLS key (when the Vault terminates public TLS itself on a VPS) and the restricted database credential if the B17 fallback is ever used. It holds short-lived leaf keys and session state | Wrong claim of "no keys" in drafts | Wording control. Restated risk: leaf keys and live session state are in a process that parses hostile input |
 | B2 | One CA per tenant, key in the key part wrapped by the tenant KEK; exposed part generates leaf keys and asks for short-lived leaves for active application hosts; agent pins the CA key at pairing, in the isolated profile only; a later change needs the person's approval | CA key in the exposed part; discovery replacing the CA; leaf for hosts outside the catalogue | New, unimplemented. T-ca-1 records that the browser may not enforce the name constraint with today's pinning mechanism |
-| B3 | Recorded bodies encrypted to a per-tenant public key; private key in the key part | Content key in the exposed part (the edge holds `kek_file` for audit today: `deploy/helm/sinete-custody/templates/config.yaml:104-105`; per-session DEKs wrapped by that KEK: `crates/sinete-edge/src/content.rs:3-7`) | New, unimplemented. The exposed part still sees bodies in clear before encryption |
+| B3 | Recorded bodies encrypted to a per-tenant public key; private key in the key part | Content key in the exposed part (the edge holds `kek_file` for audit today: `deploy/helm/sinete-custody/templates/config.yaml:104-105`; per-session DEKs wrapped by that KEK: `crates/sinete-edge/src/content.rs:3-7`) | New, unimplemented. The exposed part still sees bodies in clear before encryption. **As built, alpha.8:** superseded by decision G13: the Edge records metadata only (person, device, application, host, method, path, certificate, status, byte counts, start and duration) and never a body or a query string, so there is no content key and the Edge holds no audit KEK (`kek_file` is removed). A recording failure blocks the exchange |
 | B4 | PKCS#12 and password encrypted by the client to an import public key (HPKE) | Secret visible to ingress, exposed part and pending change bytes (`change.rs:28` carries `pfx` and `password` today) | New, unimplemented. T-import-1 for the first-fetch substitution |
 | B5 | The key part never signs a caller-supplied digest for TLS client authentication: TLS 1.3 gets the transcript hash and builds the `CertificateVerify` input; TLS 1.2 gets the handshake messages and checks the server certificate host | The digest oracle | New, unimplemented, and not proven possible with rustls (Unverified). Until prototyped the oracle is an open risk (T-sign-1, Residual risk 1) |
 | B6 | One peer on the socket; authorization never rests on the peer; key part validates tokens and DPoP; admin changes by WebAuthn over tenant-bound bytes | The per-peer allow list that no longer separates traffic | New, unimplemented. Restated risk: live sessions can be misused (Residual risk 2) |
 | B7 | After setup, a passkey enrolment or replacement needs the existing quorum; SSO-only cannot create a quorum member | Self-enrolled quorum by IdP or stolen admin session | New, unimplemented. T-sso-3 |
 | B8 | Mandatory one-time setup token; setup state accepts only SSO config and first quorum | First visitor wins; certificates in an unfinished tenant | New, unimplemented. T-setup-1 |
-| B9 | No `verification_uri_complete`; typed code; fresh SSO login at approval; page shows device name, OS, address and time; new device has no certificate access until named; tenant policy on by default | Device-grant phishing | New, unimplemented. T-device-1 |
+| B9 | No `verification_uri_complete`; typed code; fresh SSO login at approval; page shows device name, OS, address and time; new device has no certificate access until named; tenant policy on by default | Device-grant phishing | New, unimplemented. T-device-1. **As built, alpha.8:** typed code, no complete-URI link and a new device with no certificate access until an administrator releases it are built (see the paragraph under T-device-1); the fresh-login requirement is not |
 | B10 | Operator API on its own hostname and identity realm; not in the protocol; cannot change the KEK reference of an active tenant; in SaaS the operator is also the platform administrator | Operator surface on tenant origins; operator redirecting a tenant's keys | New, unimplemented. Restated risk: the platform administrator (Residual risk 4) |
 | B11 | Suspended tenant: generic 503 for unauthenticated requests including discovery; 403 `tenant_suspended` for authenticated clients; discovery does not publish state | Tenant state enumeration | New, unimplemented. T-enum-1 |
 | B12 | Every discovery endpoint on the tenant's origin; clients reject documents that point elsewhere | Tokens and proofs sent to another origin by a forged document | New, unimplemented. T-discovery-1 |
@@ -252,7 +262,7 @@ implemented or measured.
 | B21 | Imported A1 is a bounded path: Resolution CG ICP-Brasil 211/2024 ends A1 and A2, use reported until about March 2029, dates only partly verified | Not a threat: a continuity risk | Restated risk. If cloud A3 does not ship (Residual risk 3) and A1 ends, there is no signing path. Unverified dates |
 | B22 | ADR 0010, CLA, trademark policy and Apache-2.0 `sinete-proto` are merged on `main` | None | No threat-model content. The open licence questions in earlier drafts are closed |
 | B23 | Citations not opened must be verified or marked | Unfounded claims in the model | Applied to this document. The list of lines read is at the end |
-| B24 | `crates/sinete-agent/tests/portal-smoke.mjs` is not run by CI | Tests assumed to run | Superseded: the script was rewritten for the single-origin gateway layout and CI job `smoke` runs it on every pull request (`docs/ci.md`). It is an integration check, not a property test: this document still lists no property that relies on it alone |
+| B24 | `crates/sinete-agent/tests/portal-smoke.mjs` is not run by CI | Tests assumed to run | Superseded: the script was rewritten for the single-origin gateway layout and CI job `smoke` runs it on every pull request (`docs/ci.md`). It is an integration check, not a property test: this document still lists no property that relies on it alone. **As built, alpha.8:** it drives the agent with no file (`portal --sinete <address> --data-dir <folder>`), through discovery, key-based pairing, one administrator's release, the portal list and the tunnel, and keeps its assertions about revocation, a disabled user and the ledger |
 
 ## Threats in the new layout
 
@@ -266,7 +276,7 @@ Rows use STRIDE letters.
 | S | Host header or SNI mismatch picks the wrong tenant | Tenant from the verified host only; a host that names no tenant, a suspended tenant and a deleted tenant all get the same generic 503 of B11 when unauthenticated; trusted proxies from a configured list, default none | New. Today NGINX returns 421 for an unlisted host (`deploy/custody-gateway/default.conf.template:100`) | A wrong trusted-proxy list turns `X-Forwarded-Host` into a tenant switch |
 | T | A request body or response is altered after the recorder accepted it | Record before forwarding, fail closed: a recorder failure gives 503 and nothing goes to the portal | Exists (`proxy/mod.rs:19-23`) | The part sees traffic in clear, so a compromised part can change what it sends within a legitimate session, and can skip recording for requests that need no signature (see the call-class table) |
 | R | A user denies a request | Ledger event per request and per signature, in the same transaction as the key part's commit | Exists for signatures and recorded requests (`crates/sinete-edge/src/ledger.rs:1-9`). Moving the append behind the socket is new (B17) | The ledger shows what the exposed part reported |
-| I | Recorded bodies hold credentials and personal data | Per-session DEK; hashed cookies and authorization (`ledger.rs:16-17`); B3: bodies encrypted to the tenant content public key; no decryption key in the exposed part | Hashing exists. B3 is new. Today the edge holds the audit KEK (`config.yaml:104-105`, `content.rs:3-7`) | Bodies are in clear in the exposed part's memory until encrypted. Old alpha content stays wrapped by the audit KEK (plan 0002 open question 8) |
+| I | Recorded bodies hold credentials and personal data | Per-session DEK; hashed cookies and authorization (`ledger.rs:16-17`); B3: bodies encrypted to the tenant content public key; no decryption key in the exposed part | Hashing exists. B3 is new. Today the edge holds the audit KEK (`config.yaml:104-105`, `content.rs:3-7`) | Bodies are in clear in the exposed part's memory until encrypted. Old alpha content stays wrapped by the audit KEK (plan 0002 open question 8). **As built, alpha.8:** no body or query string is recorded any more; the Edge streams bodies through and counts their bytes. The `content_staging` table stays, unused and no longer written, until the contract release drops it, so rows written by earlier releases remain wrapped by the old audit KEK |
 | I | **T-leaf-1.** Leaf private keys for the inner TLS are in the exposed part | Short validity (proposed one hour); generated per stream or host; only for catalogue hosts; never leave memory (`ca.rs:6-8` says the same today) | Exists in shape (`ca.rs:1-8`). Key-part issuance is new (B2) | A compromised part can impersonate catalogue hosts to browsers that trust the tenant CA, for the leaf lifetime |
 | D | Floods of tunnels, large bodies, slow readers, pre-auth requests; one tenant starves others | Per-tenant, user, device and address limits; bounded buffers; 30 s header timeout | Header timeout and body limits exist (`proxy/mod.rs:101`, `crates/sinete-edge/src/config.rs:49,53`). Per-tenant accounting is new | Tunnels are long-lived and hold memory. The key part is now on the path of every ledger event (B17): its capacity bounds the exposed part's |
 | E | A client reaches a host outside the catalogue | Exact-host catalogue per tenant (B16), no wildcards, IP literals refused, private and link-local addresses refused after DNS resolution, resolved address pinned for the connection, no redirects to other hosts | Exact host exists (`apps.rs:181-188`). Observation mode today accepts subdomains of an observed domain (`apps.rs:197-212`). Address filtering is not built | See T-host-1 and T-tenant-2 |
@@ -359,10 +369,10 @@ distinction is lost). Controls, **new, unimplemented**:
 
 | | Threat | Mitigation | Control state | Residual |
 |---|---|---|---|---|
-| S | Malware as the same user reads the DPoP key | OS keystore; hardware-bound where available | New. Today the device key is a file (`config.rs:34-35`) | Keychain, Secret Service and kernel keyring are readable by same-user processes on a logged-in desktop. A software key is as good as a file |
-| S | **T-agent-1.** Another local process uses the loopback proxy | Bind to loopback only; random credential per browser session; HMAC of it kept by the proxy | Partly exists: loopback bind on an ephemeral port (`crates/sinete-agent/src/portal/browser.rs:87`), random Basic credential, only an HMAC kept (`browser.rs:85-86`, `crates/sinete-agent/src/portal/event.rs:86-89`) | Any local process that can read the browser's command line or the credential event can ride the session; DNS rebinding and `Host` or `Origin` checks were not read (Unverified). Today the proxy forwards to the edge on a device certificate; in v1 it forwards to a WebSocket tunnel and must be re-tested |
+| S | Malware as the same user reads the DPoP key | OS keystore; hardware-bound where available | New. Today the device key is a file (`config.rs:34-35`). **As built, alpha.8:** the key is generated on the computer and never leaves it (`key.rs`: 0600 file in a 0700 folder, never replaced if unreadable, zeroized buffers, no `Debug`); the test `agent_debug_and_logs_hold_no_key_token_or_password` scans logs and `Debug` output for it | Keychain, Secret Service and kernel keyring are readable by same-user processes on a logged-in desktop. A software key is as good as a file |
+| S | **T-agent-1.** Another local process uses the loopback proxy | Bind to loopback only; random credential per browser session; HMAC of it kept by the proxy | Partly exists: loopback bind on an ephemeral port (`crates/sinete-agent/src/portal/browser.rs:87`), random Basic credential, only an HMAC kept (`browser.rs:85-86`, `crates/sinete-agent/src/portal/event.rs:86-89`) | Any local process that can read the browser's command line or the credential event can ride the session; DNS rebinding and `Host` or `Origin` checks were not read (Unverified). Today the proxy forwards to the edge on a device certificate; in v1 it forwards to a WebSocket tunnel and must be re-tested. **As built, alpha.8:** nobody types or sees the credential. The agent answers the proxy's `Fetch.authRequired` over the browser's control pipe (`--remote-debugging-pipe`, `crates/sinete-agent/src/portal/cdp.rs`), only for a Basic challenge of its own proxy; the password is not on the command line, in an event, in the UI or in a log, and only its HMAC is kept by the proxy. Another local process cannot reach the pipe (no extra port). Residual: a process of the same user that reads the agent's or the browser's memory, and the throughput cost of the Fetch domain on every request, which is not measured |
 | S | **T-agent-2.** The person types a Vault URL of an attacker | Show host and tenant name; the device grant is approved on the tenant's own site; the tenant CA pin is stored at pairing after the person sees its fingerprint | New | A rogue Vault can serve a catalogue naming real portal hosts and its own CA. The profile is isolated, so damage is limited to that profile. A typo may go unnoticed |
-| T | A hostile update or discovery document replaces the CA pin | B2: the pin is stored at pairing; a later change needs a new approval by the person; the document alone cannot change it | New | See T-ca-1 and T-discovery-1 |
+| T | A hostile update or discovery document replaces the CA pin | B2: the pin is stored at pairing; a later change needs a new approval by the person; the document alone cannot change it | New. **As built, alpha.8:** the agent stores the discovery document in its folder after a successful pairing and never refetches it; a changed Edge CA makes the connection fail and asks the person to pair again (`changed_edge_ca_asks_to_pair_again`) | See T-ca-1 and T-discovery-1. The portal CA is not covered by that check: a document that names another portal CA changes nothing for an agent that already paired |
 | R | A person denies a tunnel | Ledger per session and request | Exists in kind | |
 | I | The isolated profile's cookies hold portal sessions | OS file permissions; the profile is temporary and removed (`Profile::create`, `Profile::remove` in `browser.rs`, from the code survey, not re-read) | Unverified for v1 | Revocation does not recall a cookie the portal already issued |
 | D | Stolen laptop used offline | Short session (8 hours), idle limit, refresh rotation | Session TTL exists (`crates/sinete-custody-console/src/auth.rs:17`, from the code survey, not re-read) | |
@@ -372,7 +382,7 @@ distinction is lost). Controls, **new, unimplemented**:
 
 | | Threat | Mitigation | Control state | Residual |
 |---|---|---|---|---|
-| S | **T-ingress-2.** A compromised ingress, or a hostile network path with a stolen certificate for the Vault name, serves a forged discovery document with its own CA at first contact | The pin is stored at pairing and shown to the person; later documents cannot change it (B2); certificate transparency monitoring of the public name | New | **Trust on first use.** At pairing the pin comes through public TLS, which the ingress terminates. A compromised ingress at pairing time puts its CA in the profile. The second channel (QR, the admin) is a recommendation, not a decision |
+| S | **T-ingress-2.** A compromised ingress, or a hostile network path with a stolen certificate for the Vault name, serves a forged discovery document with its own CA at first contact | The pin is stored at pairing and shown to the person; later documents cannot change it (B2); certificate transparency monitoring of the public name | New | **Trust on first use.** At pairing the pin comes through public TLS, which the ingress terminates. A compromised ingress at pairing time puts its CA in the profile. The second channel (QR, the admin) is a recommendation, not a decision. **As built, alpha.8:** the agent fetches `/.well-known/sinete` only over HTTPS verified with the system roots (a typed `http://` is refused before any connection), follows no redirect, and refuses a document whose Edge host is not the typed host or whose paths leave the origin; the test fixtures cover each refusal. The document is public, static, cacheable for five minutes and holds no secret; the Vault refuses to start on a CA file that holds a private key |
 | T | A hostile portal sends a smuggled or oversized response | Strict HTTP/1.1 parsing; bounded tee; HTTP/1.1 only to the browser | Bounded tee exists (`proxy/mod.rs:29-30`) | Parser bugs in the exposed part |
 | I | Plain-HTTP hop between ingress and exposed part carries tokens in clear on the Pod network | Optional TLS file; mesh | New default is plain HTTP (ADR 0012) | A node-level observer or a compromised sidecar reads tokens. DPoP limits the damage |
 | D | Slow-loris on the upgrade; a tunnel that never closes | Idle timeouts, ping every 20 s, 60 s without pong closes | New (protocol 8.4, 8.8) | Ingress idle timeouts are Unverified per controller |
@@ -481,6 +491,23 @@ about the operating system, the source address or the time. The approval does
 not demand a fresh SSO login (a live admitted SSO session is enough); the other
 B9 controls (no certificate access until named, the fresh-login page, the
 details) are not built.
+
+**As built, alpha.8:** the start request carries the agent's public key, a name
+and an operating system string, and no device id: the Vault derives the id from
+the key (the first 16 bytes of its SHA-256, base32), so one key is one device.
+Redeeming an approved pairing returns a token and a 24-hour device certificate
+for that key, signed by the device CA the Vault holds as a file; the token is
+useless until one administrator releases the computer (`POST /devices` with
+`action=release`, a lease the Vault checks, no quorum, recorded in the ledger in
+the same transaction). A person's own revoke stays, and an administrator's
+revoke is final for that key. The Edge answers a refused connect for an
+unreleased device with `X-Sinete-Auth-Result: device-not-released`. Release
+does not let anyone use a certificate: a published usage rule still names the
+person. Residual: the device CA key is a file in the Vault's Pod; an
+administrator who releases a computer on the strength of a name the agent
+chose is trusting display text (the page escapes it); one administrator is
+enough, by decision. The release page's own wording and the fresh-login
+requirement of B9 are not part of this step.
 
 Residual: a person who types a code a caller dictated, and approves a
 device whose reported name looks right, still creates a session. The
@@ -935,12 +962,15 @@ closed by the design above:
     Console cannot mint a session. The Console and the Vault share one browser
     origin, so XSS on a Console page can call the Vault's login routes with the
     person's cookie; the CSP is the control and this step does not weaken it.
-19. **The device identity on the PC is an operator-provisioned PEM file with no
-    key protection.** The agent reads `device_key` from a path in its
-    configuration (`crates/sinete-agent/src/portal/config.rs:143`); the README
-    asks for an OS-protected file. Whoever copies the file can present the device
-    to the Edge. Pairing binds the agent token to a live SSO session, not to
-    the file. DPoP with a keystore key (A3) is not built.
+19. **The device identity on the PC is a key file with no protection beyond file
+    permissions.** Until alpha.7 it was an operator-provisioned PEM file named in
+    the agent's configuration. Since alpha.8 the agent makes the key itself and
+    keeps it in `device-key.pem` (mode 0600, folder 0700) next to the
+    certificate the Vault issued. Whoever copies the file can present the device
+    to the Edge while its certificate (24 hours) and session (8 hours) last.
+    Pairing binds the agent token to a live SSO session, not to the file; a
+    token without the key opens no tunnel. DPoP with a keystore key (A3) is not
+    built. The device CA key is a file in the Vault's Pod.
 20. **First-admin-wins bootstrap is unchanged** (T-setup-1): the first admitted
     administrator creates the organization; there is no setup token. The Vault
     runs the same checks the Console did.
@@ -1209,7 +1239,10 @@ unknown host (generic 503), and tenant resolution through the key part.
       credential to one (`crates/sinete-custody-console/src/device_pair.rs:1-2`)
       and the agent reads `device_cert` and `device_key` from files
       (`crates/sinete-agent/src/portal/config.rs:34-35`). Migration of alpha
-      installs is open.
+      installs is open. **As built, alpha.8:** the agent makes its key, the
+      Vault issues the certificate, and no state is migrated: every earlier
+      session stops validating and every computer pairs again and is released
+      (`upgrade.md`).
     - No client certificate at the edge (A2), but the custody console calls
       the Vault with one (`custody_gateway.rs:15-27`, from the code survey, not re-read).
     - Vault identity today comes from certificate SANs
