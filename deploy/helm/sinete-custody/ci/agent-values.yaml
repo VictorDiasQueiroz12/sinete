@@ -1,5 +1,5 @@
 image:
-  reference: docker.io/ryro/sinete:test-single-origin
+  reference: ghcr.io/ryro-hq/sinete:test-single-origin
 publicHost: custody.example.test
 vault:
   kekId: "444c6932-b565-47f4-a76a-a2db1d2bee78"

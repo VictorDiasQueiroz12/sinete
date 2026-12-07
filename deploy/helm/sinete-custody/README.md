@@ -184,12 +184,9 @@ Vault writer before this startup. The new Vault refuses a mismatched key.
 Keep the key backup together with the database recovery procedure.
 
 From the repository root, copy `ci/values.yaml` as a starting point
-for `my-values.yaml`. The default image is `docker.io/ryro/sinete:edge`.
-Set `image.reference` to the Docker Hub digest for the release that matches
-the chart. Set `publicHost`, `vault.kekId`, Secret names and the database and
-OIDC destinations. Replace the example values before use.
-For authenticated pulls, set `imagePullSecrets` to the Docker Hub registry
-Secret as shown in the [upgrade guide](../../../docs/upgrade.md#container-images-move-to-docker-hub).
+for `my-values.yaml`. Set the image reference to a single-origin build
+(prefer a digest), `publicHost`, `vault.kekId`, Secret names and the
+database and OIDC destinations. Replace the example values before use.
 The release choices below produce the DNS SANs shown above. To distribute
 a standalone chart, run `helm package deploy/helm/sinete-custody` and
 use the resulting archive as the chart path in the commands. Helm
