@@ -115,6 +115,7 @@ impl Confirm {
     }
 
     /// Checks for an open window without creating or joining a question.
+    #[must_use]
     pub fn is_open(&self, certificate_id: &str, caller: &Caller) -> bool {
         let slot = Slot {
             certificate_id: certificate_id.to_owned(),
