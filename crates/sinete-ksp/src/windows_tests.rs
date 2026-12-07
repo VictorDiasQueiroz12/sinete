@@ -35,8 +35,7 @@ use crate::wire::{self, ErrorCode, Request, Response};
 static PIPE: Mutex<()> = Mutex::new(());
 
 fn pipe_lock() -> MutexGuard<'static, ()> {
-    PIPE.lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    PIPE.lock().unwrap()
 }
 
 /// A CA and the leaf it signed, both RSA, made for this run.
