@@ -151,6 +151,7 @@ Integration branch `feat/agent-onboarding`, merged to `main` as a whole as `v2` 
 | S5 | App first-run screens, strings in three languages, real mode by default, launcher | 3 | after S2's event names are fixed (day 2) |
 | S6 | End to end: `portal-smoke.mjs` and the lab use the new flow, `docs/upgrade.md`, README of the agent, threat model rows | 2 | after S1 to S3 |
 | W | Windows real mode (spike first) | 3 | at once as a spike; the work after S3 |
+| S7 | Certificate usage rules (owner decisions G10 to G12, 2026-12-07): a rule can name the whole organization, an administrator publishes it alone, and it follows the certificate across renewals (Vault rule check, migration, Console `/certificates/{id}/usage`) | 3 | at once; changes only the rule check that `/agent/portals` calls |
 
 Files, by slice:
 
@@ -219,7 +220,7 @@ Operator-visible removals for `docs/upgrade.md`, in short: per-computer `agent.t
 
 ## 9. Open questions for the owner
 
-1. A certificate rule still needs a second administrator (`service.rs:570-580`). That is outside the six steps, but on a one-administrator installation step 6 cannot work. Recommendation: let the proposer count when `required = 1` and the installation has one administrator, recorded in the ledger. Or keep it and say so. Needs the owner.
+1. Decided by the owner on 2026-12-07 (G11, slice S7): an administrator publishes a rule alone, with no second approver. The text below is the question as asked. A certificate rule still needs a second administrator (`service.rs:570-580`). That is outside the six steps, but on a one-administrator installation step 6 cannot work. Recommendation: let the proposer count when `required = 1` and the installation has one administrator, recorded in the ledger. Or keep it and say so. Needs the owner.
 2. The device session lasts at most 8 hours and ends with the approving browser session. A person then types a code once a day. Recommendation: accept in alpha.8; a longer device session is the DPoP step's design.
 3. How the "fresh SSO" requirement of B9 returns the person to the typed code. Recommendation: reuse the existing login redirect; if it cannot return to `/devices`, keep E13's rule (a live admitted session) for alpha.8 and record that B9's recency is not met.
 4. Whether the browser spike on Windows may delay Windows real mode to the next release. Recommendation: yes.
