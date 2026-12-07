@@ -31,12 +31,18 @@ fn main() -> ExitCode {
     let result = runtime.block_on(async {
         match cli.command {
             Some(Command::Portal {
-                config,
+                sinete,
+                data_dir,
+                extra_ca,
                 browser,
                 manual_pairing,
                 output,
             }) => cli::portal(
-                &config,
+                &cli::Target {
+                    sinete: &sinete,
+                    data_dir: data_dir.as_deref(),
+                    extra_ca: extra_ca.as_deref(),
+                },
                 browser.as_deref(),
                 output.as_deref(),
                 manual_pairing,
@@ -46,7 +52,9 @@ fn main() -> ExitCode {
             None if cli.demo || cfg!(target_os = "linux") => {
                 demo::demo().await.map_err(|error| error.to_string())
             }
-            None => Err(String::from("select `portal --config <file>` or `--demo`")),
+            None => Err(String::from(
+                "select `portal --sinete <address>` or `--demo`",
+            )),
         }
     });
     match result {
