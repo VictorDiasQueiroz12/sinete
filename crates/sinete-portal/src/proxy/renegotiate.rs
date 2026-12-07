@@ -14,10 +14,10 @@
 //!   in the first handshake. libssl then requires the same certificate in
 //!   the renegotiation.
 //! - One renegotiation per connection, only when the server sends a
-//!   HelloRequest. A second one ends the connection.
+//!   `HelloRequest`. A second one ends the connection.
 //! - The client certificate is asked of the [`ResolvesClientCert`] only when
-//!   the server sends a CertificateRequest, and the vault signs only when
-//!   the server needs the CertificateVerify, the same contract as the
+//!   the server sends a `CertificateRequest`, and the vault signs only when
+//!   the server needs the `CertificateVerify`, the same contract as the
 //!   rustls connector. A portal that never asks gets no certificate and no
 //!   signature. The signing call is the vault's gRPC call, made on a
 //!   blocking-pool thread and awaited through libssl's

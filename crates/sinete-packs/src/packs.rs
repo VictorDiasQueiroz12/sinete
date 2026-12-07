@@ -103,7 +103,7 @@ pub struct PackApplication {
     pub observe_domains: Vec<String>,
     /// The portal asks for the client certificate through a TLS 1.2
     /// renegotiation after the first request (the host has no
-    /// CertificateRequest in its first handshake). The edge reaches such an
+    /// `CertificateRequest` in its first handshake). The edge reaches such an
     /// application with the renegotiating connector.
     #[serde(default)]
     pub renegotiates: bool,

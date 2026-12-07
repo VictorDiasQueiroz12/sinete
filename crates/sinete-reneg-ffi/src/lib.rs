@@ -1,5 +1,5 @@
 //! A TLS 1.2 client for portals that ask for the client certificate in a
-//! renegotiation, built on AWS-LC's libssl (the BoringSSL descendant that
+//! renegotiation, built on AWS-LC's libssl (the `BoringSSL` descendant that
 //! rustls cannot replace here: rustls never renegotiates).
 //!
 //! This crate is the only place with `unsafe` for that job. Its safe surface
@@ -7,7 +7,7 @@
 //!
 //! - TLS 1.2 only, no session tickets, no session cache, and one
 //!   renegotiation per connection, only when the server sends a
-//!   HelloRequest (`ssl_renegotiate_once`). A second request ends the
+//!   `HelloRequest` (`ssl_renegotiate_once`). A second request ends the
 //!   connection.
 //! - The caller verifies the server certificate ([`Handshake::verify_server`]),
 //!   so the roots and the rules are the caller's, not libssl's.
@@ -17,7 +17,7 @@
 //!   over gRPC), and answers `ssl_private_key_retry`; the stream polls the
 //!   future with the task's waker and retries the TLS operation when it is
 //!   done (see `TlsStream::poll_io`). Nothing signs, and the certificate is
-//!   not even asked for, unless the server sends a CertificateRequest, in the
+//!   not even asked for, unless the server sends a `CertificateRequest`, in the
 //!   first handshake or in the renegotiation.
 //! - libssl runs on memory BIOs: this crate moves the bytes between the
 //!   BIOs and any `AsyncRead + AsyncWrite` socket, so there are no threads
@@ -90,13 +90,13 @@ pub trait Handshake: Send + 'static {
     /// libssl then requires the same certificate in a renegotiation.
     fn verify_server(&mut self, chain: &[&[u8]]) -> bool;
 
-    /// The server sent a CertificateRequest: the certificate to present, or
+    /// The server sent a `CertificateRequest`: the certificate to present, or
     /// `None` to present none. Not called when the server never asks.
     fn client_certificate(&mut self) -> Option<ClientCertificate>;
 
     /// Signs `message` with the key of the certificate returned by
     /// [`Handshake::client_certificate`], using the scheme `scheme`. Called
-    /// only when the server needs the CertificateVerify.
+    /// only when the server needs the `CertificateVerify`.
     fn sign(&mut self, scheme: u16, message: &[u8]) -> SignFuture;
 }
 
