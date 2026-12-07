@@ -26,6 +26,10 @@
 //!    certificate, has the vault sign the handshake ([`crate::signer`]).
 //!    If the vault refuses, the browser gets the block page with the
 //!    vault's reason, which says that nothing was signed or sent.
+//! 6. The response head is recorded (credentials hashed) and returned; the
+//!    body streams through a bounded [`tee`] that records a copy.
+//!
+//! The edge speaks HTTP/1.1 on both sides for now.
 
 pub mod block;
 mod builder;
