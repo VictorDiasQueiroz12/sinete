@@ -181,6 +181,8 @@ struct PortalLog {
     /// Client certificate of each TLS connection (`None`: none presented).
     client_certs: Vec<Option<CertificateDer<'static>>>,
     cookies: Vec<String>,
+    /// `Host` header values of the requests, one entry per header.
+    hosts: Vec<Vec<String>>,
     bodies: Vec<Vec<u8>>,
     /// Bytes of the `/upload` request body received so far.
     upload_received: usize,
@@ -247,6 +249,13 @@ async fn fake_portal(
                                 .cookies
                                 .push(c.to_str().unwrap().to_owned());
                         }
+                        log.lock().unwrap().hosts.push(
+                            req.headers()
+                                .get_all("host")
+                                .iter()
+                                .map(|h| h.to_str().unwrap().to_owned())
+                                .collect(),
+                        );
                         if path == "/upload" {
                             // Read frame by frame, so a test can see what arrived
                             // while the sender is still sending.
@@ -1846,4 +1855,32 @@ async fn a_user_with_no_certificate_is_blocked_only_where_the_portal_asks() {
         StatusCode::OK
     );
     assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_duplicate_host_header_is_refused_and_the_portal_gets_the_apps_own_host() {
+    let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    // Two `Host` headers: refused before anything is recorded or forwarded.
+    let reply = send(
+        &mut b,
+        PORTAL_HOST,
+        "GET",
+        "/dup",
+        b"",
+        &[("host", "evil.example")],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(h.events.lock().unwrap().is_empty());
+    assert!(h.portal.lock().unwrap().hosts.is_empty());
+
+    // One `Host`, spelled differently: the portal is sent the app's host.
+    let spelled = format!("{}:443", PORTAL_HOST.to_ascii_uppercase());
+    let reply = send(&mut b, &spelled, "GET", "/one", b"", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        h.portal.lock().unwrap().hosts,
+        vec![vec![PORTAL_HOST.to_owned()]]
+    );
 }

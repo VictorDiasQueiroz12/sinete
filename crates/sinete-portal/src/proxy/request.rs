@@ -37,6 +37,22 @@ const HOP_BY_HOP: &[&str] = &[
     "transfer-encoding",
     "upgrade",
 ];
+/// True if the request carries exactly one `Host` header.
+fn has_single_host(headers: &HeaderMap) -> bool {
+    headers.get_all(HOST).iter().count() == 1
+}
+
+/// The `Host` value the portal is sent: the application's own authority,
+/// whatever the browser wrote.
+fn upstream_host(app: &Application) -> Option<HeaderValue> {
+    let authority = if app.port == 443 {
+        app.host.clone()
+    } else {
+        format!("{}:{}", app.host, app.port)
+    };
+    HeaderValue::from_str(&authority).ok()
+}
+
 /// True if the request's `Host` names the tunnel's application.
 fn host_matches(headers: &HeaderMap, app: &Application) -> bool {
     let Some(host) = headers.get(HOST).and_then(|h| h.to_str().ok()) else {
@@ -151,6 +167,9 @@ pub(super) async fn handle_request(
     let sequence = tunnel.next_sequence.fetch_add(1, Ordering::Relaxed);
     let exchange = Exchange::begin(tunnel.context.session, sequence);
     let app = &tunnel.app;
+    if !has_single_host(req.headers()) {
+        return response::status(StatusCode::BAD_REQUEST);
+    }
     if !host_matches(req.headers(), app) {
         return response::status(StatusCode::MISDIRECTED_REQUEST);
     }
@@ -221,6 +240,12 @@ pub(super) async fn handle_request(
     drop(record);
 
     strip_hop_by_hop(&mut parts.headers);
+    // The portal sees the application's own authority, never the browser's
+    // spelling of it.
+    let Some(host) = upstream_host(app) else {
+        return response::status(StatusCode::BAD_REQUEST);
+    };
+    parts.headers.insert(HOST, host);
     // The body streams to the portal as the browser sends it; only its
     // bytes are counted.
     let mut upstream_req = Request::new(exchange.count_request(body).boxed());
@@ -411,6 +436,24 @@ mod tests {
             h.insert(HOST, HeaderValue::from_static(value));
             assert_eq!(host_matches(&h, &app), ok, "{value}");
         }
+    }
+
+    #[test]
+    fn exactly_one_host_header_is_required() {
+        let mut h = HeaderMap::new();
+        assert!(!has_single_host(&h));
+        h.append(HOST, HeaderValue::from_static("portal.example"));
+        assert!(has_single_host(&h));
+        h.append(HOST, HeaderValue::from_static("evil.example"));
+        assert!(!has_single_host(&h));
+    }
+
+    #[test]
+    fn the_portal_is_sent_the_apps_own_authority() {
+        let mut app = app();
+        assert_eq!(upstream_host(&app).unwrap(), "portal.example");
+        app.port = 8443;
+        assert_eq!(upstream_host(&app).unwrap(), "portal.example:8443");
     }
 
     #[test]
