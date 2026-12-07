@@ -2398,6 +2398,20 @@ mod tests {
         let _ = app.view();
     }
 
+    #[test]
+    fn the_macos_extension_hint_is_shown_in_every_language() {
+        for lang in [Lang::PtBr, Lang::Es, Lang::En] {
+            let mut app =
+                released_app(native_info(NativeState::MacOsExtensionDisabled, Vec::new()));
+            app.lang = lang;
+            let s = lang.strings();
+            let page = app.released(Instant::now());
+            assert_eq!(page.computer.0, s.native_state_macos_extension_disabled);
+            assert_eq!(page.hint, Some(s.native_macos_extension_hint));
+            assert!(!page.lists_certificates);
+        }
+    }
+
     /// An agent whose sign-out empties a real native engine before it
     /// answers, as the live handler does.
     struct SigningOut {

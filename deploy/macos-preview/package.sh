@@ -33,31 +33,26 @@ done
 stage=$(/usr/bin/mktemp -d "$output_dir/.sinete-macos-preview.XXXXXX")
 trap '/bin/rm -rf -- "$stage"' EXIT
 bundle="$stage/Sinete Preview.app"
-mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Licenses"
-/usr/bin/install -m 0755 "$script_dir/launch.sh" "$bundle/Contents/MacOS/SinetePreview"
+token="$bundle/Contents/PlugIns/SineteToken.appex"
+source_dir="$repo_dir/crates/sinete-agent-ui/macos"
+mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources/Licenses" "$token/Contents/MacOS"
+/usr/bin/install -m 0644 "$script_dir/launch.sh" "$bundle/Contents/Resources/launch.sh"
 /usr/bin/install -m 0755 "$bin_dir/sinete-agent" "$bin_dir/sinete-agent-ui" "$bundle/Contents/MacOS/"
 /usr/bin/install -m 0644 "$repo_dir/crates/sinete-agent/README.md" "$bundle/Contents/Resources/"
 /usr/bin/install -m 0644 "$repo_dir/LICENSES/Apache-2.0.txt" "$bundle/Contents/Resources/Licenses/"
 /usr/bin/install -m 0644 "$repo_dir/crates/sinete-agent-ui/fonts/OFL.txt" "$bundle/Contents/Resources/Licenses/Geist-OFL.txt"
-cat > "$bundle/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleIdentifier</key><string>com.ryro.sinete.preview</string>
-  <key>CFBundleName</key><string>Sinete Preview</string>
-  <key>CFBundleDisplayName</key><string>Sinete Preview</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleExecutable</key><string>SinetePreview</string>
-  <key>CFBundleShortVersionString</key><string>0.0.0</string>
-  <key>CFBundleVersion</key><string>1</string>
-  <key>CFBundleIconFile</key><string>Sinete.icns</string>
-  <key>LSMinimumSystemVersion</key><string>11.0</string>
-</dict>
-</plist>
-PLIST
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $bundle_version" "$bundle/Contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $bundle_version" "$bundle/Contents/Info.plist"
+/bin/cp "$source_dir/App-Info.plist" "$bundle/Contents/Info.plist"
+/bin/cp "$source_dir/Token-Info.plist" "$token/Contents/Info.plist"
+for plist in "$bundle/Contents/Info.plist" "$token/Contents/Info.plist"; do
+    /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $bundle_version" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $bundle_version" "$plist"
+done
+
+/usr/bin/xcrun swiftc -O -target arm64-apple-macos13.0 -parse-as-library \
+    "$source_dir/Host.swift" -o "$bundle/Contents/MacOS/SinetePreview"
+/usr/bin/xcrun swiftc -O -target arm64-apple-macos13.0 -parse-as-library \
+    -module-name SineteToken -application-extension -Xlinker -e -Xlinker _NSExtensionMain \
+    "$source_dir/Broker.swift" "$source_dir/Extension.swift" -o "$token/Contents/MacOS/SineteToken"
 
 mkdir "$stage/Sinete.iconset"
 for size in 16 32 128 256 512; do
@@ -69,9 +64,68 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil -c icns "$stage/Sinete.iconset" -o "$bundle/Contents/Resources/Sinete.icns"
 
-/usr/bin/plutil -lint "$bundle/Contents/Info.plist" >/dev/null
-/usr/bin/codesign --verify --strict "$bundle/Contents/MacOS/sinete-agent"
-/usr/bin/codesign --verify --strict "$bundle/Contents/MacOS/sinete-agent-ui"
+# Release jobs supply this set together. Partial credentials are an error.
+secrets=(APPLE_TEAM_ID APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64
+    APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD APPLE_NOTARY_KEY_ID
+    APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_KEY_P8_BASE64 APPLE_KEYCHAIN_PASSWORD)
+available=0
+for name in "${secrets[@]}"; do
+    if [[ -n ${!name:-} ]]; then available=$((available + 1)); fi
+done
+identity=-
+group=group.ryro.sinete
+options=(--timestamp=none)
+keychain=
+cleanup() {
+    if [[ -n $keychain ]]; then /usr/bin/security delete-keychain "$keychain" || true; fi
+    /bin/rm -rf -- "$stage"
+}
+trap cleanup EXIT
+if [[ $available -ne 0 ]]; then
+    if [[ $available -ne ${#secrets[@]} || ! $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]]; then
+        printf 'The Developer ID and notarization credentials must be configured together.\n' >&2
+        exit 2
+    fi
+    group="$APPLE_TEAM_ID.ryro.sinete"
+    keychain="$stage/release.keychain-db"
+    printf '%s' "$APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64" | /usr/bin/base64 -D > "$stage/application.p12"
+    printf '%s' "$APPLE_NOTARY_KEY_P8_BASE64" | /usr/bin/base64 -D > "$stage/notary.p8"
+    /usr/bin/security create-keychain -p "$APPLE_KEYCHAIN_PASSWORD" "$keychain"
+    /usr/bin/security unlock-keychain -p "$APPLE_KEYCHAIN_PASSWORD" "$keychain"
+    /usr/bin/security import "$stage/application.p12" -k "$keychain" -f pkcs12 \
+        -P "$APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD" -T /usr/bin/codesign
+    /usr/bin/security set-key-partition-list -S apple-tool:,apple: -s -k "$APPLE_KEYCHAIN_PASSWORD" "$keychain" >/dev/null
+    identity=$(/usr/bin/security find-identity -v -p codesigning "$keychain" | \
+        /usr/bin/awk -v team="$APPLE_TEAM_ID" '/Developer ID Application:/ && index($0, "(" team ")") { print $2 }')
+    if [[ ! $identity =~ ^[[:xdigit:]]{40}$ ]]; then
+        printf 'Expected one Developer ID Application identity for the configured team.\n' >&2
+        exit 2
+    fi
+    options=(--keychain "$keychain" --timestamp --options runtime)
+fi
+
+for plist in "$bundle/Contents/Info.plist" "$token/Contents/Info.plist"; do
+    /usr/libexec/PlistBuddy -c "Set :SineteAppGroup $group" "$plist"
+    /usr/bin/plutil -lint "$plist" >/dev/null
+done
+for name in App Token; do
+    /bin/cp "$source_dir/$name.entitlements" "$stage/$name.entitlements"
+    /usr/libexec/PlistBuddy -c "Set :com.apple.security.application-groups:0 $group" "$stage/$name.entitlements"
+done
+for executable in sinete-agent sinete-agent-ui; do
+    /usr/bin/codesign --force --sign "$identity" "${options[@]}" "$bundle/Contents/MacOS/$executable"
+done
+/usr/bin/codesign --force --sign "$identity" "${options[@]}" --entitlements "$stage/Token.entitlements" "$token"
+/usr/bin/codesign --force --sign "$identity" "${options[@]}" --entitlements "$stage/App.entitlements" "$bundle"
+/usr/bin/codesign --verify --deep --strict "$bundle"
+
+if [[ $identity != - ]]; then
+    /usr/bin/ditto -c -k --keepParent "$bundle" "$stage/notarization.zip"
+    /usr/bin/xcrun notarytool submit "$stage/notarization.zip" --wait --timeout 20m \
+        --key "$stage/notary.p8" --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER_ID"
+    /usr/bin/xcrun stapler staple "$bundle"
+fi
+
 /usr/bin/ditto -c -k --keepParent "$bundle" "$stage/$archive_name"
 chmod 0444 "$stage/$archive_name"
 /bin/ln "$stage/$archive_name" "$output_dir/$archive_name"

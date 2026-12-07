@@ -143,7 +143,7 @@ jobs:
 
   macos:
     name: desktop preview (macOS Apple Silicon)
-    if: inputs.release_tag == '' || contains(inputs.release_tag, '-')
+    if: inputs.release_tag == ''
     runs-on: macos-15
     timeout-minutes: 45
     permissions:
@@ -162,6 +162,50 @@ jobs:
       - name: Build and package the demo
         run: |
           cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
+          mkdir -p dist
+          deploy/macos-preview/package.sh target/release dist
+          deploy/macos-preview/verify.sh dist/sinete-macos-arm64-preview.zip
+
+      - name: Register the ad hoc token and verify signatures through the agent
+        run: crates/sinete-agent-ui/macos/tests/run.sh dist/sinete-macos-arm64-preview.zip
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-macos-arm64
+          path: dist/sinete-macos-arm64-preview.zip
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-release:
+    name: desktop preview release (macOS Apple Silicon)
+    if: contains(inputs.release_tag, '-')
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Build the desktop binaries
+        run: cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
+
+      - name: Sign and package the desktop app
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER_ID: ${{ secrets.APPLE_NOTARY_ISSUER_ID }}
+          APPLE_NOTARY_KEY_P8_BASE64: ${{ secrets.APPLE_NOTARY_KEY_P8_BASE64 }}
+          APPLE_KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
+        run: |
           mkdir -p dist
           deploy/macos-preview/package.sh target/release dist
           deploy/macos-preview/verify.sh dist/sinete-macos-arm64-preview.zip

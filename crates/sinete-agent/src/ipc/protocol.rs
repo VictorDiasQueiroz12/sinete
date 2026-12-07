@@ -302,6 +302,8 @@ pub enum NativeState {
     /// The Sinete could not be reached at the last check; what was
     /// installed stays until it answers or the session ends.
     Unreachable,
+    /// The macOS token extension needs to be enabled in System Settings.
+    MacOsExtensionDisabled,
 }
 
 /// One certificate of the native list, for the app's screen.

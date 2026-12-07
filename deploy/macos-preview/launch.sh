@@ -1,5 +1,5 @@
 #!/bin/bash
-# Sinete Preview launcher (the bundle's executable). The real device flow is
+# Sinete Preview launcher (called by the bundle executable). The real device flow is
 # the default; the demonstration is chosen explicitly, by the first argument
 # or SINETE_PREVIEW_MODE:
 #
@@ -18,7 +18,7 @@
 set -eu
 umask 077
 
-bundle_bin=$(cd -- "$(dirname -- "$0")" && pwd -P)
+bundle_bin=$(cd -- "$(dirname -- "$0")/../MacOS" && pwd -P)
 
 # Older Finder versions add a process serial number argument.
 args=()

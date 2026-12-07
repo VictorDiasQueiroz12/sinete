@@ -20,7 +20,8 @@ use sinete_agent::ipc::protocol::{
     ErrorInfo, Event, NativeInfo, NativeState, Notice, NoticeLevel, NoticeList, PickRequest,
     PickRequestId, ProgramInfo, Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
 };
-use sinete_agent::native::{Installer, Native};
+#[cfg(target_os = "macos")]
+use sinete_agent::native::{MacOsToken, Native};
 use sinete_agent::portal::Portal;
 use sinete_agent::service::{Handler, PortalHandler};
 use tokio::sync::broadcast;
@@ -58,31 +59,82 @@ const EVENT_BUFFER: usize = 32;
 #[derive(Debug, Clone)]
 pub(crate) struct LocalAgent {
     handler: Arc<PortalHandler>,
+    #[cfg(target_os = "macos")]
+    _broker: Option<Arc<DesktopBroker>>,
+}
+
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+struct DesktopBroker(tokio::task::AbortHandle);
+
+#[cfg(target_os = "macos")]
+impl Drop for DesktopBroker {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_native(
+    folder: &Path,
+    events: &broadcast::Sender<Event>,
+) -> Option<(Arc<Native>, Arc<DesktopBroker>)> {
+    let executable = std::env::current_exe().ok()?;
+    let host = executable.parent()?.join("SinetePreview");
+    if !host.is_file() {
+        return None;
+    }
+    tokio::runtime::Handle::try_current().ok()?;
+    let token = match MacOsToken::open(&host) {
+        Ok(token) => Arc::new(token),
+        Err(error) => {
+            tracing::warn!(%error, "cannot open the macOS token host");
+            return None;
+        }
+    };
+    let engine = Native::new(token.clone(), folder, events.clone());
+    let broker = match token.bind(engine.clone()) {
+        Ok(broker) => broker,
+        Err(error) => {
+            tracing::warn!(%error, "cannot start the macOS token broker");
+            return None;
+        }
+    };
+    if engine.recover().is_err() {
+        tracing::warn!("leftover certificates could not be removed");
+    }
+    let task = tokio::spawn(async move {
+        if let Err(error) = broker.serve(std::future::pending()).await {
+            tracing::warn!(%error, "the macOS token broker stopped");
+        }
+    });
+    Some((engine, Arc::new(DesktopBroker(task.abort_handle()))))
 }
 
 impl LocalAgent {
-    /// Runs `portal`, with the native store of `native` (an installer and
-    /// the folder of its record) when given. Returns the client and the feed
-    /// of the handler's events.
-    pub(crate) fn start(
-        portal: Portal,
-        native: Option<(Arc<dyn Installer>, &Path)>,
-    ) -> (Self, EventFeed) {
+    /// Runs `portal` and returns the client and the feed of its events.
+    /// When supplied, `native_folder` holds the platform installer's record.
+    pub(crate) fn start(portal: Portal, native_folder: Option<&Path>) -> (Self, EventFeed) {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        let handler = match native {
-            Some((installer, folder)) => {
-                let engine = Native::new(installer, folder, events.clone());
-                // What a crash left in the system's store goes first.
-                if engine.recover().is_err() {
-                    tracing::warn!("leftover certificates could not be removed");
-                }
-                PortalHandler::with_native(portal, events.clone(), engine)
-            }
-            None => PortalHandler::new(portal, events.clone()),
+        #[cfg(target_os = "macos")]
+        let (handler, broker) = match native_folder.and_then(|folder| macos_native(folder, &events))
+        {
+            Some((engine, broker)) => (
+                PortalHandler::with_native(portal, events.clone(), engine),
+                Some(broker),
+            ),
+            None => (PortalHandler::new(portal, events.clone()), None),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let handler = {
+            let _ = native_folder;
+            PortalHandler::new(portal, events.clone())
         };
         (
             Self {
                 handler: Arc::new(handler),
+                #[cfg(target_os = "macos")]
+                _broker: broker,
             },
             EventFeed::new(events),
         )

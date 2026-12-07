@@ -75,6 +75,9 @@ pub enum SyncError {
     /// The operating system's store failed.
     #[error("the operating system's certificate store failed")]
     Store,
+    /// The macOS extension is unavailable. Check again soon after the OS discovers it.
+    #[error("the macOS token extension is not enabled")]
+    MacOsExtensionDisabled,
 }
 
 struct Active {
@@ -266,10 +269,11 @@ impl Native {
 
     async fn run(self: Arc<Self>) {
         loop {
-            if let Err(SyncError::NoSession | SyncError::Ended(_)) = self.sync_now().await {
-                return;
-            }
-            let wait = self.timing.interval + jitter(self.timing.jitter);
+            let wait = match self.sync_now().await {
+                Err(SyncError::NoSession | SyncError::Ended(_)) => return,
+                Err(SyncError::MacOsExtensionDisabled) => Duration::from_secs(5),
+                _ => self.timing.interval + jitter(self.timing.jitter),
+            };
             tokio::select! {
                 () = time::sleep(wait) => {}
                 () = self.wake.notified() => {}
@@ -328,7 +332,23 @@ impl Native {
                 })
                 .map_err(|_| SyncError::Store);
         }
-        let installed = self.installer.installed().map_err(|_| SyncError::Store)?;
+        let installed = match self.installer.installed() {
+            Ok(items) => items,
+            Err(InstallError::MacOsExtensionDisabled) => {
+                state.ready.clear();
+                self.set_info(
+                    &mut state,
+                    NativeInfo {
+                        state: NativeState::MacOsExtensionDisabled,
+                        certificates: Vec::new(),
+                        organization: list.organization.as_deref().and_then(clean_name),
+                        person: list.person.as_deref().and_then(clean_name),
+                    },
+                );
+                return Err(SyncError::MacOsExtensionDisabled);
+            }
+            Err(_) => return Err(SyncError::Store),
+        };
         let today = now();
         let wanted: Vec<(&NativeCertificate, Certificate)> = list
             .certificates
@@ -383,7 +403,9 @@ impl Native {
         state.ready = list
             .certificates
             .iter()
-            .filter(|listed| current.contains(&listed.id))
+            .filter(|listed| {
+                wanted_ids.contains(listed.id.as_str()) && current.contains(&listed.id)
+            })
             .cloned()
             .collect();
         let info = NativeInfo {

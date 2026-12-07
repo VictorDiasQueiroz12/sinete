@@ -884,6 +884,11 @@ impl App {
                 Some(s.native_off_hint),
                 false,
             ),
+            Some(NativeState::MacOsExtensionDisabled) => (
+                (s.native_state_macos_extension_disabled, Tone::Warn),
+                Some(s.native_macos_extension_hint),
+                false,
+            ),
             Some(NativeState::NotReleased) => (
                 (s.native_state_waiting, Tone::Warn),
                 Some(s.native_waiting_hint),

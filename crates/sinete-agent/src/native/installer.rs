@@ -44,6 +44,9 @@ pub enum InstallError {
     /// The store cannot be read.
     #[error("cannot read the operating system's certificate store")]
     Read,
+    /// The macOS token driver is unavailable to its hosting app.
+    #[error("the macOS token extension is not enabled")]
+    MacOsExtensionDisabled,
     /// The store refused a change.
     #[error("the operating system's certificate store refused the change")]
     Change,

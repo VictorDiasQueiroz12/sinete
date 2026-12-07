@@ -17,11 +17,8 @@
 //!   app answers it through [`Event::ConfirmUse`](crate::ipc::protocol::Event)
 //!   and [`Request::ConfirmUse`](crate::ipc::protocol::Request).
 //!
-//! The real operating-system installers (`CryptoTokenKit` on macOS, the key
-//! storage provider and `CurrentUser\My` on Windows) and the code-identity
-//! lookups of the peers are the work of the macOS and Windows slices; this
-//! module gives them the traits ([`Installer`], [`PeerIdentifier`]) and a
-//! fake ([`MemoryInstaller`]).
+//! The operating-system integrations use [`Installer`] and [`PeerIdentifier`].
+//! Tests can use [`MemoryInstaller`] without changing the system store.
 //!
 //! No key, token, digest or signature appears in a log or a `Debug` output.
 
@@ -29,6 +26,8 @@ mod broker;
 mod confirm;
 mod engine;
 mod installer;
+#[cfg(target_os = "macos")]
+mod macos;
 mod peer;
 #[cfg(unix)]
 mod unix;
@@ -43,6 +42,8 @@ pub use self::engine::{EndCallback, Native, SyncError, SyncReport, Timing};
 pub use self::installer::{
     Certificate, InstallError, InstalledCertificate, Installer, MemoryInstaller,
 };
+#[cfg(target_os = "macos")]
+pub use self::macos::MacOsToken;
 #[cfg(unix)]
 pub use self::peer::UnixUidIdentifier;
 pub use self::peer::{

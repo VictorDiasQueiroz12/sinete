@@ -106,15 +106,24 @@ impl UnixBroker {
             tracing::warn!("too many broker connections, dropping one");
             return;
         };
-        let identity = match self.identifier.identify(&stream) {
-            Ok(identity) => identity,
-            Err(error) => {
-                tracing::warn!(%error, "refused a broker connection");
-                return;
-            }
-        };
+        let identifier = Arc::clone(&self.identifier);
         let broker = Arc::clone(&self.broker);
         tokio::spawn(async move {
+            let lookup = tokio::task::spawn_blocking(move || {
+                let identity = identifier.identify(&stream)?;
+                Ok::<_, super::peer::PeerError>((identity, stream))
+            });
+            let (identity, stream) = match lookup.await {
+                Ok(Ok(identified)) => identified,
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "refused a broker connection");
+                    return;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "broker peer lookup failed");
+                    return;
+                }
+            };
             if let Err(error) = broker.serve(&identity, stream).await {
                 tracing::warn!(%error, "refused a broker connection");
             }

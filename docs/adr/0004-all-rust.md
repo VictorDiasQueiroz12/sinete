@@ -11,6 +11,11 @@ All server and PC code is Rust:
 - Agent app on the PC: iced.
 - Crypto: aws-lc-rs (FIPS 140-3 mode available).
 
+The macOS CryptoTokenKit extension and its host use Swift (plan 0006,
+decision H10). Swift exposes the operating-system APIs for token
+configuration, Keychain and code identity. The Rust agent owns the broker,
+session, confirmation and Vault calls.
+
 ## Consequences
 
 - No npm supply chain; one ecosystem to audit with `cargo-deny` and
