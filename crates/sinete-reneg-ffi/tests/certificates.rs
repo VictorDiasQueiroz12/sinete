@@ -5,6 +5,8 @@
 // Test code may unwrap and panic, and calls libcrypto directly.
 #![allow(unsafe_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::fmt::Write as _;
+
 use aws_lc_sys as lc;
 
 #[test]
@@ -96,6 +98,9 @@ fn the_key_is_found_where_libssl_looks_for_it() {
     assert!(
         steps.iter().all(|(_, ok)| *ok == 1) && parsed,
         "steps {steps:?}, key parsed {parsed}, certificate {}",
-        der.iter().map(|b| format!("{b:02x}")).collect::<String>()
+        der.iter().fold(String::new(), |mut hex, b| {
+            write!(hex, "{b:02x}").unwrap();
+            hex
+        })
     );
 }

@@ -51,6 +51,7 @@ const VERIFY_OK: lc::ssl_verify_result_t = 0;
 const VERIFY_INVALID: lc::ssl_verify_result_t = 1;
 
 const ERROR_NONE: c_int = 0;
+const ERROR_SSL: c_int = 1;
 const ERROR_WANT_READ: c_int = 2;
 const ERROR_WANT_WRITE: c_int = 3;
 const ERROR_ZERO_RETURN: c_int = 6;
@@ -518,6 +519,18 @@ impl Ssl {
         io::Error::other(format!("TLS error {code}: {}", reasons.join("; ")))
     }
 
+    /// What the last operation waits for (`SSL_want`): one of the
+    /// `ERROR_WANT_*` values, or `ERROR_NONE`.
+    fn wants(&self) -> c_int {
+        // SAFETY: A live SSL.
+        unsafe { lc::SSL_want(self.handle.as_ptr().cast_const()) }
+    }
+
+    fn clear_errors(&mut self) {
+        // SAFETY: Clears the calling thread's error queue.
+        unsafe { lc::ERR_clear_error() };
+    }
+
     fn send_close_notify(&mut self) {
         // SAFETY: A live SSL. Only the first stage (sending close_notify) is
         // wanted; the peer's reply is not awaited.
@@ -619,11 +632,28 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
     fn poll_io(&mut self, cx: &mut Context<'_>, op: &mut Op<'_>) -> Poll<io::Result<usize>> {
         loop {
             let ret = self.ssl.run(op);
-            let code = if ret > 0 {
+            let mut code = if ret > 0 {
                 ERROR_NONE
             } else {
                 self.ssl.error_code(ret)
             };
+            if code == ERROR_SSL {
+                // `SSL_get_error` reports any error left in the queue as
+                // fatal, even when the operation only waits. The state libssl
+                // keeps for the operation (`SSL_want`) tells which it is: a
+                // fatal error leaves it at "nothing".
+                let waiting = self.ssl.wants();
+                if [
+                    ERROR_WANT_READ,
+                    ERROR_WANT_WRITE,
+                    ERROR_WANT_PRIVATE_KEY_OPERATION,
+                ]
+                .contains(&waiting)
+                {
+                    self.ssl.clear_errors();
+                    code = waiting;
+                }
+            }
             let failure = (code != ERROR_NONE
                 && code != ERROR_ZERO_RETURN
                 && code != ERROR_WANT_READ
