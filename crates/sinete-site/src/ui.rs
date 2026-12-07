@@ -620,6 +620,10 @@ pub(crate) mod tests {
     ];
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the guard under test panics on forbidden markup; the test asserts it does"
+    )]
     fn the_markup_guard_rejects_what_the_policy_forbids() {
         for (bad, what) in [
             ("<script>alert(1)</script>", "inline script"),
