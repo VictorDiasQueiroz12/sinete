@@ -38,12 +38,10 @@ map "$request_method:$request_uri" $vault_login_route {
     ~^POST:/devices$ 1;
 }
 
-# The agent's calls (pairing, and the list of portals it may open): no browser
-# is involved, so a different header set.
+# The agent's pairing calls: no browser is involved, so a different header set.
 map "$request_method:$request_uri" $vault_machine_route {
     default 0;
     ~^POST:/agent/pair/(?:start|token)$ 1;
-    ~^POST:/agent/portals$ 1;
 }
 
 # The document an agent reads before it pairs (plan 0005, 4.1). Public, the same
@@ -228,8 +226,8 @@ server {
         proxy_pass https://custody_vault;
     }
 
-    # The agent's calls (POST /agent/pair/start, /agent/pair/token and
-    # /agent/portals). The Vault refuses a request that carries Cookie, Origin
+    # The agent's calls (POST /agent/pair/start and /agent/pair/token). The
+    # Vault refuses a request that carries Cookie, Origin
     # or a cross-site Sec-Fetch-Site. The gateway never forwards Cookie and
     # refuses a request that has one, so that rule holds without the header
     # reaching the Vault. Set-Cookie is hidden: nothing here sets a cookie. JSON

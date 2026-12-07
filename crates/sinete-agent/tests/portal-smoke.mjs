@@ -966,7 +966,7 @@ try {
   phase = 'gateway boundary';
   for (const [method, path] of [['GET', '/readyz'], ['GET', '/livez'], ['POST', '/auth/login/start'], ['POST', '/auth/enroll/finish'],
     ['GET', '/claim'], ['POST', '/admin/invites'], ['GET', '/vault/'], ['POST', '/vault/auth/oidc/login'], ['GET', '/devices/'],
-    ['POST', '/auth/oidc/login?x=1'], ['GET', '/auth/oidc/callback/']]) {
+    ['POST', '/auth/oidc/login?x=1'], ['GET', '/auth/oidc/callback/'], ['POST', '/agent/portals']]) {
     status(await member.send(path, { method, json: method === 'POST' ? {} : undefined }), 404, method + ' ' + path + ' reaches no upstream');
   }
   // The TLS name stays the public one (the Host header would otherwise set it).
@@ -975,7 +975,7 @@ try {
   status(await member.send('/auth/oidc/login', { method: 'POST', headers: { 'Content-Type': 'text/plain' } }), 415,
     'a sign-in with a media type no browser form sends is refused');
   // The machine routes: the gateway never forwards Cookie, it refuses it.
-  for (const path of ['/agent/pair/start', '/agent/pair/token', '/agent/portals']) {
+  for (const path of ['/agent/pair/start', '/agent/pair/token']) {
     const url = new URL(path, origin);
     const json = { 'Content-Type': 'application/json' };
     status(await fetchLocal(url, material.ca, { method: 'POST', headers: { ...json, Cookie: sessionCookie + '=anything' }, body: '{}' }), 403,
@@ -989,11 +989,6 @@ try {
     status(await fetchLocal(url, material.ca, { method: 'POST', headers: json, body: '{}' }), 400,
       path + ' reaches the Vault, which refuses an incomplete request (400)');
   }
-  // A token the Vault never issued gets no portal list, and no reason why.
-  status(await fetchLocal(new URL('/agent/portals', origin), material.ca, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ device_id: base32(randomBytes(16)), token: 'sat.' + randomBytes(32).toString('base64url') }),
-  }), 401, '/agent/portals refuses a token the Vault never issued (401)');
   // The discovery document: public, static, cacheable, six fields and no key.
   const discovery = await fetchLocal(new URL('/.well-known/sinete', origin), material.ca);
   status(discovery, 200, 'the gateway serves the discovery document');
