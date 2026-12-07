@@ -2023,6 +2023,7 @@ async fn through_the_connector(
     addr: SocketAddr,
     portal_ca: &CertificateDer<'static>,
     path: &str,
+    client_auth: Arc<dyn rustls::client::ResolvesClientCert>,
 ) -> Result<(StatusCode, String), String> {
     let app = Application {
         id: AppId::new("br/test"),
@@ -2037,7 +2038,7 @@ async fn through_the_connector(
     let connector =
         RenegotiatingConnector::new(provider(), roots(&[portal_ca]), Duration::from_secs(10));
     let io = connector
-        .connect(&app, Arc::new(NoClientCert))
+        .connect(&app, client_auth)
         .await
         .map_err(|e| format!("connect: {e}"))?;
     let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
@@ -2073,9 +2074,10 @@ async fn the_connector_reaches_a_rustls_tls12_portal() {
     // connector's handshake works against a server that does not renegotiate.
     let (client_ca, _) = ca("Test ICP-Brasil AC");
     let (addr, portal_ca, _log) = fake_portal(Events::default(), &client_ca, true).await;
-    let (status, body) = through_the_connector(addr, &portal_ca, "/anything")
-        .await
-        .unwrap();
+    let (status, body) =
+        through_the_connector(addr, &portal_ca, "/anything", Arc::new(NoClientCert))
+            .await
+            .unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "hello from portal");
 }
@@ -2085,9 +2087,10 @@ async fn the_connector_reaches_a_page_that_never_asks_for_the_certificate() {
     need_apache!();
     let (client_ca, _) = ca("Test ICP-Brasil AC");
     let (_apache, addr, portal_ca) = start_apache(&client_ca, Renegotiation::Tls12).await;
-    let (status, body) = through_the_connector(addr, &portal_ca, "/public.html")
-        .await
-        .unwrap();
+    let (status, body) =
+        through_the_connector(addr, &portal_ca, "/public.html", Arc::new(NoClientCert))
+            .await
+            .unwrap();
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, "PUBLIC-PAGE");
 }
@@ -2099,11 +2102,56 @@ async fn the_connector_offers_no_certificate_when_it_has_none() {
     // portal refuses (a TLS failure or a refusal page), never the page.
     let (client_ca, _) = ca("Test ICP-Brasil AC");
     let (_apache, addr, portal_ca) = start_apache(&client_ca, Renegotiation::Tls12).await;
-    match through_the_connector(addr, &portal_ca, "/secure/index.html").await {
+    match through_the_connector(
+        addr,
+        &portal_ca,
+        "/secure/index.html",
+        Arc::new(NoClientCert),
+    )
+    .await
+    {
         Ok((status, body)) => {
             assert_ne!(status, StatusCode::OK, "{body}");
             assert!(!body.contains("SECURE-PAGE"));
         }
         Err(reason) => assert!(!reason.contains("SECURE-PAGE"), "{reason}"),
     }
+}
+
+/// A client certificate held in the test process, to drive the connector
+/// without the proxy and the vault.
+#[derive(Debug)]
+struct HeldCert(Arc<rustls::sign::CertifiedKey>);
+
+impl rustls::client::ResolvesClientCert for HeldCert {
+    fn resolve(
+        &self,
+        _: &[&[u8]],
+        _: &[rustls::SignatureScheme],
+    ) -> Option<Arc<rustls::sign::CertifiedKey>> {
+        Some(Arc::clone(&self.0))
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_connector_answers_the_certificate_request_of_the_renegotiation() {
+    need_apache!();
+    let (client_ca, client_issuer) = ca("Test ICP-Brasil AC");
+    let (_apache, addr, portal_ca) = start_apache(&client_ca, Renegotiation::Tls12).await;
+    let (cert, key, _) = leaf(&client_issuer, vec![], "EMPRESA UM LTDA");
+    let signing = rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).unwrap();
+    let held = HeldCert(Arc::new(rustls::sign::CertifiedKey::new(
+        vec![cert],
+        signing,
+    )));
+    let (status, body) =
+        through_the_connector(addr, &portal_ca, "/secure/index.html", Arc::new(held))
+            .await
+            .unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body, "SECURE-PAGE");
 }

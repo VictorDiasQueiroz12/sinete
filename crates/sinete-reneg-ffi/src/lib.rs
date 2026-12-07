@@ -526,7 +526,7 @@ impl Ssl {
         unsafe { lc::SSL_want(self.handle.as_ptr().cast_const()) }
     }
 
-    fn clear_errors(&mut self) {
+    fn clear_errors() {
         // SAFETY: Clears the calling thread's error queue.
         unsafe { lc::ERR_clear_error() };
     }
@@ -650,7 +650,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
                 ]
                 .contains(&waiting)
                 {
-                    self.ssl.clear_errors();
+                    Ssl::clear_errors();
                     code = waiting;
                 }
             }
