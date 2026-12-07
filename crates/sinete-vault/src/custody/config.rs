@@ -8,8 +8,8 @@ use serde::Deserialize;
 use url::Url;
 use uuid::Uuid;
 
-use crate::{AgentConfig, Installation};
 use crate::login::oidc::OidcFiles;
+use crate::{AgentConfig, Installation};
 
 /// Connections in the custody database pool unless configured otherwise.
 const DEFAULT_DATABASE_MAX_CONNECTIONS: u32 = 10;
