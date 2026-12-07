@@ -2259,3 +2259,156 @@ async fn a_non_administrator_revokes_only_their_own_device_and_the_notice_says_s
     assert_eq!(device_row(&h, "PC-1").await, (true, false));
     assert_eq!(device_events(&h, "console.device.revoked").await, 1);
 }
+
+/// A machine request through the gateway that names the address it saw.
+async fn machine_from(h: &Harness, app: &Replica, path: &str, address: &str) -> Reply {
+    app.send(call(
+        "POST",
+        path,
+        Some(&h.gateway),
+        &[("x-sinete-client-address", address)],
+        "{}",
+    ))
+    .await
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn one_address_spending_a_machine_budget_does_not_block_another(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    for path in [START, TOKEN, PORTALS] {
+        for _ in 0..120 {
+            let reply = machine_from(&h, &app, path, "203.0.113.1").await;
+            assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        }
+        let reply = machine_from(&h, &app, path, "203.0.113.1").await;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        // Another client, and one that names no address, are not affected.
+        let other = machine_from(&h, &app, path, "203.0.113.2").await;
+        assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        let unnamed = app
+            .send(call("POST", path, Some(&h.gateway), &[], "{}"))
+            .await;
+        assert_ne!(unnamed.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn anonymous_form_traffic_cannot_exhaust_a_sessions_budget(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let other = h.seed(&Seed::new()).await;
+    let admin = administrator(&h).await;
+    pair(&h, &app, &person, "PC-1").await;
+
+    // Anyone can send the public origin and no cookie, or a cookie nobody
+    // holds: that spends the budget of their address, not of any session.
+    let unknown = format!("{SESSION_COOKIE}={}", new_proof().unwrap().expose_secret());
+    let flood = |cookie: Option<&str>| {
+        let mut headers = vec![
+            ("origin", ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", FORM),
+        ];
+        headers.extend(cookie.map(|cookie| ("cookie", cookie)));
+        app.send(call(
+            "POST",
+            DEVICES,
+            Some(&h.gateway),
+            &headers,
+            "action=review",
+        ))
+    };
+    for _ in 0..120 {
+        assert_ne!(flood(None).await.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(flood(None).await.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        flood(Some(&unknown)).await.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a cookie nobody holds gets no key of its own"
+    );
+
+    // The administrator's revoke still goes through, and so does another
+    // person's form.
+    let reply = device_form(&h, &app, &admin, "revoke", "PC-1").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(location(&reply), format!("{DEVICES}?notice=revoked"));
+    assert_eq!(device_row(&h, "PC-1").await, (true, true));
+    let reply = form(
+        &h,
+        &app,
+        &other.cookie,
+        &format!("action=review&session_id={}", other.id),
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+
+    // One session spending its own budget does not block another's.
+    let spender = h.seed(&Seed::new()).await;
+    let cookie = format!("{SESSION_COOKIE}={}", spender.cookie);
+    for _ in 0..120 {
+        let reply = app
+            .send(call(
+                "POST",
+                DEVICES,
+                Some(&h.gateway),
+                &[
+                    ("origin", ORIGIN),
+                    ("sec-fetch-site", "same-origin"),
+                    ("cookie", cookie.as_str()),
+                ],
+                "",
+            ))
+            .await;
+        assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let reply = form(&h, &app, &spender.cookie, "").await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    let reply = form(
+        &h,
+        &app,
+        &admin.cookie,
+        &format!("action=review&session_id={}", admin.id),
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_portal_list_has_a_budget_per_device(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let first = pair(&h, &app, &person, "PC-1").await;
+    let second = pair(&h, &app, &person, "PC-2").await;
+
+    // Each request names a different address, so only the device's budget runs
+    // out; a wrong token never reaches it.
+    let ask = |device: &str, token: &str, address: String| {
+        let body = json!({"device_id": dev(device), "token": token});
+        app.send(call(
+            "POST",
+            PORTALS,
+            Some(&h.gateway),
+            &[
+                ("content-type", "application/json"),
+                ("x-sinete-client-address", address.as_str()),
+            ],
+            &body.to_string(),
+        ))
+    };
+    for index in 0..120 {
+        let reply = ask("PC-1", &first, format!("198.51.100.{index}")).await;
+        assert_eq!(reply.status, StatusCode::OK, "{index}");
+    }
+    let reply = ask("PC-1", &first, "198.51.100.200".to_owned()).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.headers[header::RETRY_AFTER], "60");
+    // Another device is not affected, and a wrong token still answers 401.
+    let reply = ask("PC-2", &second, "198.51.100.201".to_owned()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let reply = ask("PC-2", &first, "198.51.100.202".to_owned()).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}

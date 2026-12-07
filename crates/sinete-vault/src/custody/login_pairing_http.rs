@@ -39,7 +39,7 @@ use url::form_urlencoded;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::login_http::{self, AuthBudget, InternalError};
+use super::login_http::{self, InternalError, KeyedBudget};
 use super::{Custody, http as custody_http};
 use crate::login;
 use crate::login::LoginError;
@@ -90,28 +90,51 @@ const FORM_CONTENT_POLICY: &str = concat!(
     "base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
 );
 
-/// Budgets of the pairing routes, per process, as the console's three: the
-/// machine endpoints are anonymous, and the page's forms have their own.
+/// Budgets of the pairing routes, per process and per client, so that one
+/// client spending its requests does not block another:
+///
+/// - the machine routes are anonymous and keyed by the address the gateway saw
+///   ([`CLIENT_ADDRESS`]); requests with no usable address share one key;
+/// - the page's form is keyed by the session once the session resolves, so an
+///   administrator's release and revoke have a budget that anonymous traffic
+///   cannot spend; a request with no live session spends the budget of its
+///   address instead;
+/// - the portal list also has a budget per device, spent after the token check.
+///
+/// Every map tracks a bounded number of keys (see [`KeyedBudget`]).
 pub(super) struct Budgets {
-    start: Mutex<AuthBudget>,
-    token: Mutex<AuthBudget>,
-    portals: Mutex<AuthBudget>,
-    browser: Mutex<AuthBudget>,
+    start: Mutex<KeyedBudget>,
+    token: Mutex<KeyedBudget>,
+    portals: Mutex<KeyedBudget>,
+    /// The form, for a request with no live session.
+    browser: Mutex<KeyedBudget>,
+    /// The form, per live session.
+    session: Mutex<KeyedBudget>,
+    /// The portal list, per device.
+    device: Mutex<KeyedBudget>,
+}
+
+fn take(budget: &Mutex<KeyedBudget>, key: &[u8]) -> bool {
+    budget
+        .lock()
+        .is_ok_and(|mut budget| budget.take(key, Instant::now()))
 }
 
 impl Budgets {
     pub(super) fn new() -> Self {
         Self {
-            start: Mutex::new(AuthBudget::new()),
-            token: Mutex::new(AuthBudget::new()),
-            portals: Mutex::new(AuthBudget::new()),
-            browser: Mutex::new(AuthBudget::new()),
+            start: Mutex::new(KeyedBudget::new()),
+            token: Mutex::new(KeyedBudget::new()),
+            portals: Mutex::new(KeyedBudget::new()),
+            browser: Mutex::new(KeyedBudget::new()),
+            session: Mutex::new(KeyedBudget::new()),
+            device: Mutex::new(KeyedBudget::new()),
         }
     }
 
-    /// Takes one request from the budget of `path`. A path with no budget is
-    /// always allowed.
-    pub(super) fn allows(&self, path: &str) -> bool {
+    /// Takes one request from the budget of `path` for the client at `address`.
+    /// A path with no budget is always allowed.
+    pub(super) fn allows(&self, path: &str, address: Option<&str>) -> bool {
         let budget = match path {
             START_PATH => &self.start,
             TOKEN_PATH => &self.token,
@@ -119,17 +142,28 @@ impl Budgets {
             DEVICES_PATH => &self.browser,
             _ => return true,
         };
-        budget
-            .lock()
-            .is_ok_and(|mut budget| budget.take(Instant::now()))
+        take(budget, address.unwrap_or_default().as_bytes())
+    }
+
+    /// Takes one request from the form's budget of the live session whose
+    /// cookie hashes to `hash`.
+    pub(super) fn allows_session(&self, hash: &[u8]) -> bool {
+        take(&self.session, hash)
+    }
+
+    /// Takes one request from the portal list's budget of `device`, a device
+    /// whose token was just checked.
+    pub(super) fn allows_device(&self, device: &str) -> bool {
+        take(&self.device, device.as_bytes())
     }
 }
 
 /// The pairing routes for the gateway peer, machine and browser. The caller
 /// adds the peer check and wraps the result in `login_http::harden`.
 pub(super) fn routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
-    // The budget layer is inside the guard in both groups, so a request the
-    // guard refuses never spends budget, as in the console.
+    // The machine budget layer is inside the guard, so a request the guard
+    // refuses never spends budget, as in the console. The form spends its own
+    // budget in `manage`, once it knows whether the session is live.
     let machine = Router::new()
         .route(START_PATH, post(start))
         .route(TOKEN_PATH, post(token))
@@ -142,16 +176,9 @@ pub(super) fn routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
             Arc::clone(state),
             machine_guard,
         ));
-    let browser = Router::new()
-        .route(DEVICES_PATH, post(manage))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(state),
-            budget_guard,
-        ))
-        .route_layer(middleware::from_fn_with_state(
-            Arc::clone(state),
-            login_http::guard,
-        ));
+    let browser = Router::new().route(DEVICES_PATH, post(manage)).route_layer(
+        middleware::from_fn_with_state(Arc::clone(state), login_http::guard),
+    );
     machine.merge(browser)
 }
 
@@ -331,11 +358,15 @@ async fn machine_guard(
     next.run(request).await
 }
 
-/// Spends one request of the route's budget.
+/// Spends one request of the route's budget for the client the gateway saw.
 async fn budget_guard(State(state): State<Arc<Custody>>, request: Request, next: Next) -> Response {
     if request.method() == Method::POST
-        && login_http::login_state(&state)
-            .is_some_and(|login| !login.pairing().allows(request.uri().path()))
+        && login_http::login_state(&state).is_some_and(|login| {
+            !login.pairing().allows(
+                request.uri().path(),
+                client_address(request.headers()).as_deref(),
+            )
+        })
     {
         return Refusal::TooManyRequests.into_response();
     }
@@ -568,6 +599,16 @@ async fn portal_list(
             tx.commit().await?;
             return Err(Refusal::Unauthorized);
         }
+        // A token that checks out spends its device's own budget, so one
+        // device's polling does not use up what other devices of the address
+        // have; the address budget was spent before the check.
+        Access::NotReleased | Access::Released { .. }
+            if !login_http::login_state(&state)
+                .is_some_and(|login| login.pairing().allows_device(&request.device_id)) =>
+        {
+            tx.commit().await?;
+            return Err(Refusal::TooManyRequests);
+        }
         Access::NotReleased => PortalsBody {
             released: false,
             portals: Vec::new(),
@@ -681,12 +722,47 @@ fn back_to_the_page(query: &str) -> Response {
     Redirect::to(&format!("{DEVICES_PATH}?{query}")).into_response()
 }
 
+/// Spends one request of the form's budget: the session's own when the cookie
+/// names a live session, else the address's. A forged or unknown cookie never
+/// gets a key of its own, so it cannot make budgets of its own or spend a
+/// session's.
+async fn spend_form_budget(
+    state: &Custody,
+    client: &OidcClient,
+    origin: &str,
+    headers: &HeaderMap,
+) -> Result<(), Refusal> {
+    let login = login_http::login_state(state).ok_or(Refusal::Unavailable)?;
+    let hash = session::cookie_token(headers, CookieKind::Session)
+        .and_then(|token| login::proof_hash(&token).ok());
+    let mut live = false;
+    if let Some(hash) = &hash {
+        let mut tx = state.db.begin().await?;
+        live = session::resolve(&mut tx, client, origin, hash)
+            .await?
+            .is_some();
+        tx.commit().await?;
+    }
+    let allowed = match &hash {
+        Some(hash) if live => login.pairing().allows_session(hash),
+        _ => login
+            .pairing()
+            .allows(DEVICES_PATH, client_address(headers).as_deref()),
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(Refusal::TooManyRequests)
+    }
+}
+
 /// `POST /devices`: the signed-in person reviews, approves or revokes a device.
 /// The checks and writes are the console's, in one transaction with the ledger
 /// event; the answer is a `303` back to the page.
 async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<Response, Refusal> {
     let (parts, body) = request.into_parts();
     let (client, origin) = provider(&state)?;
+    spend_form_budget(&state, client, origin.as_str(), &parts.headers).await?;
     let form = parse_form(
         &read_body(
             &parts.headers,
@@ -1042,11 +1118,31 @@ mod tests {
     fn a_budget_is_per_route_and_leaves_other_paths_alone() {
         let budgets = Budgets::new();
         for _ in 0..120 {
-            assert!(budgets.allows(START_PATH));
+            assert!(budgets.allows(START_PATH, None));
         }
-        assert!(!budgets.allows(START_PATH));
-        assert!(budgets.allows(TOKEN_PATH));
-        assert!(budgets.allows(DEVICES_PATH));
-        assert!(budgets.allows("/somewhere-else"));
+        assert!(!budgets.allows(START_PATH, None));
+        assert!(budgets.allows(TOKEN_PATH, None));
+        assert!(budgets.allows(DEVICES_PATH, None));
+        assert!(budgets.allows("/somewhere-else", None));
+    }
+
+    #[test]
+    fn a_budget_is_per_client_session_and_device() {
+        let budgets = Budgets::new();
+        for _ in 0..120 {
+            assert!(budgets.allows(START_PATH, Some("203.0.113.1")));
+            assert!(budgets.allows_session(b"session one"));
+            assert!(budgets.allows_device("device-one"));
+        }
+        assert!(!budgets.allows(START_PATH, Some("203.0.113.1")));
+        assert!(!budgets.allows_session(b"session one"));
+        assert!(!budgets.allows_device("device-one"));
+        // Another address, session and device are untouched, and so is the
+        // budget of requests that name no address.
+        assert!(budgets.allows(START_PATH, Some("203.0.113.2")));
+        assert!(budgets.allows(START_PATH, None));
+        assert!(budgets.allows_session(b"session two"));
+        assert!(budgets.allows_device("device-two"));
+        assert!(budgets.allows(PORTALS_PATH, Some("203.0.113.1")));
     }
 }
