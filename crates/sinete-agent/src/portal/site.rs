@@ -1,5 +1,4 @@
-//! The Sinete the person typed: its address, its discovery document and the
-//! portals it offers.
+//! The Sinete the person typed: its address and its discovery document.
 //!
 //! The person types one thing, the address (`sinete.company.com`). The agent
 //! adds `https://`, asks `GET /.well-known/sinete` for the Sinete's settings
@@ -23,8 +22,6 @@ use super::pair;
 
 /// Where a Sinete publishes its settings, on its own origin.
 const DISCOVERY_PATH: &str = "/.well-known/sinete";
-/// Where the Vault lists the portals a released computer may open.
-const PORTALS_PATH: &str = "/agent/portals";
 /// The page where the person types the code.
 const DEVICES_PATH: &str = "/devices";
 /// The page where the person confirms their identity again.
@@ -119,11 +116,6 @@ impl Address {
     pub(super) fn reauth(&self) -> Result<Url, Error> {
         self.join(REAUTH_PATH)
     }
-
-    /// The Vault's portal list route.
-    pub(super) fn portals(&self) -> Result<Url, Error> {
-        self.join(PORTALS_PATH)
-    }
 }
 
 /// The default folder for the agent's per-Sinete folders.
@@ -170,8 +162,7 @@ pub(super) struct Document {
     edge_ca: String,
     /// PEM of the CA that signs the portals' certificates.
     portal_ca: String,
-    /// The Sinete's default portal. The portal list is what the agent
-    /// offers; this is only checked.
+    /// The Sinete's default portal. Only checked.
     portal_url: String,
     /// Path on the Sinete's origin that starts a pairing.
     pairing_start: String,
@@ -184,7 +175,6 @@ pub(super) struct Document {
 #[derive(Debug, Clone)]
 pub(super) struct Settings {
     document: Document,
-    edge_name: ServerName<'static>,
     pairing_start: Url,
     pairing_token: Url,
 }
@@ -209,7 +199,7 @@ impl Settings {
         {
             return Err(Error::NotASinete);
         }
-        let edge_name = ServerName::try_from(edge.host().trim_matches(['[', ']']).to_owned())
+        ServerName::try_from(edge.host().trim_matches(['[', ']']).to_owned())
             .map_err(|_| Error::NotASinete)?;
         let portal = config::https_url(&document.portal_url).map_err(|_| Error::NotASinete)?;
         if !matches!(portal.host(), Some(url::Host::Domain(_))) {
@@ -222,7 +212,6 @@ impl Settings {
         let pairing_token = same_origin_path(address, &document.pairing_token)?;
         Ok(Self {
             document,
-            edge_name,
             pairing_start,
             pairing_token,
         })
@@ -242,26 +231,6 @@ impl Settings {
     /// The JSON to store.
     pub(super) fn to_json(&self) -> Result<String, Error> {
         serde_json::to_string_pretty(&self.document).map_err(|_| Error::StoredSettings)
-    }
-
-    /// The Edge's `host:port`.
-    pub(super) fn edge_address(&self) -> &str {
-        &self.document.edge_address
-    }
-
-    /// The name the Edge's certificate must carry.
-    pub(super) fn edge_name(&self) -> &ServerName<'static> {
-        &self.edge_name
-    }
-
-    /// PEM of the Edge's CA.
-    pub(super) fn edge_ca(&self) -> &str {
-        &self.document.edge_ca
-    }
-
-    /// PEM of the portals' CA.
-    pub(super) fn portal_ca(&self) -> &str {
-        &self.document.portal_ca
     }
 
     /// Where a pairing starts.
@@ -332,168 +301,6 @@ pub(super) async fn discover(
         .await
         .map_err(|_| Error::NotASinete)?;
     Settings::parse(address, &bytes)
-}
-
-/// A portal the person may open on this computer: one application of the
-/// Sinete's pack for which the person has a certificate through a published
-/// rule.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PortalInfo {
-    id: String,
-    name: String,
-    url: Url,
-    authorities: Vec<String>,
-}
-
-impl PortalInfo {
-    pub(super) fn new(id: String, name: String, url: Url, authorities: Vec<String>) -> Self {
-        Self {
-            id,
-            name,
-            url,
-            authorities,
-        }
-    }
-
-    /// The `host:port` authorities the browser may tunnel to for this
-    /// portal: the application's hosts and its third-party resource hosts.
-    /// The portal's own address is among them.
-    #[must_use]
-    pub fn authorities(&self) -> &[String] {
-        &self.authorities
-    }
-
-    /// The application's identifier in the Sinete's pack.
-    #[must_use]
-    pub fn id(&self) -> &str {
-        &self.id
-    }
-
-    /// The name to show the person.
-    #[must_use]
-    pub fn name(&self) -> &str {
-        &self.name
-    }
-
-    /// The portal's address (`https://`, on a host name).
-    #[must_use]
-    pub fn url(&self) -> &Url {
-        &self.url
-    }
-
-    /// The tunnel destination, `host:port`.
-    pub(super) fn target(&self) -> Result<String, Error> {
-        let host = self.url.host_str().ok_or(Error::Config)?;
-        let port = self.url.port_or_known_default().ok_or(Error::Config)?;
-        Ok(format!("{host}:{port}"))
-    }
-}
-
-#[derive(Deserialize)]
-struct RawPortal {
-    id: String,
-    name: String,
-    url: String,
-    authorities: Vec<String>,
-}
-
-#[derive(Deserialize)]
-pub(super) struct RawPortals {
-    released: bool,
-    portals: Vec<RawPortal>,
-}
-
-/// What the Vault answered to the portal list request.
-pub(super) struct PortalList {
-    /// Whether an administrator released this computer.
-    pub(super) released: bool,
-    /// The portals this person may open on it.
-    pub(super) portals: Vec<PortalInfo>,
-}
-
-const MAX_PORTALS: usize = 64;
-const MAX_NAME: usize = 128;
-const MAX_AUTHORITIES: usize = 32;
-/// A 253-character host and `:65535`.
-const MAX_AUTHORITY: usize = 253 + 6;
-
-/// Checks one portal's authorities: a bounded list of distinct `host:port`
-/// pairs, each a lower-case DNS name and a port from 1 to 65535 written in
-/// plain digits, and nothing else.
-fn checked_authorities(list: Vec<String>) -> Result<Vec<String>, Error> {
-    if list.len() > MAX_AUTHORITIES {
-        return Err(Error::PairResponse);
-    }
-    for (index, authority) in list.iter().enumerate() {
-        let valid = authority.len() <= MAX_AUTHORITY
-            && authority.rsplit_once(':').is_some_and(|(host, port)| {
-                valid_port(port)
-                    && host.contains('.')
-                    && host.split('.').all(|label| {
-                        (1..=63).contains(&label.len())
-                            && !label.starts_with('-')
-                            && !label.ends_with('-')
-                            && label.bytes().all(|byte| {
-                                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-                            })
-                    })
-                    && !host
-                        .bytes()
-                        .all(|byte| byte.is_ascii_digit() || byte == b'.')
-            });
-        if !valid || list[..index].contains(authority) {
-            return Err(Error::PairResponse);
-        }
-    }
-    Ok(list)
-}
-
-/// A port from 1 to 65535 in plain digits: no sign, no leading zero.
-fn valid_port(port: &str) -> bool {
-    port.bytes().all(|byte| byte.is_ascii_digit())
-        && !port.starts_with('0')
-        && port.parse::<u16>().is_ok()
-}
-
-impl RawPortals {
-    /// Checks every portal: a short id, a printable name, an `https://`
-    /// address on a host name and a valid list of authorities.
-    pub(super) fn check(self) -> Result<PortalList, Error> {
-        if self.portals.len() > MAX_PORTALS || (!self.released && !self.portals.is_empty()) {
-            return Err(Error::PairResponse);
-        }
-        let portals = self
-            .portals
-            .into_iter()
-            .map(|raw| {
-                let url = config::https_url(&raw.url).map_err(|_| Error::PairResponse)?;
-                let name: String = raw.name.chars().filter(|c| !c.is_control()).collect();
-                if !matches!(url.host(), Some(url::Host::Domain(_)))
-                    || raw.id.is_empty()
-                    || raw.id.len() > 64
-                    || !raw
-                        .id
-                        .bytes()
-                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-                    || name.trim().is_empty()
-                    || name.chars().count() > MAX_NAME
-                {
-                    return Err(Error::PairResponse);
-                }
-                let authorities = checked_authorities(raw.authorities)?;
-                Ok(PortalInfo::new(
-                    raw.id,
-                    name.trim().to_owned(),
-                    url,
-                    authorities,
-                ))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(PortalList {
-            released: self.released,
-            portals,
-        })
-    }
 }
 
 /// The addresses of the Sinetes inside `data_dir` that hold a stored
@@ -669,109 +476,5 @@ mod tests {
                 .as_str(),
             "https://sinete.company.com/agent/pair/start"
         );
-    }
-
-    #[test]
-    fn a_portal_list_is_checked_entry_by_entry() {
-        let raw = |released: bool, portals: &[(&str, &str, &str)]| RawPortals {
-            released,
-            portals: portals
-                .iter()
-                .map(|(id, name, url)| RawPortal {
-                    id: (*id).into(),
-                    name: (*name).into(),
-                    url: (*url).into(),
-                    authorities: Vec::new(),
-                })
-                .collect(),
-        };
-        let list = raw(
-            true,
-            &[("mtr", "MTR\u{7}  ", "https://portal.example.test/")],
-        )
-        .check()
-        .unwrap();
-        assert!(list.released);
-        assert_eq!(list.portals[0].id(), "mtr");
-        assert_eq!(list.portals[0].name(), "MTR");
-        assert_eq!(
-            list.portals[0].url().as_str(),
-            "https://portal.example.test/"
-        );
-        assert!(raw(true, &[]).check().unwrap().portals.is_empty());
-        assert!(!raw(false, &[]).check().unwrap().released);
-        for bad in [
-            raw(false, &[("a", "A", "https://p.example.test/")]),
-            raw(true, &[("", "A", "https://p.example.test/")]),
-            raw(true, &[("a/b", "A", "https://p.example.test/")]),
-            raw(true, &[("a", "", "https://p.example.test/")]),
-            raw(true, &[("a", "A", "http://p.example.test/")]),
-            raw(true, &[("a", "A", "https://127.0.0.1/")]),
-            raw(true, &[("a", "A", "https://u@p.example.test/")]),
-        ] {
-            assert!(matches!(bad.check(), Err(Error::PairResponse)));
-        }
-    }
-
-    fn portals_json(authorities: &str) -> String {
-        format!(
-            r#"{{"released": true, "portals": [{{"id": "br.ecac", "name": "e-CAC",
-                "url": "https://cav.example.gov.br/", "authorities": {authorities}}}]}}"#
-        )
-    }
-
-    fn check(authorities: &str) -> Result<PortalList, Error> {
-        serde_json::from_str::<RawPortals>(&portals_json(authorities))
-            .unwrap()
-            .check()
-    }
-
-    #[test]
-    fn a_portal_keeps_its_valid_authorities() {
-        let list = check(r#"["cav.example.gov.br:443", "captcha.third.example:443"]"#).unwrap();
-        assert_eq!(
-            list.portals[0].authorities(),
-            ["cav.example.gov.br:443", "captcha.third.example:443"]
-        );
-        assert!(check("[]").unwrap().portals[0].authorities().is_empty());
-        // Any port from 1 to 65535.
-        for port in ["1", "8443", "65535"] {
-            let text = format!(r#"["cav.example.gov.br:{port}"]"#);
-            assert!(check(&text).is_ok(), "{port}");
-        }
-    }
-
-    #[test]
-    fn a_malformed_authority_makes_the_whole_list_invalid() {
-        for bad in [
-            r#"["cav.example.gov.br"]"#,
-            r#"["cav.example.gov.br:0"]"#,
-            r#"["cav.example.gov.br:65536"]"#,
-            r#"["cav.example.gov.br:0443"]"#,
-            r#"["cav.example.gov.br:+443"]"#,
-            r#"["cav.example.gov.br:44a"]"#,
-            r#"["cav.example.gov.br:"]"#,
-            r#"["CAV.example.gov.br:443"]"#,
-            r#"["*.example.gov.br:443"]"#,
-            r#"["127.0.0.1:443"]"#,
-            r#"["user@cav.example.gov.br:443"]"#,
-            r#"["https://cav.example.gov.br:443"]"#,
-            r#"["cav.example.gov.br:443/x"]"#,
-            r#"["localhost:443"]"#,
-            r#"["a.example.test:443", "a.example.test:443"]"#,
-            r#"[""]"#,
-        ] {
-            assert!(matches!(check(bad), Err(Error::PairResponse)), "{bad}");
-        }
-        let many: Vec<String> = (0..=MAX_AUTHORITIES)
-            .map(|n| format!("\"h{n}.example.test:443\""))
-            .collect();
-        let many = format!("[{}]", many.join(","));
-        assert!(matches!(check(&many), Err(Error::PairResponse)));
-        let long = format!("[\"{}.example.test:443\"]", "a".repeat(250));
-        assert!(matches!(check(&long), Err(Error::PairResponse)));
-        // A portal without the field is refused too: the Vault always sends it.
-        let missing = r#"{"released": true, "portals": [{"id": "a", "name": "A", "url": "https://a.example.test/"}]}"#;
-        assert!(serde_json::from_str::<RawPortals>(missing).is_err());
     }
 }

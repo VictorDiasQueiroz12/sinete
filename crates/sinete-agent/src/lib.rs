@@ -1,10 +1,9 @@
 //! Device agent for the user's PC.
 //!
 //! [`portal`] pairs a provisioned device identity with the user's corporate
-//! SSO session and connects to a configured HTTPS portal through the Sinete
-//! Edge. The device private key remains on the device and the portal's
-//! certificate signing key remains in the Vault. The `sinete-agent portal`
-//! command is a terminal front end for it.
+//! SSO session: discovery of the Sinete's settings, the device key and
+//! certificate, and the device session. The agent opens no portal. The
+//! `sinete-agent pair` command is a terminal front end for it.
 //!
 //! Requests from the desktop app are answered by a [`service::Handler`]:
 //! the live device flow ([`service::PortalHandler`]), which the app runs in

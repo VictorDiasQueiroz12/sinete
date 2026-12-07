@@ -15,15 +15,15 @@
 //     gateway.compose.yaml), in a container on the host network: the one
 //     public origin `https://console.localhost:8443`;
 //   - the real `sinete-agent` binary, which is given nothing but the address of
-//     the Sinete (`portal --sinete <address> --data-dir <folder>`, plus the
-//     lab-only `--extra-ca`), and a synthetic portal that checks the A1
-//     client certificate.
+//     the Sinete (`pair --sinete <address> --data-dir <folder>`, plus the
+//     lab-only `--extra-ca`).
 //
 // The agent learns everything else the way a person's agent does: it reads
 // `/.well-known/sinete` (the Edge address and the two CAs), makes its own
 // device key, pairs with the public key, and receives a device certificate
 // that the Vault signs with the device CA. Its Edge address is a loopback relay
-// in front of the gateway so that the script can hold a connection to the Edge.
+// in front of the gateway; the agent opens no portal, so the script checks that
+// nothing ever connects to it.
 //
 // The "browser" is this script. It sends what a browser sends to the gateway
 // (Origin, Sec-Fetch-Site, the Strict session cookie, the Lax sign-in cookie
@@ -31,7 +31,10 @@
 // it types the code the agent shows and confirms on a POST, because there is no
 // one-click approval link. A paired computer is useless until an administrator
 // releases it (`POST /devices`, `action=release`), so the script does that as
-// the administrator, and asks the Vault's portal list through the agent.
+// the administrator. The script stops there: it checks the pairing, the
+// release and the device session in the database. Plan 0006 removed the
+// portal flow (the agent no longer opens portals); the end-to-end slice of the
+// native certificate rewrites this script.
 //
 // What it needs on the machine (CI provides all of it):
 //   - the two binaries built from the same checkout:
@@ -439,17 +442,13 @@ const grpcPort = await reservePort();
 const proxyPort = await reservePort();
 const edgeHealth = await reservePort();
 // The Edge address the discovery document names: a loopback relay that
-// forwards to the gateway and can hold connections (see `startRelay`).
+// forwards to the gateway and counts connections (see `startRelay`).
 let relay;
 let created = false;
 let gatewayStarted = false;
 let phase = 'initialization';
 let portalServer;
 let hits = 0;
-let spoofedDenials = 0;
-// The portal answers the next request with a 403 that carries the Edge's own
-// marker, as a hostile portal might.
-let denyNext = false;
 const scriptLog = [];
 const dbArgs = ['--database-url-file', shellFile('owner.url', databaseUrl + '\n'), '--disable-tls-for-local-dev'];
 const environment = { PATH: process.env.PATH, RUST_LOG: 'warn' };
@@ -680,9 +679,8 @@ function agentFolder(name) {
   mkdirSync(dir, { mode: 0o700 });
   return dir;
 }
-function startAgent(dir, label, file) {
-  const args = ['portal', '--sinete', typedAddress, '--data-dir', dir, '--extra-ca', certificate('ca.pem'), '--manual-pairing'];
-  if (file) args.push('--output', file);
+function startAgent(dir, label) {
+  const args = ['pair', '--sinete', typedAddress, '--data-dir', dir, '--extra-ca', certificate('ca.pem'), '--manual-pairing'];
   return child(agent, args, label);
 }
 // RFC 4648 base32, lower case, no padding.
@@ -716,56 +714,36 @@ function deviceIdOf(dir) {
   return base32(createHash('sha256').update(spki).digest().subarray(0, 16));
 }
 // A loopback TCP relay in front of the gateway: the Edge address the discovery
-// document names. It forwards bytes untouched, and while it holds it keeps each
-// new connection unanswered, so that the test changes the person, the rule or
-// the device between the agent's portal list and its first request to the Edge.
+// document names. It forwards bytes untouched and counts connections: the agent
+// opens no portal, so nothing is expected to connect.
 async function startRelay(target) {
-  let holding = false;
-  const waiting = [];
+  let connections = 0;
   const sockets = new Set();
-  function forward(socket) {
+  const server = tcpServer(socket => {
+    connections++;
+    sockets.add(socket);
+    socket.on('error', () => socket.destroy());
     const upstream = tcpConnect(target, '127.0.0.1', () => {
       socket.pipe(upstream);
       upstream.pipe(socket);
-      socket.resume();
     });
     sockets.add(upstream);
     upstream.on('error', () => socket.destroy());
     upstream.on('close', () => socket.destroy());
     socket.on('close', () => upstream.destroy());
-  }
-  const server = tcpServer(socket => {
-    sockets.add(socket);
-    socket.pause();
-    socket.on('error', () => socket.destroy());
-    if (holding) waiting.push(socket);
-    else forward(socket);
   });
   const relayPort = await listen(server);
   return {
     port: relayPort,
-    hold() { holding = true; },
-    held: () => waiting.length,
-    release() {
-      holding = false;
-      for (const socket of waiting.splice(0)) forward(socket);
-    },
+    connections: () => connections,
     close() {
       for (const socket of sockets) socket.destroy();
       server.close();
     },
   };
 }
-async function agentSays(process, text, label, maxMs = 60000) {
-  await poll(() => {
-    if (process.stderr().includes(text)) return true;
-    if (process.instance.exitCode !== null) throw new Error('Agent exited before: ' + label);
-    return false;
-  }, maxMs);
-  check(true, label);
-}
-async function pairAgent(dir, member, label, file) {
-  const process = startAgent(dir, label, file);
+async function pairAgent(dir, member, label) {
+  const process = startAgent(dir, label);
   const shown = await poll(() => {
     if (process.instance.exitCode !== null) throw new Error('Agent exited before requesting pairing');
     return process.stderr().match(/Compare this code in Sinete: ([A-Z0-9-]{11})\s+(\S+)/);
@@ -798,6 +776,16 @@ async function pairAgent(dir, member, label, file) {
   process.device = device;
   return process;
 }
+// The pair command ends once the Sinete issued the device session: it exits
+// with success after printing the session, and the Vault holds one active
+// session for the computer.
+async function sessionOpened(process, label) {
+  const exit = await agentExit(process, label);
+  same(exit, 0, label + ': the pair command ended with success');
+  check(process.stderr().includes('Session opened for computer'), label + ': the agent reports the session it was given');
+  same(sql('SELECT count(*) FROM custody.agent_sessions WHERE device_id = ' + quote(process.device) + ' AND revoked_at IS NULL'), '1',
+    label + ': the Vault holds one active session for the computer');
+}
 // One administrator releases a computer: the Vault checks the lease, the
 // computer changes state and the ledger records it in the same transaction.
 async function releaseDevice(admin, adminIdentity, device, label) {
@@ -822,32 +810,6 @@ async function agentExit(process, label, maxMs = 120000) {
   if (match) scriptLog.push(label + ' failed: ' + match[1]);
   return exit;
 }
-const notReleased = 'Waiting for an administrator to release this computer.';
-const noPortals = 'Nothing is available for you on this computer yet.';
-async function portalGet(dir, member, label, shouldAllow) {
-  const file = certificate(label + '.body');
-  const process = await pairAgent(dir, member, label, file);
-  const exit = await agentExit(process, label);
-  if (shouldAllow) {
-    same(exit, 0, label + ': the real Sinete agent reached the mTLS portal');
-    same(readFileSync(file, 'utf8'), 'synthetic portal accepted the A1', label + ': the portal answered the A1 handshake');
-  } else {
-    check(exit !== 0, label + ': the real Sinete agent was denied on a fresh connection');
-    const failure = process.stderr();
-    const isMfaGate = label === 'requires-mfa';
-    same(failure.includes('Confirm your identity with SSO'), isMfaGate, label + ': the MFA prompt appears only for a rule requiring confirmation');
-    if (!isMfaGate) check(/HTTP 403/.test(failure), label + ': policy or the upstream denied the request');
-  }
-}
-// A released computer whose person has no usable rule gets an empty portal
-// list: the agent says nothing is available and waits, and reaches no portal.
-async function portalWaits(dir, member, label) {
-  const process = await pairAgent(dir, member, label);
-  await agentSays(process, noPortals, label + ': the agent is told that nothing is available for the person');
-  check(process.instance.exitCode === null, label + ': the agent waits instead of opening a connection to the Edge');
-  await stop(process.instance);
-}
-
 // WebAuthn, as a software authenticator.
 async function adminCredential(reviewer) {
   const { privateKey: credentialKey, publicKey: credentialPublic } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
@@ -951,34 +913,6 @@ function decodeEvent(hex) {
 function ledgerEvents(text) {
   const rows = sql("SELECT encode(payload,'hex') FROM public.ledger_entries WHERE position(convert_to(" + quote(text) + ",'UTF8') in payload) > 0 ORDER BY seq");
   return rows ? rows.split('\n').map(decodeEvent) : [];
-}
-function certificateUses() {
-  return ledgerEvents('sinete.certificate.used').filter(event => event.kind === 'sinete.certificate.used');
-}
-// Fields that say who used which A1 version, on which portal and device, under which rule revision.
-const useFields = ['action', 'algorithm', 'application_id', 'certificate_id', 'device', 'host', 'organization_id', 'session_id', 'usage_revision', 'version_id'];
-function assertUse(use, expected, label) {
-  same(use.actor, 'user:' + expected.user, label + ': the use names the user');
-  for (const field of useFields) check(use.attributes[field], label + ': the use records ' + field);
-  same(use.attributes.action, 'tls_client_auth', label + ': portal TLS client authentication');
-  same(use.attributes.organization_id, expected.organization, label + ': the use names the organization');
-  same(use.attributes.certificate_id, expected.certificate, label + ': the use names the certificate');
-  same(use.attributes.version_id, expected.version, label + ': the use names the A1 version');
-  same(use.attributes.application_id, appId, label + ': the use names the portal application');
-  same(use.attributes.host, portalHost, label + ': the use names the portal host');
-  same(use.attributes.device, mainDevice, label + ': the use names the device');
-  same(use.attributes.usage_revision, expected.revision, label + ': the use names the rule revision');
-}
-// Checks the newest certificate-use event right after a handshake, while
-// the grant revision it was authorized under is still the current one.
-function assertLatestUse(count, expected, label) {
-  const uses = certificateUses();
-  same(uses.length, count, label + ': one certificate-use event per portal handshake');
-  const revision = sql('SELECT revision FROM custody.a1_usage_grants WHERE active AND user_id = ' + quote(expected.user)
-    + ' AND certificate_id = ' + quote(expected.certificate) + ' AND version_id IS NULL'
-    + ' AND application_id = ' + quote(appId));
-  check(/^[1-9][0-9]*$/.test(revision), label + ': the used rule is published');
-  assertUse(uses.at(-1), { ...expected, revision }, label);
 }
 function stopIfInterrupted() {
   for (const process of children.values()) {
@@ -1128,12 +1062,6 @@ try {
   }, (req, res) => {
     const peer = req.socket.getPeerCertificate();
     if (req.socket.authorized && peer.raw && approvedFingerprints.has(hash(peer.raw).toString('hex'))) {
-      if (denyNext) {
-        denyNext = false;
-        spoofedDenials++;
-        res.writeHead(403, { 'x-sinete-auth-result': 'assurance-required' }).end();
-        return;
-      }
       hits++;
       res.end('synthetic portal accepted the A1');
     } else {
@@ -1167,15 +1095,16 @@ try {
   same((await admin.status()).role, 'admin', 'the administrator approval lease is active');
   out('PASS Vault gRPC, Edge behind the gateway on ALPN sinete-edge, and two software authenticators');
 
-  phase = 'Custody upload and access under an active rule';
+  phase = 'Custody upload, pairing, release and the session check';
   const adminIdentity = 'admin-mfa';
   const a1 = await importA1(admin, adminIdentity, 'create', 'a1');
   check(approvedFingerprints.has(a1.fingerprint), 'the persisted A1 fingerprint matches the independently generated leaf');
   const [rule, draft] = await registerRule(admin, adminIdentity, a1, memberId, 'provider_session');
+  await submit(admin, adminIdentity, rule, 'publish', draft);
   // The first computer: paired by the person, useless until one administrator
-  // releases it, and with only a draft it is offered no portal.
+  // releases it. The agent ends once the Vault issued its session.
   const mainDir = agentFolder('main');
-  const firstRun = await pairAgent(mainDir, member, 'draft-only');
+  const firstRun = await pairAgent(mainDir, member, 'main');
   mainDevice = firstRun.device;
   const folder = sineteFolder(mainDir);
   same(statSync(join(folder, 'device-key.pem')).mode & 0o777, 0o600, 'the device key file is closed to other users');
@@ -1183,9 +1112,8 @@ try {
   check(readFileSync(join(folder, 'device-key.pem'), 'utf8').includes('PRIVATE KEY'), 'the key lives on the computer');
   same(sql('SELECT count(*) FROM custody.devices WHERE device_id = ' + quote(mainDevice) + ' AND released_at IS NULL'), '1',
     'the Vault knows the computer by the id it derived, and it waits for release');
-  await agentSays(firstRun, notReleased, 'draft-only: the agent says the computer waits for an administrator');
+  await sessionOpened(firstRun, 'main');
   same(readdirSync(folder).sort(), ['device-cert.pem', 'device-key.pem', 'site.json'], 'the agent keeps its settings, key and certificate and no other file');
-  same(relay.held() + hits, 0, 'a computer nobody released reaches no Edge and no portal');
   const certificatePem = shellFile('main-device.pem', readFileSync(join(folder, 'device-cert.pem')));
   check(run(openssl, ['x509', '-in', certificatePem, '-noout', '-ext', 'subjectAltName,extendedKeyUsage']).includes('URI:urn:sinete:device:' + mainDevice),
     'the device certificate names the device the Vault derived');
@@ -1198,77 +1126,19 @@ try {
   same(sql('SELECT count(*) FROM custody.devices WHERE device_id = ' + quote(mainDevice) + ' AND released_at IS NULL'), '1',
     'a refused release leaves the computer waiting');
   await releaseDevice(admin, adminIdentity, mainDevice, 'release');
-  await agentSays(firstRun, noPortals, 'draft-only: once released the agent is told that no portal is available for the person');
-  same(hits, 0, 'a draft does not connect to the portal');
-  await stop(firstRun.instance);
-  await submit(admin, adminIdentity, rule, 'publish', draft);
-  await portalGet(mainDir, member, 'authorized', true);
-  same(hits, 1, 'the published rule lets the portal see the A1');
-  const firstVersion = { user: memberId, organization: org, certificate: a1.id, version: a1.version_id };
-  assertLatestUse(1, firstVersion, 'authorized');
-  denyNext = true;
-  await portalGet(mainDir, member, 'upstream-denial', false);
-  same(spoofedDenials, 1, 'a valid upstream 403 cannot urge the agent to prompt for MFA');
-  assertLatestUse(2, firstVersion, 'upstream-denial');
-  out('PASS import through the gateway, publication by one administrator, use by a paired SSO member without MFA');
-
-  phase = 'revocation, optional MFA and version change';
-  // The computer holds its portal list and waits at the Edge while the rule is
-  // withdrawn: the Edge refuses on the next use, whatever the agent was told.
-  relay.hold();
-  const holding = await pairAgent(mainDir, member, 'withdrawn');
-  await poll(() => {
-    if (holding.instance.exitCode !== null) throw new Error('Agent exited before reaching the Edge');
-    return relay.held() > 0;
-  }, 60000);
-  await submit(admin, adminIdentity, rule, 'withdraw', draft);
-  relay.release();
-  const withdrawnExit = await agentExit(holding, 'withdrawn');
-  check(withdrawnExit !== 0, 'withdrawn: the real Sinete agent was denied on a fresh connection');
-  check(/HTTP 403/.test(holding.stderr()) && !holding.stderr().includes('Confirm your identity with SSO'),
-    'withdrawn: the Edge denied the request and asked for no confirmation');
-  same(hits, 1, 'revocation takes effect on the next use');
-  await portalWaits(mainDir, member, 'withdrawn-list');
-  same(hits, 1, 'a withdrawn rule is no longer offered');
-  await confirm(admin, adminIdentity);
-  status(await admin.send(rule, { method: 'POST', accept: 'application/json', json: {
-    operation: 'set_confirmation', draft_id: draft, current_confirmation: 'provider_session', confirmation: 'verified_mfa',
-  } }), 204, 'the administrator selects recent MFA for this rule only');
-  await submit(admin, adminIdentity, rule, 'publish', draft);
-  await portalGet(mainDir, member, 'requires-mfa', false);
-  same(hits, 1, 'an MFA-gated rule rejects the same SSO session before confirmation');
-  await confirm(member, 'member-mfa');
-  const confirmed = await member.status();
-  same(confirmed.role, 'member', 'the member stays a member after confirming');
-  same(confirmed.privileged_until, null, 'the confirmation grants use, not a privileged lease');
-  await portalGet(mainDir, member, 'confirmed', true);
-  same(hits, 2, 'a recent user confirmation authorizes the selected rule');
-  assertLatestUse(3, firstVersion, 'confirmed');
-  const replacement = await importA1(admin, adminIdentity, 'update', 'a1-replacement', { id: a1.id, version_id: a1.version_id });
-  same(replacement.id, a1.id, 'the replacement keeps the certificate id');
-  check(replacement.version_id !== a1.version_id, 'the replacement is a new version');
-  // A rule names the certificate (decision G12): the renewal keeps it.
-  same(sql('SELECT count(*) FROM custody.a1_usage_grants WHERE active'), '1', 'the renewal left the one published rule in place');
-  await confirm(member, 'member-mfa');
-  await portalGet(mainDir, member, 'renewed', true);
-  same(hits, 3, 'the same rule authorizes the renewed A1 with no new rule');
-  assertLatestUse(4, { ...firstVersion, version: replacement.version_id }, 'renewed');
-  out('PASS revoked rule, MFA only where specified, and the rule follows the renewed A1');
+  same(sql('SELECT count(*) FROM custody.agent_sessions WHERE device_id = ' + quote(mainDevice) + ' AND revoked_at IS NULL'), '1',
+    'the release leaves the computer\'s session in force');
+  same(relay.connections() + hits, 0, 'the agent opens no portal: nothing reached the Edge address or the portal');
+  out('PASS import through the gateway, publication by one administrator, pairing, release and the device session');
 
   phase = 'device revocation';
-  // A second computer, released, with the person's rule behind it: it holds its
-  // portal list and waits at the Edge while the person revokes it.
+  // A second computer, paired and released: the person revokes it and its
+  // session ends.
   const revokedDir = agentFolder('revoked');
-  relay.hold();
-  const revokedAgent = await pairAgent(revokedDir, member, 'revoked', certificate('revoked.body'));
+  const revokedAgent = await pairAgent(revokedDir, member, 'revoked');
   const revokedDevice = revokedAgent.device;
-  await agentSays(revokedAgent, notReleased, 'revoked: the second computer waits for an administrator');
-  same(relay.held(), 0, 'revoked: the second computer reaches no Edge before its release');
+  await sessionOpened(revokedAgent, 'revoked');
   await releaseDevice(admin, adminIdentity, revokedDevice, 'release of the second computer');
-  await poll(() => {
-    if (revokedAgent.instance.exitCode !== null) throw new Error('Agent exited before reaching the Edge');
-    return relay.held() > 0;
-  }, 60000);
   const devices = await member.send('/devices');
   status(devices, 200, 'the operator opens the devices page');
   const revoking = forms(devices.body).find(fields => fields.action === 'revoke' && fields.device_id === revokedDevice);
@@ -1279,74 +1149,31 @@ try {
   check((await member.send(revocation.headers.location)).body.includes('Seu acesso a este computador foi encerrado.'), 'the page words the revocation');
   same(sql('SELECT count(*) FROM custody.agent_sessions WHERE device_id = ' + quote(revokedDevice) + ' AND revoked_at IS NULL'), '0',
     'no session of the computer remains active');
-  relay.release();
-  const revokedExit = await agentExit(revokedAgent, 'revoked');
-  check(revokedExit !== 0, 'the agent is refused with the revoked session');
-  const revokedFailure = revokedAgent.stderr();
-  check(revokedFailure.includes('Sinete no longer accepts this device session. Pair this device again.'),
-    'the agent reports the invalid session and asks to pair again');
-  check(revokedFailure.includes('the Sinete device session is no longer valid'), 'the agent ends with the invalid-session error');
-  check(!/HTTP 403/.test(revokedFailure) && !revokedFailure.includes('Confirm your identity with SSO'),
-    'an invalid session is reported apart from a policy denial or an MFA prompt');
-  same(hits, 3, 'the revoked session reaches no portal');
-  same(certificateUses().length, 4, 'the revoked session records no certificate use');
-  out('PASS released computer refused at the Edge once revoked, reported as an invalid session, with no new use');
+  out('PASS a released computer is revoked by its person and its session ends');
 
   phase = 'disabled user';
   const disabled = new Browser();
   status(await disabled.authenticate('member-disabled'), 200, 'a second member signs in');
   const disabledId = sql("SELECT user_id FROM custody.console_oidc_links WHERE subject = 'disabled-member'");
   check(/^[0-9a-f-]{36}$/.test(disabledId), 'the second member has a user id');
-  // The second member has no rule, so the computer is released but offered
-  // nothing and keeps asking the Vault; disabling the person ends that.
   const disabledAgent = await pairAgent(agentFolder('disabled'), disabled, 'disabled');
-  await agentSays(disabledAgent, notReleased, 'disabled: the computer of the second member waits for an administrator');
+  await sessionOpened(disabledAgent, 'disabled');
   await releaseDevice(admin, adminIdentity, disabledAgent.device, 'release of the disabled member computer');
-  await agentSays(disabledAgent, noPortals, 'disabled: the second member is offered no portal');
-  same(sql('SELECT count(*) FROM custody.agent_sessions WHERE device_id = ' + quote(disabledAgent.device) + ' AND revoked_at IS NULL'), '1',
-    'the second member holds one active device session');
   status(await member.send('/admin/users/' + disabledId + '/disable', { method: 'POST' }), 403, 'a member cannot disable a user');
   await confirm(admin, adminIdentity);
   const disabling = await admin.send('/admin/users/' + disabledId + '/disable', { method: 'POST' });
   status(disabling, 303, 'the Vault disables the user for an elevated administrator');
   same(disabling.headers.location, '/admin/users', 'disabling returns to the users page');
   status(await disabled.send('/auth/session-status', { accept: 'application/json' }), 401, 'a disabled user session is refused by the Console');
-  const disabledExit = await agentExit(disabledAgent, 'disabled');
-  check(disabledExit !== 0, 'the agent of a disabled user is refused');
-  const disabledFailure = disabledAgent.stderr();
-  check(disabledFailure.includes('Sinete no longer accepts this device session. Pair this device again.'),
-    'a disabled user device session is reported as invalid');
-  check(!/HTTP 403/.test(disabledFailure), 'a disabled user is not a policy denial');
-  same(hits, 3, 'the disabled user reaches no portal');
-  same(certificateUses().length, 4, 'the disabled user records no certificate use');
-  out('PASS a disabled user is refused by the Console and by the Vault portal list, with no new use');
+  same(hits, 0, 'the disabled user reached no portal');
+  out('PASS a disabled user is refused by the Console');
 
   phase = 'ledger verification';
   await cmd(firstVault, 'ledger', 'verify', '--database-url-file', consoleUrl, '--disable-tls-for-local-dev');
-  same(sql("SELECT count(*) FROM public.ledger_entries WHERE position(convert_to('sinete.certificate.used','UTF8') in payload) > 0"), '4',
-    'the ledger contains one certificate-use event for each portal handshake');
-  const decoded = certificateUses();
-  same(decoded.length, 4, 'every certificate-use payload decodes');
-  same(decoded.map(use => use.attributes.version_id), [a1.version_id, a1.version_id, a1.version_id, replacement.version_id],
-    'uses name the A1 version in force at each handshake');
-  for (const [index, use] of decoded.entries()) {
-    for (const field of useFields) check(use.attributes[field], 'use ' + (index + 1) + ' records ' + field);
-    same(use.actor, 'user:' + memberId, 'use ' + (index + 1) + ' names the user');
-    same(use.attributes.host, portalHost, 'use ' + (index + 1) + ' names the portal host');
-    same(use.attributes.device, mainDevice, 'use ' + (index + 1) + ' names the device');
-    same(use.attributes.certificate_id, a1.id, 'use ' + (index + 1) + ' names the certificate');
-  }
-  out('PASS four signed portal sessions naming user, certificate, A1 version, portal, device and rule revision, and verified audit chain');
-
-  phase = 'history page';
-  await confirm(admin, adminIdentity);
-  const history = await admin.send('/history');
-  status(history, 200, 'the administrator opens the history through the gateway');
-  check(history.body.includes('Certificado utilizado'), 'the history lists the certificate use');
-  check(history.body.includes(portalHost), 'the history names the synthetic portal host');
-  check(history.body.includes('title="' + replacement.version_id + '"'), 'the history names the A1 version of the latest use');
-  check(history.body.includes('<code>' + mainDevice + '</code>'), 'the history names the computer');
-  out('PASS administrator history names the portal host, A1 version and computer of the latest use');
+  same(ledgerEvents('console.device.released').filter(event => event.kind === 'console.device.released').length, 3, 'the ledger holds one release event for each released computer');
+  same(sql("SELECT count(*) FROM public.ledger_entries WHERE position(convert_to('sinete.certificate.used','UTF8') in payload) > 0"), '0',
+    'no certificate use was recorded: the agent signs nothing and opens no portal');
+  out('PASS the audit chain verifies and records the three releases');
   out('smoke: ' + assertions + ' assertions passed');
 } catch (error) {
   const message = error instanceof assert.AssertionError ? error.message.split('\n')[0]

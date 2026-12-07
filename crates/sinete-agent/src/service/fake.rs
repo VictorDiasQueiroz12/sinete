@@ -81,10 +81,6 @@ impl FakeHandler {
                 ErrorCode::UnknownPickRequest,
                 "no certificate choice is pending",
             )),
-            Request::OpenPortal => Response::Error(ErrorInfo::new(
-                ErrorCode::Unsupported,
-                "the demonstration agent has no portal",
-            )),
         }
     }
 }
