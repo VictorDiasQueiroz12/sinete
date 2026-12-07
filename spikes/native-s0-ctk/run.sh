@@ -102,6 +102,7 @@ if [ "$VARIANT" = control ]; then
   security unlock-keychain -p "" "$HOME/Library/Keychains/login.keychain-db" 2>&1 | tee -a "$OUT/summary.txt"
   perl -e 'alarm 60; exec @ARGV' -- security import "$W/leaf.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$PW" -A 2>&1 | tee -a "$OUT/summary.txt"
   perl -e 'alarm 60; exec @ARGV' -- security import "$W/inter.pem" -k "$HOME/Library/Keychains/login.keychain-db" -A 2>&1 | tee -a "$OUT/summary.txt"
+  security set-key-partition-list -S apple-tool:,apple:,unsigned: -s -k "" "$HOME/Library/Keychains/login.keychain-db" 2>&1 | tail -2 | tee -a "$OUT/summary.txt"
   security find-identity -v 2>&1 | tee -a "$OUT/summary.txt"
 else
 sec "register: install, launch the host app, pluginkit"
@@ -130,7 +131,7 @@ ps aux | grep -E 'ctkd|SinetePOC' | grep -v grep | tee -a "$OUT/summary.txt"
 fi
 
 sec "SecItemCopyMatching + signatures"
-"$BUILD/s0probe" "$W/probe" 2>&1 | tee "$OUT/probe.txt" | tee -a "$OUT/summary.txt"
+perl -e 'alarm 90; exec @ARGV' -- "$BUILD/s0probe" "$W/probe" 2>&1 | tee "$OUT/probe.txt" | tee -a "$OUT/summary.txt"
 for f in "$W"/probe/*.sig; do
   [ -e "$f" ] || continue
   n=$(basename "$f" .sig)
