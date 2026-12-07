@@ -553,6 +553,46 @@ mod protection_tests {
         }
     }
 
+    /// The requests are those of the generated case file, the same ones the
+    /// gateway's test replays against NGINX. They pass the origin checks, so one
+    /// without a route answers 404 or 405.
+    #[tokio::test]
+    async fn console_serves_every_route_the_table_sends_it() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../deploy/custody-gateway/route-cases.json");
+        let file = std::fs::read_to_string(path).unwrap();
+        let file: serde_json::Value = serde_json::from_str(&file).unwrap();
+        let app = sso_router();
+        let has_route = async |method: &str, target: &str| {
+            let request = Request::builder()
+                .method(method)
+                .uri(target)
+                .header(header::ORIGIN, "https://console.example.test")
+                .body(Body::empty())
+                .unwrap();
+            let status = app.clone().oneshot(request).await.unwrap().status();
+            !matches!(
+                status,
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            )
+        };
+        let mut seen = 0;
+        for case in file["cases"].as_array().unwrap() {
+            let class = case["expect"].as_str().unwrap_or_default();
+            if file["classes"][class]["upstream"] != "console" {
+                continue;
+            }
+            let method = case["method"].as_str().unwrap();
+            let target = case["target"].as_str().unwrap();
+            assert!(has_route(method, target).await, "{}", case["name"]);
+            seen += 1;
+        }
+        assert!(seen >= 28, "only {seen} cases go to the Console");
+        for (method, target) in [("GET", "/unknown"), ("POST", "/unknown"), ("POST", "/")] {
+            assert!(!has_route(method, target).await, "{method} {target}");
+        }
+    }
+
     #[tokio::test]
     async fn a1_delete_rejects_missing_wrong_and_duplicate_origins() {
         let app = sso_router();

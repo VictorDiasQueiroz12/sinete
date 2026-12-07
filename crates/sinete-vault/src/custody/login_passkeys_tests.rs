@@ -28,12 +28,12 @@ use uuid::Uuid;
 
 use super::{login_http::LoginSlot, login_passkeys_http::validate_approval, tests::TestMount, *};
 
-const ORIGIN: &str = "https://console.example.test";
+pub(super) const ORIGIN: &str = "https://console.example.test";
 const APPROVAL: &str = "/internal/login/approval";
 const START: &str = "/account/passkeys/start";
 const FINISH: &str = "/account/passkeys";
 
-fn peer(name: &str) -> Arc<TlsInfo> {
+pub(super) fn peer(name: &str) -> Arc<TlsInfo> {
     let key = KeyPair::generate().unwrap();
     let certificate = CertificateParams::new(vec![name.to_owned()])
         .unwrap()
@@ -44,7 +44,7 @@ fn peer(name: &str) -> Arc<TlsInfo> {
     Arc::new(info)
 }
 
-fn router(mount: &TestMount, with_login: bool) -> Router {
+pub(super) fn router(mount: &TestMount, with_login: bool) -> Router {
     router_with_permits(mount, with_login, 2)
 }
 

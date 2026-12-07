@@ -29,3 +29,6 @@ mod login_tests;
 
 #[cfg(test)]
 mod login_passkeys_tests;
+
+#[cfg(test)]
+mod gateway_routes_tests;

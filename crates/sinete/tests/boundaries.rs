@@ -16,6 +16,8 @@
 //! 6. A fourth source scan: the server crates read exactly three environment
 //!    variables, `SINETE_CONFIG`, `SINETE_LOG_FORMAT` and `RUST_LOG` (see
 //!    [`environment_reads`]).
+//! 7. The routes the vault and the console register are the routes of
+//!    `sinete_core::routes`, in both directions (see [`route_disagreements`]).
 //!
 //! All dependency kinds count the same: normal, build and dev. Today no
 //! workspace crate has a build or dev dependency on another workspace crate,
@@ -25,6 +27,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+use sinete_core::routes::{Method, ROUTES, Route, Segment, Upstream};
 
 const APACHE: &str = "Apache-2.0";
 const AGPL: &str = "AGPL-3.0-only";
@@ -1035,4 +1039,294 @@ fn the_environment_scan_skips_tests_comments_build_scripts_and_the_pc_side() {
         environment_reads("crates/sinete-vault/src/x.rs", source),
         ["A"]
     );
+}
+
+// ---------------------------------------------------------------------------
+// Rule 7: the routes the vault and the console register.
+// ---------------------------------------------------------------------------
+
+/// Paths only the platform's probes and the other process call. The gateway
+/// does not route them, so they are not in the table.
+const INTERNAL_PATHS: &[(&str, Upstream)] = &[
+    ("/livez", Upstream::Vault),
+    ("/readyz", Upstream::Vault),
+    ("/a1/delete", Upstream::Vault),
+    ("/internal/login/approval", Upstream::Vault),
+    ("/internal/login/devices", Upstream::Vault),
+    ("/internal/login/policy", Upstream::Vault),
+    ("/internal/login/ready", Upstream::Vault),
+    ("/internal/login/session", Upstream::Vault),
+    ("/livez", Upstream::Console),
+    ("/readyz", Upstream::Console),
+];
+
+/// Ways to add routes that the scan does not follow.
+const UNREADABLE_ROUTERS: &[&str] = &[
+    ".nest(",
+    ".nest_service(",
+    ".route_service(",
+    ".fallback(",
+    ".fallback_service(",
+];
+
+/// The non-test source files of one crate, as `(path, text)`.
+type Sources = Vec<(String, String)>;
+
+/// Reads the non-test code under `directory`. `test_support.rs` is a
+/// `#[cfg(test)]` module in a file of its own.
+fn sources(directory: &str) -> Sources {
+    let root = repository_root();
+    let mut files = Vec::new();
+    rust_files(&root.join(directory), &mut files).unwrap_or_default();
+    let mut read = Vec::new();
+    for file in files {
+        let path = file
+            .strip_prefix(&root)
+            .unwrap_or(&file)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if is_test_file(&path) || path.ends_with("/test_support.rs") || path.contains("_tests/") {
+            continue;
+        }
+        let contents = std::fs::read_to_string(&file).unwrap_or_default();
+        read.push((path, non_test_lines(&contents).join("\n")));
+    }
+    read
+}
+
+/// The arguments of a call, given the text after its `(`.
+fn arguments(text: &str) -> Option<Vec<&str>> {
+    let mut found = Vec::new();
+    let (mut depth, mut start, mut quoted) = (0_usize, 0, false);
+    let mut characters = text.char_indices();
+    while let Some((at, c)) = characters.next() {
+        match c {
+            '\\' if quoted => {
+                characters.next();
+            }
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' | '[' | '{' => depth += 1,
+            ')' if depth == 0 => {
+                found.push(text[start..at].trim());
+                found.retain(|argument| !argument.is_empty());
+                return Some(found);
+            }
+            ')' | ']' | '}' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                found.push(text[start..at].trim());
+                start = at + 1;
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The methods of a method router such as `get(page).post(change)`.
+fn handled_methods(expression: &str) -> Option<Vec<String>> {
+    let mut methods = Vec::new();
+    let mut rest = expression;
+    while !rest.is_empty() {
+        let (name, after) = rest.split_once('(')?;
+        let name = name.trim().trim_start_matches('.');
+        let name = name.rsplit("::").next().unwrap_or(name);
+        if !["get", "post", "put", "patch", "delete", "head", "options"].contains(&name) {
+            return None;
+        }
+        methods.push(name.to_uppercase());
+        let length = arguments(after).and_then(|_| closing(after))?;
+        rest = after[length + 1..].trim();
+    }
+    (!methods.is_empty()).then_some(methods)
+}
+
+/// Where the `)` of a call is, given the text after its `(`.
+fn closing(text: &str) -> Option<usize> {
+    text.match_indices(')')
+        .map(|(at, _)| at)
+        .find(|at| arguments(&text[..=*at]).is_some())
+}
+
+/// The value of the string constant `name` in `text`.
+fn constant(text: &str, name: &str) -> Option<String> {
+    text.match_indices(&format!("const {name}:"))
+        .find_map(|(at, _)| {
+            let (kind, value) = text[at..].split_once('=')?;
+            kind.trim_end().ends_with("str").then_some(value)
+        })
+        .and_then(literal_at_start)
+}
+
+/// The path an argument of `.route` names: a literal, a constant of the same
+/// file or of the module it is qualified with, or a constant whose name has one
+/// value in the crate.
+fn route_path(sources: &Sources, text: &str, argument: &str) -> Option<String> {
+    if argument.starts_with('"') {
+        return literal_at_start(argument);
+    }
+    let (module, name) = match argument.rsplit_once("::") {
+        Some((module, name)) => (module.rsplit("::").next(), name),
+        None => (None, argument),
+    };
+    if let Some(module) = module {
+        let file = format!("/{module}.rs");
+        let own = sources
+            .iter()
+            .filter(|(path, _)| path.ends_with(&file))
+            .find_map(|(_, text)| constant(text, name));
+        if own.is_some() {
+            return own;
+        }
+    } else if let Some(own) = constant(text, name) {
+        return Some(own);
+    }
+    let values: BTreeSet<String> = sources
+        .iter()
+        .filter_map(|(_, text)| constant(text, name))
+        .collect();
+    (values.len() == 1)
+        .then(|| values.into_iter().next())
+        .flatten()
+}
+
+/// `path` with the names of its parameters left out, as in `/users/{}/disable`.
+fn without_names(path: &str) -> String {
+    path.split('/')
+        .map(|part| if part.starts_with('{') { "{}" } else { part })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A route's path in the form [`without_names`] gives.
+fn table_path(route: &Route) -> String {
+    let parts: Vec<&str> = route
+        .path
+        .iter()
+        .map(|segment| match segment {
+            Segment::Lit(text) => text,
+            _ => "{}",
+        })
+        .collect();
+    format!("/{}", parts.join("/"))
+}
+
+/// Compares the `.route(...)` calls in `sources`, the code of `upstream`, with
+/// the route table. Returns one message per route that only one of them has and
+/// per call the scan cannot read. `HEAD` is left out: axum answers it wherever
+/// `GET` is registered.
+fn route_disagreements(upstream: Upstream, sources: &Sources) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut served = BTreeSet::new();
+    for (file, text) in sources {
+        for call in UNREADABLE_ROUTERS {
+            if text.contains(call) {
+                problems.push(format!("{file}: {call}...) is not followed by this scan"));
+            }
+        }
+        for (at, call) in text.match_indices(".route(") {
+            let after = &text[at + call.len()..];
+            let arguments = arguments(after).unwrap_or_default();
+            let read = match arguments.as_slice() {
+                [path, handlers] => route_path(sources, text, path).zip(handled_methods(handlers)),
+                _ => None,
+            };
+            let Some((path, methods)) = read else {
+                let start: String = after.chars().take(60).collect();
+                problems.push(format!("{file}: cannot read .route({start:?}"));
+                continue;
+            };
+            if INTERNAL_PATHS.contains(&(path.as_str(), upstream)) {
+                continue;
+            }
+            let path = without_names(&path);
+            served.extend(methods.into_iter().map(|method| (path.clone(), method)));
+        }
+    }
+    let table: BTreeSet<(String, String)> = ROUTES
+        .iter()
+        .filter(|route| route.class.upstream() == upstream)
+        .flat_map(|route| {
+            let methods = route
+                .methods
+                .iter()
+                .filter(|method| **method != Method::Head);
+            methods.map(|method| (table_path(route), method.as_str().to_owned()))
+        })
+        .collect();
+    for (path, method) in served.difference(&table) {
+        problems.push(format!("{method} {path} is served but not in the table"));
+    }
+    for (path, method) in table.difference(&served) {
+        problems.push(format!("{method} {path} is in the table but not served"));
+    }
+    problems
+}
+
+#[test]
+fn vault_serves_no_gateway_route_missing_from_the_table() {
+    let sources = sources("crates/sinete-vault/src");
+    let problems = route_disagreements(Upstream::Vault, &sources);
+    assert!(
+        problems.is_empty(),
+        "the vault:\n- {}",
+        problems.join("\n- ")
+    );
+}
+
+#[test]
+fn console_serves_no_public_route_missing_from_the_table() {
+    let sources = sources("crates/sinete-site/src");
+    let problems = route_disagreements(Upstream::Console, &sources);
+    assert!(
+        problems.is_empty(),
+        "the console:\n- {}",
+        problems.join("\n- ")
+    );
+}
+
+#[test]
+fn a_route_only_an_upstream_knows_is_found() {
+    for (upstream, directory) in [
+        (Upstream::Vault, "crates/sinete-vault/src"),
+        (Upstream::Console, "crates/sinete-site/src"),
+    ] {
+        let problems = |added: &str| {
+            let mut sources = sources(directory);
+            sources.push((format!("{directory}/added.rs"), added.to_owned()));
+            route_disagreements(upstream, &sources)
+        };
+        for added in [
+            "router.route(\"/new\", get(page))",
+            "router.route(\n    \"/new\",\n    axum::routing::get(|| async { f(\")\") }),\n)",
+            "const NEW: &str = \"/new\";\nrouter.route(NEW, get(page))",
+            "router.route(\"/new\", get(page)).route(\"/livez\", get(ok))",
+        ] {
+            let found = problems(added);
+            assert_eq!(
+                found,
+                ["GET /new is served but not in the table"],
+                "{added}"
+            );
+        }
+        assert_eq!(
+            problems("router.route(\"/new/{id}\", get(page).put(change))"),
+            [
+                "GET /new/{} is served but not in the table",
+                "PUT /new/{} is served but not in the table",
+            ]
+        );
+        for added in [
+            "router.route(UNKNOWN, get(page))",
+            "router.route(&format!(\"/{x}\"), get(page))",
+            "router.route(\"/new\", any(page))",
+            "router.route(\"/new\", handlers)",
+            "router.nest(\"/new\", other)",
+            "router.fallback(page)",
+        ] {
+            assert_eq!(problems(added).len(), 1, "{added}: {:?}", problems(added));
+        }
+    }
+    let nothing = route_disagreements(Upstream::Vault, &Vec::new());
+    assert!(nothing.contains(&"POST /a1 is in the table but not served".to_owned()));
 }
