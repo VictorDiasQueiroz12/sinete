@@ -7,16 +7,16 @@
 //! The wrapping key itself never leaves this crate; the login code receives a
 //! [`LoginPendingKey`], which can only seal and open.
 
-use std::{fmt, sync::Arc};
+use std::fmt;
+use std::sync::Arc;
 
-use aws_lc_rs::{
-    aead::{AES_256_GCM_SIV, Aad, NONCE_LEN, Nonce, RandomizedNonceKey},
-    hkdf::{HKDF_SHA256, KeyType, Salt},
-};
+use aws_lc_rs::aead::{AES_256_GCM_SIV, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
+use aws_lc_rs::hkdf::{HKDF_SHA256, KeyType, Salt};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{A1Error, envelope::KEY_LEN};
+use super::A1Error;
+use super::envelope::KEY_LEN;
 
 /// Purpose label of the HKDF `info` input. It is fixed in code: a key derived
 /// for another purpose from the same wrapping key must use another label.

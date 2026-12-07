@@ -2,15 +2,16 @@ mod compat;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::{rsa, signature::KeyPair as _};
-use der::{Decode, Reader, Tag, Tagged, asn1::AnyRef, oid::ObjectIdentifier};
+use aws_lc_rs::rsa;
+use aws_lc_rs::signature::KeyPair as _;
+use der::asn1::AnyRef;
+use der::oid::ObjectIdentifier;
+use der::{Decode, Reader, Tag, Tagged};
 use ribergshamra_core::Error as Pkcs12Error;
 use ribergshamra_pkcs12::{Pkcs12Contents, Pkcs12Limits, PrivateKeyDer, parse_pkcs12_with_limits};
 use secrecy::{ExposeSecret, SecretString};
-use x509_cert::{
-    Certificate,
-    ext::pkix::{BasicConstraints, KeyUsage},
-};
+use x509_cert::Certificate;
+use x509_cert::ext::pkix::{BasicConstraints, KeyUsage};
 
 use super::A1Error;
 
