@@ -531,7 +531,7 @@ impl CertificateStore {
     /// # Errors
     ///
     /// [`StoreError::Change`] if the id or the chain is not valid or a
-    /// store refuses. [\`StoreError::Rollback\`] if a partial install cannot
+    /// store refuses. [`StoreError::Rollback`] if a partial install cannot
     /// be fully undone.
     pub fn install(&self, id: &str, label: &str, chain: &[Vec<u8>]) -> Result<(), StoreError> {
         let (leaf, intermediates) = chain.split_first().ok_or(StoreError::Change)?;
