@@ -70,21 +70,16 @@ SmartScreen reputation, Smart App Control and WDAC policy can affect a
 signed download.
 
 Restrict creation, update and deletion of `v*` tags with a GitHub ruleset.
-Configure the `release` Actions environment for those tags, with required
-reviewers. Add one complete signing configuration as environment secrets.
+Configure the `release` Actions environment for those tags with required
+reviewers. Add `SIGNPATH_API_TOKEN` as an environment secret for the SignPath
+submitter. Add `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG` and
+`SIGNPATH_SIGNING_POLICY_SLUG` as repository variables in GitHub Actions.
 
-| Service | Environment secrets |
-| --- | --- |
-| SignPath (preferred) | `SIGNPATH_API_TOKEN`, `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_SIGNING_POLICY_SLUG` |
-| SSL.com eSigner | `ESIGNER_USERNAME`, `ESIGNER_PASSWORD`, `ESIGNER_TOTP_SECRET`, `ESIGNER_CREDENTIAL_ID` |
-
-Apply to [SignPath Foundation](https://signpath.org/terms) with a public
-signing policy and named approvers, or buy a publicly trusted
-[SSL.com OV code-signing certificate](https://www.ssl.com/products/software-integrity/code-signing/ov/)
-and enroll it in [eSigner](https://www.ssl.com/guide/esigner-pricing-for-code-signing/)
-with automated TOTP. In SignPath, authorize the
+Apply to [SignPath Foundation](https://signpath.org/terms) with the project's
+[Code signing policy](code-signing-policy.md). Authorize the
 [GitHub trusted build integration](https://docs.signpath.io/trusted-build-systems/github)
-for this repository and restrict it to the protected release tags and workflow.
+for this public repository. Restrict the SignPath pipeline policy to
+GitHub-hosted runners, the protected version tags and the release workflow.
 Create two ZIP-root artifact configurations in the signing project:
 
 - `windows-payload` signs `sinete-agent-ui.exe`, `sinete-agent.exe`,
@@ -94,10 +89,10 @@ Create two ZIP-root artifact configurations in the signing project:
 Use the same publicly trusted publisher certificate with SHA-256 Authenticode
 and RFC 3161 timestamps for both configurations. Enforce the `Sinete`
 product name and its mapped MSI ProductVersion in both signing configurations.
-The workflow verifies the signed payload, packages it, signs the MSI and verifies it with
+The workflow verifies the signed payload, packages it, signs the MSI and
+verifies it with
 `signtool verify /pa /all /tw`. Hosted smoke installs the same MSI on Windows
-Server 2022 and 2025 and verifies the installed signatures. If a signing
-configuration is unavailable, the unsigned workflow artifact is available
+Server 2022 and 2025 and verifies the installed signatures. If SignPath is unconfigured, the unsigned workflow artifact is available
 for CI testing and the release asset check blocks the draft.
 
 Set up licensed x64 client VMs for Windows 10 and 11. Use a supported servicing
