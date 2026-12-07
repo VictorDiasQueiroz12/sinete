@@ -154,6 +154,7 @@ struct Shared {
     chain: Vec<String>,
     seen: Mutex<Vec<Seen>>,
     refuse: AtomicBool,
+    requires_confirmation: AtomicBool,
 }
 
 /// A fake agent and a fake Vault behind the real pipe server.
@@ -173,6 +174,7 @@ impl FakeAgent {
             chain: chain.iter().map(|der| STANDARD.encode(der)).collect(),
             seen: Mutex::new(Vec::new()),
             refuse: AtomicBool::new(false),
+            requires_confirmation: AtomicBool::new(false),
         });
         let (stop, stopped) = tokio::sync::oneshot::channel();
         let (ready_tx, ready_rx) = mpsc::channel();
@@ -280,7 +282,14 @@ fn respond(state: &Shared, request: Request, caller: &ClientIdentity) -> Respons
             certificate_id,
             algorithm,
             digest,
+            silent,
         } if certificate_id == state.id => {
+            if silent && state.requires_confirmation.load(Ordering::SeqCst) {
+                return Response::Error {
+                    code: ErrorCode::SilentContext,
+                    message: "needs confirmation".to_owned(),
+                };
+            }
             let Ok(digest) = URL_SAFE_NO_PAD.decode(digest) else {
                 return not_ready();
             };
@@ -326,7 +335,7 @@ fn the_client_gets_the_chain_and_six_valid_signatures_and_the_agent_sees_the_cal
     assert_eq!(chain, vec![pki.leaf_der.clone(), pki.ca_der.clone()]);
     for scheme in Scheme::ALL {
         let (message, digest) = message_and_digest(scheme);
-        let signature = client::sign(&id, scheme, &digest).unwrap();
+        let signature = client::sign(&id, scheme, &digest, false).unwrap();
         assert!(
             verifies(&pki.leaf_key, scheme, &message, &signature),
             "{scheme:?}"
@@ -368,12 +377,12 @@ fn the_client_reports_what_the_agent_refuses_and_an_absent_agent() {
             Err(ClientError::Agent(ErrorCode::NotReady))
         );
         assert_eq!(
-            client::sign("another-id", Scheme::Pkcs1Sha256, &digest),
+            client::sign("another-id", Scheme::Pkcs1Sha256, &digest, false),
             Err(ClientError::Agent(ErrorCode::NotReady))
         );
         agent.shared.refuse.store(true, Ordering::SeqCst);
         assert_eq!(
-            client::sign(&id, Scheme::Pkcs1Sha256, &digest),
+            client::sign(&id, Scheme::Pkcs1Sha256, &digest, false),
             Err(ClientError::Agent(ErrorCode::Denied))
         );
         assert!(agent.seen().is_empty());
@@ -812,6 +821,15 @@ fn ksp_signs_pkcs1_and_pss_through_ncrypt_and_the_pipe() {
         &message,
         &signature
     ));
+
+    agent
+        .shared
+        .requires_confirmation
+        .store(true, Ordering::SeqCst);
+    assert_eq!(
+        ncrypt_sign(direct, Scheme::Pkcs1Sha256, None, "SHA256", &digest, 0x40),
+        Err(status(0x8009_0022))
+    );
 
     // The agent got each digest and scheme unchanged, 13 requests in all.
     let seen = agent.seen();

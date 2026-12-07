@@ -157,8 +157,9 @@ pub(crate) fn sign(
     certificate_id: &str,
     scheme: Scheme,
     digest: &[u8],
+    silent: bool,
 ) -> Result<Vec<u8>, ClientError> {
-    exchange(&Request::sign(certificate_id, scheme, digest))?
+    exchange(&Request::sign(certificate_id, scheme, digest, silent))?
         .signature_bytes()
         .ok_or(ClientError::Protocol)
 }

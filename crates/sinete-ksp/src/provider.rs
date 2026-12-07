@@ -44,6 +44,7 @@ const NTE_BAD_ALGID: Status = 0x8009_0008_u32.cast_signed();
 const NTE_FAIL: Status = 0x8009_0020_u32.cast_signed();
 const NTE_PERM: Status = 0x8009_0010_u32.cast_signed();
 const NTE_USER_CANCELLED: Status = 0x8009_0036_u32.cast_signed();
+const NTE_SILENT_CONTEXT: Status = 0x8009_0022_u32.cast_signed();
 const NTE_DEVICE_NOT_READY: Status = 0x8009_0030_u32.cast_signed();
 
 const NCRYPT_IMPL_SOFTWARE_FLAG: u32 = 0x2;
@@ -82,6 +83,7 @@ fn wide_bytes(text: &str) -> Vec<u8> {
 /// What the agent's refusal means to the program that called.
 fn status_of(error: ClientError) -> Status {
     match error {
+        ClientError::Agent(ErrorCode::SilentContext) => NTE_SILENT_CONTEXT,
         ClientError::Agent(ErrorCode::Declined) => NTE_USER_CANCELLED,
         ClientError::Agent(ErrorCode::Denied | ErrorCode::Budget) => NTE_PERM,
         ClientError::Agent(ErrorCode::BadRequest) => NTE_INVALID_PARAMETER,
@@ -339,7 +341,8 @@ unsafe extern "system" fn sign_hash(
     // SAFETY: `hash` is non-null and the caller guarantees `hash_len`
     // readable bytes; `hash_len` equals the scheme's digest length.
     let digest = unsafe { std::slice::from_raw_parts(hash, digest_len) };
-    let signature = match client::sign(&key.id, chosen, digest) {
+    let silent = flags & scheme::NCRYPT_SILENT_FLAG != 0;
+    let signature = match client::sign(&key.id, chosen, digest, silent) {
         Ok(signature) => signature,
         Err(error) => return status_of(error),
     };

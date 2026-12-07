@@ -114,6 +114,21 @@ impl Confirm {
             .await
     }
 
+    /// Checks for an open window without creating or joining a question.
+    pub fn is_open(&self, certificate_id: &str, caller: &Caller) -> bool {
+        let slot = Slot {
+            certificate_id: certificate_id.to_owned(),
+            caller: caller.clone(),
+        };
+        slot.shared()
+            && self.state().is_some_and(|state| {
+                state
+                    .open
+                    .get(&slot)
+                    .is_some_and(|until| *until > Instant::now())
+            })
+    }
+
     /// Whether the use of the certificate `certificate_id` (shown as
     /// `label`) by `caller` is allowed now: at once inside the open window
     /// of that certificate and caller, otherwise after the person answers.

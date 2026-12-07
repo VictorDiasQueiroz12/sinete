@@ -46,17 +46,21 @@ pub enum Request {
         algorithm: Scheme,
         /// The digest, unpadded base64url.
         digest: String,
+        /// Whether the caller forbids prompting for confirmation.
+        #[serde(default)]
+        silent: bool,
     },
 }
 
 impl Request {
     /// A signing request for `digest`.
     #[must_use]
-    pub fn sign(certificate_id: &str, algorithm: Scheme, digest: &[u8]) -> Self {
+    pub fn sign(certificate_id: &str, algorithm: Scheme, digest: &[u8], silent: bool) -> Self {
         Self::Sign {
             certificate_id: certificate_id.to_owned(),
             algorithm,
             digest: URL_SAFE_NO_PAD.encode(digest),
+            silent,
         }
     }
 }
@@ -101,6 +105,8 @@ pub enum ErrorCode {
     NotReady,
     /// The person said no, or did not answer.
     Declined,
+    /// The caller forbids prompting and has no open confirmation window.
+    SilentContext,
     /// The Vault decided no.
     Denied,
     /// The signature budget is spent.
@@ -253,11 +259,12 @@ mod tests {
     #[test]
     fn requests_have_the_json_the_broker_reads() {
         let digest = [0xfb_u8; 32];
-        let sign = Request::sign("cert-1", Scheme::PssSha256, &digest);
+        let sign = Request::sign("cert-1", Scheme::PssSha256, &digest, true);
         let json: serde_json::Value = serde_json::to_value(&sign).unwrap();
         assert_eq!(json["type"], "sign");
         assert_eq!(json["certificate_id"], "cert-1");
         assert_eq!(json["algorithm"], "rsa-pss-sha256");
+        assert_eq!(json["silent"], true);
         // Unpadded base64url: 32 bytes are 43 characters, no '+', '/' or '='.
         let text = json["digest"].as_str().unwrap();
         assert_eq!(text.len(), 43);
@@ -313,7 +320,7 @@ mod tests {
 
     #[test]
     fn debug_output_holds_no_digest_and_no_signature() {
-        let sign = Request::sign("cert-1", Scheme::Pkcs1Sha256, &[7_u8; 32]);
+        let sign = Request::sign("cert-1", Scheme::Pkcs1Sha256, &[7_u8; 32], false);
         let text = format!("{sign:?}");
         assert!(!text.contains(&URL_SAFE_NO_PAD.encode([7_u8; 32])));
         assert!(text.contains("redacted"));

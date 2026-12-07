@@ -73,6 +73,9 @@ pub enum BrokerRequest {
         /// The digest, unpadded base64url, of the length of the scheme's
         /// hash.
         digest: String,
+        /// Whether the caller forbids prompting for confirmation.
+        #[serde(default)]
+        silent: bool,
     },
 }
 
@@ -116,6 +119,8 @@ pub enum BrokerErrorCode {
     NotReady,
     /// The person said no, or did not answer.
     Declined,
+    /// The caller forbids prompting and has no open confirmation window.
+    SilentContext,
     /// The Vault decided no.
     Denied,
     /// The signature budget is spent.
@@ -191,6 +196,7 @@ fn failure(code: BrokerErrorCode) -> BrokerResponse {
     let message = match code {
         BrokerErrorCode::NotReady => "the certificate is not available now",
         BrokerErrorCode::Declined => "the use of the certificate was not confirmed",
+        BrokerErrorCode::SilentContext => "the caller requires an open confirmation window",
         BrokerErrorCode::Denied => "the Sinete refused to sign",
         BrokerErrorCode::Budget => "too many signatures; try again later",
         BrokerErrorCode::Unavailable => "the Sinete cannot answer now",
@@ -216,6 +222,8 @@ pub struct GatewaySign {
     /// Who is asking, for the confirmation window: from the policy and what
     /// the system said, never from what the caller said.
     pub caller: Caller,
+    /// Whether the caller forbids prompting for confirmation.
+    pub silent: bool,
 }
 
 impl fmt::Debug for GatewaySign {
@@ -236,6 +244,8 @@ pub enum GatewayError {
     NotReady,
     /// The person said no, or did not answer.
     Declined,
+    /// The caller forbids prompting and has no open confirmation window.
+    SilentContext,
     /// The Vault decided no.
     Denied(DenyReason),
     /// The signature budget is spent.
@@ -253,6 +263,7 @@ impl GatewayError {
         match self {
             Self::NotReady => BrokerErrorCode::NotReady,
             Self::Declined => BrokerErrorCode::Declined,
+            Self::SilentContext => BrokerErrorCode::SilentContext,
             Self::Denied(_) => BrokerErrorCode::Denied,
             Self::Budget => BrokerErrorCode::Budget,
             Self::Unavailable => BrokerErrorCode::Unavailable,
@@ -363,6 +374,7 @@ impl Broker {
                 certificate_id,
                 algorithm,
                 digest,
+                silent,
             } => {
                 let Some(digest) = URL_SAFE_NO_PAD
                     .decode(digest)
@@ -377,6 +389,7 @@ impl Broker {
                     digest,
                     program: program.cloned(),
                     caller: caller.clone(),
+                    silent,
                 };
                 match self.gateway.sign(request).await {
                     Ok(signature) => BrokerResponse::Signature {
