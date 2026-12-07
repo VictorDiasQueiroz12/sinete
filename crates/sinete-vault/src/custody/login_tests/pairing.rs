@@ -41,7 +41,7 @@ fn computer(label: &str) -> (String, Vec<u8>, String) {
 }
 
 /// The device id the Vault gives the computer `label`.
-fn dev(label: &str) -> String {
+pub(super) fn dev(label: &str) -> String {
     computer(label).2
 }
 
@@ -319,7 +319,7 @@ fn pair_values() -> (String, String) {
 }
 
 /// What the agent sends, as the gateway peer, with no browser headers.
-async fn machine(h: &Harness, app: &Replica, path: &str, body: &Value) -> Reply {
+pub(super) async fn machine(h: &Harness, app: &Replica, path: &str, body: &Value) -> Reply {
     app.send(call(
         "POST",
         path,
@@ -390,7 +390,7 @@ async fn approve(h: &Harness, app: &Replica, person: &Seeded, pairing: &Pairing)
 
 /// Pairs `device` for `person`, has an administrator release it (straight in
 /// the table) and returns the token the machine got.
-async fn pair(h: &Harness, app: &Replica, person: &Seeded, device: &str) -> String {
+pub(super) async fn pair(h: &Harness, app: &Replica, person: &Seeded, device: &str) -> String {
     let pairing = begin_pairing(h, app, device).await;
     assert_eq!(
         approve(h, app, person, &pairing).await.status,
@@ -1511,7 +1511,12 @@ async fn administrator(h: &Harness) -> Seeded {
 }
 
 /// Pairs `device` for `person`: start, confirm, redeem. Nobody releases it.
-async fn pair_unreleased(h: &Harness, app: &Replica, person: &Seeded, device: &str) -> String {
+pub(super) async fn pair_unreleased(
+    h: &Harness,
+    app: &Replica,
+    person: &Seeded,
+    device: &str,
+) -> String {
     let pairing = begin_pairing(h, app, device).await;
     assert_eq!(
         approve(h, app, person, &pairing).await.status,

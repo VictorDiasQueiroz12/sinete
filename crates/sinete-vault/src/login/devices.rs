@@ -136,8 +136,9 @@ pub(crate) async fn record_pairing(
 ) -> Result<(), PairingError> {
     let written = sqlx::query(
         "INSERT INTO custody.devices AS d
-             (organization_id, device_id, public_key_sha256, name, os, remote_addr, first_paired_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+             (organization_id, device_id, public_key_sha256, name, os, remote_addr, first_paired_by,
+              public_key)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
          ON CONFLICT (organization_id, device_id) DO UPDATE
          SET name = EXCLUDED.name, os = EXCLUDED.os, remote_addr = EXCLUDED.remote_addr,
              paired_at = pg_catalog.clock_timestamp()
@@ -151,6 +152,22 @@ pub(crate) async fn record_pairing(
     .bind(described.os)
     .bind(described.remote_addr)
     .bind(person)
+    .bind(key.spki())
+    .execute(&mut **tx)
+    .await?;
+    // A device recorded before the Vault kept public keys has none. The key
+    // of this pairing hashes to the recorded hash, so it is that device's key:
+    // keep it, whatever the device's release state, so the native routes can
+    // check its proofs.
+    sqlx::query(
+        "UPDATE custody.devices SET public_key = $4
+         WHERE organization_id = $1 AND device_id = $2 AND public_key_sha256 = $3
+           AND public_key IS NULL",
+    )
+    .bind(organization)
+    .bind(key.id())
+    .bind(&key.sha256()[..])
+    .bind(key.spki())
     .execute(&mut **tx)
     .await?;
     if written.rows_affected() == 0 {

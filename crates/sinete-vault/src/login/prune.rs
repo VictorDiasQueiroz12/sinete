@@ -62,6 +62,11 @@ pub(crate) async fn prune_once(pool: &PgPool) -> Result<Round, LoginError> {
             .execute(&mut *tx)
             .await?
             .rows_affected();
+    // The proof nonces and signature counters of the native routes that no live
+    // request can need any more.
+    sqlx::query("SELECT custody.prune_native_use()")
+        .execute(&mut *tx)
+        .await?;
     tx.commit().await?;
     Ok(Round::Pruned { sessions, pending })
 }
