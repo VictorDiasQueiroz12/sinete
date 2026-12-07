@@ -16,70 +16,70 @@ const fn rgb(r: u8, g: u8, b: u8) -> Color {
 }
 
 /// Text, primary buttons, dark surfaces, the S.
-pub(crate) const INK: Color = rgb(0x14, 0x21, 0x3D);
+pub(crate) const INK: Color = rgb(0x14, 0x21, 0x3d);
 /// Hover on dark surfaces.
-pub(crate) const INK_HOVER: Color = rgb(0x1C, 0x2B, 0x4D);
+pub(crate) const INK_HOVER: Color = rgb(0x1c, 0x2b, 0x4d);
 /// Pressed/active on dark surfaces.
-pub(crate) const INK_ACTIVE: Color = rgb(0x26, 0x37, 0x5E);
+pub(crate) const INK_ACTIVE: Color = rgb(0x26, 0x37, 0x5e);
 /// Borders on dark surfaces.
-pub(crate) const INK_LINE: Color = rgb(0x2B, 0x3C, 0x63);
+pub(crate) const INK_LINE: Color = rgb(0x2b, 0x3c, 0x63);
 /// Raised panel on dark surfaces (the device code box).
-pub(crate) const INK_RAISED: Color = rgb(0x1A, 0x28, 0x48);
+pub(crate) const INK_RAISED: Color = rgb(0x1a, 0x28, 0x48);
 /// Secondary text on ink.
-pub(crate) const ON_INK_MUTED: Color = rgb(0xA8, 0xB3, 0xC9);
+pub(crate) const ON_INK_MUTED: Color = rgb(0xa8, 0xb3, 0xc9);
 /// Accent: the dot, key actions.
-pub(crate) const SEAL: Color = rgb(0xC8, 0x40, 0x2B);
+pub(crate) const SEAL: Color = rgb(0xc8, 0x40, 0x2b);
 /// Accent on ink backgrounds.
-pub(crate) const SEAL_ON_DARK: Color = rgb(0xE2, 0x5A, 0x43);
+pub(crate) const SEAL_ON_DARK: Color = rgb(0xe2, 0x5a, 0x43);
 /// Links and the accent as text.
-pub(crate) const LINK: Color = rgb(0xB2, 0x3A, 0x26);
+pub(crate) const LINK: Color = rgb(0xb2, 0x3a, 0x26);
 /// Hover of [`LINK`].
-const LINK_HOVER: Color = rgb(0x8F, 0x2E, 0x1E);
+const LINK_HOVER: Color = rgb(0x8f, 0x2e, 0x1e);
 /// Light surfaces, the S on dark.
-pub(crate) const PAPER: Color = rgb(0xFA, 0xF7, 0xF2);
+pub(crate) const PAPER: Color = rgb(0xfa, 0xf7, 0xf2);
 /// Page background.
-pub(crate) const BG: Color = rgb(0xF7, 0xF5, 0xF1);
+pub(crate) const BG: Color = rgb(0xf7, 0xf5, 0xf1);
 /// Cards and tables.
 pub(crate) const SURFACE: Color = Color::WHITE;
 /// Borders on light surfaces.
-pub(crate) const LINE: Color = rgb(0xE1, 0xE4, 0xEA);
+pub(crate) const LINE: Color = rgb(0xe1, 0xe4, 0xea);
 /// Separators inside cards.
-pub(crate) const LINE_SOFT: Color = rgb(0xEE, 0xF0, 0xF3);
+pub(crate) const LINE_SOFT: Color = rgb(0xee, 0xf0, 0xf3);
 /// Outline of secondary buttons.
-const LINE_STRONG: Color = rgb(0xD5, 0xD9, 0xE0);
+const LINE_STRONG: Color = rgb(0xd5, 0xd9, 0xe0);
 /// Track of the segmented control.
-const TRACK: Color = rgb(0xE9, 0xEC, 0xF0);
+const TRACK: Color = rgb(0xe9, 0xec, 0xf0);
 /// Secondary text (4.5:1 on white).
-pub(crate) const MUTED: Color = rgb(0x5B, 0x64, 0x74);
+pub(crate) const MUTED: Color = rgb(0x5b, 0x64, 0x74);
 /// Body text that is not a title.
-pub(crate) const TEXT_SOFT: Color = rgb(0x3D, 0x45, 0x53);
+pub(crate) const TEXT_SOFT: Color = rgb(0x3d, 0x45, 0x53);
 
 /// Status colours, independent of the brand: `(foreground, background)`.
-pub(crate) const OK: (Color, Color) = (rgb(0x16, 0x61, 0x3B), rgb(0xE3, 0xF2, 0xE9));
+pub(crate) const OK: (Color, Color) = (rgb(0x16, 0x61, 0x3b), rgb(0xe3, 0xf2, 0xe9));
 /// Blocked / error.
-pub(crate) const BLOCKED: (Color, Color) = (rgb(0xA3, 0x22, 0x1B), rgb(0xFB, 0xE5, 0xE2));
+pub(crate) const BLOCKED: (Color, Color) = (rgb(0xa3, 0x22, 0x1b), rgb(0xfb, 0xe5, 0xe2));
 /// Warning.
-pub(crate) const WARNING: (Color, Color) = (rgb(0x6E, 0x46, 0x0C), rgb(0xFB, 0xF0, 0xDC));
+pub(crate) const WARNING: (Color, Color) = (rgb(0x6e, 0x46, 0x0c), rgb(0xfb, 0xf0, 0xdc));
 /// Neutral.
-pub(crate) const NEUTRAL: (Color, Color) = (rgb(0x3D, 0x45, 0x53), rgb(0xEE, 0xF0, 0xF4));
+pub(crate) const NEUTRAL: (Color, Color) = (rgb(0x3d, 0x45, 0x53), rgb(0xee, 0xf0, 0xf4));
 
 /// A status pill on the ink header: `(text, background, dot)`.
 pub(crate) type DarkPill = (Color, Color, Color);
 /// "Connected" on ink.
 pub(crate) const PILL_OK_ON_INK: DarkPill = (
-    rgb(0x8F, 0xE0, 0xB5),
-    rgb(0x18, 0x35, 0x2A),
-    rgb(0x4C, 0xC3, 0x8A),
+    rgb(0x8f, 0xe0, 0xb5),
+    rgb(0x18, 0x35, 0x2a),
+    rgb(0x4c, 0xc3, 0x8a),
 );
 /// "Paused" on ink.
 pub(crate) const PILL_WARN_ON_INK: DarkPill = (
-    rgb(0xF2, 0xC9, 0x7D),
-    rgb(0x3A, 0x2F, 0x16),
-    rgb(0xE8, 0xA9, 0x3B),
+    rgb(0xf2, 0xc9, 0x7d),
+    rgb(0x3a, 0x2f, 0x16),
+    rgb(0xe8, 0xa9, 0x3b),
 );
 /// "Disconnected" on ink.
 pub(crate) const PILL_BAD_ON_INK: DarkPill =
-    (rgb(0xF6, 0xA8, 0x9C), rgb(0x40, 0x1F, 0x22), SEAL_ON_DARK);
+    (rgb(0xf6, 0xa8, 0x9c), rgb(0x40, 0x1f, 0x22), SEAL_ON_DARK);
 
 /// The app theme: light, ink primary, brand status colours.
 pub(crate) fn brand() -> Theme {
@@ -108,7 +108,7 @@ fn soft_shadow() -> Shadow {
     Shadow {
         color: Color {
             a: 0.08,
-            ..rgb(0x10, 0x13, 0x1A)
+            ..rgb(0x10, 0x13, 0x1a)
         },
         offset: Vector::new(0.0, 1.0),
         blur_radius: 2.0,
@@ -160,7 +160,7 @@ pub(crate) fn tab_track(_: &Theme) -> container::Style {
 /// The initials avatar.
 pub(crate) fn avatar(_: &Theme) -> container::Style {
     surface(
-        rgb(0xFB, 0xE9, 0xE5),
+        rgb(0xfb, 0xe9, 0xe5),
         LINK,
         border(Color::TRANSPARENT, 0.0, 999.0),
     )
@@ -417,10 +417,10 @@ mod tests {
 
     #[test]
     fn hex_colours_decode() {
-        assert_eq!(INK.into_rgba8(), [0x14, 0x21, 0x3D, 0xff]);
-        assert_eq!(SEAL.into_rgba8(), [0xC8, 0x40, 0x2B, 0xff]);
-        assert_eq!(SEAL_ON_DARK.into_rgba8(), [0xE2, 0x5A, 0x43, 0xff]);
-        assert_eq!(PAPER.into_rgba8(), [0xFA, 0xF7, 0xF2, 0xff]);
+        assert_eq!(INK.into_rgba8(), [0x14, 0x21, 0x3d, 0xff]);
+        assert_eq!(SEAL.into_rgba8(), [0xc8, 0x40, 0x2b, 0xff]);
+        assert_eq!(SEAL_ON_DARK.into_rgba8(), [0xe2, 0x5a, 0x43, 0xff]);
+        assert_eq!(PAPER.into_rgba8(), [0xfa, 0xf7, 0xf2, 0xff]);
     }
 
     #[test]

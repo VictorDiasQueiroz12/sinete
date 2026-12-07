@@ -204,4 +204,4 @@ pub(super) const BARE_CALLS: &[(&str, usize)] = &[
 ];
 
 /// Uppercase hex literals in non-test code, per file.
-pub(super) const UPPERCASE_HEX: &[(&str, usize)] = &[("crates/sinete-agent-ui/src/theme.rs", 81)];
+pub(super) const UPPERCASE_HEX: &[(&str, usize)] = &[];
