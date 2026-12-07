@@ -252,7 +252,7 @@ implemented or measured.
 | B21 | Imported A1 is a bounded path: Resolution CG ICP-Brasil 211/2024 ends A1 and A2, use reported until about March 2029, dates only partly verified | Not a threat: a continuity risk | Restated risk. If cloud A3 does not ship (Residual risk 3) and A1 ends, there is no signing path. Unverified dates |
 | B22 | ADR 0010, CLA, trademark policy and Apache-2.0 `sinete-proto` are merged on `main` | None | No threat-model content. The open licence questions in earlier drafts are closed |
 | B23 | Citations not opened must be verified or marked | Unfounded claims in the model | Applied to this document. The list of lines read is at the end |
-| B24 | `crates/sinete-agent/tests/portal-smoke.mjs` is not run by CI | Tests assumed to run | Restated: any acceptance that needs it is manual. This document lists no property that relies on it |
+| B24 | `crates/sinete-agent/tests/portal-smoke.mjs` is not run by CI | Tests assumed to run | Superseded: the script was rewritten for the single-origin gateway layout and CI job `smoke` runs it on every pull request (`docs/ci.md`). It is an integration check, not a property test: this document still lists no property that relies on it alone |
 
 ## Threats in the new layout
 
@@ -975,8 +975,9 @@ release gates or plans 0001 and 0002.
 ## Security properties that need explicit tests
 
 Each is a test that fails when the property is broken. Names are proposals.
-A property that needs `crates/sinete-agent/tests/portal-smoke.mjs` is run by
-hand, because CI does not run it (B24); none is listed here.
+`crates/sinete-agent/tests/portal-smoke.mjs` runs end to end in CI (job
+`smoke`, B24), but it checks that the processes work together, not one
+property in isolation; none is listed here as relying on it alone.
 
 Tenancy
 1. `tenant_a_credential_rejected_on_tenant_b_host` for access and refresh

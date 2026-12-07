@@ -152,6 +152,9 @@ def verify_http_routes(port, context):
         ("POST", f"/approvals/{proposal}/apply"), ("GET", "/account"),
         ("POST", f"/account/passkey-proposals/{passkey}"),
         ("GET", "/assets/custody-passkeys.js"),
+        # The notices the Vault's 303 after a device form names.
+        ("GET", "/devices?notice=approved"), ("GET", "/devices?notice=revoked"),
+        ("GET", "/devices?notice=invalid"),
     ]
     for method, path in allowed:
         content_type = "application/x-www-form-urlencoded" if path == "/devices" else "application/json"
@@ -161,6 +164,8 @@ def verify_http_routes(port, context):
             assert body == f"console fixture {method} {path}".encode("ascii")
     denied = [
         ("POST", "/devices/"), ("GET", "/devices/other"), ("POST", "/devices?x=1"),
+        ("GET", "/devices?code=ABCDE-FGHJK"), ("GET", "/devices?notice=other"),
+        ("GET", "/devices?notice=approved&x=1"), ("GET", "/devices?x=1&notice=approved"),
         ("POST", "/approvals/1-2-3/approve"), ("POST", f"/approvals/{proposal}/approve?x=1"),
         ("GET", f"/approvals/{proposal}/apply"), ("POST", f"/approvals/{proposal}/Approve"),
         ("POST", f"/approvals/{proposal}%2Fapprove"), ("POST", "/agent/pair/unknown"),

@@ -247,8 +247,9 @@ def check_gateway(data, chart_template, compose_template):
                   "account/passkeys(?:", "agent/pair", "POST|HEAD", "(?:GET|HEAD|POST):/devices",
                   "claim", "invites", "oidc/link", "enroll"):
         assert moved not in console_map, moved
-    # The pages stay in it, and POST /devices is not matched by it.
-    assert "~^(?:GET|HEAD):/devices$ 1;" in console_map
+    # The pages stay in it (GET /devices with no query or with one of the three
+    # notices the Vault's 303 names), and POST /devices is not matched by it.
+    assert "~^(?:GET|HEAD):/devices(?:\\?notice=(?:approved|revoked|invalid))?$ 1;" in console_map
     vault_map = template.split('$vault_login_route {')[1].split("\n}\n")[0]
     machine_map = template.split('$vault_machine_route {')[1].split("\n}\n")[0]
     for route in ("/admin/users/[0-9A-Fa-f-]+/disable$", "/account/passkeys(?:/start)?$", "POST:/devices$"):
