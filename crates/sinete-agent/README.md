@@ -159,3 +159,56 @@ published. Each certificate-use event in the ledger must name the user,
 certificate, A1 version, portal, device and rule revision. Revoking the device
 in **Computadores**, or disabling the user, makes the agent report an invalid
 session, and no new use is recorded.
+
+## Windows
+
+Windows x64 is a preview. The release ZIP `sinete-windows-x86_64-preview.zip`
+holds `sinete-agent.exe`, the desktop app `sinete-agent-ui.exe`, a launcher
+for each mode, `agent.sample.toml`, `verify.ps1` and a `SHA256SUMS` of its
+files. Extract it before running anything.
+
+- **Profile.** The desktop app reads `%APPDATA%\Sinete\agent.toml`
+  (`C:\Users\<you>\AppData\Roaming\Sinete\agent.toml`) unless started
+  with `--config <path>`. `sinete-agent.exe portal` always needs
+  `--config <path>`. Copy `agent.sample.toml` there and uncomment what you
+  need; every key in it is commented out.
+- **Path escaping.** TOML strings in single quotes are literal, so write
+  `device_key = 'C:\Sinete\device-key.pem'`. In double quotes every
+  backslash must be doubled: `device_key = "C:\\Sinete\\device-key.pem"`.
+  Forward slashes (`C:/Sinete/device-key.pem`) work in both. A relative path
+  resolves from the profile's folder in the app and from the current folder
+  in `portal`.
+- **Browser.** The app's isolated browser is the profile's `browser`, or else
+  the first existing of: Chrome in `%ProgramFiles%`,
+  `%ProgramFiles(x86)%` and `%LOCALAPPDATA%` (the per-user install), then Edge
+  in the same three places. If none of those exists, the app asks the
+  `App Paths` registry keys of `chrome.exe` and `msedge.exe` (HKLM, HKLM
+  WOW6432Node, HKCU) by running `reg.exe query`. To use another
+  Chromium-based browser, set `browser = 'C:\Path\To\browser.exe'`. For
+  `sinete-agent.exe portal` pass `--browser <path>`.
+- **Start.** `Sinete Preview - Demo.cmd` starts the simulated UI.
+  `Sinete Preview - Real.cmd` starts the app on the real profile; extra
+  arguments go to the app (`"Sinete Preview - Real.cmd" --config D:\agent.toml`).
+  Without a profile the window shows the first-run message that names the file
+  to create.
+- **Pairing page.** The pairing page opens through
+  `rundll32.exe url.dll,FileProtocolHandler <https url>`, the same way from
+  the CLI and from the app. Use `--manual-pairing` to open it yourself.
+- **Log.** The app has no console window. Its log is
+  `%LOCALAPPDATA%\Sinete\agent-ui.log` (the previous one is
+  `agent-ui.log.1`); open it when the window does not appear or closes. The
+  log holds the version, the start mode, the profile path and setup errors,
+  never keys, tokens or the proxy password. `sinete-agent.exe` prints to its
+  console.
+- **Unsigned.** The executables carry no Authenticode signature. SmartScreen
+  warns on the first start ("Windows protected your PC"): check the
+  checksum with `verify.ps1`, then choose **More info** and **Run anyway**.
+  Signing needs the publisher's code-signing certificate and is not part of
+  this build.
+- **Check the download.** `.\verify.ps1 -Archive sinete-windows-x86_64-preview.zip -Checksums SHA256SUMS`
+  compares the archive with the release's `SHA256SUMS`, the files with the
+  bundled list and confirms both executables are x64.
+- **Not supported on Windows.** The background service and its local channel
+  (`sinete-agent.exe --demo` is Linux and macOS only; the app runs the engine
+  in its own process), and token mode (`sinete-ksp`, `sinete-pkcs11` are not
+  functional yet).

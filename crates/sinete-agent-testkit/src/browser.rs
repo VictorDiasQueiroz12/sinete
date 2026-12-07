@@ -168,5 +168,10 @@ impl FakeBrowser {
     pub async fn late_write(&self) {
         let late = self.dir.join("late");
         wait::until("the late writer", || late.is_file()).await;
+        assert_eq!(
+            fs::read_to_string(&late).unwrap(),
+            "written",
+            "the late writer could not write into the profile"
+        );
     }
 }

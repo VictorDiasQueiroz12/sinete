@@ -140,7 +140,10 @@ pub(crate) fn default_profile(os: Os, var: &dyn Fn(&str) -> Option<OsString>) ->
 /// `PATH` is not searched.
 ///
 /// - macOS: Google Chrome in `/Applications`, then in `~/Applications`
-/// - Windows: Google Chrome (all users, then per user), then Microsoft Edge
+/// - Windows: Google Chrome (`%ProgramFiles%`, `%ProgramFiles(x86)%`, then
+///   per user in `%LOCALAPPDATA%`), then Microsoft Edge (the same three
+///   places). When none of them exists, [`start`] also tries the paths the
+///   `App Paths` registry keys name (see [`registry_browsers`]).
 /// - Linux: `chromium`, `chromium-browser`, `google-chrome`,
 ///   `google-chrome-stable` in `/usr/bin`
 pub(crate) fn browser_candidates(os: Os, var: &dyn Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
@@ -162,6 +165,7 @@ pub(crate) fn browser_candidates(os: Os, var: &dyn Fn(&str) -> Option<OsString>)
                 (&program_files[..], &chrome),
                 (&["LOCALAPPDATA"][..], &chrome),
                 (&program_files[..], &edge),
+                (&["LOCALAPPDATA"][..], &edge),
             ] {
                 for root in roots.iter().filter_map(|name| non_empty(var, name)) {
                     list.push(parts.iter().fold(root, |path, part| path.join(part)));
@@ -180,6 +184,90 @@ pub(crate) fn browser_candidates(os: Os, var: &dyn Fn(&str) -> Option<OsString>)
         .collect(),
     }
 }
+
+/// The registry keys under which Windows installers record the browsers'
+/// executables (`App Paths`), as `reg.exe query` arguments: the all-users
+/// key in both registry views and the per-user key, for Chrome then Edge.
+/// `/ve` asks for the key's default value, the executable's path.
+pub(crate) fn app_paths_queries() -> Vec<Vec<String>> {
+    let base = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths";
+    let wow = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths";
+    let mut queries = Vec::new();
+    for exe in ["chrome.exe", "msedge.exe"] {
+        for key in [
+            format!(r"HKLM\{base}\{exe}"),
+            format!(r"HKLM\{wow}\{exe}"),
+            format!(r"HKCU\{base}\{exe}"),
+        ] {
+            queries.push(vec![String::from("query"), key, String::from("/ve")]);
+        }
+    }
+    queries
+}
+
+/// The executable named in the output of one `reg.exe query <key> /ve`:
+/// the data of the first `REG_SZ` line. Only an absolute Windows path to an
+/// `.exe` without environment references or control characters is
+/// accepted (surrounding quotes are removed). The value's name is not
+/// matched, because `(Default)` is localized.
+pub(crate) fn parse_reg_executable(output: &str) -> Option<PathBuf> {
+    let data = output.lines().find_map(|line| {
+        let (_, rest) = line.split_once("REG_SZ")?;
+        Some(rest.trim().trim_matches('"').trim())
+    })?;
+    let bytes = data.as_bytes();
+    let absolute_drive_path =
+        bytes.len() > 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'\\';
+    (absolute_drive_path
+        && !data.contains('%')
+        && !data.chars().any(char::is_control)
+        && data.to_ascii_lowercase().ends_with(".exe"))
+    .then(|| PathBuf::from(data))
+}
+
+/// Browsers the `App Paths` registry keys name, found by running
+/// `reg.exe query` (from `%SystemRoot%\System32`, with an argument vector
+/// and no shell) and parsing its output. Needs no `unsafe` and no registry
+/// crate. Empty when `SystemRoot` is unset or `reg.exe` fails.
+pub(crate) fn registry_browsers(var: &dyn Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+    let Some(root) = non_empty(var, "SystemRoot") else {
+        return Vec::new();
+    };
+    let reg = root.join("System32").join("reg.exe");
+    let mut found: Vec<PathBuf> = Vec::new();
+    for args in app_paths_queries() {
+        let mut command = std::process::Command::new(&reg);
+        command
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        hide_console(&mut command);
+        let Ok(output) = command.output() else {
+            continue;
+        };
+        if !output.status.success() {
+            continue;
+        }
+        if let Some(path) = parse_reg_executable(&String::from_utf8_lossy(&output.stdout))
+            && !found.contains(&path)
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// Keeps a console program started by this GUI process from flashing a
+/// console window.
+#[cfg(windows)]
+fn hide_console(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NO_WINDOW);
+}
+
+#[cfg(not(windows))]
+fn hide_console(_command: &mut std::process::Command) {}
 
 /// Picks the isolated browser: the profile's `browser` when set (it must
 /// exist), else the first candidate that exists.
@@ -287,10 +375,13 @@ pub(crate) fn profile_path(config: Option<PathBuf>) -> Result<PathBuf, SetupErro
 /// Loads the profile at `profile`, builds the portal engine and finds the
 /// browser. Relative paths in the profile resolve from its directory.
 pub(crate) fn start(profile: &Path) -> Result<Engine, SetupError> {
-    start_with(
-        profile,
-        &browser_candidates(Os::CURRENT, &|name| std::env::var_os(name)),
-    )
+    let var = |name: &str| std::env::var_os(name);
+    let mut candidates = browser_candidates(Os::CURRENT, &var);
+    // The registry is asked only when no fixed location holds a browser.
+    if Os::CURRENT == Os::Windows && !candidates.iter().any(|path| path.is_file()) {
+        candidates.extend(registry_browsers(&var));
+    }
+    start_with(profile, &candidates)
 }
 
 /// [`start`] with an explicit list of browser locations.
@@ -469,6 +560,7 @@ mod tests {
                 join(local, &chrome),
                 join(pf, &edge),
                 join(pf86, &edge),
+                join(local, &edge),
             ]
         );
         assert!(browser_candidates(Os::Windows, &env(&[])).is_empty());
@@ -507,5 +599,68 @@ mod tests {
         assert_eq!(error.profile(), Some(path.as_path()));
         assert!(SetupError::NoProfileLocation.is_first_run());
         assert_eq!(SetupError::NoProfileLocation.profile(), None);
+    }
+
+    #[test]
+    fn registry_queries_are_argument_vectors_for_both_browsers_and_views() {
+        let queries = app_paths_queries();
+        assert_eq!(queries.len(), 6);
+        assert_eq!(
+            queries[0],
+            [
+                "query",
+                r"HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe",
+                "/ve"
+            ]
+        );
+        assert_eq!(
+            queries[1][1],
+            r"HKLM\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe"
+        );
+        assert_eq!(
+            queries[5][1],
+            r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe"
+        );
+        assert!(
+            queries
+                .iter()
+                .all(|args| args.len() == 3 && args[2] == "/ve")
+        );
+    }
+
+    #[test]
+    fn registry_output_gives_an_absolute_exe_path_or_nothing() {
+        let key =
+            r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\chrome.exe";
+        let exe = r"C:\Program Files\Google\Chrome\Application\chrome.exe";
+        let output = |name: &str, kind: &str, data: &str| {
+            format!("\r\n{key}\r\n    {name}    {kind}    {data}\r\n\r\n")
+        };
+        assert_eq!(
+            parse_reg_executable(&output("(Default)", "REG_SZ", exe)),
+            Some(PathBuf::from(exe))
+        );
+        // A localized value name and a quoted value.
+        assert_eq!(
+            parse_reg_executable(&output("(Predeterminado)", "REG_SZ", &format!("\"{exe}\""))),
+            Some(PathBuf::from(exe))
+        );
+        for bad in [
+            output("(Default)", "REG_SZ", r"relative\chrome.exe"),
+            output(
+                "(Default)",
+                "REG_SZ",
+                r"C:\Program Files\Google\Chrome\chrome.bat",
+            ),
+            output("(Default)", "REG_SZ", r"%ProgramFiles%\Google\chrome.exe"),
+            output("(Default)", "REG_EXPAND_SZ", exe),
+            output("(Default)", "REG_SZ", ""),
+            String::from(
+                "ERROR: The system was unable to find the specified registry key or value.\r\n",
+            ),
+            String::new(),
+        ] {
+            assert_eq!(parse_reg_executable(&bad), None, "{bad:?}");
+        }
     }
 }
