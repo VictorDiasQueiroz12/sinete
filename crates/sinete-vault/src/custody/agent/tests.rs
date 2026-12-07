@@ -99,7 +99,7 @@ async fn fixture(pool: &PgPool) -> Result<Fixture, Box<dyn std::error::Error + S
     .bind(registration.as_slice())
     .execute(pool)
     .await?;
-    let proof_hash = digest(&SHA256, TOKEN.as_bytes());
+    let proof_hash = digest::digest(&SHA256, TOKEN.as_bytes());
     sqlx::query(
         "INSERT INTO custody.agent_sessions
            (proof_hash,device_id,session_id,issuer,subject,registration,expires_at)
@@ -202,7 +202,7 @@ fn context() -> RequestContext {
 }
 
 fn sign_request(id: String) -> SignRequest {
-    let bytes = digest(&SHA256, b"synthetic authorized TLS handshake");
+    let bytes = digest::digest(&SHA256, b"synthetic authorized TLS handshake");
     SignRequest {
         certificate_id: id,
         purpose: i32::from(SignPurpose::TlsClientAuth),

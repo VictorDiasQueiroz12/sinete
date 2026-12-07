@@ -20,39 +20,33 @@
 //! The handlers are ports of the console's `device_pair.rs`; the SQL is in
 //! `login::pairing`. The gateway does not route to them yet.
 
-use std::{
-    sync::{Arc, Mutex},
-    time::{Duration, Instant},
-};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use axum::{
-    Router,
-    body::Body,
-    extract::{Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
-    middleware::{Next, from_fn_with_state},
-    response::{IntoResponse, Redirect, Response},
-    routing::post,
-};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use secrecy::SecretString;
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use url::form_urlencoded;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use super::{
-    Custody, http as custody_http,
-    login_http::{self, AuthBudget, InternalError, json_response},
-};
-use crate::login::{
-    LoginError,
-    oidc::{OidcClient, Origin},
-    pages,
-    pairing::{self, Binding, Browser, PairingError, Redeemed},
-    proof_hash,
-    session::{self, CookieKind, cookie_token},
-};
+use super::login_http::{self, AuthBudget, InternalError};
+use super::{Custody, http as custody_http};
+use crate::login;
+use crate::login::LoginError;
+use crate::login::oidc::{OidcClient, Origin};
+use crate::login::pages;
+use crate::login::pairing::{self, Binding, Browser, PairingError, Redeemed};
+use crate::login::session::{self, CookieKind};
 
 /// The signed-in browser's page and the path its forms post to.
 pub(super) const DEVICES_PATH: &str = "/devices";
@@ -116,12 +110,24 @@ pub(super) fn routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
     let machine = Router::new()
         .route(START_PATH, post(start))
         .route(TOKEN_PATH, post(token))
-        .route_layer(from_fn_with_state(Arc::clone(state), budget_guard))
-        .route_layer(from_fn_with_state(Arc::clone(state), machine_guard));
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(state),
+            budget_guard,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(state),
+            machine_guard,
+        ));
     let browser = Router::new()
         .route(DEVICES_PATH, post(manage))
-        .route_layer(from_fn_with_state(Arc::clone(state), budget_guard))
-        .route_layer(from_fn_with_state(Arc::clone(state), login_http::guard));
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(state),
+            budget_guard,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(state),
+            login_http::guard,
+        ));
     machine.merge(browser)
 }
 
@@ -353,7 +359,7 @@ async fn start(State(state): State<Arc<Custody>>, request: Request) -> Result<Re
         &request.challenge,
     )
     .await?;
-    Ok(json_response(
+    Ok(login_http::json_response(
         StatusCode::OK,
         &StartedBody {
             pair_id: started.pair_id,
@@ -392,7 +398,7 @@ async fn token(State(state): State<Arc<Custody>>, request: Request) -> Result<Re
     Ok(match redeemed {
         Redeemed::Unknown => StatusCode::NOT_FOUND.into_response(),
         Redeemed::Pending => StatusCode::ACCEPTED.into_response(),
-        Redeemed::Issued { token, expires_at } => json_response(
+        Redeemed::Issued { token, expires_at } => login_http::json_response(
             StatusCode::OK,
             &IssuedBody {
                 token: token.as_str(),
@@ -479,8 +485,9 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
         )
         .await?,
     )?;
-    let token = cookie_token(&parts.headers, CookieKind::Session).ok_or(Refusal::Unauthorized)?;
-    let hash = proof_hash(&token)?;
+    let token =
+        session::cookie_token(&parts.headers, CookieKind::Session).ok_or(Refusal::Unauthorized)?;
+    let hash = login::proof_hash(&token)?;
     let mut tx = state.db.begin().await?;
     let (session, _local) = session::resolve(&mut tx, client, origin.as_str(), &hash)
         .await?
@@ -631,11 +638,14 @@ async fn lookup_devices(
     let Some((session, _local)) = session::resolve(&mut tx, client, &request.origin, &hash).await?
     else {
         tx.commit().await?;
-        return Ok(json_response(StatusCode::OK, &NoneBody { status: "none" }));
+        return Ok(login_http::json_response(
+            StatusCode::OK,
+            &NoneBody { status: "none" },
+        ));
     };
     let listing = pairing::listing(&mut tx, session.user_id, client.registration()).await?;
     tx.commit().await?;
-    Ok(json_response(
+    Ok(login_http::json_response(
         StatusCode::OK,
         &DevicesBody {
             status: "active",

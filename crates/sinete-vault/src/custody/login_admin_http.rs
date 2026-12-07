@@ -8,24 +8,18 @@
 
 use std::sync::Arc;
 
-use axum::{
-    Router,
-    extract::{Path, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::post,
-};
+use axum::Router;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
 use uuid::Uuid;
 
-use super::{
-    Custody,
-    login_http::{Failure, login_state},
-};
-use crate::login::{
-    admin::{self, AdminError},
-    proof_hash,
-    session::{CookieKind, cookie_token},
-};
+use super::Custody;
+use super::login_http::{self, Failure};
+use crate::login;
+use crate::login::admin::{self, AdminError};
+use crate::login::session::{self, CookieKind};
 
 /// Path of the route, with the user as a segment.
 const DISABLE_PATH: &str = "/admin/users/{id}/disable";
@@ -67,9 +61,10 @@ async fn disable(
     Path(id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<Response, Failure> {
-    let login = login_state(&state).ok_or(Failure::Unavailable)?;
-    let token = cookie_token(&headers, CookieKind::Session).ok_or(Failure::Unauthorized)?;
-    let hash = proof_hash(&token)?;
+    let login = login_http::login_state(&state).ok_or(Failure::Unavailable)?;
+    let token =
+        session::cookie_token(&headers, CookieKind::Session).ok_or(Failure::Unauthorized)?;
+    let hash = login::proof_hash(&token)?;
     let origin = state.origin.to_str().map_err(|_| Failure::Internal)?;
     let mut tx = state.db.begin().await?;
     let actor = admin::require_admin(&mut tx, &login.client, origin, &hash).await?;

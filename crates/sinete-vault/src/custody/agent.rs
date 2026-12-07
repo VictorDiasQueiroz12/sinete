@@ -1,18 +1,14 @@
 //! Internal Edge operations for credentials imported by the custody listener.
 
-use std::{
-    fs,
-    io::{self, Read},
-    sync::Arc,
-    time::Duration,
-};
+use std::fs;
+use std::io::{self, Read};
+use std::sync::Arc;
+use std::time::Duration;
 
-use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::digest::{self, SHA256};
 use der::Decode;
-use sinete_core::{
-    audit::{AuditEvent, EventKind},
-    id::ActorId,
-};
+use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::id::ActorId;
 use sinete_packs::vault_hosts::PortalHosts;
 use sinete_proto::sinete::{
     CertificateSummary, ListAllowedCertificatesResponse, RequestContext, SignPurpose, SignRequest,
@@ -418,7 +414,7 @@ async fn agent_session(
     {
         return Err(invalid_session());
     }
-    let hash = digest(&SHA256, ctx.session_token.as_bytes());
+    let hash = digest::digest(&SHA256, ctx.session_token.as_bytes());
     sqlx::query_as(
         "SELECT session_id, organization_id, user_id, use_confirmed_until
          FROM custody.agent_session($1,$2)",
