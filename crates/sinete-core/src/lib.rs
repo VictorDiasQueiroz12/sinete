@@ -18,6 +18,7 @@
 //!   processes.
 //! - [`change`] is the canonical encoding of sensitive changes and
 //!   [`webauthn`] verifies the administrators' passkey approvals of them.
+//! - [`routes`] is the table of the public HTTP routes.
 
 pub mod audit;
 pub mod change;
@@ -28,6 +29,7 @@ pub mod merkle;
 pub mod pkcs12;
 pub mod pki;
 pub mod policy;
+pub mod routes;
 pub mod sealed_kek;
 pub mod shamir;
 pub mod signing;

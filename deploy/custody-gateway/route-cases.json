@@ -1,0 +1,24 @@
+{
+  "classes": {
+    "discovery": {"upstream":"vault","headers":["host","accept"],"set_cookie":false}
+  },
+  "cases": [
+    {"name":"discovery: GET","method":"GET","target":"/.well-known/sinete","expect":"discovery","cookie":"a=b"},
+    {"name":"discovery: HEAD","method":"HEAD","target":"/.well-known/sinete","expect":404},
+    {"name":"discovery: POST","method":"POST","target":"/.well-known/sinete","expect":404,"media":"application/json","length":2},
+    {"name":"discovery: PUT","method":"PUT","target":"/.well-known/sinete","expect":404},
+    {"name":"discovery: DELETE","method":"DELETE","target":"/.well-known/sinete","expect":404},
+    {"name":"discovery: OPTIONS","method":"OPTIONS","target":"/.well-known/sinete","expect":404},
+    {"name":"discovery: GET, extra segment","method":"GET","target":"/.well-known/sinete/extra","expect":404},
+    {"name":"discovery: GET, double slash","method":"GET","target":"//.well-known/sinete","expect":404},
+    {"name":"discovery: GET, dot segment","method":"GET","target":"/./.well-known/sinete","expect":404},
+    {"name":"discovery: GET, parent segment","method":"GET","target":"/x/../.well-known/sinete","expect":404},
+    {"name":"discovery: GET, empty query","method":"GET","target":"/.well-known/sinete?","expect":404},
+    {"name":"discovery: GET, query","method":"GET","target":"/.well-known/sinete?x=1","expect":404},
+    {"name":"discovery: GET, repeated query","method":"GET","target":"/.well-known/sinete?x=1&x=1","expect":404},
+    {"name":"discovery: GET, trailing slash","method":"GET","target":"/.well-known/sinete/","expect":404},
+    {"name":"discovery: GET, escaped slash","method":"GET","target":"/.well-known%2Fsinete","expect":404},
+    {"name":"discovery: GET, escaped letter","method":"GET","target":"/.%77ell-known/sinete","expect":404},
+    {"name":"discovery: GET, upper case","method":"GET","target":"/.Well-known/sinete","expect":404}
+  ]
+}

@@ -224,6 +224,9 @@ FORGED_HEADERS = [
     "X-Real-IP: 203.0.113.9", "Authorization: Bearer forged", "X-Sinete-Auth-Result: forged",
     "X-Sinete-Client-Address: 203.0.113.77",
 ]
+# What every request of the case file carries besides its own headers.
+REPLAY_HEADERS = [line for line in BROWSER_HEADERS if not line.startswith("Cookie:")] + FORGED_HEADERS
+FRAMING_HEADERS = {"connection", "content-length", "transfer-encoding"}
 # Moved to the Vault: method, exact URI, Content-Type of the request.
 USER_ID = str(uuid4())
 FORM = "application/x-www-form-urlencoded"
@@ -532,6 +535,55 @@ def verify_client_address(gateway, project, fixture):
         check(sent.get("x-sinete-client-address") == client, path, sent, client)
 
 
+def replay(port, context, case):
+    """Send one request of the case file; return status, headers and body."""
+    body = b"x" * case.get("length", 0)
+    lines = [f"{case['method']} {case['target']} HTTP/1.1", f"Host: {case.get('host', HOST)}",
+             "Connection: close", *REPLAY_HEADERS]
+    if "media" in case:
+        lines.append(f"Content-Type: {case['media']}")
+    if "cookie" in case:
+        lines.append(f"Cookie: {case['cookie']}")
+    if case.get("chunked"):
+        lines.append("Transfer-Encoding: chunked")
+        body = b"%x\r\n%s\r\n0\r\n\r\n" % (len(body), body)
+    elif "length" in case:
+        lines.append(f"Content-Length: {len(body)}")
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as connection:
+        with context.wrap_socket(connection, server_hostname=HOST) as encrypted:
+            try:
+                encrypted.sendall(("\r\n".join(lines) + "\r\n\r\n").encode("ascii") + body)
+            except (BrokenPipeError, ConnectionResetError, ssl.SSLError):
+                pass  # Refused before the whole body was sent; the answer is there.
+            response = http.client.HTTPResponse(encrypted, method=case["method"])
+            response.begin()
+            return response.status, response.msg, response.read()
+
+
+def verify_route_cases(port, context, fixture):
+    """route_cases_agree_with_nginx: NGINX does what the table in sinete-core says."""
+    data = json.loads((DIRECTORY / "route-cases.json").read_text(encoding="utf-8"))
+    before = len(hits(fixture))
+    reached = []
+    for case in data["cases"]:
+        status, response, raw = replay(port, context, case)
+        rules = data["classes"].get(case["expect"])
+        if rules is None:
+            check(status == case["expect"], case, status)
+            continue
+        check(status == 200, case, status)
+        reached.append(f"{rules['upstream']} {case['method']} {case['target']}")
+        # Only the Vault fixture answers with what it received.
+        if rules["upstream"] == "vault":
+            sent = set(received_headers(json.loads(raw))) - FRAMING_HEADERS
+            absent = {name for name, field in (("content-type", "media"), ("cookie", "cookie"))
+                      if field not in case}
+            check(sent == set(rules["headers"]) - absent, case, sorted(sent))
+            check((response.get_all("Set-Cookie") is not None) == rules["set_cookie"], case)
+    check(hits(fixture)[before:] == reached, "the upstreams saw other requests than the table says")
+    return len(data["cases"])
+
+
 def exchange_edge(port, context, hostname, edge_certificate=None):
     with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
         with context.wrap_socket(connection, server_hostname=hostname) as encrypted:
@@ -613,8 +665,10 @@ def check_routing():
             verify_login_to_vault(port, browser, fixture)
             verify_removed_routes(port, browser, fixture)
             verify_client_address(gateway, project, fixture)
+            cases = verify_route_cases(port, browser, fixture)
 
             print(f"Login routes: {CHECKS} checks passed (Vault routes, removed routes).")
+            print(f"Route table: {cases} requests agree with sinete-core.")
         finally:
             subprocess.run(["docker", "rm", "--force", fixture, gateway],
                            check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
