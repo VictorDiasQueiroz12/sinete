@@ -471,6 +471,25 @@ async fn native_list_returns_only_certificates_with_a_native_grant(pool: PgPool)
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_list_does_not_read_grants_while_the_setting_is_being_disabled(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+
+    let mut change = f.h.pool.begin().await.unwrap();
+    sqlx::query("UPDATE custody.native_use_settings SET enabled = FALSE")
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    assert_eq!(f.list().await.status, StatusCode::SERVICE_UNAVAILABLE);
+    change.commit().await.unwrap();
+
+    let reply = f.list().await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.json()["certificates"].as_array().unwrap().is_empty());
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_list_of_an_unreleased_or_revoked_device_is_empty_or_401(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

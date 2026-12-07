@@ -142,15 +142,14 @@ pub(in crate::custody) async fn list(
         }
         Access::Released(session) => session,
     };
-    let enabled: bool = sqlx::query_scalar(
-        "SELECT COALESCE((SELECT s.enabled FROM custody.native_use_settings AS s
-                          WHERE s.organization_id = $1), FALSE)",
-    )
-    .bind(session.organization_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(shared::unavailable)?;
-    let certificates = if enabled {
+    // Hold the setting through the grant read so a disable cannot commit
+    // between the two decisions.
+    let enabled: Option<bool> = sqlx::query_scalar("SELECT custody.lock_native_use_setting($1)")
+        .bind(session.organization_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(shared::unavailable)?;
+    let certificates = if enabled == Some(true) {
         list_certificates(&mut tx, &session).await?
     } else {
         Vec::new()
