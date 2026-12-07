@@ -51,7 +51,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tonic::metadata::MetadataValue;
 
-use sinete_packs::apps::{AppRegistry, CertificateId};
+use sinete_packs::apps::{AppId, AppRegistry, Application, CertificateId};
 use sinete_packs::config::AppConfig;
 use sinete_packs::packs::ApplicationPack;
 use sinete_portal::ca::{DevCa, LeafIssuer};
@@ -62,12 +62,12 @@ use sinete_portal::grpc::{
 };
 use sinete_portal::identity::ClientAuth;
 use sinete_portal::ledger::{LedgerRecorder, MemoryAuditStore};
-use sinete_portal::proxy::{Proxy, ProxyDeps};
+use sinete_portal::proxy::{Proxy, ProxyDeps, RenegotiatingConnector, UpstreamConnector};
 use sinete_portal::recorder::{
     RecordError, RequestRecord, RequestRecorder, ResponseBodyRecord, ResponseRecord, SessionInfo,
     SessionRecorder, SessionSummary,
 };
-use sinete_portal::signer::BoxFuture;
+use sinete_portal::signer::{BoxFuture, NoClientCert};
 
 const PORTAL_HOST: &str = "portal.test";
 const OBSERVED_HOST: &str = "static.portal.test";
@@ -301,6 +301,7 @@ impl Drop for Apache {
 
 /// The Apache httpd of the fixture. CI installs it and sets
 /// `SINETE_TEST_APACHE` to its path; elsewhere the tests that need it skip.
+#[allow(clippy::print_stderr)]
 fn apache_binary() -> Option<std::ffi::OsString> {
     let path = std::env::var_os("SINETE_TEST_APACHE");
     if path.is_none() {
@@ -758,16 +759,13 @@ async fn harness(opts: Opts) -> Harness {
         options,
     ));
 
-    let (portal_addr, portal_ca, portal, apache) = match opts.renegotiating {
-        Some(mode) => {
-            let (apache, addr, portal_ca) = start_apache(&client_ca, mode).await;
-            (addr, portal_ca, Arc::default(), Some(apache))
-        }
-        None => {
-            let (addr, portal_ca, log) =
-                fake_portal(Arc::clone(&events), &client_ca, opts.tls12_only).await;
-            (addr, portal_ca, log, None)
-        }
+    let (portal_addr, portal_ca, portal, apache) = if let Some(mode) = opts.renegotiating {
+        let (apache, addr, portal_ca) = start_apache(&client_ca, mode).await;
+        (addr, portal_ca, Arc::default(), Some(apache))
+    } else {
+        let (addr, portal_ca, log) =
+            fake_portal(Arc::clone(&events), &client_ca, opts.tls12_only).await;
+        (addr, portal_ca, log, None)
     };
 
     let apps = AppRegistry::new([
@@ -1828,4 +1826,79 @@ async fn a_renegotiating_portal_with_an_untrusted_certificate_is_refused() {
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
     assert!(!contains(&reply.body, "SECURE-PAGE"));
     assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
+/// One request through the renegotiating connector alone, with no client
+/// certificate to offer. The error says which step failed.
+async fn through_the_connector(
+    mode: Renegotiation,
+    path: &str,
+) -> Result<(StatusCode, String), String> {
+    let (client_ca, _) = ca("Test ICP-Brasil AC");
+    let (_apache, addr, portal_ca) = start_apache(&client_ca, mode).await;
+    let app = Application {
+        id: AppId::new("br/test"),
+        host: PORTAL_HOST.into(),
+        port: 443,
+        connect_to: Some(addr.to_string()),
+        certificate: None,
+        observation: false,
+        listed: true,
+        renegotiates: true,
+    };
+    let connector =
+        RenegotiatingConnector::new(provider(), roots(&[&portal_ca]), Duration::from_secs(10));
+    let io = connector
+        .connect(&app, Arc::new(NoClientCert))
+        .await
+        .map_err(|e| format!("connect: {e}"))?;
+    let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(io))
+        .await
+        .map_err(|e| format!("http handshake: {e:?}"))?;
+    tokio::spawn(conn);
+    let request = Request::builder()
+        .uri(path)
+        .header("host", PORTAL_HOST)
+        .body(Full::new(Bytes::new()))
+        .unwrap();
+    let reply = sender.send_request(request).await.map_err(|e| {
+        format!(
+            "request: {e:?}, caused by {:?}",
+            std::error::Error::source(&e)
+        )
+    })?;
+    let status = reply.status();
+    let body = reply
+        .into_body()
+        .collect()
+        .await
+        .map_err(|e| format!("body: {e:?}"))?;
+    Ok((
+        status,
+        String::from_utf8_lossy(&body.to_bytes()).into_owned(),
+    ))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_connector_reaches_a_page_that_never_asks_for_the_certificate() {
+    need_apache!();
+    let (status, body) = through_the_connector(Renegotiation::Tls12, "/public.html")
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "PUBLIC-PAGE");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_connector_offers_no_certificate_when_it_has_none() {
+    need_apache!();
+    // The portal renegotiates and asks; there is nothing to present, so the
+    // portal refuses (a TLS failure or a refusal page), never the page.
+    match through_the_connector(Renegotiation::Tls12, "/secure/index.html").await {
+        Ok((status, body)) => {
+            assert_ne!(status, StatusCode::OK, "{body}");
+            assert!(!body.contains("SECURE-PAGE"));
+        }
+        Err(reason) => assert!(!reason.contains("SECURE-PAGE"), "{reason}"),
+    }
 }
