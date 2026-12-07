@@ -401,6 +401,13 @@ fn a_second_server_cannot_take_the_pipe_name() {
 }
 
 #[test]
+fn a_failed_open_process_preserves_the_system_error() {
+    // PID 0 is defined to fail with ERROR_INVALID_PARAMETER.
+    assert!(ffi::open_process(0).is_none());
+    assert_eq!(ffi::last_error(), 87);
+}
+
+#[test]
 fn this_process_is_identified_from_the_system() {
     let identity = identity::identify_pid(std::process::id()).unwrap();
     assert_eq!(identity.pid, std::process::id());

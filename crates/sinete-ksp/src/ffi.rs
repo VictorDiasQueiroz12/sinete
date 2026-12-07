@@ -227,7 +227,7 @@ pub(crate) fn current_user_sid() -> Option<String> {
 pub(crate) fn open_process(pid: u32) -> Option<OwnedKernelHandle> {
     // SAFETY: plain call with values; a null result is handled.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    (!handle.is_null()).then_some(OwnedKernelHandle(handle))
+    (!handle.is_null()).then(|| OwnedKernelHandle(handle))
 }
 
 /// The path of the executable of the process `process`.
