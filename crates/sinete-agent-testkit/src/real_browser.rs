@@ -146,7 +146,7 @@ impl RealBrowser {
     /// `sandbox_off` adds `--no-sandbox`, for Linux runners that forbid the
     /// sandbox's namespaces.
     pub fn wrap(&self, dir: &Path, sandbox_off: bool) -> Wrapper {
-        let executable = dir.join(format!("browser{EXE_SUFFIX}"));
+        let executable = dir.join(format!("chrome{EXE_SUFFIX}"));
         fs::copy(browser::helper("sinete-agent-browser-wrapper"), &executable).unwrap();
         let mut conf = format!("real={}\n", self.path.display());
         if sandbox_off {

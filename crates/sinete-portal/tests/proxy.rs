@@ -183,6 +183,8 @@ struct PortalLog {
     /// Client certificate of each TLS connection (`None`: none presented).
     client_certs: Vec<Option<CertificateDer<'static>>>,
     cookies: Vec<String>,
+    /// `Host` header values of the requests, one entry per header.
+    hosts: Vec<Vec<String>>,
     bodies: Vec<Vec<u8>>,
     /// Bytes of the `/upload` request body received so far.
     upload_received: usize,
@@ -249,6 +251,13 @@ async fn fake_portal(
                                 .cookies
                                 .push(c.to_str().unwrap().to_owned());
                         }
+                        log.lock().unwrap().hosts.push(
+                            req.headers()
+                                .get_all("host")
+                                .iter()
+                                .map(|h| h.to_str().unwrap().to_owned())
+                                .collect(),
+                        );
                         if path == "/upload" {
                             // Read frame by frame, so a test can see what arrived
                             // while the sender is still sending.
@@ -2066,6 +2075,72 @@ async fn a_user_with_no_certificate_is_blocked_only_where_the_portal_asks() {
         StatusCode::OK
     );
     assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_duplicate_host_header_is_refused_and_the_portal_gets_the_apps_own_host() {
+    let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    // Two `Host` headers: refused before anything is recorded or forwarded.
+    let reply = send(
+        &mut b,
+        PORTAL_HOST,
+        "GET",
+        "/dup",
+        b"",
+        &[("host", "evil.example")],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert!(h.events.lock().unwrap().is_empty());
+    assert!(h.portal.lock().unwrap().hosts.is_empty());
+
+    // One `Host`, spelled differently: the portal is sent the app's host.
+    let spelled = format!("{}:443", PORTAL_HOST.to_ascii_uppercase());
+    let reply = send(&mut b, &spelled, "GET", "/one", b"", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(
+        h.portal.lock().unwrap().hosts,
+        vec![vec![PORTAL_HOST.to_owned()]]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_of_a_third_party_host_are_marked_and_the_applications_own_are_not() {
+    let h = harness(Opts {
+        multi: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut third = tunnel(&h, THIRD_PARTY_HOST).await;
+    assert_eq!(
+        send(&mut third, THIRD_PARTY_HOST, "GET", "/api.js", b"", &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let mut own = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(get(&mut own, "/").await.status, StatusCode::OK);
+    drop((third, own));
+    // Both sessions' events, including the closes.
+    for _ in 0..200 {
+        if h.store.entries().len() >= 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let entries = h.store.entries();
+    let marked = entries
+        .iter()
+        .filter(|(_, p)| contains(p, "passthrough_for"))
+        .count();
+    assert_eq!(marked, 4, "one session of four events is marked");
+    assert!(
+        entries
+            .iter()
+            .filter(|(_, p)| contains(p, THIRD_PARTY_HOST))
+            .all(|(_, p)| contains(p, "passthrough_for"))
+    );
 }
 
 // ------------------------------------------------- renegotiating portal tests

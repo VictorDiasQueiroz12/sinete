@@ -9,6 +9,7 @@ use sinete_packs::apps::AppRegistry;
 
 use super::chooser::ChoiceStore;
 use super::deps::ProxyDeps;
+use super::probe::ProbeGate;
 use super::renegotiate::{RenegotiatingConnector, RoutingConnector};
 use super::roots;
 use super::server::{Proxy, State};
@@ -118,6 +119,7 @@ impl ProxyBuilder {
                 connector,
                 sign_timeout: self.sign_timeout,
                 connect_overrides: self.connect_overrides,
+                probes: ProbeGate::new(),
             }),
             application_pack: None,
         }

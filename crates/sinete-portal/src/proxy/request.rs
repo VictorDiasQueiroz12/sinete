@@ -38,6 +38,22 @@ const HOP_BY_HOP: &[&str] = &[
     "transfer-encoding",
     "upgrade",
 ];
+/// True if the request carries exactly one `Host` header.
+fn has_single_host(headers: &HeaderMap) -> bool {
+    headers.get_all(HOST).iter().count() == 1
+}
+
+/// The `Host` value the portal is sent: the application's own authority,
+/// whatever the browser wrote.
+fn upstream_host(app: &Application) -> Option<HeaderValue> {
+    let authority = if app.port == 443 {
+        app.host.clone()
+    } else {
+        format!("{}:{}", app.host, app.port)
+    };
+    HeaderValue::from_str(&authority).ok()
+}
+
 /// True if the request's `Host` names the tunnel's application.
 fn host_matches(headers: &HeaderMap, app: &Application) -> bool {
     let Some(host) = headers.get(HOST).and_then(|h| h.to_str().ok()) else {
@@ -152,6 +168,9 @@ pub(super) async fn handle_request(
     let sequence = tunnel.next_sequence.fetch_add(1, Ordering::Relaxed);
     let exchange = Exchange::begin(tunnel.context.session, sequence);
     let app = &tunnel.app;
+    if !has_single_host(req.headers()) {
+        return response::status(StatusCode::BAD_REQUEST);
+    }
     if !host_matches(req.headers(), app) {
         return response::status(StatusCode::MISDIRECTED_REQUEST);
     }
@@ -212,7 +231,9 @@ pub(super) async fn handle_request(
         certificate: certificate.clone(),
         started_unix_ms: exchange.started_unix_ms(),
     };
-    // Fail closed: nothing goes upstream unless the record is durable.
+    // Fail closed: no part of the request goes upstream unless this record is
+    // durable. The probe's TLS handshake (see `probe_portal`) may already have
+    // reached the portal; it carries no request data.
     if let Err(e) = recording.record_request(&record).await {
         tracing::warn!(app = %app.id, error = %e, "request not recorded; not forwarded");
         return response::status(StatusCode::SERVICE_UNAVAILABLE);
@@ -220,6 +241,12 @@ pub(super) async fn handle_request(
     drop(record);
 
     strip_hop_by_hop(&mut parts.headers);
+    // The portal sees the application's own authority, never the browser's
+    // spelling of it.
+    let Some(host) = upstream_host(app) else {
+        return response::status(StatusCode::BAD_REQUEST);
+    };
+    parts.headers.insert(HOST, host);
     // The body streams to the portal as the browser sends it; only its
     // bytes are counted.
     let mut upstream_req = Request::new(exchange.count_request(body).boxed());
@@ -249,16 +276,25 @@ pub(super) async fn handle_request(
     };
     let (mut parts, body) = response.into_parts();
     strip_hop_by_hop(&mut parts.headers);
-    let body = ResponseMeter::new(body, Arc::clone(recording), exchange, parts.status.as_u16());
+    let body = ResponseMeter::new(
+        body,
+        Arc::clone(recording),
+        exchange,
+        parts.status.as_u16(),
+        tunnel.outcomes.clone(),
+    );
     Response::from_parts(parts, body.boxed())
 }
 
 /// Finds out, once per tunnel, whether the portal asks for a client
-/// certificate. A portal that does not ask is served over the probe's own
-/// connection, without the vault being consulted: nothing is listed, chosen
-/// or signed for it. A portal that asks keeps the certificate path, which
+/// certificate. The answer is cached per application and host for a few
+/// minutes and probes are limited per device (see the `probe` module). A
+/// portal that does not ask is served over the probe's own connection,
+/// without the vault being consulted: nothing is listed, chosen or signed
+/// for it. A portal that asks keeps the certificate path, which
 /// lists, chooses, records and then signs. Only a TLS handshake reaches the
-/// portal before the request is recorded; no request data does.
+/// portal before the request is recorded; no request data does. The probe
+/// is itself not recorded.
 async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> {
     let app = &tunnel.app;
     if !app.listed || app.passthrough_for.is_some() {
@@ -272,12 +308,37 @@ async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> 
         *asks = Some(true);
         return Ok(());
     }
+    // A portal that renegotiates sends no CertificateRequest in its first
+    // handshake: it always takes the certificate path and is never probed,
+    // cached or counted against the probe limits.
+    if app.renegotiates {
+        *asks = Some(true);
+        return Ok(());
+    }
+    // One handshake serves many tunnels: a fresh answer needs no probe.
+    match state.probes.cached(app.id.as_str(), &app.host) {
+        Some(true) => {
+            *asks = Some(true);
+            return Ok(());
+        }
+        Some(false) => {
+            *tunnel.certificate.lock().await = Some(ClientCertificate::Without);
+            *asks = Some(false);
+            return Ok(());
+        }
+        None => {}
+    }
+    let Some(_permit) = state.probes.acquire(&tunnel.context.device.id) else {
+        tracing::warn!(app = %app.id, "probe limit reached for the device");
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    };
     match state.connector.probe(app).await {
         Ok(Probe::Open(io)) => {
             let sender = start_http(io).await.map_err(|e| {
                 tracing::warn!(app = %app.id, error = %e, "upstream request failed");
                 StatusCode::BAD_GATEWAY
             })?;
+            state.probes.remember(app.id.as_str(), &app.host, false);
             *tunnel.upstream.lock().await = Some(Upstream {
                 sender,
                 client_cert: None,
@@ -287,6 +348,7 @@ async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> 
             Ok(())
         }
         Ok(Probe::AsksForCertificate) => {
+            state.probes.remember(app.id.as_str(), &app.host, true);
             *asks = Some(true);
             Ok(())
         }
@@ -426,6 +488,24 @@ mod tests {
             h.insert(HOST, HeaderValue::from_static(value));
             assert_eq!(host_matches(&h, &app), ok, "{value}");
         }
+    }
+
+    #[test]
+    fn exactly_one_host_header_is_required() {
+        let mut h = HeaderMap::new();
+        assert!(!has_single_host(&h));
+        h.append(HOST, HeaderValue::from_static("portal.example"));
+        assert!(has_single_host(&h));
+        h.append(HOST, HeaderValue::from_static("evil.example"));
+        assert!(!has_single_host(&h));
+    }
+
+    #[test]
+    fn the_portal_is_sent_the_apps_own_authority() {
+        let mut app = app();
+        assert_eq!(upstream_host(&app).unwrap(), "portal.example");
+        app.port = 8443;
+        assert_eq!(upstream_host(&app).unwrap(), "portal.example:8443");
     }
 
     #[test]

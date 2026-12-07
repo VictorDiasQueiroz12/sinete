@@ -5416,10 +5416,12 @@ version = "0.1.0-alpha.7"
 name = "sinete-packs"
 version = "0.1.0-alpha.7"
 dependencies = [
+ "rcgen",
  "rustls-pki-types",
  "serde",
  "thiserror 2.0.21",
  "toml",
+ "x509-cert",
 ]
 
 [[package]]
