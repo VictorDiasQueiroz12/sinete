@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 use iced::futures::Stream;
 use sinete_agent::ipc::protocol::{
     AccessPath, CertificateId, CertificateKind, CertificateSummary, DeviceFlowInfo, ErrorCode,
-    ErrorInfo, Event, Notice, NoticeLevel, NoticeList, PickRequest, PickRequestId, ProgramInfo,
-    Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
+    ErrorInfo, Event, NativeInfo, NativeState, Notice, NoticeLevel, NoticeList, PickRequest,
+    PickRequestId, ProgramInfo, Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
 };
 use sinete_agent::portal::Portal;
 use sinete_agent::service::{Handler, PortalHandler};
@@ -335,6 +335,18 @@ impl FakeAgent {
             }),
             Request::SetPaused { paused } => {
                 state.paused = paused;
+                Response::Ack
+            }
+            Request::NativeStatus => Response::Native(NativeInfo {
+                state: NativeState::Off,
+                certificates: Vec::new(),
+            }),
+            Request::ConfirmUse(_) => Response::Error(ErrorInfo::new(
+                ErrorCode::UnknownConfirmRequest,
+                "no confirmation is pending",
+            )),
+            Request::SignOut => {
+                state.logged_in = false;
                 Response::Ack
             }
         }
