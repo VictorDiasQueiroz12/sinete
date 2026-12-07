@@ -186,7 +186,7 @@ impl Store {
         #[cfg(unix)]
         tighten(&file)?;
         let mut text = Zeroizing::new(String::new());
-        file.by_ref()
+        (&mut file)
             .take(read_limit())
             .read_to_string(&mut text)
             .map_err(|_| Error::Store)?;
@@ -203,7 +203,7 @@ impl Store {
             Err(_) => return Err(Error::Store),
         };
         let mut text = String::new();
-        file.by_ref()
+        (&mut file)
             .take(read_limit())
             .read_to_string(&mut text)
             .map_err(|_| Error::Store)?;

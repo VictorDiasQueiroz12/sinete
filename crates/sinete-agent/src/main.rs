@@ -6,7 +6,7 @@ mod demo;
 
 use std::process::ExitCode;
 
-use args::{Cli, Command};
+use args::Cli;
 use clap::Parser;
 
 fn main() -> ExitCode {
@@ -30,25 +30,7 @@ fn main() -> ExitCode {
     };
     let result = runtime.block_on(async {
         match cli.command {
-            Some(Command::Portal {
-                sinete,
-                data_dir,
-                extra_ca,
-                browser,
-                manual_pairing,
-                output,
-            }) => cli::portal(
-                &cli::Target {
-                    sinete: &sinete,
-                    data_dir: data_dir.as_deref(),
-                    extra_ca: extra_ca.as_deref(),
-                },
-                browser.as_deref(),
-                output.as_deref(),
-                manual_pairing,
-            )
-            .await
-            .map_err(|error| error.to_string()),
+            Some(command) => cli::run(command).await.map_err(|error| error.to_string()),
             None if cli.demo || cfg!(target_os = "linux") => {
                 demo::demo().await.map_err(|error| error.to_string())
             }

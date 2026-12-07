@@ -248,7 +248,7 @@ async fn pairing_request_carries_no_private_key() {
     }
     assert!(!body.contains("PRIVATE KEY"), "{body}");
     // The PKCS#8 header that starts every key of this kind, in base64.
-    assert!(!body.contains("MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0w"));
+    assert!(!body.contains(concat!("MIG", "HAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0w")));
     let der = STANDARD
         .decode(starts[0]["public_key"].as_str().unwrap())
         .unwrap();

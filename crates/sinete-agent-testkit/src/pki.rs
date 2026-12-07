@@ -7,7 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    PublicKeyData, SanType, SubjectPublicKeyInfo,
+    PublicKeyData, SanType, SignatureAlgorithm, PKCS_ECDSA_P256_SHA256,
 };
 use rustls::ServerConfig;
 use rustls::crypto;
@@ -75,6 +75,29 @@ fn device(authority: &Authority) -> Identity {
     issue(authority, &device_params())
 }
 
+/// The public half of a P-256 key, the only kind the agent generates.
+struct P256Public(Vec<u8>);
+
+impl P256Public {
+    /// The point of a 91 byte DER `SubjectPublicKeyInfo` for P-256.
+    fn from_spki(spki_der: &[u8]) -> Self {
+        assert_eq!(spki_der.len(), 91, "not a P-256 SubjectPublicKeyInfo");
+        let point = spki_der[26..].to_vec();
+        assert_eq!(point[0], 0x04, "not an uncompressed point");
+        Self(point)
+    }
+}
+
+impl PublicKeyData for P256Public {
+    fn der_bytes(&self) -> &[u8] {
+        &self.0
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        &PKCS_ECDSA_P256_SHA256
+    }
+}
+
 /// Signs device certificates for public keys the agent sends, as the
 /// Vault does at the redeem of a pairing. Clones share the CA.
 #[derive(Clone)]
@@ -87,7 +110,7 @@ impl DeviceIssuer {
     /// [`DEVICE_ID`], client authentication) for the public key
     /// `spki_der` (a DER `SubjectPublicKeyInfo`), signed by this CA.
     pub fn issue(&self, spki_der: &[u8]) -> String {
-        let public_key = SubjectPublicKeyInfo::from_der(spki_der).unwrap();
+        let public_key = P256Public::from_spki(spki_der);
         device_params()
             .signed_by(&public_key, &self.authority.issuer)
             .unwrap()

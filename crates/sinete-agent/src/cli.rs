@@ -24,6 +24,27 @@ pub(crate) enum Error {
     DataDir,
 }
 
+/// Runs the command line's subcommand.
+pub(crate) async fn run(command: crate::args::Command) -> Result<(), Error> {
+    match command {
+        crate::args::Command::Portal {
+            sinete,
+            data_dir,
+            extra_ca,
+            browser,
+            manual_pairing,
+            output,
+        } => {
+            let target = Target {
+                sinete: &sinete,
+                data_dir: data_dir.as_deref(),
+                extra_ca: extra_ca.as_deref(),
+            };
+            portal(&target, browser.as_deref(), output.as_deref(), manual_pairing).await
+        }
+    }
+}
+
 /// Which Sinete to talk to and where its state lives.
 pub(crate) struct Target<'a> {
     pub(crate) sinete: &'a str,
