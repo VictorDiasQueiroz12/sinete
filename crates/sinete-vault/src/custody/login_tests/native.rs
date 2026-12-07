@@ -813,6 +813,29 @@ async fn native_sign_refuses_wrong_digest_length_and_unknown_scheme(pool: PgPool
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_sign_rejects_an_explicitly_empty_program_hash(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let id = f.id_at(1).await;
+    let digest = sha256_of(b"optional program hash");
+    let mut request = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
+    request.program = Some(["", "", ""]);
+    let mut body = request.body();
+    assert_eq!(
+        machine(&f.h, &f.app, SIGN, &body).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(f.h.count("custody.native_proof_nonces").await, 0);
+
+    body["program"].as_object_mut().unwrap().remove("sha256");
+    assert_eq!(
+        machine(&f.h, &f.app, SIGN, &body).await.status,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

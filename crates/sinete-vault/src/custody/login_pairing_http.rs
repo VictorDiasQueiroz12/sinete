@@ -712,9 +712,7 @@ async fn native_sign(
             path: claim
                 .and_then(|claim| claim.path.as_deref())
                 .unwrap_or_default(),
-            sha256: claim
-                .and_then(|claim| claim.sha256.as_deref())
-                .unwrap_or_default(),
+            sha256: claim.and_then(|claim| claim.sha256.as_deref()),
             publisher: claim
                 .and_then(|claim| claim.publisher.as_deref())
                 .unwrap_or_default(),

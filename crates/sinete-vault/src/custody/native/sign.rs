@@ -34,12 +34,12 @@ fn parse_scheme(name: &str) -> Option<SignatureScheme> {
 }
 
 /// The agent's description of who asked the operating system for a signature.
-/// A claim: recorded and never trusted for a decision. A missing part is empty.
+/// A claim recorded in the ledger. Missing parts are empty in the proof.
 pub(in crate::custody) struct Program<'a> {
     /// The program's path.
     pub(in crate::custody) path: &'a str,
-    /// Its SHA-256 in lower case hex, or empty.
-    pub(in crate::custody) sha256: &'a str,
+    /// Its SHA-256 in lower case hex, if supplied.
+    pub(in crate::custody) sha256: Option<&'a str>,
     /// Its publisher, or empty.
     pub(in crate::custody) publisher: &'a str,
 }
@@ -53,12 +53,12 @@ impl Program<'_> {
         };
         text(self.path, MAX_PROGRAM_PATH)
             && text(self.publisher, MAX_PROGRAM_PUBLISHER)
-            && (self.sha256.is_empty()
-                || (self.sha256.len() == 64
-                    && self
-                        .sha256
+            && self.sha256.is_none_or(|hash| {
+                hash.len() == 64
+                    && hash
                         .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
     }
 }
 
@@ -142,7 +142,10 @@ impl Facts<'_> {
         // The agent's claim, marked as one by its name.
         for (key, value) in [
             ("program_claim_path", self.program.path),
-            ("program_claim_sha256", self.program.sha256),
+            (
+                "program_claim_sha256",
+                self.program.sha256.unwrap_or_default(),
+            ),
             ("program_claim_publisher", self.program.publisher),
         ] {
             if !value.is_empty() {
@@ -215,7 +218,7 @@ pub(in crate::custody) async fn sign(
         input.algorithm.as_bytes(),
         &to_sign,
         input.program.path.as_bytes(),
-        input.program.sha256.as_bytes(),
+        input.program.sha256.unwrap_or_default().as_bytes(),
         input.program.publisher.as_bytes(),
     ];
     let access = proof::authenticate(&mut tx, proof, &fields).await?;
@@ -415,7 +418,7 @@ mod tests {
 
     #[test]
     fn a_program_claim_is_bounded_printable_text_and_a_lower_case_hash() {
-        fn claim<'a>(path: &'a str, sha256: &'a str, publisher: &'a str) -> Program<'a> {
+        fn claim<'a>(path: &'a str, sha256: Option<&'a str>, publisher: &'a str) -> Program<'a> {
             Program {
                 path,
                 sha256,
@@ -423,14 +426,15 @@ mod tests {
             }
         }
         let hash = "a".repeat(64);
-        assert!(claim("", "", "").valid());
-        assert!(claim("/Applications/Safari.app", &hash, "Apple Inc.").valid());
-        assert!(!claim("bad\npath", "", "").valid());
-        assert!(!claim("", "", "bad\u{7}publisher").valid());
-        assert!(!claim("", &"A".repeat(64), "").valid());
-        assert!(!claim("", &"a".repeat(63), "").valid());
-        assert!(!claim("", &"g".repeat(64), "").valid());
-        assert!(!claim(&"p".repeat(MAX_PROGRAM_PATH + 1), "", "").valid());
-        assert!(!claim("", "", &"p".repeat(MAX_PROGRAM_PUBLISHER + 1)).valid());
+        assert!(claim("", None, "").valid());
+        assert!(!claim("", Some(""), "").valid());
+        assert!(claim("/Applications/Safari.app", Some(&hash), "Apple Inc.").valid());
+        assert!(!claim("bad\npath", None, "").valid());
+        assert!(!claim("", None, "bad\u{7}publisher").valid());
+        assert!(!claim("", Some(&"A".repeat(64)), "").valid());
+        assert!(!claim("", Some(&"a".repeat(63)), "").valid());
+        assert!(!claim("", Some(&"g".repeat(64)), "").valid());
+        assert!(!claim(&"p".repeat(MAX_PROGRAM_PATH + 1), None, "").valid());
+        assert!(!claim("", None, &"p".repeat(MAX_PROGRAM_PUBLISHER + 1)).valid());
     }
 }
