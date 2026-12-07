@@ -3,7 +3,7 @@
 #   docker build -t sinete:dev .                 runtime image (default target)
 #   docker compose run --rm dev just check       dev toolbox (target "dev")
 
-FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS base
+FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab9b7c62ea31a218727bf67 AS base
 # aws-lc-sys builds AWS-LC (libcrypto and, for the Edge's renegotiating
 # connector, libssl) with the system compiler and CMake, and generates the
 # libssl bindings with bindgen, which needs libclang and clang's own headers
