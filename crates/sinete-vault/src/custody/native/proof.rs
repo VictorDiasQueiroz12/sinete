@@ -32,19 +32,19 @@ const NONCE_LEN: std::ops::RangeInclusive<usize> = 16..=32;
 /// device id, the SHA-256 of the token, the timestamp in decimal ASCII, the
 /// nonce bytes, and then the route's own fields (see each route). A proof is
 /// good for one request, within a minute of the Vault's clock.
-pub(super) struct Proof<'a> {
+pub(in crate::custody) struct Proof<'a> {
     /// The route, as the agent called it.
-    pub(super) path: &'static str,
+    pub(in crate::custody) path: &'static str,
     /// The device id the Vault derived from the device key.
-    pub(super) device_id: &'a str,
+    pub(in crate::custody) device_id: &'a str,
     /// The `sat.` bearer session token.
-    pub(super) token: &'a str,
+    pub(in crate::custody) token: &'a str,
     /// Seconds since the epoch on the agent's clock.
-    pub(super) timestamp: i64,
+    pub(in crate::custody) timestamp: i64,
     /// 16 to 32 random bytes, base64url without padding.
-    pub(super) nonce: &'a str,
+    pub(in crate::custody) nonce: &'a str,
     /// The 64-byte ECDSA signature, base64url without padding.
-    pub(super) signature: &'a str,
+    pub(in crate::custody) signature: &'a str,
 }
 
 #[derive(sqlx::FromRow)]

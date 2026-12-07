@@ -36,7 +36,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 use x509_cert::Certificate;
 
-pub(super) use self::proof::Proof;
+pub(in crate::custody) use self::proof::Proof;
 use self::proof::{Access, Session, authenticate};
 
 const CERTIFICATE_PREFIX: &str = "nat.";
@@ -177,7 +177,7 @@ macro_rules! grant_preference {
 pub(super) async fn list(
     db: &PgPool,
     proof: &Proof<'_>,
-    spend_device: &dyn Fn(&str) -> bool,
+    spend_device: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<Listing, Failure> {
     let mut tx = db.begin().await.map_err(unavailable)?;
     let access = authenticate(&mut tx, proof, &[]).await?;
@@ -507,7 +507,7 @@ pub(super) async fn sign(
     vault: &LocalA1Vault,
     proof: &Proof<'_>,
     input: &SignInput<'_>,
-    spend_device: &dyn Fn(&str) -> bool,
+    spend_device: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<Signed, Failure> {
     // Shape errors cost nothing and leave no trace.
     let scheme = parse_scheme(input.algorithm).ok_or(Failure::Input)?;
