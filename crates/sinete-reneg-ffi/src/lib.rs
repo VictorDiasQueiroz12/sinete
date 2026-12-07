@@ -28,7 +28,6 @@
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::future::Future;
 use std::io;
-use std::panic::{self, AssertUnwindSafe};
 use std::pin::Pin;
 use std::ptr::{self, NonNull};
 use std::task::{Context, Poll, ready};
@@ -109,11 +108,6 @@ struct State {
     outcome: Option<Result<Vec<u8>, SignRefused>>,
 }
 
-/// Runs `body` from a C callback: a panic must not unwind into C.
-fn guard<T>(failure: T, body: impl FnOnce() -> T) -> T {
-    panic::catch_unwind(AssertUnwindSafe(body)).unwrap_or(failure)
-}
-
 /// The connection state of `ssl`.
 ///
 /// # Safety
@@ -129,44 +123,44 @@ unsafe fn state_of<'a>(ssl: *mut lc::SSL) -> Option<&'a mut State> {
     unsafe { slot.cast::<State>().as_mut() }
 }
 
+// The callbacks below are `extern "C"`: a panic in one aborts the process
+// instead of unwinding into C, and none of them has a path that panics.
 extern "C" fn verify_callback(ssl: *mut lc::SSL, _alert: *mut u8) -> lc::ssl_verify_result_t {
-    guard(VERIFY_INVALID, || {
-        // SAFETY: libssl calls this from inside SSL_do_handshake/SSL_read made
-        // by `Ssl::run`, with the SSL that `Ssl::new` configured.
-        let Some(state) = (unsafe { state_of(ssl) }) else {
+    // SAFETY: libssl calls this from inside SSL_do_handshake/SSL_read made
+    // by `Ssl::run`, with the SSL that `Ssl::new` configured.
+    let Some(state) = (unsafe { state_of(ssl) }) else {
+        return VERIFY_INVALID;
+    };
+    // SAFETY: A live SSL; the stack belongs to it and outlives this call.
+    let stack = unsafe { lc::SSL_get0_peer_certificates(ssl.cast_const()) };
+    if stack.is_null() {
+        return VERIFY_INVALID;
+    }
+    // SAFETY: `stack` is a live stack of CRYPTO_BUFFER.
+    let count = unsafe { lc::OPENSSL_sk_num(stack.cast()) };
+    let mut chain: Vec<&[u8]> = Vec::with_capacity(count);
+    for index in 0..count {
+        // SAFETY: `index` is below the stack's length.
+        let buffer = unsafe { lc::OPENSSL_sk_value(stack.cast(), index) }
+            .cast::<lc::CRYPTO_BUFFER>()
+            .cast_const();
+        if buffer.is_null() {
             return VERIFY_INVALID;
-        };
-        // SAFETY: A live SSL; the stack belongs to it and outlives this call.
-        let stack = unsafe { lc::SSL_get0_peer_certificates(ssl.cast_const()) };
-        if stack.is_null() {
-            return VERIFY_INVALID;
         }
-        // SAFETY: `stack` is a live stack of CRYPTO_BUFFER.
-        let count = unsafe { lc::OPENSSL_sk_num(stack.cast()) };
-        let mut chain: Vec<&[u8]> = Vec::with_capacity(count);
-        for index in 0..count {
-            // SAFETY: `index` is below the stack's length.
-            let buffer = unsafe { lc::OPENSSL_sk_value(stack.cast(), index) }
-                .cast::<lc::CRYPTO_BUFFER>()
-                .cast_const();
-            if buffer.is_null() {
-                return VERIFY_INVALID;
-            }
-            // SAFETY: The buffer is owned by the SSL's session and is not
-            // freed during this callback; the slice is not kept after it.
-            chain.push(unsafe {
-                std::slice::from_raw_parts(
-                    lc::CRYPTO_BUFFER_data(buffer),
-                    lc::CRYPTO_BUFFER_len(buffer),
-                )
-            });
-        }
-        if state.handshake.verify_server(&chain) {
-            VERIFY_OK
-        } else {
-            VERIFY_INVALID
-        }
-    })
+        // SAFETY: The buffer is owned by the SSL's session and is not
+        // freed during this callback; the slice is not kept after it.
+        chain.push(unsafe {
+            std::slice::from_raw_parts(
+                lc::CRYPTO_BUFFER_data(buffer),
+                lc::CRYPTO_BUFFER_len(buffer),
+            )
+        });
+    }
+    if state.handshake.verify_server(&chain) {
+        VERIFY_OK
+    } else {
+        VERIFY_INVALID
+    }
 }
 
 /// The private-key method: libssl asks it to sign, it starts the signature
@@ -186,20 +180,18 @@ extern "C" fn sign_callback(
     input: *const u8,
     input_len: usize,
 ) -> lc::ssl_private_key_result_t {
-    guard(KEY_FAILURE, || {
-        // SAFETY: Called by libssl inside an operation of `Ssl::run`.
-        let Some(state) = (unsafe { state_of(ssl) }) else {
-            return KEY_FAILURE;
-        };
-        if input.is_null() || state.pending.is_some() {
-            return KEY_FAILURE;
-        }
-        // SAFETY: libssl passes `input_len` readable bytes at `input`.
-        let message = unsafe { std::slice::from_raw_parts(input, input_len) };
-        state.outcome = None;
-        state.pending = Some(state.handshake.sign(algorithm, message));
-        KEY_RETRY
-    })
+    // SAFETY: Called by libssl inside an operation of `Ssl::run`.
+    let Some(state) = (unsafe { state_of(ssl) }) else {
+        return KEY_FAILURE;
+    };
+    if input.is_null() || state.pending.is_some() {
+        return KEY_FAILURE;
+    }
+    // SAFETY: libssl passes `input_len` readable bytes at `input`.
+    let message = unsafe { std::slice::from_raw_parts(input, input_len) };
+    state.outcome = None;
+    state.pending = Some(state.handshake.sign(algorithm, message));
+    KEY_RETRY
 }
 
 extern "C" fn complete_callback(
@@ -208,44 +200,40 @@ extern "C" fn complete_callback(
     out_len: *mut usize,
     max_out: usize,
 ) -> lc::ssl_private_key_result_t {
-    guard(KEY_FAILURE, || {
-        // SAFETY: Called by libssl inside an operation of `Ssl::run`.
-        let Some(state) = (unsafe { state_of(ssl) }) else {
-            return KEY_FAILURE;
-        };
-        // Only retried by the stream once the signature is ready: no
-        // outcome means a bug, which fails the handshake.
-        let Some(Ok(signature)) = state.outcome.take() else {
-            return KEY_FAILURE;
-        };
-        if signature.len() > max_out || out.is_null() || out_len.is_null() {
-            return KEY_FAILURE;
-        }
-        // SAFETY: libssl provides `max_out` writable bytes at `out` and a
-        // writable length; the signature fits (checked above).
-        unsafe {
-            ptr::copy_nonoverlapping(signature.as_ptr(), out, signature.len());
-            *out_len = signature.len();
-        }
-        KEY_SUCCESS
-    })
+    // SAFETY: Called by libssl inside an operation of `Ssl::run`.
+    let Some(state) = (unsafe { state_of(ssl) }) else {
+        return KEY_FAILURE;
+    };
+    // Only retried by the stream once the signature is ready: no outcome
+    // means a bug, which fails the handshake.
+    let Some(Ok(signature)) = state.outcome.take() else {
+        return KEY_FAILURE;
+    };
+    if signature.len() > max_out || out.is_null() || out_len.is_null() {
+        return KEY_FAILURE;
+    }
+    // SAFETY: libssl provides `max_out` writable bytes at `out` and a
+    // writable length; the signature fits (checked above).
+    unsafe {
+        ptr::copy_nonoverlapping(signature.as_ptr(), out, signature.len());
+        *out_len = signature.len();
+    }
+    KEY_SUCCESS
 }
 
 extern "C" fn certificate_callback(ssl: *mut lc::SSL, _arg: *mut c_void) -> c_int {
-    guard(0, || {
-        // SAFETY: Called by libssl inside an operation of `Ssl::run`.
-        let Some(state) = (unsafe { state_of(ssl) }) else {
-            return 0;
-        };
-        // No certificate to present: libssl sends an empty Certificate.
-        let Some(certificate) = state.handshake.client_certificate() else {
-            return 1;
-        };
-        if certificate.chain.is_empty() || certificate.schemes.is_empty() {
-            return 1;
-        }
-        set_chain_and_method(ssl, &certificate)
-    })
+    // SAFETY: Called by libssl inside an operation of `Ssl::run`.
+    let Some(state) = (unsafe { state_of(ssl) }) else {
+        return 0;
+    };
+    // No certificate to present: libssl sends an empty Certificate.
+    let Some(certificate) = state.handshake.client_certificate() else {
+        return 1;
+    };
+    if certificate.chain.is_empty() || certificate.schemes.is_empty() {
+        return 1;
+    }
+    set_chain_and_method(ssl, &certificate)
 }
 
 /// Gives libssl the chain, the signing schemes and [`KEY_METHOD`] (no key).
@@ -341,7 +329,7 @@ impl Drop for Config {
 
 /// One libssl connection on memory BIOs, with its callback state.
 struct Ssl {
-    ssl: NonNull<lc::SSL>,
+    handle: NonNull<lc::SSL>,
     /// Encrypted bytes from the socket go in here. Owned by `ssl`.
     rbio: *mut lc::BIO,
     /// Encrypted bytes for the socket come out of here. Owned by `ssl`.
@@ -385,7 +373,7 @@ impl Ssl {
         let state = NonNull::from(Box::leak(state));
         // From here `this` owns the SSL and the state: Drop frees both.
         let mut this = Self {
-            ssl,
+            handle: ssl,
             rbio: ptr::null_mut(),
             wbio: ptr::null_mut(),
             state,
@@ -435,7 +423,7 @@ impl Ssl {
 
     /// One libssl operation. The return value is libssl's.
     fn run(&mut self, op: &mut Op<'_>) -> c_int {
-        let ssl = self.ssl.as_ptr();
+        let ssl = self.handle.as_ptr();
         // SAFETY: `ssl` is live; buffers are valid for the lengths given.
         unsafe {
             lc::ERR_clear_error();
@@ -449,7 +437,7 @@ impl Ssl {
 
     fn error_code(&self, ret: c_int) -> c_int {
         // SAFETY: A live SSL and the return value of its last operation.
-        unsafe { lc::SSL_get_error(self.ssl.as_ptr().cast_const(), ret) }
+        unsafe { lc::SSL_get_error(self.handle.as_ptr().cast_const(), ret) }
     }
 
     /// Hands encrypted bytes from the socket to libssl.
@@ -499,7 +487,7 @@ impl Ssl {
 
     /// An error for a failed libssl operation, from the error queue (reason
     /// codes only, never data).
-    fn failure(&self, code: c_int) -> io::Error {
+    fn failure(code: c_int) -> io::Error {
         let mut reasons = Vec::new();
         loop {
             // SAFETY: Reading the calling thread's error queue.
@@ -522,12 +510,12 @@ impl Ssl {
     fn send_close_notify(&mut self) {
         // SAFETY: A live SSL. Only the first stage (sending close_notify) is
         // wanted; the peer's reply is not awaited.
-        unsafe { lc::SSL_shutdown(self.ssl.as_ptr()) };
+        unsafe { lc::SSL_shutdown(self.handle.as_ptr()) };
     }
 
     fn renegotiations(&self) -> u32 {
         // SAFETY: A live SSL.
-        let count = unsafe { lc::SSL_total_renegotiations(self.ssl.as_ptr().cast_const()) };
+        let count = unsafe { lc::SSL_total_renegotiations(self.handle.as_ptr().cast_const()) };
         u32::try_from(count).unwrap_or(0)
     }
 }
@@ -538,7 +526,7 @@ impl Drop for Ssl {
         // BIOs); the state was leaked from a `Box` there and no callback can
         // run after the SSL is gone.
         unsafe {
-            lc::SSL_free(self.ssl.as_ptr());
+            lc::SSL_free(self.handle.as_ptr());
             drop(Box::from_raw(self.state.as_ptr()));
         }
     }
@@ -630,7 +618,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
                 && code != ERROR_WANT_READ
                 && code != ERROR_WANT_WRITE
                 && code != ERROR_WANT_PRIVATE_KEY_OPERATION)
-                .then(|| self.ssl.failure(code));
+                .then(|| Ssl::failure(code));
             // Whatever libssl produced goes out, also when it failed: an
             // alert tells the server why. A pending write registers a waker.
             self.ssl.take_output(&mut self.out);

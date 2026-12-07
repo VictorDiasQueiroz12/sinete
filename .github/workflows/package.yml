@@ -108,6 +108,11 @@ jobs:
           tool: cargo-auditable@0.7.7
 
       - name: Build
+        env:
+          # AWS-LC's libssl is C++ and musl-tools has no C++ compiler: the
+          # host g++ compiles it, without glibc's fortified libc calls.
+          CXX_x86_64_unknown_linux_musl: g++
+          CXXFLAGS_x86_64_unknown_linux_musl: -U_FORTIFY_SOURCE
         run: cargo auditable build --release --locked -p sinete --target "$TARGET"
 
       - name: Package

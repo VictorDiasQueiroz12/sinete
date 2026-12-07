@@ -437,6 +437,8 @@ SSLSessionCache "shmcb:{root}/run/scache(512000)"
         .arg("-f")
         .arg(dir.join("httpd.conf"))
         .arg("-DFOREGROUND")
+        .arg("-E")
+        .arg(dir.join("startup.log"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -446,8 +448,12 @@ SSLSessionCache "shmcb:{root}/run/scache(512000)"
     let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
     for _ in 0..200 {
         if let Some(status) = apache.child.try_wait().unwrap() {
-            let log = std::fs::read_to_string(apache.dir.join("error.log")).unwrap_or_default();
-            panic!("Apache exited with {status}:\n{log}");
+            let read = |name| std::fs::read_to_string(apache.dir.join(name)).unwrap_or_default();
+            panic!(
+                "Apache exited with {status}:\n{}\n{}",
+                read("startup.log"),
+                read("error.log")
+            );
         }
         if TcpStream::connect(addr).await.is_ok() {
             return (apache, addr, portal_ca);
