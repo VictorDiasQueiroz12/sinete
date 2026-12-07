@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [plan, group-only, sandbox-min, ext-kc, kc-own, control, ext-appid, appid-both]
+        variant: [sandbox-min, group-only, plan, control, ext-appid]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
