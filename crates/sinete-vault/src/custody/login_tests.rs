@@ -587,6 +587,37 @@ fn call(
     request
 }
 
+/// What `[vault.agent]` would give a replica, made for the run.
+fn test_agent() -> super::state::AgentState {
+    let (certificate, _, ca) = crate::login::device_ca::testing::fresh_ca();
+    super::state::AgentState {
+        ca,
+        discovery: crate::login::discovery::Discovery::new(
+            "console.example.test:8443",
+            &certificate,
+            &certificate,
+            "https://portal.example.test/",
+        ),
+        portals: sinete_packs::vault_hosts::PortalHosts::parse(AGENT_PACK, None).unwrap(),
+    }
+}
+
+/// The applications of the test replicas' pack.
+const AGENT_PACK: &str = r#"
+    [[application]]
+    id = "br/ecac"
+    name = "e-CAC"
+    hosts = ["cav.receita.example.test"]
+    status = "confirmed"
+
+    [[application]]
+    id = "br/sefaz"
+    name = "SEFAZ"
+    hosts = ["www.sefaz.example.test", "login.sefaz.example.test"]
+    passthrough_hosts = ["captcha.third.example.test"]
+    status = "confirmed"
+"#;
+
 /// The Vault as one replica serves it: the custody router in gateway mode.
 struct Replica {
     app: Router,
@@ -735,6 +766,7 @@ impl Harness {
             login,
             login_permits: Arc::new(Semaphore::new(permits)),
             approval_permits: Arc::new(Semaphore::new(5)),
+            agent: Some(test_agent()),
         })
     }
 

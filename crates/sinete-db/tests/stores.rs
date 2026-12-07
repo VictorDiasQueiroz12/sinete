@@ -1,4 +1,4 @@
-//! Checkpoint, export and content stores against a real Postgres.
+//! Checkpoint and export stores against a real Postgres.
 //!
 //! Compiled only when `DATABASE_URL` is set at build time (see `build.rs`).
 #![cfg(sinete_db_tests)]
@@ -10,13 +10,11 @@ use sinete_core::id::ActorId;
 use sinete_core::ledger::{Hash, Head};
 use sinete_core::merkle;
 use sinete_db::checkpoint::{CheckpointStore, NewCheckpoint};
-use sinete_db::content::ContentStore;
 use sinete_db::export::{ExportStore, prune_outbox};
 use sinete_db::ledger::{LedgerStore, Receipt};
 use sinete_db::lock::{self, LockClass};
 use sqlx::{AssertSqlSafe, PgPool};
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
@@ -260,56 +258,5 @@ async fn advisory_locks_have_one_owner(pool: PgPool) -> TestResult {
     assert!(lock::try_lock(&mut two, LockClass::Checkpointer, "siem").await?);
     assert!(lock::unlock(&mut one, LockClass::Exporter, "siem").await?);
     assert!(lock::try_lock(&mut two, LockClass::Exporter, "siem").await?);
-    Ok(())
-}
-
-#[sqlx::test]
-async fn content_is_claimed_once_and_deleted_after_upload(pool: PgPool) -> TestResult {
-    for i in 0..3u8 {
-        sqlx::query(
-            "INSERT INTO content_staging (id, object_key, ciphertext, ciphertext_sha256) \
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(format!("sessions/{i}"))
-        .bind(vec![i; 4])
-        .bind(vec![i; 32])
-        .execute(&pool)
-        .await?;
-    }
-    let store = ContentStore;
-    let mut one = pool.acquire().await?;
-    sqlx::query("SET ROLE sinete_console")
-        .execute(&mut *one)
-        .await?;
-    let claimed = store.claim(&mut one, 2, Duration::from_secs(60)).await?;
-    assert_eq!(claimed.len(), 2);
-    assert!(claimed.iter().all(|c| c.attempts == 1));
-    assert!(!format!("{:?}", claimed[0]).contains("ciphertext:"));
-
-    // Leased rows are not due again; the third one is.
-    let rest = store.claim(&mut one, 10, Duration::from_secs(60)).await?;
-    assert_eq!(rest.len(), 1);
-    assert!(
-        store
-            .claim(&mut one, 10, Duration::from_secs(60))
-            .await?
-            .is_empty()
-    );
-
-    // A failure makes the row due again after the delay.
-    store
-        .retry_after(&mut one, rest[0].id, Duration::ZERO)
-        .await?;
-    let again = store.claim(&mut one, 10, Duration::from_secs(60)).await?;
-    assert_eq!(again.len(), 1);
-    assert_eq!(again[0].attempts, 2);
-
-    assert!(store.delete(&mut one, claimed[0].id).await?);
-    assert!(!store.delete(&mut one, claimed[0].id).await?);
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM content_staging")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(left, 2);
     Ok(())
 }

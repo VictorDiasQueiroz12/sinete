@@ -1,6 +1,8 @@
 //! The vault's private application-pack parser, moved verbatim from the
 //! vault's custody agent module. It is deliberately separate from
-//! [`crate::packs`]: the two parsers differ on purpose and are not merged.
+//! [`crate::packs`]: the two parsers differ on purpose and are not merged. They
+//! do share one host validator, `normalize_pack_host`, so a host that one
+//! refuses the other refuses too.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -18,7 +20,13 @@ struct Pack {
 #[derive(Deserialize)]
 struct Application {
     id: String,
+    #[serde(default)]
+    name: String,
     hosts: Vec<String>,
+    /// The port the portal listens on; 443 when the pack gives none.
+    port: Option<u16>,
+    #[serde(default)]
+    passthrough_hosts: Vec<String>,
     status: ReleaseStatus,
 }
 
@@ -30,8 +38,30 @@ enum ReleaseStatus {
     Draft,
 }
 
-/// Portal host to application id, for the hosts a pack exposes.
-pub struct PortalHosts(HashMap<String, String>);
+/// An application a pack exposes: its id, the name a person sees and the first
+/// of its hosts, which is where "open portal" goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExposedApplication {
+    /// The application id, such as `br/ecac`.
+    pub id: String,
+    /// The display name. The id when the pack gives none.
+    pub name: String,
+    /// The first host of the application, lower case, with no trailing dot.
+    pub host: String,
+    /// Every listed host of the application, then its pass-through hosts, as
+    /// `host:port` (the application's own port, 443 by default), lower case:
+    /// the authorities a browser may tunnel to for
+    /// this portal. Only the portal list uses them. They are not exposed
+    /// hosts: [`PortalHosts::allows`] never says yes to a pass-through host.
+    pub authorities: Vec<String>,
+}
+
+/// Portal host to application id, for the hosts a pack exposes, and the
+/// exposed applications in the pack's order.
+pub struct PortalHosts {
+    hosts: HashMap<String, String>,
+    applications: Vec<ExposedApplication>,
+}
 
 impl PortalHosts {
     /// Parses a pack, optionally limited to the selected application ids.
@@ -41,6 +71,7 @@ impl PortalHosts {
     /// Fails on a malformed pack, a bad id or host, a duplicate, or a
     /// selected id the pack does not have. The last two say so: the message
     /// names `application_ids`.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(input: &str, application_ids: Option<&[String]>) -> io::Result<Self> {
         let invalid = || {
             io::Error::new(
@@ -64,6 +95,7 @@ impl PortalHosts {
             ));
         }
         let mut hosts = HashMap::new();
+        let mut applications = Vec::new();
         let mut known_hosts = HashSet::new();
         let mut ids = HashSet::new();
         for app in pack.applications {
@@ -85,28 +117,46 @@ impl PortalHosts {
             {
                 return Err(invalid());
             }
+            let port = app.port.unwrap_or(443);
+            if port == 0 {
+                return Err(invalid());
+            }
             let exposed = !matches!(app.status, ReleaseStatus::Draft)
                 && selected
                     .as_mut()
                     .is_none_or(|selected| selected.remove(app.id.as_str()));
-            for host in app.hosts {
-                let host = host.strip_suffix('.').unwrap_or(&host).to_ascii_lowercase();
-                if !host.contains('.')
-                    || host.len() > 253
-                    || !host
-                        .split('.')
-                        .all(|label| label.len() <= 63 && valid_part(label))
-                    || host
-                        .rsplit('.')
-                        .next()
-                        .is_none_or(|last| last.bytes().all(|byte| byte.is_ascii_digit()))
-                    || !known_hosts.insert(host.clone())
-                {
-                    return Err(invalid());
-                }
+            let mut first_host = None;
+            let mut authorities = Vec::new();
+            // The same host rules as the edge's parser.
+            let mut valid_host = |host: &str| -> Option<String> {
+                crate::packs::normalize_pack_host(host)
+                    .filter(|host| known_hosts.insert(host.clone()))
+            };
+            for host in &app.hosts {
+                let host = valid_host(host).ok_or_else(invalid)?;
                 if exposed {
+                    first_host.get_or_insert_with(|| host.clone());
+                    authorities.push(format!("{host}:{port}"));
                     hosts.insert(host, app.id.clone());
                 }
+            }
+            for host in &app.passthrough_hosts {
+                let host = valid_host(host).ok_or_else(invalid)?;
+                if exposed {
+                    authorities.push(format!("{host}:{port}"));
+                }
+            }
+            if let Some(host) = first_host {
+                applications.push(ExposedApplication {
+                    name: if app.name.is_empty() {
+                        app.id.clone()
+                    } else {
+                        app.name
+                    },
+                    id: app.id,
+                    host,
+                    authorities,
+                });
             }
         }
         if selected.is_some_and(|remaining| !remaining.is_empty()) {
@@ -115,19 +165,28 @@ impl PortalHosts {
                 "application_ids names an application that the pack does not have",
             ));
         }
-        Ok(Self(hosts))
+        Ok(Self {
+            hosts,
+            applications,
+        })
+    }
+
+    /// The exposed applications, in the order the pack lists them.
+    #[must_use]
+    pub fn applications(&self) -> &[ExposedApplication] {
+        &self.applications
     }
 
     /// Whether any exposed host belongs to `app`.
     #[must_use]
     pub fn exposes_application(&self, app: &str) -> bool {
-        self.0.values().any(|id| id == app)
+        self.hosts.values().any(|id| id == app)
     }
 
     /// Whether `host` is exposed for exactly `app`.
     #[must_use]
     pub fn allows(&self, app: &str, host: &str) -> bool {
-        self.0.get(host).is_some_and(|id| id == app)
+        self.hosts.get(host).is_some_and(|id| id == app)
     }
 }
 
@@ -154,6 +213,43 @@ mod tests {
     }
 
     #[test]
+    fn exposed_applications_keep_the_pack_order_name_and_first_host() {
+        let pack = r#"
+            [[application]]
+            id = "br/second"
+            name = "Second"
+            hosts = ["B.example.gov.br.", "c.example.gov.br"]
+            status = "confirmed"
+
+            [[application]]
+            id = "br/draft"
+            name = "Draft"
+            hosts = ["d.example.gov.br"]
+            status = "draft"
+
+            [[application]]
+            id = "br/nameless"
+            hosts = ["e.example.gov.br"]
+            status = "active"
+        "#;
+        let all = PortalHosts::parse(pack, None).unwrap();
+        let listed: Vec<_> = all
+            .applications()
+            .iter()
+            .map(|app| (app.id.as_str(), app.name.as_str(), app.host.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("br/second", "Second", "b.example.gov.br"),
+                ("br/nameless", "br/nameless", "e.example.gov.br"),
+            ]
+        );
+        let selected = PortalHosts::parse(pack, Some(&ids(&["br/nameless"]))).unwrap();
+        assert_eq!(selected.applications().len(), 1);
+    }
+
+    #[test]
     fn application_ids_must_be_a_subset_of_the_pack() {
         let all = PortalHosts::parse(PACK, None).unwrap();
         assert!(all.allows("br/ecac", "cav.receita.fazenda.gov.br"));
@@ -177,5 +273,51 @@ mod tests {
             twice.to_string(),
             "application_ids lists an application twice"
         );
+    }
+
+    #[test]
+    fn authorities_list_every_listed_host_then_the_pass_through_hosts_without_exposing_them() {
+        let pack = r#"
+            [[application]]
+            id = "br/ecac"
+            name = "e-CAC"
+            hosts = ["Cav.example.gov.br.", "sso.example.gov.br"]
+            passthrough_hosts = ["captcha.third.example"]
+            status = "confirmed"
+
+            [[application]]
+            id = "br/draft"
+            name = "Draft"
+            hosts = ["d.example.gov.br"]
+            passthrough_hosts = ["draft.third.example"]
+            status = "draft"
+        "#;
+        let all = PortalHosts::parse(pack, None).unwrap();
+        let apps = all.applications();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(
+            apps[0].authorities,
+            [
+                "cav.example.gov.br:443",
+                "sso.example.gov.br:443",
+                "captcha.third.example:443",
+            ]
+        );
+        // A pass-through host is never an exposed host.
+        assert!(all.allows("br/ecac", "sso.example.gov.br"));
+        assert!(!all.allows("br/ecac", "captcha.third.example"));
+        assert!(!all.exposes_application("br/draft"));
+        // The host rules apply to pass-through hosts, and a host is listed once.
+        for bad in [
+            r#"passthrough_hosts = ["*.third.example"]"#,
+            r#"passthrough_hosts = ["127.0.0.1"]"#,
+            r#"passthrough_hosts = ["cav.example.gov.br"]"#,
+            r#"passthrough_hosts = ["a.third.example", "A.third.example."]"#,
+        ] {
+            let text = format!(
+                "[[application]]\nid = \"br/ecac\"\nname = \"e\"\nhosts = [\"cav.example.gov.br\"]\n{bad}\nstatus = \"confirmed\"\n"
+            );
+            assert!(PortalHosts::parse(&text, None).is_err(), "{bad}");
+        }
     }
 }

@@ -12,6 +12,63 @@ person_data_oid = "2.16.76.1.3.1"      # e-CPF: birth date and CPF
 company_cnpj_oid = "2.16.76.1.3.3"     # e-CNPJ: CNPJ
 company_responsible_oid = "2.16.76.1.3.4"
 
+# Intermediate CAs that portals of this pack fail to send. The edge adds them
+# to the chain a portal sent and still verifies up to a Mozilla root; they are
+# never trust anchors.
+# AC SERPRO AR46 OV TLS CA 2025: signs the leaf of cav.receita.fazenda.gov.br,
+# which sends only its leaf. Issuer: GlobalSign Root R46 (in the Mozilla root
+# program). Source (AIA caIssuers of the leaf):
+# http://secure.globalsign.com/cacert/acserproar46ovtlsca2025.crt
+# SHA-256 fingerprint: F2:70:95:D0:B4:0D:F7:65:59:94:04:01:1C:F8:B1:67:DA:06:26:0E:81:DD:A7:27:F1:63:EF:08:22:10:71:E4
+# Expires: 2030-10-15. Fetched 2026-12-07; the leaf's authority key id matches
+# this certificate's subject key id (41:50:99:51:...:3D:86).
+# Handshakes probed on 2026-12-07 (which hosts send a CertificateRequest):
+#   cav.receita.fazenda.gov.br      TLS 1.3, sends only its leaf, does NOT ask
+#   sso.acesso.gov.br               TLS 1.3, full chain, does NOT ask
+#   certificado.sso.acesso.gov.br   TLS 1.2, full chain, ASKS (acceptable CAs:
+#                                   ICP-Brasil Raiz v10 and v11 and several
+#                                   ICP-Brasil SSL ACs)
+# The edge decides per handshake and does not read this list; it only records
+# what was seen. Hosts other than these three were not probed.
+[upstream_trust]
+intermediates = [
+'''
+-----BEGIN CERTIFICATE-----
+MIIFpzCCA4+gAwIBAgIRAIRx9G2LfAoKwTKl53hyfAswDQYJKoZIhvcNAQELBQAw
+RjELMAkGA1UEBhMCQkUxGTAXBgNVBAoTEEdsb2JhbFNpZ24gbnYtc2ExHDAaBgNV
+BAMTE0dsb2JhbFNpZ24gUm9vdCBSNDYwHhcNMjUxMDE1MDMxMDI1WhcNMzAxMDE1
+MDAwMDAwWjByMQswCQYDVQQGEwJCUjE7MDkGA1UEChMyU0VSVklDTyBGRURFUkFM
+IERFIFBST0NFU1NBTUVOVE8gREUgREFET1MgKFNFUlBSTykxJjAkBgNVBAMTHUFD
+IFNFUlBSTyBBUjQ2IE9WIFRMUyBDQSAyMDI1MIIBIjANBgkqhkiG9w0BAQEFAAOC
+AQ8AMIIBCgKCAQEAyMRQ+shSUPjCphR87q8phTDqKNHDF4vPorY+Fyj6LQw75f6Z
+cv1sGTbeqfNlrvh9hj1ealgKX/EfBnOVUzFzT0r0SoiLrXL7aun+qnIie7jpaTRd
+BuvzSvjfYFVuHs9z+s2iTytmKb1AqJ3NhOvSnrrO6Bz/0ofBjaiwahAQip7SVpdA
+LuZOIckg1cW9tHjJTrJKcgsk6IBSLiCI38Wq7G3v5umngmAzCCUadC3ZMz8e7sHj
+I7GEo/AKG5SPHysNL44SEhzTLU+aywXMQ+n/g4+71KMbJyKoAeHHx0bv1AjLj3QS
+YeG/3caYWlKVLjt7sl882Z7wY9vmlsYcH82jxQIDAQABo4IBYjCCAV4wDgYDVR0P
+AQH/BAQDAgGGMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBIGA1UdEwEB/wQIMAYBAf8C
+AQAwHQYDVR0OBBYEFEFQmVF44XVOwf9nFeEu0LIj1D2GMB8GA1UdIwQYMBaAFANc
+q3OBh6jMsKbVlOI2lkn/BZksMHsGCCsGAQUFBwEBBG8wbTAuBggrBgEFBQcwAYYi
+aHR0cDovL29jc3AuZ2xvYmFsc2lnbi5jb20vcm9vdHI0NjA7BggrBgEFBQcwAoYv
+aHR0cDovL3NlY3VyZS5nbG9iYWxzaWduLmNvbS9jYWNlcnQvcm9vdHI0Ni5jcnQw
+NgYDVR0fBC8wLTAroCmgJ4YlaHR0cDovL2NybC5nbG9iYWxzaWduLmNvbS9yb290
+cjQ2LmNybDAuBgNVHSAEJzAlMAgGBmeBDAECAjAMBgorBgEEAaAyCgECMAsGCSsG
+AQQBoDIBFDANBgkqhkiG9w0BAQsFAAOCAgEAMuKjBsN1ZzTAC+2mPeg0WHz24WGF
+zmR4YZgNAdniTXKZXlCwB7Sdgfx/O7nM0dDKJXvDSHM4U7A7ZIm9Kii1kDAIsi9P
+UQg0uSX002FHw+6//EWxAjYp2SealDrNewpu31SWBwuY6cqwbrlIRaO5meyQL+iN
+ZxNfQX7Xz2q2LJqbn5KXIaYXyUy8QGXWSJR4ezZUMFQK6MY48h8IFjxjh709yQiQ
+wm6UH9pR+uCllCD0yF5GvbaII1MVp3BYud99IOu0Pcl1UPxtDsLPNy6gndm9gwDS
+imc3lE6kzLdVdlDyVM/d5yY5g16OLMgAqdT0NH2rZMviIsanM3Wj8QDx2QFwoa5+
+eN4gc1gCT45oiSzX4yHs61Hve+X9pArxv131lsIg5ycS+MGfF2d9PihcrJxUx0s/
+dk+5Y1b9LUdDQm9VRFhaU3fhCxoTpchNZhPJpVecP7wuc+7DaphfI/y5UIKOh4dr
+NpUPEy65MXw9zz/DOrFK1s4d9iz6Zk9oriZkeQq6Hzs3rQ5IZ4xWSBE6eZXYmuJF
+octVsACXaDuOPSWmSAWnZQWRR/8r6lettq614jWzhFTVtV9lPCcY47r3+owtYqDG
+V4NDxqRf0TrkkbR2kiPh4x1cdM9sjQukc3CkTThHXHQCP9TULHO2cgz2Oys2kBav
+BheS1LHxSa8rZ7o=
+-----END CERTIFICATE-----
+''',
+]
+
 # Applications are lists of exact hosts. Only hosts named in public
 # documentation are `status = "confirmed"`, each with its source. Anything
 # else is `status = "draft"` and refused unless `include_draft = true`. The
@@ -19,44 +76,60 @@ company_responsible_oid = "2.16.76.1.3.4"
 # observation mode (`observe_domains`), and are reviewed before they move
 # from draft to confirmed.
 
-# e-CAC, Receita Federal.
-# Source: Receita Federal, "Manual de uso do sistema Requerimentos Web",
-# which links the login at https://cav.receita.fazenda.gov.br/eCAC/publico/login.aspx
-# https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf
+# e-CAC, Receita Federal, with the gov.br login it depends on. One
+# application: since 2025 the e-CAC certificate step happens on gov.br, so a
+# session needs these hosts together and a host belongs to one application.
+# Hosts, in the order a login visits them:
+#   cav.receita.fazenda.gov.br          e-CAC login page and session
+#   sso.acesso.gov.br                   gov.br login ("Entrar com gov.br")
+#   certificado.sso.acesso.gov.br       gov.br certificate login host
+# Which of them sends a CertificateRequest is not published; the edge finds
+# out from the TLS handshake of each host and signs only where it is asked.
+# Reports place the request on certificado.sso.acesso.gov.br (the gov.br
+# GitHub issue and the Mozilla bug below); that is evidence, not a promise.
+# The service hosts used after login (servicos., solucoes., restituicao. under
+# receita.fazenda.gov.br and servicos.receitafederal.gov.br) are not listed
+# until a recorded session in observation mode confirms them; observation
+# reaches them through observe_domains.
+# Sources:
+#   ITI, "Certificado Digital ICP-Brasil permite acesso ao conteudo completo do e-CAC"
+#   https://www.gov.br/iti/pt-br/assuntos/noticias/indice-de-noticias/certificado-digital-icp-brasil-permite-acesso-ao-conteudo-completo-do-e-cac
+#   gov.br "manual-script-chatbot-login-unico", issue 38 (certificado.sso.acesso.gov.br)
+#   https://github.com/servicosgovbr/manual-script-chatbot-login-unico/issues/38
+#   Receita Federal, "Manual de uso do sistema Requerimentos Web"
+#   https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf
+# passthrough_hosts: the hCaptcha hosts the gov.br certificate step loads
+# resources from. UNVERIFIED: the list is the usual set of hCaptcha hosts, not
+# read from a recording of this login, and may be incomplete or too long.
+# They are served through the edge and recorded, and never get a certificate.
 [[application]]
 id = "br/ecac"
 name = "e-CAC (Receita Federal)"
-hosts = ["cav.receita.fazenda.gov.br"]
+hosts = [
+  "cav.receita.fazenda.gov.br",
+  "sso.acesso.gov.br",
+  "certificado.sso.acesso.gov.br",
+]
+passthrough_hosts = [
+  "hcaptcha.com",
+  "js.hcaptcha.com",
+  "newassets.hcaptcha.com",
+  "api.hcaptcha.com",
+  "api2.hcaptcha.com",
+  "imgs.hcaptcha.com",
+  "assets.hcaptcha.com",
+]
 status = "confirmed"
 sources = [
+  "https://www.gov.br/iti/pt-br/assuntos/noticias/indice-de-noticias/certificado-digital-icp-brasil-permite-acesso-ao-conteudo-completo-do-e-cac",
+  "https://github.com/servicosgovbr/manual-script-chatbot-login-unico/issues/38",
   "https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf",
 ]
-observe_domains = ["receita.fazenda.gov.br"]
+observe_domains = ["receita.fazenda.gov.br", "receitafederal.gov.br", "acesso.gov.br"]
 
-# gov.br login (Login Único). The "Entrar com gov.br" button leads to
-# https://sso.acesso.gov.br, where the user picks "Certificado digital".
-# Source: UFMG, "Orientações de acesso ao SCDP por meio do Login Único gov.br"
-# https://www.ufmg.br/proplan/wp-content/uploads/2022/07/Orientacoes-de-acesso-ao-SCDP-por-meio-do-Login-Unico-gov.br_.pdf
-# Also: Ministério da Defesa, SISCAPED login manual
-# https://www.gov.br/defesa/pt-br/assuntos/industria-de-defesa/comissao-mista-da-industria-de-defesa-cmid-1/sistema-de-cadastramento-de-produtos-e-empresas-de-defesa-siscaped/manual-login.pdf
-[[application]]
-id = "br/govbr"
-name = "gov.br (Login Único)"
-hosts = ["sso.acesso.gov.br"]
-status = "confirmed"
-sources = [
-  "https://www.ufmg.br/proplan/wp-content/uploads/2022/07/Orientacoes-de-acesso-ao-SCDP-por-meio-do-Login-Unico-gov.br_.pdf",
-  "https://www.gov.br/defesa/pt-br/assuntos/industria-de-defesa/comissao-mista-da-industria-de-defesa-cmid-1/sistema-de-cadastramento-de-produtos-e-empresas-de-defesa-siscaped/manual-login.pdf",
-]
-observe_domains = ["acesso.gov.br"]
-
-# gov.br certificate login host. Seen in browser traffic but not found in
-# any public document: unconfirmed.
-[[application]]
-id = "br/govbr-certificado"
-name = "gov.br (login com certificado)"
-hosts = ["certificado.sso.acesso.gov.br"]
-status = "draft"
+# The login of br/esocial also goes through the gov.br hosts above, which now
+# belong to br/ecac. Until eSocial has its own recorded flow, enabling only
+# br/esocial reaches login.esocial.gov.br but not the gov.br step.
 
 # eSocial web. Access page https://login.esocial.gov.br/ ("Entrar com
 # gov.br" redirects to the gov.br login).
@@ -89,3 +162,25 @@ name = "SEFAZ-SP NF-e (homologação)"
 hosts = ["homologacao.nfe.fazenda.sp.gov.br"]
 status = "confirmed"
 sources = ["https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WebServices.aspx"]
+
+# Prefeitura de Sao Paulo, NFS-e (Nota Fiscal Paulistana) web system. The
+# server asks for the client certificate through a TLS 1.2 renegotiation after
+# the first request (measured 2026-12-07 on /loginicp.aspx: no CertificateRequest
+# in the first handshake, HelloRequest after the GET, then a second handshake
+# with a CertificateRequest; secure renegotiation supported; TLS 1.3 not
+# offered), so the edge reaches it with the renegotiating connector.
+# Source: city NFS-e material, https://nfe.prefeitura.sp.gov.br/login.aspx
+# Provisional certificate login link given by 156 on 2025-09-18: loginicp.aspx
+# Draft: acceptance of an A1 certificate by this portal is not confirmed yet.
+[[application]]
+id = "br/sp-nfse"
+name = "Prefeitura de São Paulo, NFS-e"
+hosts = ["nfe.prefeitura.sp.gov.br"]
+status = "draft"
+renegotiates = true
+sources = [
+  "https://www.rotinafiscal.com.br/tributos-e-declaracoes/municipal/nota-fiscal-paulistana",
+  "https://www.prefeitura.sp.gov.br/cidade/upload/nfs-numeracao_1596830440.pdf",
+  "https://www.contabeis.com.br/forum/tributos-estaduais-municipais/410171/problema-acesso-novo-portal-nota-do-milhao-sp/",
+]
+observe_domains = ["prefeitura.sp.gov.br"]

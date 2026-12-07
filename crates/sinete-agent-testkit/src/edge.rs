@@ -49,6 +49,8 @@ pub enum Refusal {
     AssuranceRequired,
     /// 403 with `x-sinete-auth-result: session-invalid`.
     SessionInvalid,
+    /// 403 with `x-sinete-auth-result: device-not-released`.
+    DeviceNotReleased,
 }
 
 /// What became of one `CONNECT` that reached the Edge's request parser.
@@ -260,6 +262,9 @@ async fn connection(tcp: TcpStream, state: Arc<State>) {
             }
             Refusal::SessionInvalid => {
                 refuse(&mut tls, "403 Forbidden", Some("session-invalid")).await;
+            }
+            Refusal::DeviceNotReleased => {
+                refuse(&mut tls, "403 Forbidden", Some("device-not-released")).await;
             }
         }
         return;

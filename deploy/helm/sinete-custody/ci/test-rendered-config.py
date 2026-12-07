@@ -58,7 +58,7 @@ def check_agent(contents, storage, console_address, vault_host):
         assert identity["ca_file"] == grpc_paths["ca_cert"]
         assert identity["certificate_file"] == grpc_paths["cert"]
         assert identity["private_key_file"] == grpc_paths["key"]
-    assert edge["edge_services"]["identity"]["kek_file"]
+    assert "kek_file" not in edge["edge_services"]["identity"]
     assert "kek_file" not in console["console_services"]
 
     pack = "/etc/sinete/packs/pack.toml"
@@ -249,7 +249,7 @@ def check_gateway(data, chart_template, compose_template):
         assert moved not in console_map, moved
     # The pages stay in it (GET /devices with no query or with one of the three
     # notices the Vault's 303 names), and POST /devices is not matched by it.
-    assert "~^(?:GET|HEAD):/devices(?:\\?notice=(?:approved|revoked|invalid))?$ 1;" in console_map
+    assert "~^(?:GET|HEAD):/devices(?:\\?notice=(?:approved|revoked|revoked_own|released|invalid))?$ 1;" in console_map
     vault_map = template.split('$vault_login_route {')[1].split("\n}\n")[0]
     machine_map = template.split('$vault_machine_route {')[1].split("\n}\n")[0]
     for route in ("/admin/users/[0-9A-Fa-f-]+/disable$", "/account/passkeys(?:/start)?$", "POST:/devices$"):

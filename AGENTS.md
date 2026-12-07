@@ -31,6 +31,7 @@ action does not happen.
 | `sinete-tasks` | Background tasks (upload, checkpoints, export, verify); not run by any process yet | AGPL-3.0-only |
 | `sinete-keys` | The only server crate that loads or uses certificate private keys: the KEK slot (`kek`), imported A1 certificates (`a1`, `import`) and signing (`sign`) | AGPL-3.0-only |
 | `sinete-rc2-ffi` | RC2-40 compatibility for legacy PKCS#12 imports (FFI) | AGPL-3.0-only |
+| `sinete-reneg-ffi` | TLS 1.2 client over AWS-LC's libssl for portals that ask for the client certificate in a renegotiation (FFI); used by the Edge | AGPL-3.0-only |
 | `sinete` | The binary and CLI | AGPL-3.0-only |
 | `sinete-agent*`, `sinete-ksp`, `sinete-pkcs11` | PC side, including the test support crates `sinete-agent-testkit` and `sinete-agent-fake-browser` | Apache-2.0 |
 

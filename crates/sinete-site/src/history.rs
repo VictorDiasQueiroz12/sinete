@@ -283,6 +283,12 @@ fn action_label(action: Action) -> &'static str {
         Action::A1UsageWithdrawalRequested => "Retirada de regra de uso solicitada",
         Action::A1UsagePublished => "Regra de uso publicada pelo Vault",
         Action::A1UsageWithdrawn => "Regra de uso retirada pelo Vault",
+        Action::A1UsagePublishedByAdministrator => {
+            "Regra de uso publicada por um administrador, sem segunda aprovação"
+        }
+        Action::A1UsageWithdrawnByAdministrator => {
+            "Regra de uso retirada por um administrador, sem segunda aprovação"
+        }
         Action::CustodyQuorumGranted => "Membro incluído no quórum",
         Action::CustodyQuorumRevoked => "Membro removido do quórum",
         Action::CertificateUsed => "Certificado utilizado",

@@ -23,21 +23,36 @@ pub const EDGE_ALPN: &[u8] = b"sinete-edge";
 const AUTH_RESULT: &[u8] = b"x-sinete-auth-result";
 const ASSURANCE_REQUIRED: &[u8] = b"assurance-required";
 const SESSION_INVALID: &[u8] = b"session-invalid";
+const DEVICE_NOT_RELEASED: &[u8] = b"device-not-released";
 
 pub(super) struct Edge {
     pub(super) address: String,
     pub(super) name: ServerName<'static>,
     pub(super) tls: Arc<ClientConfig>,
+    /// The portal's own `host:port`.
     pub(super) target: String,
+    /// Further `host:port` authorities the browser may tunnel to: the other
+    /// hosts of the application and its third-party resource hosts.
+    pub(super) authorities: Vec<String>,
     pub(super) session: Session,
 }
 
 impl Edge {
-    pub(super) async fn tunnel(&self) -> Result<TlsStream<TcpStream>, Error> {
+    /// Whether the browser may ask for a tunnel to `authority`: the portal or
+    /// one of the application's other authorities, compared without case.
+    pub(super) fn permits(&self, authority: &str) -> bool {
+        std::iter::once(&self.target)
+            .chain(&self.authorities)
+            .any(|allowed| allowed.eq_ignore_ascii_case(authority))
+    }
+
+    /// Opens a tunnel to `target`, which the caller has checked with
+    /// [`Edge::permits`].
+    pub(super) async fn tunnel(&self, target: &str) -> Result<TlsStream<TcpStream>, Error> {
         if self.session.until <= time::Instant::now() {
             return Err(Error::Expired);
         }
-        let connect = time::timeout(HANDSHAKE_TIMEOUT, self.connect())
+        let connect = time::timeout(HANDSHAKE_TIMEOUT, self.connect(target))
             .await
             .map_err(|_| Error::EdgeConnect)?;
         if self.session.until <= time::Instant::now() {
@@ -46,20 +61,20 @@ impl Edge {
         connect
     }
 
-    async fn connect(&self) -> Result<TlsStream<TcpStream>, Error> {
+    async fn connect(&self, target: &str) -> Result<TlsStream<TcpStream>, Error> {
         let socket = TcpStream::connect(&self.address)
             .await
             .map_err(|_| Error::EdgeConnect)?;
         let mut stream = TlsConnector::from(Arc::clone(&self.tls))
             .connect(self.name.clone(), socket)
             .await
-            .map_err(|_| Error::EdgeConnect)?;
+            .map_err(|error| tls_error(&error))?;
         if stream.get_ref().1.alpn_protocol() != Some(EDGE_ALPN) {
             return Err(Error::EdgeConnect);
         }
         let request = Zeroizing::new(format!(
             "CONNECT {0} HTTP/1.1\r\nHost: {0}\r\nProxy-Authorization: Bearer {1}\r\n\r\n",
-            self.target,
+            target,
             self.session.token.expose_secret()
         ));
         stream
@@ -69,6 +84,29 @@ impl Edge {
         stream.flush().await.map_err(|_| Error::EdgeConnect)?;
         connect_response(&mut stream).await?;
         Ok(stream)
+    }
+}
+
+/// A handshake failure. The Edge's certificate not chaining to the CA
+/// stored at pairing means the Sinete changed its security settings; any
+/// other failure is a connection problem.
+fn tls_error(error: &std::io::Error) -> Error {
+    let changed = error
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        .is_some_and(|inner| {
+            matches!(
+                inner,
+                rustls::Error::InvalidCertificate(
+                    rustls::CertificateError::UnknownIssuer
+                        | rustls::CertificateError::BadSignature
+                )
+            )
+        });
+    if changed {
+        Error::SecurityChanged
+    } else {
+        Error::EdgeConnect
     }
 }
 
@@ -114,6 +152,7 @@ fn edge_response_status(head: &[u8]) -> Result<(), Error> {
         match (values.next(), values.next()) {
             (Some(ASSURANCE_REQUIRED), None) => return Err(Error::AssuranceRequired),
             (Some(SESSION_INVALID), None) => return Err(Error::SessionInvalid),
+            (Some(DEVICE_NOT_RELEASED), None) => return Err(Error::DeviceNotReleased),
             _ => {}
         }
     }
@@ -211,5 +250,56 @@ mod tests {
                 Err(Error::EdgeDenied(code)) if code == status
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_marked_connect_denial_says_the_device_is_not_released() {
+        let mut held =
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: device-not-released\r\n\r\n"[..];
+        assert!(matches!(
+            connect_response(&mut held).await,
+            Err(Error::DeviceNotReleased)
+        ));
+        for response in [
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: device-not-released, other\r\n\r\n"
+                [..],
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Auth-Result: device-not-released\r\n\
+               X-Sinete-Auth-Result: session-invalid\r\n\r\n"[..],
+            &b"HTTP/1.1 403 Forbidden\r\nX-Sinete-Session: device-not-released\r\n\r\n"[..],
+        ] {
+            let mut input = response;
+            assert!(matches!(
+                connect_response(&mut input).await,
+                Err(Error::EdgeDenied(403))
+            ));
+        }
+        let mut unavailable =
+            &b"HTTP/1.1 503 Unavailable\r\nX-Sinete-Auth-Result: device-not-released\r\n\r\n"[..];
+        assert!(matches!(
+            connect_response(&mut unavailable).await,
+            Err(Error::EdgeDenied(503))
+        ));
+    }
+
+    #[test]
+    fn only_a_certificate_that_does_not_chain_is_a_security_change() {
+        let wrap =
+            |error: rustls::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
+        assert!(matches!(
+            tls_error(&wrap(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::UnknownIssuer
+            ))),
+            Error::SecurityChanged
+        ));
+        assert!(matches!(
+            tls_error(&wrap(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Expired
+            ))),
+            Error::EdgeConnect
+        ));
+        assert!(matches!(
+            tls_error(&std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            Error::EdgeConnect
+        ));
     }
 }

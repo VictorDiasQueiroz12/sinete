@@ -114,7 +114,7 @@ mod tests {
         assert!(
             default
                 .iter()
-                .any(|app| { app.id == "br/govbr-certificado" && !app.available })
+                .any(|app| { app.id == "br/sp-nfse" && !app.available })
         );
 
         let selection = ["br/ecac".to_owned()];
@@ -136,7 +136,7 @@ mod tests {
         for invalid in [
             vec!["br/ecac".into(), "br/ecac".into()],
             vec!["br/missing".into()],
-            vec!["br/govbr-certificado".into()],
+            vec!["br/sp-nfse".into()],
         ] {
             assert!(matches!(
                 applications(None, Some(&invalid)),

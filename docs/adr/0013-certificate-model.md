@@ -135,8 +135,9 @@ verified deadline.
 
 ### Authorization and ledger today
 
-- Custody checks the usage grant for the user, certificate version and
-  application. Its `confirmation` is `provider_session` or `verified_mfa`.
+- Custody checks the usage rule for the user (or the whole organization),
+  certificate and application; the version in use is the current one and the
+  ledger records it (decisions G10 and G12). Its `confirmation` is `provider_session` or `verified_mfa`.
   For `verified_mfa` the session must have a `use_confirmed_until` in the
   future (`custody/agent.rs:345-366`). The column is
   `oidc_use_confirmed_until` on the agent session

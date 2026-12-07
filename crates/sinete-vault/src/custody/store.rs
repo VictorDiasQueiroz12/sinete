@@ -251,7 +251,7 @@ pub(super) async fn ready(
 
 async fn ready_for_agent(db: &PgPool) -> Result<bool, sqlx::Error> {
     sqlx::query(
-        "SELECT organization_id, user_id, certificate_id, version_id, application_id,
+        "SELECT id, organization_id, user_id, certificate_id, application_id,
                 revision, confirmation, active
          FROM custody.a1_usage_grants LIMIT 0",
     )
@@ -261,7 +261,7 @@ async fn ready_for_agent(db: &PgPool) -> Result<bool, sqlx::Error> {
         "SELECT to_regclass('custody.agent_sessions') IS NOT NULL
             AND has_function_privilege('custody.agent_session(bytea, text)', 'EXECUTE')
             AND has_function_privilege(
-                'custody.lock_a1_usage_grant(uuid, uuid, uuid, uuid, text)', 'EXECUTE'
+                'custody.lock_a1_usage_rule(uuid, uuid, uuid, text)', 'EXECUTE'
             )",
     )
     .fetch_one(db)
@@ -274,8 +274,7 @@ async fn ready_for_agent(db: &PgPool) -> Result<bool, sqlx::Error> {
             SELECT s.session_id, s.user_id, s.organization_id, s.use_confirmed_until
             FROM custody.agent_session(decode(repeat('00', 32), 'hex'), 'readiness-probe') AS s
         ) AND NOT EXISTS (
-            SELECT g.revision, g.confirmation FROM custody.lock_a1_usage_grant(
-                '00000000-0000-0000-0000-000000000000',
+            SELECT g.revision, g.confirmation FROM custody.lock_a1_usage_rule(
                 '00000000-0000-0000-0000-000000000000',
                 '00000000-0000-0000-0000-000000000000',
                 '00000000-0000-0000-0000-000000000000', 'readiness-probe'
@@ -725,8 +724,8 @@ pub(super) mod tests {
         assert!(ready(&runtime, &vault, true).await.unwrap());
 
         sqlx::query(
-            "CREATE OR REPLACE FUNCTION custody.lock_a1_usage_grant(
-                p_org uuid, p_user uuid, p_certificate uuid, p_version uuid, p_application text
+            "CREATE OR REPLACE FUNCTION custody.lock_a1_usage_rule(
+                p_org uuid, p_user uuid, p_certificate uuid, p_application text
             ) RETURNS TABLE (revision bigint, confirmation text)
             LANGUAGE sql VOLATILE SECURITY DEFINER SET search_path = pg_catalog, pg_temp
             AS $$ SELECT 1::bigint, 'provider_session'::text $$",

@@ -6,8 +6,9 @@
 #             -ExpectedVersion 1.2.3 -OutputDirectory smoke-out
 #
 # It checks that sinete-agent.exe reports the workspace version and refuses a
-# missing profile with the fixed message, and that sinete-agent-ui.exe, in
-# demo mode and in real mode with a missing profile, keeps running and shows
+# address that does not exist with the fixed message, and that
+# sinete-agent-ui.exe, in demo mode and in real mode with an empty data
+# folder, keeps running and shows
 # a top-level window. Screenshots and the app log go to -OutputDirectory.
 param(
     [Parameter(Mandatory)]
@@ -136,28 +137,28 @@ try {
         throw "Expected 'sinete-agent $ExpectedVersion'."
     }
 
-    # 2. A missing profile is refused with the fixed message.
-    $missing = Join-Path $work 'no-such-folder\agent.toml'
+    # 2. An address that does not exist is refused with the fixed message.
+    $missing = Join-Path $work 'no-such-folder'
     $stderrFile = Join-Path $work 'portal.stderr.txt'
-    $portal = Start-Process -FilePath $agent -ArgumentList 'portal', '--config', "`"$missing`"" `
+    $portal = Start-Process -FilePath $agent -ArgumentList 'portal', '--sinete', 'no-such-sinete.invalid', '--data-dir', "`"$missing`"" `
         -Wait -PassThru -NoNewWindow -RedirectStandardError $stderrFile -RedirectStandardOutput (Join-Path $work 'portal.stdout.txt')
     # The agent logs its error line through tracing, which writes to stdout.
     $stdoutFile = Join-Path $work 'portal.stdout.txt'
     $stderr = "$(Get-Content -Raw -LiteralPath $stdoutFile)$(Get-Content -Raw -LiteralPath $stderrFile)".Trim()
-    Write-Host "sinete-agent.exe portal --config <missing>: exit $($portal.ExitCode), output '$stderr'"
+    Write-Host "sinete-agent.exe portal --sinete <no such address>: exit $($portal.ExitCode), output '$stderr'"
     if ($portal.ExitCode -eq 0) {
-        throw 'The portal command succeeded without a profile.'
+        throw 'The portal command succeeded for an address that does not exist.'
     }
-    if ($stderr -notmatch 'cannot read the agent configuration') {
-        throw 'The portal command did not print the fixed configuration message.'
+    if ($stderr -notmatch 'no connection to Sinete') {
+        throw 'The portal command did not print the fixed connection message.'
     }
 
-    # 3. The app, in demo mode and in real mode with a missing profile.
+    # 3. The app, in demo mode and in real mode with an empty data folder.
     if (Test-Path -LiteralPath $logFile) {
         Remove-Item -LiteralPath $logFile
     }
     Test-GuiWindow $ui @('--demo') 'ui-demo'
-    Test-GuiWindow $ui @('--config', "`"$missing`"") 'ui-real-missing-profile'
+    Test-GuiWindow $ui @('--data-dir', "`"$missing`"") 'ui-real-missing-profile'
 
     # 4. The windowless app wrote its log.
     if (-not (Test-Path -LiteralPath $logFile)) {

@@ -94,8 +94,10 @@ and by a function only the Vault role may execute. It can still read
 non-secret session and link facts, and it still appends to the ledger. The
 Console's check of a session is a request to the Vault made before its own
 transaction, so a check and the write that follows are not atomic (decision D6);
-the Vault re-checks at the moments that matter (`custody.apply_a1_usage_grant`,
-`custody.vault_a1_authorize`, `custody.apply_passkey_change`). See the
+the Vault re-checks at the moments that matter (`custody.lock_a1_usage_rule`,
+`custody.vault_a1_authorize`, `custody.apply_passkey_change`); the Console
+publishes a usage rule only through `custody.publish_a1_usage_rule`, which checks
+the administrator lease itself. See the
 [threat model](threat-model-v2.md).
 
 ## Crates
@@ -107,6 +109,7 @@ the Vault re-checks at the moments that matter (`custody.apply_a1_usage_grant`,
 | `sinete-packs` | Country packs and the application registry |
 | `sinete-keys` | The only server crate that loads or uses certificate private keys: KEK slot (it also derives the login pending-state key from the mounted KEK), imported A1 certificates, signing |
 | `sinete-rc2-ffi` | RC2-40 decryption for legacy PKCS#12, used by `sinete-keys` |
+| `sinete-reneg-ffi` | TLS 1.2 client over AWS-LC's libssl (renegotiation, signature delegated to the Vault), used by the Edge for portals marked `renegotiates` in the pack |
 | `sinete-db` | Migrations, per-process roles, ledger store |
 | `sinete-vault` | The `vault` process, including the `login` module (OIDC client and fetch guard, sessions, passkey registry and approval verification, pairing, policy commands) |
 | `sinete-portal` | The `edge` process |

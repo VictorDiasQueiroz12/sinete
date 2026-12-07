@@ -97,6 +97,8 @@ pub enum BlockReason {
     SessionInvalid,
     /// The certificate use needs a recent identity confirmation.
     AssuranceRequired,
+    /// The device is paired but an administrator has not released it.
+    DeviceNotReleased,
     /// The vault allows no certificate for this user and portal.
     NoCertificate,
     /// The vault (or the session verifier) could not be reached.
@@ -117,6 +119,10 @@ pub struct BlockPage {
     /// Reference for support: an audit event id, or the session and
     /// sequence of the refused request.
     pub reference: String,
+    /// The request had already gone to the portal, without a certificate,
+    /// when the refusal came (a portal that asks for the certificate in a
+    /// renegotiation only does so after the request).
+    pub request_reached_portal: bool,
 }
 
 impl BlockPage {
@@ -129,6 +135,7 @@ impl BlockPage {
             BlockReason::SessionMissing => "Entre no Sinete",
             BlockReason::SessionInvalid => "Sessão expirada",
             BlockReason::AssuranceRequired => "Confirme sua identidade",
+            BlockReason::DeviceNotReleased => "Computador aguardando liberação",
             BlockReason::NoCertificate => "Nenhum certificado liberado",
             BlockReason::VaultUnavailable => "Sinete indisponível",
             BlockReason::InvalidChoice => "Escolha inválida",
@@ -162,6 +169,10 @@ impl BlockPage {
             BlockReason::AssuranceRequired => {
                 "O certificado liberado para este portal exige uma confirmação recente. \
                  Confirme sua identidade pelo SSO conforme a orientação do agente e recarregue o portal."
+            }
+            BlockReason::DeviceNotReleased => {
+                "Este computador está pareado, mas um administrador ainda não o liberou. \
+                 Peça a liberação na página Computadores do Sinete."
             }
             BlockReason::NoCertificate => {
                 "Nenhum certificado da empresa está liberado para você neste portal agora. Se \
@@ -207,10 +218,14 @@ impl BlockPage {
              <main><div class=\"col\"><div class=\"head\"><span class=\"icon\">{ICON}</span>\
              <h1>{title}</h1><p class=\"lead\">{lead}</p></div>\
              <dl class=\"card\">{rows}</dl>\
-             <p class=\"note\">{note}Nenhuma assinatura foi feita e nada foi enviado ao \
-             portal.</p></div></main></div></body></html>\n",
+             <p class=\"note\">{note}{outcome}</p></div></main></div></body></html>\n",
             title = escape(self.title()),
             lead = escape(self.explanation()),
+            outcome = if self.request_reached_portal {
+                "Nenhuma assinatura foi feita. A requisição chegou ao portal sem certificado."
+            } else {
+                "Nenhuma assinatura foi feita e nada foi enviado ao portal."
+            },
             note = if matches!(self.reason, BlockReason::Denied(_)) {
                 "A tentativa foi registrada. "
             } else {
@@ -313,7 +328,20 @@ mod tests {
             site: "cav.receita.fazenda.gov.br".into(),
             certificate: Some("<script>alert('x')</script> ME".into()),
             reference: "evt 01JDQ9T2".into(),
+            request_reached_portal: false,
         }
+    }
+
+    #[test]
+    fn a_refusal_after_the_request_reached_the_portal_says_so() {
+        let html = BlockPage {
+            request_reached_portal: true,
+            ..denied()
+        }
+        .render();
+        assert!(html.contains("A requisição chegou ao portal sem certificado."));
+        assert!(!html.contains("nada foi enviado ao portal"));
+        assert!(html.contains("Nenhuma assinatura foi feita."));
     }
 
     #[test]

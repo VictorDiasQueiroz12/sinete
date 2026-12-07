@@ -13,8 +13,11 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use super::login_http::LoginSlot;
+use super::state::AgentState;
 use super::{Custody, CustodyConfig, Storage, health, http, login_http, store, tls};
 use crate::ConfigError;
+use crate::login::device_ca::DeviceCa;
+use crate::login::discovery::Discovery;
 
 pub(crate) async fn serve(
     address: SocketAddr,
@@ -63,6 +66,7 @@ async fn serve_intake(
         crate::login::oidc::preflight(files)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error.to_string()))?;
     }
+    let agent = load_agent(&config)?;
     let origin = HeaderValue::from_str(&public_origin)
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid public origin"))?;
     let tls = tokio::task::spawn_blocking(move || {
@@ -99,6 +103,7 @@ async fn serve_intake(
         login,
         login_permits,
         approval_permits: console_permits,
+        agent,
     }));
     let listener = TcpListener::bind(address).await?;
     let serving = tls::serve(listener, tls, app, shutdown);
@@ -118,6 +123,28 @@ async fn serve_intake(
         () = login_http::prepare(&setup, &db) => Ok(()),
         () = prune_login(db.clone(), login_enabled) => Ok(()),
     }
+}
+
+/// Reads the files of `[vault.agent]`. A file that is missing or wrong stops the
+/// Vault here, with a message that names the setting and nothing of the file.
+fn load_agent(config: &CustodyConfig) -> io::Result<Option<AgentState>> {
+    let Some(agent) = &config.agent else {
+        return Ok(None);
+    };
+    let invalid = |error: &dyn std::fmt::Display| {
+        io::Error::new(io::ErrorKind::InvalidInput, error.to_string())
+    };
+    Ok(Some(AgentState {
+        ca: DeviceCa::load(
+            &agent.device_ca_cert,
+            &agent.device_ca_key,
+            agent.device_ca_key_group_readable,
+            time::OffsetDateTime::now_utc(),
+        )
+        .map_err(|error| invalid(&error))?,
+        discovery: Discovery::load(agent).map_err(|error| invalid(&error))?,
+        portals: super::agent::load_portals(config)?,
+    }))
 }
 
 /// Prunes expired sessions and pending logins while login is configured; with

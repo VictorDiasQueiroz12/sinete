@@ -346,11 +346,16 @@ Secrets also apply to Compose as separate per-process mounts.
 | `vaultGrpcTls` | `ca.crt`, `tls.crt`, `tls.key` for the internal Vault gRPC identity. |
 | `consoleGrpcIdentity` | `ca.crt`, `tls.crt`, `tls.key` for the Console gRPC client. |
 | `edgeGrpcIdentity` | `ca.crt`, `tls.crt`, `tls.key` for the Edge gRPC client. |
-| `edgeAuditKey` | `key` with a separate raw 32-byte key for Edge's encrypted audit content. |
 | `edgeDatabase` | `url` with the Edge runtime database URL. |
 | `edgeListenerTls` | `tls.crt`, `tls.key` for the public Edge hostname, with serverAuth EKU. |
 | `edgeDeviceCa` | `ca.crt` for the managed device certificates with clientAuth EKU and URI SAN `urn:sinete:device:<id>`. |
 | `edgeProxyCa` | `ca.crt`, `ca.key` for a dedicated CA that Edge uses on approved portal connections. Distribute trust to managed clients only. |
+| `vaultDeviceCa` | `ca.crt`, `ca.key` of the device CA, only for the Vault. The Vault signs a 24-hour device certificate with the key for each paired computer. `ca.crt` is the certificate `edgeDeviceCa` holds. The key is a file in the Vault's Pod (plan 0005, section 4.2). |
+| `vaultDiscovery` | `edge-ca.crt` (the CA of the Edge listener's certificate) and `portal-ca.crt` (the public half of `edgeProxyCa`), both public. The Vault serves them to agents at `/.well-known/sinete` and stops if either file holds a private key. |
+
+`agent.portalUrl` is the https address of the portal an agent opens by default
+and `agent.edgePort` the public TCP port of the Edge (443). Both go into the
+discovery document with `publicHost`.
 
 Use the role identities issued by Sinete's internal PKI for the gRPC
 certificate set. `agent.approvalQuorum` sets the number of other administrators
@@ -388,7 +393,7 @@ its user, certificate version and portal. An ordinary rule accepts a live
 SSO session. When the published rule requires MFA, the user confirms their
 own identity through SSO. Roll certificate and key consumers with their
 `secretRevision` settings after coordinating trust changes. Preserve the
-Vault wrapping key and the separate Edge audit key.
+Vault wrapping key.
 
 ## Upgrading
 

@@ -365,11 +365,16 @@ database login only the `sinete_edge` role and database `CONNECT`.
 
 | Directory | Additional files |
 |---|---|
-| `edge/` | `postgres-ca.crt` and `db-url` for PostgreSQL, `audit.key` with 32 raw bytes for encrypted audit content. |
+| `edge/` | `postgres-ca.crt` and `db-url` for PostgreSQL. |
 | `edge/grpc/`, `console/grpc/`, `vault/grpc/` | Distinct `tls.crt` and `tls.key` for the Edge, Console and Vault identities, plus their internal `ca.crt`. Use the identities issued by Sinete's internal PKI. |
 | `edge/listener/` | `tls.crt` and `tls.key` for the public Edge DNS name with serverAuth EKU. |
 | `edge/devices/` | `ca.crt` for managed device certificates with clientAuth EKU and URI SAN `urn:sinete:device:<id>`. |
 | `edge/proxy/` | `ca.crt`, `ca.key` for a dedicated portal proxy CA trusted by the managed client browsers. |
+| `agent/` | Only the Vault mounts it (at `/run/sinete-agent`). `device-ca.crt` and `device-ca.key` (mode `0600`, owned by the user the Vault runs as; the Vault refuses to start with a key file that group or others can read): the device CA, whose key the Vault signs 24-hour device certificates with (the certificate is the one `edge/devices/ca.crt` holds). `edge-ca.crt` and `portal-ca.crt`: public CA certificates served to agents at `/.well-known/sinete`, never a key. |
+
+Set `SINETE_CUSTODY_PORTAL_URL` to the https address of the portal an agent
+opens by default, and `SINETE_CUSTODY_EDGE_PORT` if the Edge is not on public
+port 443.
 
 Set `SINETE_CUSTODY_APPROVAL_QUORUM` to the number of other administrators
 required for publication. It defaults to two. Users pair their device at
@@ -413,7 +418,7 @@ Use an approved portal and a synthetic A1 for the first test. Verify pairing,
 an allowed TLS client-authentication operation, refusal after withdrawal, and
 a rule that requires fresh confirmation. Recreate the consuming containers
 after rotating certificates or updating the application pack, with trust
-updated at both ends. Keep the Vault wrapping key and Edge audit key stable
+updated at both ends. Keep the Vault wrapping key stable
 when replacing containers.
 
 ## Upgrading

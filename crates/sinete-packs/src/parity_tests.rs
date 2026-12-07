@@ -6,7 +6,9 @@
 //! merged. They agree on every host in [`AGREED`]. They disagree only on
 //! host spelling ([`DIFFER`]): the edge normalizes the host before the lookup,
 //! the vault looks up the text it is given. Both outcomes are pinned as they
-//! are today; neither is a bug to fix here.
+//! are today; neither is a bug to fix here. The one deliberate difference in
+//! content is [`PASSTHROUGH`]: third-party resource hosts that the edge serves
+//! (without a certificate) and the vault never exposes.
 
 use std::path::PathBuf;
 
@@ -51,10 +53,14 @@ fn vault_allows(app: &str, host: &str) -> bool {
 const AGREED: &[(&str, &str, bool)] = &[
     // Confirmed entries.
     ("br/ecac", "cav.receita.fazenda.gov.br", true),
-    ("br/govbr", "sso.acesso.gov.br", true),
+    ("br/ecac", "sso.acesso.gov.br", true),
+    ("br/ecac", "certificado.sso.acesso.gov.br", true),
     ("br/esocial", "login.esocial.gov.br", true),
     ("br/sefaz-sp-nfe", "nfe.fazenda.sp.gov.br", true),
     // Draft entry: hosts not confirmed, never exposed by default.
+    ("br/sp-nfse", "nfe.prefeitura.sp.gov.br", false),
+    // The ids that were merged into br/ecac no longer expose anything.
+    ("br/govbr", "sso.acesso.gov.br", false),
     (
         "br/govbr-certificado",
         "certificado.sso.acesso.gov.br",
@@ -65,7 +71,15 @@ const AGREED: &[(&str, &str, bool)] = &[
     ("br/ecac", "receita.fazenda.gov.br", false),
     ("br/ecac", "evil.cav.receita.fazenda.gov.br", false),
     // A listed host under another application's id.
-    ("br/govbr", "cav.receita.fazenda.gov.br", false),
+    ("br/esocial", "cav.receita.fazenda.gov.br", false),
+    ("br/ecac", "login.esocial.gov.br", false),
+];
+
+/// `(app, host)`: third-party hosts the edge exposes for the application and
+/// the vault does not, so nothing is ever listed or signed for them.
+const PASSTHROUGH: &[(&str, &str)] = &[
+    ("br/ecac", "hcaptcha.com"),
+    ("br/ecac", "newassets.hcaptcha.com"),
 ];
 
 /// `(app, host, edge verdict, vault verdict)`: spellings the parsers treat
@@ -88,5 +102,95 @@ fn parsers_differ_only_on_host_spelling() {
     for (app, host, edge, vault) in DIFFER {
         assert_eq!(edge_allows(app, host), *edge, "edge: {app} {host}");
         assert_eq!(vault_allows(app, host), *vault, "vault: {app} {host}");
+    }
+}
+
+#[test]
+fn pass_through_hosts_are_served_by_the_edge_and_never_exposed_by_the_vault() {
+    for (app, host) in PASSTHROUGH {
+        assert!(edge_allows(app, host), "edge: {app} {host}");
+        assert!(!vault_allows(app, host), "vault: {app} {host}");
+        // Never under another application.
+        assert!(!edge_allows("br/esocial", host), "edge: other app {host}");
+    }
+}
+
+/// A pack with one `active` application whose own host, third-party host and
+/// port are given.
+fn inline_pack(host: &str, passthrough: &str, port: &str) -> String {
+    format!(
+        "id = \"xx\"\nname = \"T\"\n[[application]]\nid = \"xx/app\"\nname = \"A\"\n\
+         hosts = [\"{host}\"]\npassthrough_hosts = [\"{passthrough}\"]\n{port}\nstatus = \"active\"\n"
+    )
+}
+
+#[test]
+fn both_parsers_refuse_the_same_host_spellings() {
+    for host in [
+        "portal.0x1f",
+        "portal.0X1F",
+        "portal.0xdeadbeef",
+        "portal.0x",
+        "portal.123",
+        "127.0.0.1",
+        "*.example.test",
+        "localhost",
+        "-a.example.test",
+        "a_b.example.test",
+    ] {
+        for text in [
+            inline_pack(host, "third.example.test", ""),
+            inline_pack("portal.example.test", host, ""),
+        ] {
+            assert!(Pack::parse(&text).is_err(), "edge accepted {host}");
+            assert!(
+                PortalHosts::parse(&text, None).is_err(),
+                "vault accepted {host}"
+            );
+        }
+    }
+    // A last label that only starts like a hex number is a name.
+    for host in ["portal.0xzz", "portal.x0x1f", "portal.example.test"] {
+        let text = inline_pack(host, "third.example.test", "");
+        assert!(Pack::parse(&text).is_ok(), "edge refused {host}");
+        assert!(
+            PortalHosts::parse(&text, None).is_ok(),
+            "vault refused {host}"
+        );
+    }
+}
+
+#[test]
+fn both_parsers_use_the_applications_port() {
+    let pack = |port: &str| inline_pack("portal.example.test", "third.example.test", port);
+    for (line, port) in [("", 443u16), ("port = 443", 443), ("port = 8443", 8443)] {
+        let text = pack(line);
+        let parsed = Pack::parse(&text).unwrap();
+        let selection = PackRef {
+            path: PathBuf::from("pack.toml"),
+            applications: vec!["xx/app".to_owned()],
+            include_draft: false,
+            observation: Vec::new(),
+        };
+        let registry = AppRegistry::new(parsed.app_configs(&selection).unwrap()).unwrap();
+        for host in ["portal.example.test", "third.example.test"] {
+            assert!(registry.resolve(host, port).is_ok(), "edge: {host}:{port}");
+        }
+        let hosts = PortalHosts::parse(&text, None).unwrap();
+        assert_eq!(
+            hosts.applications()[0].authorities,
+            [
+                format!("portal.example.test:{port}"),
+                format!("third.example.test:{port}")
+            ]
+        );
+    }
+    for bad in ["port = 0", "port = 65536", "port = -1", "port = \"443\""] {
+        let text = pack(bad);
+        assert!(Pack::parse(&text).is_err(), "edge accepted {bad}");
+        assert!(
+            PortalHosts::parse(&text, None).is_err(),
+            "vault accepted {bad}"
+        );
     }
 }

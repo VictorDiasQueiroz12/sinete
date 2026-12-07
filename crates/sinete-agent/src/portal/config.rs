@@ -1,5 +1,6 @@
-use std::fs;
-use std::path::{Path, PathBuf};
+//! TLS and identity helpers: the CAs a Sinete publishes, the device
+//! certificate's id and the browser's pin of the portal CA.
+
 use std::sync::Arc;
 
 use aws_lc_rs::digest::{self, SHA256};
@@ -7,8 +8,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
-use serde::Deserialize;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use url::Url;
 use x509_cert::Certificate;
 use x509_cert::der::{Decode, Encode};
@@ -17,157 +17,73 @@ use x509_cert::ext::pkix::name::GeneralName;
 
 use super::Error;
 
-/// The agent's `agent.toml`: Console, Edge, portal and device identity.
-///
-/// Relative paths resolve from the process's working directory with
-/// [`Config::load`] and from the file's own directory with
-/// [`Config::load_relative_to_file`]. See the crate README for the fields.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Config {
-    pub(super) console_origin: String,
-    pub(super) console_ca: Option<PathBuf>,
-    pub(super) edge_address: String,
-    pub(super) edge_server_name: Option<String>,
-    pub(super) edge_ca: PathBuf,
-    pub(super) device_cert: PathBuf,
-    pub(super) device_key: PathBuf,
-    pub(super) portal_ca: PathBuf,
-    pub(super) portal_url: String,
-    /// The Edge's portal CA (usually the same file as `portal_ca`) whose
-    /// key the isolated browser accepts in the chain the Edge presents.
-    pub(super) browser_portal_ca: Option<PathBuf>,
-    /// Chromium-compatible executable for the desktop app's isolated
-    /// browser. The `portal` command ignores it and uses `--browser`.
-    browser: Option<PathBuf>,
-}
-
-pub(super) struct Endpoints {
-    pub(super) console: Url,
-    pub(super) portal: Url,
-    pub(super) edge_name: ServerName<'static>,
-}
-
-pub(super) struct Identity {
-    pub(super) id: String,
-    pub(super) edge: Arc<ClientConfig>,
-    pub(super) portal: Arc<ClientConfig>,
-}
-
-impl Config {
-    /// Reads and parses the configuration file at `path`. Endpoints and
-    /// files are checked later, by [`super::Portal::new`].
-    ///
-    /// # Errors
-    ///
-    /// [`Error::ConfigRead`] if the file cannot be read, [`Error::Config`]
-    /// if it is not a valid configuration.
-    pub fn load(path: &Path) -> Result<Self, Error> {
-        let raw = fs::read_to_string(path).map_err(|_| Error::ConfigRead)?;
-        toml::from_str(&raw).map_err(|_| Error::Config)
-    }
-
-    /// Reads the configuration at `path` like [`Config::load`], then
-    /// resolves every relative file path in it from the directory that
-    /// holds `path`, so the result does not depend on the working
-    /// directory (the desktop app's is arbitrary).
-    ///
-    /// # Errors
-    ///
-    /// As [`Config::load`].
-    pub fn load_relative_to_file(path: &Path) -> Result<Self, Error> {
-        let mut config = Self::load(path)?;
-        if let Some(dir) = path.parent() {
-            config.resolve_from(dir);
-        }
-        Ok(config)
-    }
-
-    /// The optional `browser` executable. The desktop app uses it for the
-    /// isolated browser; the `portal` command takes `--browser` instead.
-    #[must_use]
-    pub fn browser(&self) -> Option<&Path> {
-        self.browser.as_deref()
-    }
-
-    fn resolve_from(&mut self, dir: &Path) {
-        let required = [
-            &mut self.edge_ca,
-            &mut self.device_cert,
-            &mut self.device_key,
-            &mut self.portal_ca,
-        ];
-        let optional = [
-            self.console_ca.as_mut(),
-            self.browser_portal_ca.as_mut(),
-            self.browser.as_mut(),
-        ];
-        for path in required.into_iter().chain(optional.into_iter().flatten()) {
-            if path.is_relative() {
-                *path = dir.join(&*path);
-            }
-        }
-    }
-
-    pub(super) fn endpoints(&self) -> Result<Endpoints, Error> {
-        let console = https_url(&self.console_origin)?;
-        if console.origin().ascii_serialization() != self.console_origin {
-            return Err(Error::Config);
-        }
-        let portal = https_url(&self.portal_url)?;
-        if !matches!(portal.host(), Some(url::Host::Domain(_))) {
-            return Err(Error::Config);
-        }
-        let edge: http::uri::Authority = self.edge_address.parse().map_err(|_| Error::Config)?;
-        if edge.port_u16().is_none_or(|port| port == 0) || edge.as_str().contains('@') {
-            return Err(Error::Config);
-        }
-        let edge_name = self
-            .edge_server_name
-            .as_deref()
-            .unwrap_or_else(|| edge.host());
-        let edge_name = ServerName::try_from(edge_name.trim_matches(['[', ']']).to_owned())
-            .map_err(|_| Error::Config)?;
-        Ok(Endpoints {
-            console,
-            portal,
-            edge_name,
-        })
-    }
-
-    pub(super) fn identity(&self) -> Result<Identity, Error> {
-        let chain = certificates(&self.device_cert)?;
-        let id = device_id(chain.first().ok_or(Error::DeviceIdentity)?.as_ref())?;
-        let key =
-            PrivateKeyDer::from_pem_file(&self.device_key).map_err(|_| Error::DeviceIdentity)?;
-        let mut edge = tls_config(&self.edge_ca)?
-            .with_client_auth_cert(chain, key)
-            .map_err(|_| Error::DeviceIdentity)?;
-        edge.alpn_protocols = vec![super::EDGE_ALPN.to_vec()];
-        let portal = tls_config(&self.portal_ca)?.with_no_client_auth();
-        Ok(Identity {
-            id,
-            edge: Arc::new(edge),
-            portal: Arc::new(portal),
-        })
-    }
-}
-
-/// The `--ignore-certificate-errors-spki-list` value for
-/// `browser_portal_ca`: the base64 SHA-256 of each certificate's
-/// `SubjectPublicKeyInfo` (DER), comma-separated. `None` when the option is
-/// not set.
+/// The certificates in `pem`, at least one, each a valid X.509
+/// certificate.
 ///
 /// # Errors
 ///
-/// [`Error::BrowserPortalCa`] if the file cannot be read, holds no
-/// certificate, or holds one that is not a valid X.509 certificate.
-pub(super) fn browser_spki_pins(path: Option<&Path>) -> Result<Option<String>, Error> {
-    let Some(path) = path else {
-        return Ok(None);
-    };
-    let certificates = CertificateDer::pem_file_iter(path)
-        .map_err(|_| Error::BrowserPortalCa)?
+/// [`Error::Certificate`] otherwise.
+pub(super) fn certificates(pem: &str) -> Result<Vec<CertificateDer<'static>>, Error> {
+    let certificates = CertificateDer::pem_slice_iter(pem.as_bytes())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| Error::Certificate)?;
+    if certificates.is_empty()
+        || certificates
+            .iter()
+            .any(|certificate| Certificate::from_der(certificate.as_ref()).is_err())
+    {
+        return Err(Error::Certificate);
+    }
+    Ok(certificates)
+}
+
+/// The TLS configuration for the Edge: it trusts only `edge_ca`, presents
+/// the device certificate `chain` with `key`, and offers the Edge's ALPN.
+pub(super) fn edge_tls(
+    edge_ca: &str,
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Arc<ClientConfig>, Error> {
+    let mut config = tls_config(edge_ca)?
+        .with_client_auth_cert(chain, key)
+        .map_err(|_| Error::DeviceIdentity)?;
+    config.alpn_protocols = vec![super::EDGE_ALPN.to_vec()];
+    Ok(Arc::new(config))
+}
+
+/// The TLS configuration for a portal behind the Edge: it trusts only
+/// `portal_ca`.
+pub(super) fn portal_tls(portal_ca: &str) -> Result<Arc<ClientConfig>, Error> {
+    Ok(Arc::new(tls_config(portal_ca)?.with_no_client_auth()))
+}
+
+fn tls_config(
+    pem: &str,
+) -> Result<rustls::ConfigBuilder<ClientConfig, rustls::client::WantsClientCert>, Error> {
+    let mut roots = RootCertStore::empty();
+    for cert in certificates(pem)? {
+        roots.add(cert).map_err(|_| Error::Certificate)?;
+    }
+    Ok(
+        ClientConfig::builder_with_provider(
+            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
+        )
+        .with_safe_default_protocol_versions()
+        .map_err(|_| Error::Config)?
+        .with_root_certificates(roots),
+    )
+}
+
+/// The `--ignore-certificate-errors-spki-list` value for the portal CA in
+/// `pem`: the base64 SHA-256 of each certificate's `SubjectPublicKeyInfo`
+/// (DER), comma-separated.
+///
+/// # Errors
+///
+/// [`Error::BrowserPortalCa`] if `pem` holds no certificate, or one that is
+/// not a valid X.509 certificate.
+pub(super) fn browser_spki_pins(pem: &str) -> Result<String, Error> {
+    let certificates = CertificateDer::pem_slice_iter(pem.as_bytes())
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| Error::BrowserPortalCa)?;
     if certificates.is_empty() {
@@ -177,7 +93,7 @@ pub(super) fn browser_spki_pins(path: Option<&Path>) -> Result<Option<String>, E
         .iter()
         .map(|certificate| spki_sha256(certificate.as_ref()))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(Some(pins.join(",")))
+    Ok(pins.join(","))
 }
 
 /// Base64 (standard, padded) SHA-256 of the DER `SubjectPublicKeyInfo` of the
@@ -192,12 +108,14 @@ fn spki_sha256(der: &[u8]) -> Result<String, Error> {
     Ok(STANDARD.encode(digest::digest(&SHA256, &spki)))
 }
 
-fn https_url(value: &str) -> Result<Url, Error> {
+/// `value` as an `https://` URL with a host and no credentials (no `@`
+/// anywhere), fragment or port 0.
+pub(super) fn https_url(value: &str) -> Result<Url, Error> {
     let url = Url::parse(value).map_err(|_| Error::Config)?;
     if !value.starts_with("https://")
         || value
             .bytes()
-            .any(|byte| !byte.is_ascii_graphic() || byte == b'\\')
+            .any(|byte| !byte.is_ascii_graphic() || byte == b'\\' || byte == b'@')
         || url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -209,34 +127,18 @@ fn https_url(value: &str) -> Result<Url, Error> {
     Ok(url)
 }
 
-fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, Error> {
-    CertificateDer::pem_file_iter(path)
-        .map_err(|_| Error::Certificate)?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| Error::Certificate)
+/// The DER `SubjectPublicKeyInfo` of the DER certificate `leaf`.
+pub(super) fn public_key_of(leaf: &[u8]) -> Result<Vec<u8>, Error> {
+    Certificate::from_der(leaf)
+        .map_err(|_| Error::DeviceIdentity)?
+        .tbs_certificate()
+        .subject_public_key_info()
+        .to_der()
+        .map_err(|_| Error::DeviceIdentity)
 }
 
-fn tls_config(
-    path: &Path,
-) -> Result<rustls::ConfigBuilder<ClientConfig, rustls::client::WantsClientCert>, Error> {
-    let mut roots = RootCertStore::empty();
-    for cert in certificates(path)? {
-        roots.add(cert).map_err(|_| Error::Certificate)?;
-    }
-    if roots.is_empty() {
-        return Err(Error::Certificate);
-    }
-    Ok(
-        ClientConfig::builder_with_provider(
-            Arc::new(rustls::crypto::aws_lc_rs::default_provider()),
-        )
-        .with_safe_default_protocol_versions()
-        .map_err(|_| Error::Config)?
-        .with_root_certificates(roots),
-    )
-}
-
-fn device_id(leaf: &[u8]) -> Result<String, Error> {
+/// The id in the device certificate's single `urn:sinete:device:<id>` SAN.
+pub(super) fn device_id(leaf: &[u8]) -> Result<String, Error> {
     let certificate = Certificate::from_der(leaf).map_err(|_| Error::DeviceIdentity)?;
     let (_, names) = certificate
         .tbs_certificate()
@@ -268,80 +170,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn config_endpoints_refuse_mixed_origins_and_unverified_destinations() {
-        let mut config: Config = toml::from_str(
-            r#"
-console_origin = "https://console.example.test"
-edge_address = "edge.example.test:443"
-edge_ca = "edge-ca.pem"
-device_cert = "device.pem"
-device_key = "device-key.pem"
-portal_ca = "portal-ca.pem"
-portal_url = "https://portal.example.test/files?id=abc"
-"#,
-        )
-        .unwrap();
-        let endpoints = config.endpoints().unwrap();
-        assert_eq!(endpoints.portal.host_str(), Some("portal.example.test"));
-        assert_eq!(endpoints.portal.query(), Some("id=abc"));
+    fn https_urls_refuse_everything_but_plain_https_with_a_host() {
+        assert_eq!(
+            https_url("https://portal.example.test/files?id=abc")
+                .unwrap()
+                .query(),
+            Some("id=abc")
+        );
         for value in [
             "http://console.example.test",
-            "https://console.example.test/",
-            "https://console.example.test?next=other",
             "https://@console.example.test",
+            "https://u:p@console.example.test",
+            "https://console.example.test/#x",
+            "https://console.example.test:0/",
+            "https://console.example.test/a b",
+            "https:\\\\console.example.test",
         ] {
-            config.console_origin = value.into();
-            assert!(config.endpoints().is_err(), "{value}");
+            assert!(https_url(value).is_err(), "{value}");
         }
-        config.console_origin = "https://console.example.test".into();
-        config.portal_url = "https://127.0.0.1/".into();
-        assert!(config.endpoints().is_err());
-        config.portal_url = "https://portal.example.test".into();
-        config.edge_address = "edge.example.test:0".into();
-        assert!(config.endpoints().is_err());
-        assert!(config.browser_portal_ca.is_none());
-    }
-
-    #[test]
-    fn relative_paths_resolve_from_the_file_directory_and_browser_is_optional() {
-        let dir =
-            std::env::temp_dir().join(format!("sinete-agent-config-dir-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let absolute = dir.join("elsewhere").join("edge-ca.pem");
-        let file = TempFile(dir.join("agent.toml"));
-        fs::write(
-            &file.0,
-            format!(
-                r#"
-console_origin = "https://console.example.test"
-console_ca = "console-ca.pem"
-edge_address = "edge.example.test:443"
-edge_ca = {absolute:?}
-device_cert = "keys/device.pem"
-device_key = "keys/device-key.pem"
-portal_ca = "portal-ca.pem"
-portal_url = "https://portal.example.test/"
-browser = "bin/chromium"
-"#
-            ),
-        )
-        .unwrap();
-        let config = Config::load_relative_to_file(&file.0).unwrap();
-        assert_eq!(config.edge_ca, absolute);
-        assert_eq!(config.device_cert, dir.join("keys/device.pem"));
-        assert_eq!(config.device_key, dir.join("keys/device-key.pem"));
-        assert_eq!(config.portal_ca, dir.join("portal-ca.pem"));
-        assert_eq!(config.console_ca, Some(dir.join("console-ca.pem")));
-        assert_eq!(config.browser_portal_ca, None);
-        assert_eq!(config.browser(), Some(dir.join("bin/chromium").as_path()));
-
-        // `load` keeps paths as written: the CLI resolves them from its
-        // working directory, and ignores `browser`.
-        let config = Config::load(&file.0).unwrap();
-        assert_eq!(config.device_cert, Path::new("keys/device.pem"));
-        assert_eq!(config.browser(), Some(Path::new("bin/chromium")));
-        drop(file);
-        let _ = fs::remove_dir_all(&dir);
     }
 
     /// A CA certificate generated by OpenSSL (DER, hex), and the SPKI hash
@@ -363,23 +209,6 @@ browser = "bin/chromium"
                               c551590dc955cb07cc9ae6a0b9b357ae022057a11290495e2cef719385eb97f1\
                               7b91a14489fc2b2f6d826814f87f9bfcedb7";
     const OPENSSL_SPKI: &str = "V9toma+DRweD8P5BoZm9ki0pi9alCmYwxyN9io9VnBM=";
-
-    struct TempFile(std::path::PathBuf);
-
-    impl TempFile {
-        fn new(name: &str, contents: &[u8]) -> Self {
-            let path = std::env::temp_dir()
-                .join(format!("sinete-agent-config-{}-{name}", std::process::id()));
-            fs::write(&path, contents).unwrap();
-            Self(path)
-        }
-    }
-
-    impl Drop for TempFile {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.0);
-        }
-    }
 
     /// Base64 SHA-256 of `spki`, computed without the code under test.
     fn expected_pin(spki: &[u8]) -> String {
@@ -409,11 +238,7 @@ browser = "bin/chromium"
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             STANDARD.encode(&der)
         );
-        let file = TempFile::new("openssl-ca.pem", pem.as_bytes());
-        assert_eq!(
-            browser_spki_pins(Some(&file.0)).unwrap().as_deref(),
-            Some(OPENSSL_SPKI)
-        );
+        assert_eq!(browser_spki_pins(&pem).unwrap(), OPENSSL_SPKI);
 
         // Every certificate in the file is pinned, in order (CA rotation).
         let other = rcgen::KeyPair::generate().unwrap();
@@ -421,46 +246,28 @@ browser = "bin/chromium"
             .unwrap()
             .self_signed(&other)
             .unwrap();
-        let both = TempFile::new("two-cas.pem", (ca.pem() + &other_ca.pem()).as_bytes());
+        let both = ca.pem() + &other_ca.pem();
         let other_spki = rcgen::PublicKeyData::subject_public_key_info(&other);
         assert_eq!(
-            browser_spki_pins(Some(&both.0)).unwrap(),
-            Some(format!(
-                "{},{}",
-                expected_pin(&spki),
-                expected_pin(&other_spki)
-            ))
+            browser_spki_pins(&both).unwrap(),
+            format!("{},{}", expected_pin(&spki), expected_pin(&other_spki))
         );
-        assert_eq!(browser_spki_pins(None).unwrap(), None);
     }
 
     #[test]
-    fn browser_pin_refuses_files_without_a_valid_certificate() {
+    fn browser_pin_refuses_text_without_a_valid_certificate() {
         let key = rcgen::KeyPair::generate().unwrap();
         let corrupt = format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
             STANDARD.encode(b"not a certificate")
         );
-        let cases = [
-            TempFile::new("empty.pem", b""),
-            TempFile::new("text.pem", b"not a PEM file"),
-            TempFile::new("key-only.pem", key.serialize_pem().as_bytes()),
-            TempFile::new("corrupt.pem", corrupt.as_bytes()),
-        ];
-        for case in &cases {
+        let key_only = key.serialize_pem();
+        for case in ["", "not a PEM file", key_only.as_str(), corrupt.as_str()] {
             assert!(
-                matches!(
-                    browser_spki_pins(Some(&case.0)),
-                    Err(Error::BrowserPortalCa)
-                ),
-                "{}",
-                case.0.display()
+                matches!(browser_spki_pins(case), Err(Error::BrowserPortalCa)),
+                "{case}"
             );
+            assert!(matches!(certificates(case), Err(Error::Certificate)));
         }
-        let missing = std::env::temp_dir().join("sinete-agent-config-missing-ca.pem");
-        assert!(matches!(
-            browser_spki_pins(Some(&missing)),
-            Err(Error::BrowserPortalCa)
-        ));
     }
 }

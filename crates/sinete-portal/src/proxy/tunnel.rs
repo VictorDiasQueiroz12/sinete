@@ -3,9 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bytes::Bytes;
 use http::{Response, StatusCode};
-use http_body_util::Full;
 use hyper::client::conn::http1::SendRequest;
 use hyper::service;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -18,12 +16,17 @@ use tokio_rustls::TlsAcceptor;
 
 use super::block::{BlockPage, BlockReason};
 use super::chooser::ChoiceKey;
+use super::meter::OutcomeWrites;
 use super::request;
 use super::resolve::ClientCertificate;
 use super::response::ProxyBody;
 use super::server::{HEADER_READ_TIMEOUT, State};
 use crate::recorder::{self, SessionInfo, SessionRecorder, SessionSummary};
-use crate::signer::{AllowedCertificate, SigningContext};
+use crate::signer::{AllowedCertificate, RemoteClientCert, SigningContext};
+
+/// Longest the tunnel waits for outcome writes before it records its close.
+const OUTCOME_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Serves the one leaf certificate of a tunnel, and refuses a client hello
 /// whose SNI names another host.
 struct TunnelCert {
@@ -48,19 +51,31 @@ impl ResolvesServerCert for TunnelCert {
     }
 }
 
+/// The connection to the portal, with the resolver that signs on it.
+pub(super) struct Upstream {
+    pub(super) sender: SendRequest<ProxyBody>,
+    /// Keeps the vault's answer when a signature made after the connection
+    /// was opened (a renegotiation) is refused.
+    pub(super) client_cert: Option<Arc<RemoteClientCert>>,
+}
+
 /// One browser tunnel to one application host.
 pub(super) struct Tunnel {
     pub(super) context: SigningContext,
     pub(super) app: Arc<Application>,
     pub(super) actor: String,
     pub(super) next_sequence: AtomicU64,
-    pub(super) upstream: tokio::sync::Mutex<Option<SendRequest<Full<Bytes>>>>,
+    pub(super) upstream: tokio::sync::Mutex<Option<Upstream>>,
     /// The resolved client certificate, once known.
     pub(super) certificate: tokio::sync::Mutex<Option<ClientCertificate>>,
+    /// Whether the portal asks for a client certificate, once probed.
+    pub(super) asks: tokio::sync::Mutex<Option<bool>>,
     /// The vault's list, once fetched.
     pub(super) allowed: tokio::sync::Mutex<Option<Vec<AllowedCertificate>>>,
     /// The session's recording; `None` if it could not be opened.
     pub(super) recording: Option<Arc<dyn SessionRecorder>>,
+    /// Exchange outcome writes still running; awaited before the close.
+    pub(super) outcomes: OutcomeWrites,
 }
 impl Tunnel {
     pub(super) fn choice_key(&self) -> ChoiceKey {
@@ -91,6 +106,30 @@ impl Tunnel {
         code: StatusCode,
         used: Option<&CertificateId>,
     ) -> Response<ProxyBody> {
+        self.block_page(reason, sequence, used, false)
+            .response(code)
+    }
+
+    /// Like [`Tunnel::block_for`], for a refusal that came after the request
+    /// went to the portal (the signature of a renegotiation): the page says
+    /// the request reached the portal without a certificate.
+    pub(super) fn block_after_request(
+        &self,
+        reason: BlockReason,
+        sequence: u64,
+        code: StatusCode,
+        used: Option<&CertificateId>,
+    ) -> Response<ProxyBody> {
+        self.block_page(reason, sequence, used, true).response(code)
+    }
+
+    fn block_page(
+        &self,
+        reason: BlockReason,
+        sequence: u64,
+        used: Option<&CertificateId>,
+        request_reached_portal: bool,
+    ) -> BlockPage {
         let certificate = match &reason {
             BlockReason::Denied(_) => used
                 .or(self.app.certificate.as_ref())
@@ -106,8 +145,8 @@ impl Tunnel {
             site: self.app.host.clone(),
             certificate,
             reference,
+            request_reached_portal,
         }
-        .response(code)
     }
 }
 
@@ -149,6 +188,7 @@ pub(super) async fn run_tunnel(
         host: tunnel.app.host.clone(),
         listed: tunnel.app.listed,
         observation: tunnel.app.observation,
+        passthrough_for: tunnel.app.passthrough_for.clone(),
         actor: tunnel.actor.clone(),
         device: tunnel.context.device.clone(),
         source_ip: tunnel.context.source_ip,
@@ -177,6 +217,13 @@ pub(super) async fn run_tunnel(
         .header_read_timeout(HEADER_READ_TIMEOUT);
     let served = builder.serve_connection(TokioIo::new(tls), service).await;
     if let Some(recording) = &tunnel.recording {
+        // Every exchange outcome goes into the ledger before the close.
+        if tokio::time::timeout(OUTCOME_DRAIN_TIMEOUT, tunnel.outcomes.drained())
+            .await
+            .is_err()
+        {
+            tracing::warn!(app = %tunnel.app.id, "exchange outcomes still pending at close");
+        }
         let summary = SessionSummary {
             requests: tunnel.next_sequence.load(Ordering::Relaxed),
         };

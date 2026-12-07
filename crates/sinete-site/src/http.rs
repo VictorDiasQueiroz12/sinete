@@ -964,7 +964,7 @@ mod protection_tests {
             let (status, page) = get(usage.clone()).await;
             assert_eq!(status, StatusCode::OK);
             assert!(
-                !page.contains("peça ao operador que habilite sua conta"),
+                !page.contains("Somente um administrador com a confirmação recente"),
                 "usage::index finds the proposer"
             );
         };

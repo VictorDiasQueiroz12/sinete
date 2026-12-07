@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use maud::{Markup, html};
-use sinete_core::change::{self, A1UsageConfirmation, PasskeyChange};
+use sinete_core::change::{self, PasskeyChange};
 use uuid::Uuid;
 
 use crate::approval_keys;
@@ -81,35 +81,8 @@ fn proposal_actions(
     html! {
         @if let Some(reviewed) = reviewed {
             details {
-                summary {
-                    @match &reviewed {
-                        actions::Reviewed::Usage(_) => { "Ver regra de uso" }
-                        actions::Reviewed::Passkey { .. } => { "Ver passkey" }
-                    }
-                }
-                @match &reviewed {
-                    actions::Reviewed::Usage(usage) => {
-                        dl {
-                            dt { "Operação" }
-                            dd { @if usage.active { "Liberar uso" } @else { "Revogar uso" } }
-                            dt { "Portal" }
-                            dd { (usage.application_id) }
-                            dt { "Usuário" }
-                            dd { (usage.user_id) }
-                            dt { "Certificado e versão" }
-                            dd { (usage.certificate_id) " · " (usage.version_id) }
-                            dt { "Confirmação para uso" }
-                            dd {
-                                @if usage.confirmation == A1UsageConfirmation::VerifiedMfa {
-                                    "MFA recente"
-                                } @else {
-                                    "Sessão da empresa"
-                                }
-                            }
-                        }
-                    }
-                    actions::Reviewed::Passkey { enrol, change } => { (passkey_details(*enrol, change, facts.get(&proposal.id))) }
-                }
+                summary { "Ver passkey" }
+                (passkey_details(reviewed.enrol, &reviewed.change, facts.get(&proposal.id)))
                 @if proposal.status == "quorum" {
                     button type="button" class="secondary-action" data-approval-apply=(proposal.id) {
                         "Aplicar proposta"

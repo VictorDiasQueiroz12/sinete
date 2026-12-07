@@ -22,7 +22,6 @@ $expected = @(
     'README.md',
     'Sinete Preview - Demo.cmd',
     'Sinete Preview - Real.cmd',
-    'agent.sample.toml',
     'verify.ps1',
     'Licenses/Apache-2.0.txt',
     'Licenses/Geist-OFL.txt'

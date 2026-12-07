@@ -133,7 +133,7 @@ from a session that it created before revocation.
 | | Threat | Mitigation | Residual |
 |---|---|---|---|
 | S | Another PC poses as a device; a stolen token is replayed | Two independent proofs (device certificate and token); the vault verifies the token itself | A token stolen together with the device key works until revoked or expired. Device revocation relies on the CRL files configured in the edge (`device_crls`) |
-| T | Requests altered after the policy decision | Each forwarded request is recorded (ledger, encrypted body) before it is forwarded; fail closed | The edge sees and could alter traffic in clear: a compromised edge can change what is sent within a session it legitimately opened |
+| T | Requests altered after the policy decision | Each forwarded request is recorded (ledger, encrypted body) before it is forwarded; fail closed. The one thing that can reach a portal earlier is the TLS handshake that finds out whether it asks for a client certificate: it carries no request data, its answer is cached per application and host for ten minutes, and each device is limited in concurrent and per-minute handshakes | The edge sees and could alter traffic in clear: a compromised edge can change what is sent within a session it legitimately opened |
 | R | A user denies a request | Metadata in the ledger, bodies encrypted in S3, credentials hashed | — |
 | I | Recorded bodies contain credentials and personal data | Per-session DEK, AES-256-GCM, object key and header as AAD; cookies and authorization headers stored as SHA-256 | The company CA key is a file in the edge (development only, `ca.rs`); with it an attacker can impersonate portals to PCs that trust the CA |
 | D | Floods of tunnels or large bodies | Body limits (413), vault timeouts, `Sign` never retried; HPA | No per-user rate limit on the edge yet |
@@ -266,6 +266,23 @@ yet).
    encrypted pod networking.
 8. **Metrics.** No `/metrics`: certificate expiry, export lag and checkpoint
    age are inferred by the collector or from logs.
+9. **Recorded paths.** The ledger keeps the path of every request verbatim,
+   segment by segment (without the query string, fragment and path
+   parameters). A portal that puts an identifier in a path segment, such as a
+   taxpayer number or a document key, has it recorded in clear in the ledger,
+   which is not encrypted per field. Recording the path as is a product
+   decision; the only reduction is the cut at 2048 bytes. Pack authors and
+   operators should treat the ledger as holding what the portal puts in URLs.
+   Events of a third-party pass-through host carry `passthrough_for`, so the
+   audit can tell a captcha host from the application's own host.
+10. **The agent forgets the Edge CA on `UnknownIssuer`.** When the Edge's
+   certificate no longer chains to the CA stored at pairing (or its signature
+   fails), the agent reports that the Sinete changed its security settings
+   and deletes the stored settings, so the next pairing starts again. It does
+   not refetch the CA itself: that needs the discovery document over verified
+   HTTPS and a new pairing approved by the user, and a silent refetch would
+   let whoever can present a certificate replace the pin. The cost is one
+   re-pairing after a legitimate CA rotation, which the product accepts.
 
 ## Out of scope for 1.0
 

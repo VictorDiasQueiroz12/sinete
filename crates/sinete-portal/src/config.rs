@@ -46,14 +46,6 @@ pub const DEFAULT_PROXY_PORT: u16 = 7404;
 /// Default lifetime of a leaf certificate minted for a portal host: one day.
 pub const DEFAULT_LEAF_VALIDITY_SECS: u64 = 24 * 60 * 60;
 
-/// Default largest request body the proxy buffers (and records) before
-/// forwarding: 16 MiB.
-pub const DEFAULT_MAX_REQUEST_BODY: usize = 16 * 1024 * 1024;
-
-/// Default largest part of a response body that is recorded: 8 MiB. Longer
-/// bodies are still forwarded in full; the record is marked truncated.
-pub const DEFAULT_MAX_RECORDED_RESPONSE_BODY: usize = 8 * 1024 * 1024;
-
 /// Default time for one vault call that is not a signature, in milliseconds.
 pub const DEFAULT_VAULT_CALL_TIMEOUT_MS: u64 = 5_000;
 
@@ -146,14 +138,6 @@ pub struct ProxyConfig {
     /// Roots used to verify the real portals.
     #[serde(default)]
     pub upstream_roots: UpstreamRoots,
-    /// Largest request body buffered and recorded before forwarding. Larger
-    /// requests are refused with `413`.
-    #[serde(default = "default_max_request_body")]
-    pub max_request_body: usize,
-    /// Largest part of each response body that is recorded. The rest is
-    /// forwarded but not recorded, and the record says so.
-    #[serde(default = "default_max_recorded_response_body")]
-    pub max_recorded_response_body: usize,
     /// Applications (portals) configured one host at a time.
     #[serde(default)]
     pub apps: Vec<AppConfig>,
@@ -223,14 +207,6 @@ pub enum UpstreamRoots {
 
 fn default_proxy_listen() -> SocketAddr {
     SocketAddr::from((Ipv4Addr::LOCALHOST, DEFAULT_PROXY_PORT))
-}
-
-fn default_max_request_body() -> usize {
-    DEFAULT_MAX_REQUEST_BODY
-}
-
-fn default_max_recorded_response_body() -> usize {
-    DEFAULT_MAX_RECORDED_RESPONSE_BODY
 }
 
 fn default_leaf_validity() -> u64 {
@@ -310,10 +286,6 @@ mod tests {
             }
         ));
         assert_eq!(proxy.ca.leaf_validity_secs, DEFAULT_LEAF_VALIDITY_SECS);
-        assert_eq!(
-            proxy.max_recorded_response_body,
-            DEFAULT_MAX_RECORDED_RESPONSE_BODY
-        );
         assert_eq!(proxy.apps.len(), 2);
         assert_eq!(proxy.apps[0].port, 443);
         assert!(proxy.apps[0].certificate.is_none());
@@ -376,5 +348,25 @@ mod tests {
         );
         assert!(toml::from_str::<ProxyConfig>(&text).is_err());
         assert!(toml::from_str::<Config>("[vault]\nendpoint = \"x\"").is_err());
+    }
+
+    #[test]
+    fn the_removed_body_size_settings_are_refused() {
+        for key in ["max_request_body", "max_recorded_response_body"] {
+            let text = format!(
+                r#"
+                ca = {{ cert = "ca.pem", key = "ca.key" }}
+                {MTLS}
+                {key} = 1
+            "#
+            );
+            let error = toml::from_str::<ProxyConfig>(&text)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("unknown field") && error.contains(key),
+                "{error}"
+            );
+        }
     }
 }

@@ -18,16 +18,25 @@
 //!    fails, every request in the tunnel gets `503`.
 //! 4. For each HTTP request the edge checks `Host`, resolves the client
 //!    certificate (the vault's `ListAllowedCertificates`; with several, the
-//!    [`chooser`] page), buffers the body (up to a limit), and **awaits the
-//!    recorder** before anything goes upstream. A recorder error means
-//!    `503` and nothing is forwarded.
+//!    [`chooser`] page) and **awaits the recorder** before any part of the
+//!    request goes upstream. A recorder error means `503` and nothing is
+//!    forwarded. The only traffic that can reach a portal earlier is the TLS
+//!    handshake that finds out whether it asks for a client certificate: it
+//!    carries no request data, is cached and is limited per device. The
+//!    request body is not read here: it streams to the portal as the browser
+//!    sends it, and only its bytes are counted.
 //! 5. On the first forwarded request the edge connects to the real portal,
 //!    verifying its certificate, and, if the portal requests a client
 //!    certificate, has the vault sign the handshake ([`crate::signer`]).
 //!    If the vault refuses, the browser gets the block page with the
 //!    vault's reason, which says that nothing was signed or sent.
-//! 6. The response head is recorded (credentials hashed) and returned; the
-//!    body streams through a bounded [`tee`] that records a copy.
+//! 6. The response streams back to the browser through a byte counter. When
+//!    the body ends, one record with the status, the byte counts and the
+//!    duration is written. No header, query string or body is ever recorded
+//!    (decision record G13).
+//!
+//! Portals that ask for the certificate in a TLS 1.2 renegotiation (marked
+//! `renegotiates` in the pack) are reached by [`renegotiate`].
 //!
 //! The edge speaks HTTP/1.1 on both sides for now.
 
@@ -37,12 +46,14 @@ pub mod chooser;
 mod connect;
 mod deps;
 mod error;
+mod meter;
+mod probe;
+pub mod renegotiate;
 mod request;
 mod resolve;
 mod response;
 mod roots;
 mod server;
-pub mod tee;
 mod tunnel;
 pub mod upstream;
 
@@ -52,6 +63,7 @@ pub use self::error::ProxyError;
 pub use self::response::ProxyBody;
 pub use self::roots::{pem_root_store, webpki_root_store};
 pub use self::server::Proxy;
+pub use renegotiate::{RenegotiatingConnector, RoutingConnector};
 pub use upstream::{
     DEFAULT_CONNECT_TIMEOUT, RustlsConnector, UpstreamConnector, UpstreamError, UpstreamIo,
 };

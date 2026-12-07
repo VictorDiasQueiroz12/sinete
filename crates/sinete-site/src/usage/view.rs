@@ -21,11 +21,12 @@ pub(super) fn panel(
                 p class="usage-target-kind" { (target_kind) }
                 h2 id="usage-target" { (page.target_name) }
                 p class="usage-notice" {
-                    "Envie a regra para Aprovações. Quando o quórum aprovar, ela passa a valer para esta versão do A1. "
+                    "Uma regra publicada por um administrador passa a valer na hora, sem segunda aprovação, e continua valendo quando o certificado for renovado. "
+                    "Escolha \"Todos os usuários da organização\" para que qualquer pessoa admitida pelo SSO use este certificado no portal. "
                     "Um cadastro A3 serve apenas como referência e fica fora deste editor."
                 }
                 @if !can_submit {
-                    p class="usage-notice" { "Para enviar a proposta, peça ao operador que habilite sua conta no quórum de aprovação." }
+                    p class="usage-notice" { "Somente um administrador com a confirmação recente pode publicar ou retirar uma regra." }
                 }
             }
             div class="usage-grid" {
@@ -43,7 +44,6 @@ pub(super) fn panel(
                                     Scope::Certificate(_) => entry.user_label.as_str(),
                                     Scope::User(_) => entry.certificate_label.as_str(),
                                 };
-                                @let pending = matches!(entry.approval_status.as_deref(), Some("pending" | "quorum"));
                                 li class="usage-entry" {
                                     div class="usage-entry-label" {
                                         h3 { (portal) }
@@ -58,7 +58,7 @@ pub(super) fn panel(
                                             (counterpart)
                                         }
                                         p class="usage-assurance" {
-                                            "Confirmação proposta · " (entry.confirmation.label())
+                                            "Confirmação da regra · " (entry.confirmation.label())
                                         }
                                         (publication_status(entry, available))
                                         @if entry.user_disabled {
@@ -79,14 +79,14 @@ pub(super) fn panel(
                                     }
                                     div {
                                         @if can_submit {
-                                            @if available && !pending && !entry.user_disabled && entry.active_confirmation.as_deref() != Some(entry.confirmation.value()) {
-                                                (grant_operation(entry.id, "publish", "Enviar ao quórum"))
+                                            @if available && !entry.user_disabled && entry.active_confirmation.as_deref() != Some(entry.confirmation.value()) {
+                                                (grant_operation(entry.id, "publish", "Publicar agora"))
                                             }
-                                            @if entry.active_revision.is_some() && (!pending || (!available && entry.approval_active == Some(true))) {
-                                                (grant_operation(entry.id, "withdraw", "Solicitar retirada"))
+                                            @if entry.active_revision.is_some() {
+                                                (grant_operation(entry.id, "withdraw", "Retirar agora"))
                                             }
                                         }
-                                        @if !pending && entry.approval_status.as_deref() != Some("failed") && entry.active_revision.is_none() {
+                                        @if entry.active_revision.is_none() {
                                             (grant_operation(entry.id, "remove", "Remover rascunho"))
                                         }
                                     }
@@ -115,22 +115,8 @@ fn publication_status(entry: &super::store::Entry, available: bool) -> Markup {
                 @else { "Sessão SSO ativa" }
             }
         }
-        @match entry.approval_status.as_deref() {
-            Some("pending") => {
-                p class="usage-assurance" {
-                    @if entry.approval_active == Some(false) { "Retirada aguardando aprovação" }
-                    @else { "Publicação aguardando aprovação" }
-                }
-            }
-            Some("quorum") => { p class="usage-assurance" { "Quórum atingido · aguardando aplicação no Vault" } }
-            Some("failed") => { p class="usage-unavailable" { "Confira a proposta em Aprovações para ver o resultado da aplicação." } }
-            Some("refused") => { p class="usage-unavailable" { "Proposta recusada" } }
-            Some("superseded") => { p class="usage-unavailable" { "Proposta vencida após mudança da política de SSO" } }
-            Some("applied") if entry.active_revision.is_none() => {
-                p class="usage-assurance" { "Autorização retirada" }
-            }
-            _ if entry.active_revision.is_none() => { p class="usage-assurance" { "Rascunho" } }
-            _ => {}
+        @if entry.active_revision.is_none() {
+            p class="usage-assurance" { "Rascunho" }
         }
     }
 }
@@ -148,17 +134,17 @@ fn grant_operation(id: uuid::Uuid, operation: &str, label: &str) -> Markup {
 
 fn add_form(scope: Scope, page: &Page, applications: &[Application]) -> Markup {
     let (fixed_field, fixed_id, candidate_field, candidate_label, no_candidate) = match scope {
-        Scope::Certificate(_) => (
-            "version_id",
-            page.certificate_version,
+        Scope::Certificate(certificate_id) => (
+            "certificate_id",
+            certificate_id,
             "user_id",
             "Usuário",
             "Nenhum usuário ativo disponível.",
         ),
         Scope::User(user_id) => (
             "user_id",
-            Some(user_id),
-            "version_id",
+            user_id,
+            "certificate_id",
             "Certificado A1",
             "Nenhum certificado A1 disponível.",
         ),
@@ -171,10 +157,8 @@ fn add_form(scope: Scope, page: &Page, applications: &[Application]) -> Markup {
         };
         return html! { p class="usage-unavailable" { (reason) } };
     }
-    let Some(fixed_id) = fixed_id else {
-        return html! { p class="usage-unavailable" { "A versão atual do certificado está indisponível." } };
-    };
-    if page.candidates.is_empty() || applications.is_empty() {
+    let everyone = matches!(scope, Scope::Certificate(_));
+    if (page.candidates.is_empty() && !everyone) || applications.is_empty() {
         let reason = if applications.is_empty() {
             "Nenhum portal disponível para proposta."
         } else {
@@ -191,6 +175,9 @@ fn add_form(scope: Scope, page: &Page, applications: &[Application]) -> Markup {
                 (candidate_label)
                 select name=(candidate_field) required {
                     option value="" disabled selected { "Selecione uma opção" }
+                    @if matches!(scope, Scope::Certificate(_)) {
+                        option value=(super::routes::ORGANIZATION) { "Todos os usuários da organização" }
+                    }
                     @for candidate in &page.candidates {
                         option value=(candidate.id) { (candidate.label) }
                     }

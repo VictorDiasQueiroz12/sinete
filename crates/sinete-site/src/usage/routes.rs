@@ -16,6 +16,8 @@ use crate::usage::{store, view};
 
 pub(crate) const CERTIFICATE_PATH: &str = "/certificates/{id}/usage";
 pub(crate) const USER_PATH: &str = "/admin/users/{id}/certificate-usage";
+/// The `user_id` of a rule for everyone admitted to the organization.
+pub(super) const ORGANIZATION: &str = "organization";
 
 pub(crate) fn routes() -> Router<Arc<Console>> {
     Router::new()
@@ -44,13 +46,7 @@ async fn index(state: &Console, headers: &HeaderMap, scope: Scope) -> Result<Res
     let admin = http::require_admin(state, headers).await?;
     let mut tx = state.pool.begin().await?;
     let page = store::load(&mut tx, admin.organization_id, scope).await?;
-    let can_submit = if state.usage_approval_quorum.is_some() {
-        store::proposer(&mut tx, &admin, &admin.issuer)
-            .await?
-            .is_some()
-    } else {
-        false
-    };
+    let can_submit = store::proposer(&mut tx, &admin).await?.is_some();
     tx.commit().await?;
     let workspace_page = match scope {
         Scope::Certificate(_) => WorkspacePage::CertificateUsage,
@@ -88,7 +84,7 @@ async fn save(
     let mut tx = state.pool.begin().await?;
     match change {
         Change::Add {
-            version_id,
+            certificate_id,
             user_id,
             application_id,
             confirmation,
@@ -100,11 +96,15 @@ async fn save(
             {
                 return Err(AuthError::Input);
             }
+            let user_id = match user_id.as_str() {
+                ORGANIZATION => None,
+                id => Some(Uuid::parse_str(id).map_err(|_| AuthError::Input)?),
+            };
             store::add(
                 &mut tx,
                 &admin,
                 scope,
-                version_id,
+                certificate_id,
                 user_id,
                 &application_id,
                 confirmation,
@@ -129,22 +129,13 @@ async fn save(
         Change::Remove { draft_id } => store::remove(&mut tx, &admin, scope, draft_id).await?,
         Change::Publish { draft_id } | Change::Withdraw { draft_id } => {
             let publish = matches!(change, Change::Publish { .. });
-            let quorum = state.usage_approval_quorum.ok_or(AuthError::Forbidden)?;
-            let author = store::proposer(&mut tx, &admin, &admin.issuer)
-                .await?
-                .ok_or(AuthError::Forbidden)?;
-            store::submit(
+            store::publish(
                 &mut tx,
                 &admin,
                 scope,
                 draft_id,
                 publish,
-                store::Submission {
-                    issuer: &admin.issuer,
-                    author: &author,
-                    quorum,
-                    applications: &state.applications,
-                },
+                &state.applications,
             )
             .await?;
         }

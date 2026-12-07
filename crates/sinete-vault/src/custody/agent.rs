@@ -40,6 +40,11 @@ const MAX_LIST_CHAIN_BYTES: i64 = 256 * 1024;
 const MAX_PACK_BYTES: usize = 256 * 1024;
 const AUTH_RESULT: &str = "x-sinete-auth-result";
 const ASSURANCE_REQUIRED: &str = "assurance-required";
+/// [`AUTH_RESULT`] of a refusal because an administrator did not release the
+/// device yet. The Edge carries it to the agent's `CONNECT` answer.
+const DEVICE_NOT_RELEASED: &str = "device-not-released";
+/// What `custody.agent_session_refusal` answers for that case.
+const REFUSAL_NOT_RELEASED: &str = "device_not_released";
 
 #[derive(sqlx::FromRow)]
 struct AgentSession {
@@ -128,6 +133,44 @@ fn valid_until(certificate: &Certificate, now: u64) -> Option<i64> {
     i64::try_from(not_after).ok()
 }
 
+/// The `ORDER BY` that picks which rule covers a certificate and portal for a
+/// person: a rule that authorizes now comes first, then the person's own rule
+/// before the organization's, then the newest revision. The listing and the
+/// signature share it, so they always name the same rule. `$5` is the end of
+/// the person's recent identity confirmation; `$now` is the clock the caller
+/// compares it with.
+macro_rules! rule_preference {
+    ($now:literal) => {
+        concat!(
+            "ORDER BY (g.confirmation = 'provider_session' OR COALESCE($5 > ",
+            $now,
+            ", FALSE)) DESC, (g.user_id IS NOT NULL) DESC, g.revision DESC"
+        )
+    };
+}
+
+/// The rule the signature is judged by, read from the locked row.
+#[derive(sqlx::FromRow)]
+struct UsageRule {
+    /// Whether the rule names the whole organization rather than the person.
+    organization: bool,
+    /// The rule's current revision.
+    revision: i64,
+    /// Whether the rule lets this person sign now.
+    authorized: bool,
+}
+
+impl UsageRule {
+    /// The ledger name of who the rule covers.
+    fn audience(&self) -> &'static str {
+        if self.organization {
+            "organization"
+        } else {
+            "person"
+        }
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct StoredKey {
     certificate_der: Vec<u8>,
@@ -146,35 +189,36 @@ fn with_key(error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("vault.custody: {error}"))
 }
 
+/// The application pack the custody listener serves, limited to the selected
+/// application ids: the pack at `application_pack`, or the shipped one.
+pub(crate) fn load_portals(config: &CustodyConfig) -> io::Result<PortalHosts> {
+    let selection = config.application_ids.as_deref();
+    match &config.application_pack {
+        Some(path) => {
+            let mut input = String::new();
+            fs::File::open(path)
+                .and_then(|file| {
+                    file.take((MAX_PACK_BYTES + 1) as u64)
+                        .read_to_string(&mut input)
+                })
+                .map_err(|_| io::Error::other("unable to read custody application pack"))?;
+            PortalHosts::parse(&input, selection).map_err(|error| with_key(&error))
+        }
+        None => PortalHosts::parse(
+            include_str!("../../../../packs/br-icp/pack.toml"),
+            selection,
+        )
+        .map_err(|error| with_key(&error)),
+    }
+}
+
 impl CustodySigner {
     pub(crate) fn new(storage: &Storage, config: &CustodyConfig) -> io::Result<Self> {
-        let selection = config.application_ids.as_deref();
-        let portals = match &config.application_pack {
-            Some(path) => {
-                let mut input = String::new();
-                fs::File::open(path)
-                    .and_then(|file| {
-                        file.take((MAX_PACK_BYTES + 1) as u64)
-                            .read_to_string(&mut input)
-                    })
-                    .map_err(|_| io::Error::other("unable to read custody application pack"))?;
-                PortalHosts::parse(&input, selection).map_err(|error| with_key(&error))?
-            }
-            None => PortalHosts::parse(
-                include_str!("../../../../packs/br-icp/pack.toml"),
-                selection,
-            )
-            .map_err(|error| with_key(&error))?,
-        };
         Ok(Self {
             db: storage.db.clone(),
             vault: Arc::clone(&storage.vault),
-            portals,
+            portals: load_portals(config)?,
         })
-    }
-
-    pub(crate) fn exposes_application(&self, app: &str) -> bool {
-        self.portals.exposes_application(app)
     }
 
     pub(crate) async fn list(
@@ -245,27 +289,20 @@ impl CustodySigner {
         .await
         .map_err(|_| unavailable())?;
         let Some(certificate) = certificate else {
-            return Err(deny(tx, &session, selected, ctx, "certificate_version").await);
+            return Err(deny(tx, &session, selected, ctx, None, "certificate_version").await);
         };
-        let authorized: Option<bool> = sqlx::query_scalar(
-            "SELECT confirmation = 'provider_session' OR
-                    (confirmation = 'verified_mfa' AND COALESCE($6 > pg_catalog.clock_timestamp(), FALSE))
-             FROM custody.lock_a1_usage_grant($1,$2,$3,$4,$5) WHERE revision = $7",
-        )
-        .bind(session.organization_id)
-        .bind(session.user_id)
-        .bind(selected.id)
-        .bind(selected.version)
-        .bind(&ctx.app_id)
-        .bind(session.use_confirmed_until)
-        .bind(selected.revision)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(|_| unavailable())?;
-        match authorized {
-            Some(true) => {}
-            Some(false) => return Err(deny(tx, &session, selected, ctx, "mfa_required").await),
-            None => return Err(deny(tx, &session, selected, ctx, "usage_grant").await),
+        // The rule names the certificate, not a version: the version checked
+        // above is the current one, and the ledger event records it. Lock the
+        // person's and the organization's rules, then judge by the one the
+        // listing prefers (`rule_preference`), and only if the revision the
+        // caller selected is that rule's own.
+        let rule = locked_rule(&mut tx, &session, selected, &ctx.app_id).await?;
+        let rule = match rule {
+            Some(rule) if rule.revision == selected.revision => rule,
+            _ => return Err(deny(tx, &session, selected, ctx, None, "usage_grant").await),
+        };
+        if !rule.authorized {
+            return Err(deny(tx, &session, selected, ctx, Some(&rule), "mfa_required").await);
         }
 
         let context = CertificateContext::for_version(session.organization_id, selected.version);
@@ -287,8 +324,14 @@ impl CustodySigner {
             )
             .map_err(|_| Status::failed_precondition("custody signing key is unavailable"))?;
 
-        let event = event(EventKind::CertificateUsed, &session, selected, ctx)
-            .with("algorithm", req.algorithm.as_str());
+        let event = event(
+            EventKind::CertificateUsed,
+            &session,
+            selected,
+            ctx,
+            Some(&rule),
+        )
+        .with("algorithm", req.algorithm.as_str());
         let receipt = sinete_db::custody_ledger::append(&mut tx, &event)
             .await
             .map_err(|_| unavailable())?;
@@ -360,7 +403,7 @@ async fn list_certificate_page(
     application: &str,
     after: Option<Uuid>,
 ) -> Result<Vec<ListedCertificate>, Status> {
-    sqlx::query_as(
+    sqlx::query_as(concat!(
         "SELECT cert.id, cert.version_id, grant_row.revision, cert.label, cert.certificate_der,
                 CASE WHEN COALESCE(pg_catalog.array_ndims(cert.certificate_intermediates), 1) = 1
                      AND COALESCE(pg_catalog.array_lower(cert.certificate_intermediates, 1), 1) = 1
@@ -371,15 +414,25 @@ async fn list_certificate_page(
                      THEN cert.certificate_intermediates END AS certificate_intermediates,
                 (grant_row.confirmation = 'provider_session'
                  OR COALESCE($5 > pg_catalog.transaction_timestamp(), FALSE)) AS eligible
-         FROM custody.a1_usage_grants AS grant_row
-         JOIN custody.vault_a1_inventory AS cert
-           ON cert.organization_id = grant_row.organization_id
-          AND cert.id = grant_row.certificate_id AND cert.version_id = grant_row.version_id
-         WHERE grant_row.organization_id = $1 AND grant_row.user_id = $2
-           AND grant_row.application_id = $3 AND grant_row.active AND grant_row.revision > 0
-           AND ($4::uuid IS NULL OR grant_row.certificate_id > $4)
-         ORDER BY grant_row.certificate_id LIMIT $7",
-    )
+         FROM custody.vault_a1_inventory AS cert
+         JOIN LATERAL (
+             -- The person's own rule or the organization's (user_id NULL):
+             -- the one that authorizes now, the person's own first.
+             SELECT g.revision, g.confirmation
+             FROM custody.a1_usage_grants AS g
+             WHERE g.organization_id = cert.organization_id AND g.certificate_id = cert.id
+               AND g.application_id = $3 AND g.version_id IS NULL
+               AND g.active AND g.revision > 0
+               AND (g.user_id = $2 OR g.user_id IS NULL)
+             ",
+        rule_preference!("pg_catalog.transaction_timestamp()"),
+        "
+             LIMIT 1
+         ) AS grant_row ON TRUE
+         WHERE cert.organization_id = $1
+           AND ($4::uuid IS NULL OR cert.id > $4)
+         ORDER BY cert.id LIMIT $7"
+    ))
     .bind(session.organization_id)
     .bind(session.user_id)
     .bind(application)
@@ -415,7 +468,7 @@ async fn agent_session(
         return Err(invalid_session());
     }
     let hash = digest::digest(&SHA256, ctx.session_token.as_bytes());
-    sqlx::query_as(
+    let session: Option<AgentSession> = sqlx::query_as(
         "SELECT session_id, organization_id, user_id, use_confirmed_until
          FROM custody.agent_session($1,$2)",
     )
@@ -423,12 +476,70 @@ async fn agent_session(
     .bind(&ctx.device_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| unavailable())?
-    .ok_or_else(invalid_session)
+    .map_err(|_| unavailable())?;
+    if let Some(session) = session {
+        return Ok(session);
+    }
+    // `custody.agent_session` returned nothing. Ask why, but only to tell a
+    // device nobody released yet from every other reason, which stay one plain
+    // invalid session (a revoked device is one of them).
+    let refusal: Option<String> = sqlx::query_scalar("SELECT custody.agent_session_refusal($1,$2)")
+        .bind(hash.as_ref())
+        .bind(&ctx.device_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| unavailable())?;
+    if refusal.as_deref() == Some(REFUSAL_NOT_RELEASED) {
+        let mut status = Status::permission_denied("device not released");
+        status.metadata_mut().insert(
+            AUTH_RESULT,
+            tonic::metadata::MetadataValue::from_static(DEVICE_NOT_RELEASED),
+        );
+        return Err(status);
+    }
+    Err(invalid_session())
 }
 
 fn invalid_session() -> Status {
     Status::unauthenticated("invalid agent session")
+}
+
+/// Locks the person's and the organization's rules for the certificate and
+/// portal, then reads the one the listing prefers ([`rule_preference`]).
+async fn locked_rule(
+    tx: &mut Transaction<'_, Postgres>,
+    session: &AgentSession,
+    selected: SelectedCertificate,
+    application: &str,
+) -> Result<Option<UsageRule>, Status> {
+    sqlx::query("SELECT revision FROM custody.lock_a1_usage_rule($1,$2,$3,$4)")
+        .bind(session.organization_id)
+        .bind(session.user_id)
+        .bind(selected.id)
+        .bind(application)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(|_| unavailable())?;
+    sqlx::query_as(concat!(
+        "SELECT (g.user_id IS NULL) AS organization, g.revision,
+                (g.confirmation = 'provider_session'
+                 OR COALESCE($5 > pg_catalog.clock_timestamp(), FALSE)) AS authorized
+         FROM custody.a1_usage_grants AS g
+         WHERE g.organization_id = $1 AND g.certificate_id = $3
+           AND g.application_id = $4 AND g.version_id IS NULL
+           AND g.active AND g.revision > 0
+           AND (g.user_id = $2 OR g.user_id IS NULL) ",
+        rule_preference!("pg_catalog.clock_timestamp()"),
+        " LIMIT 1"
+    ))
+    .bind(session.organization_id)
+    .bind(session.user_id)
+    .bind(selected.id)
+    .bind(application)
+    .bind(session.use_confirmed_until)
+    .fetch_optional(&mut **tx)
+    .await
+    .map_err(|_| unavailable())
 }
 
 fn unavailable() -> Status {
@@ -440,17 +551,25 @@ fn event(
     session: &AgentSession,
     selected: SelectedCertificate,
     ctx: &RequestContext,
+    rule: Option<&UsageRule>,
 ) -> AuditEvent {
-    AuditEvent::new(kind, ActorId::new(format!("user:{}", session.user_id)))
+    let event = AuditEvent::new(kind, ActorId::new(format!("user:{}", session.user_id)))
         .with("action", "tls_client_auth")
         .with("organization_id", session.organization_id.to_string())
         .with("session_id", session.session_id.to_string())
         .with("certificate_id", selected.id.to_string())
         .with("version_id", selected.version.to_string())
-        .with("usage_revision", selected.revision.to_string())
         .with("application_id", ctx.app_id.as_str())
         .with("host", ctx.host.as_str())
-        .with("device", ctx.device_id.as_str())
+        .with("device", ctx.device_id.as_str());
+    // The rule is the locked row's, never the caller's claim. With no such
+    // row, the revision the caller asked for is recorded under its own name.
+    match rule {
+        Some(rule) => event
+            .with("usage_revision", rule.revision.to_string())
+            .with("usage_audience", rule.audience()),
+        None => event.with("requested_revision", selected.revision.to_string()),
+    }
 }
 
 async fn deny(
@@ -458,9 +577,10 @@ async fn deny(
     session: &AgentSession,
     selected: SelectedCertificate,
     ctx: &RequestContext,
+    rule: Option<&UsageRule>,
     reason: &'static str,
 ) -> Status {
-    let event = event(EventKind::PolicyDenied, session, selected, ctx).with("reason", reason);
+    let event = event(EventKind::PolicyDenied, session, selected, ctx, rule).with("reason", reason);
     if sinete_db::custody_ledger::append(&mut tx, &event)
         .await
         .is_err()
@@ -498,14 +618,14 @@ mod catalog_tests {
     fn grants_and_hosts_use_only_the_active_pack_selection() {
         let default = PortalHosts::parse(BRAZIL, None).unwrap();
         assert!(default.exposes_application("br/ecac"));
-        assert!(!default.exposes_application("br/govbr-certificado"));
-        assert!(!default.allows("br/govbr-certificado", "certificado.sso.acesso.gov.br"));
+        assert!(!default.exposes_application("br/sp-nfse"));
+        assert!(!default.allows("br/sp-nfse", "nfe.prefeitura.sp.gov.br"));
 
         let selected = PortalHosts::parse(BRAZIL, Some(&["br/ecac".into()])).unwrap();
         assert!(selected.exposes_application("br/ecac"));
         assert!(selected.allows("br/ecac", "cav.receita.fazenda.gov.br"));
-        assert!(!selected.exposes_application("br/govbr"));
-        assert!(!selected.allows("br/govbr", "sso.acesso.gov.br"));
+        assert!(!selected.exposes_application("br/esocial"));
+        assert!(!selected.allows("br/esocial", "login.esocial.gov.br"));
         assert!(
             !PortalHosts::parse(BRAZIL, Some(&[]))
                 .unwrap()
@@ -518,7 +638,7 @@ mod catalog_tests {
         for invalid in [
             vec!["br/ecac".into(), "br/ecac".into()],
             vec!["br/missing".into()],
-            vec!["br/govbr-certificado".into()],
+            vec!["br/sp-nfse".into()],
         ] {
             assert_eq!(
                 PortalHosts::parse(BRAZIL, Some(&invalid))

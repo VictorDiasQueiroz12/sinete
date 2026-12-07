@@ -167,8 +167,9 @@ Status: Stable enough to prototype.
   byte string carries the tenant id as a field (sections 7.3 and 7.8), so an
   approval for one tenant cannot be applied to another. Today the change
   kinds `rule.set` and `certificate.import` have no tenant field
-  (`crates/sinete-core/src/change.rs:20-34`) and `custody.a1_usage.set` has
-  only `organization_id`; the new field is work.
+  (`crates/sinete-core/src/change.rs:20-34`); the new field is work. (The
+  `custody.a1_usage.set` kind no longer exists: usage rules are published
+  by one administrator, section 7.2.)
 - WebAuthn. `rp_id` must equal the tenant host. A parent domain shared with
   sibling tenants is refused.
 - Cookies never authenticate an API or tunnel call. Those endpoints ignore
@@ -590,12 +591,34 @@ the exposed part or a pending change in clear.
 | Get rule | `GET /api/admin/rules/{id}` | Same |
 | Propose rule change | `POST /api/admin/rules/{id}/changes` | `rule.set` (`crates/sinete-vault/src/service.rs:18-30`) |
 | Usage rules for a certificate | `GET /api/admin/certificates/{id}/usage` | `usage.rs:188-190` (console survey) |
-| Propose usage change | `POST /api/admin/certificates/{id}/usage/changes` | `A1UsageChange` (`crates/sinete-core/src/change.rs:274`) |
+| Publish or withdraw a usage rule | `POST /api/admin/certificates/{id}/usage` | `POST /certificates/{id}/usage` with `operation` `publish` or `withdraw`, by one administrator, at once |
 
 Rules are Cedar policies validated against the schema before apply
 (`crates/sinete-vault/src/service.rs:18-30`, step 3). Per-user usage rules
-(`/admin/users/{id}/certificate-usage`) become `GET` and change proposals
-under `/api/admin/users/{id}/usage`.
+(`/admin/users/{id}/certificate-usage`) become `GET` and changes under
+`/api/admin/users/{id}/usage`.
+
+A usage rule names a certificate, a portal application and either one person
+or the whole organization (decisions G10 to G12):
+
+- **Whole organization.** A rule with no person means "everyone admitted to
+  this organization may use this certificate on this portal". A person who
+  signs in through the organization's SSO and is admitted is covered with no
+  per-person row; a disabled or unadmitted person, and a person of another
+  organization, are not (the agent session is refused). A person's own rule
+  keeps working next to it. Each use is a ledger event naming the actual
+  person, device, certificate version and portal.
+- **One administrator.** Publishing or withdrawing a rule needs an
+  administrator with a live administrator lease and no second approver. The
+  ledger event (`console.a1_usage.published_by_administrator` or
+  `console.a1_usage.withdrawn_by_administrator`) carries
+  `approval = administrator_without_second_approver`. The quorum is not used
+  for usage rules; it stays for passkey enrolment and the other changes of
+  section 7.3.
+- **Renewal.** The rule names the certificate, not a version. The version in
+  use at signing time is the current one and the `certificate.used` event
+  records it; a selection of an earlier version is refused. Deleting a
+  certificate deletes its rules and drafts.
 
 ### 7.3 Changes and quorum approval with WebAuthn
 
@@ -1214,6 +1237,74 @@ Holder authorization
 Tenancy
 - No endpoint returns another tenant's data; a suspended tenant gives
   `tenant_suspended`; a tenant in setup accepts no certificate (A9).
+
+## 12a. What alpha.8 serves today (plan 0005)
+
+This draft describes the target. The first run of the agent in alpha.8 uses the
+smaller wire below, served by the Vault on the public origin. Nothing in it is
+negotiated or versioned: there is one current shape.
+
+`GET /.well-known/sinete` (not `sinete-configuration`): no authentication,
+`Cache-Control: max-age=300`, `application/json`, no redirect, under 32 KiB.
+The same bytes for every caller. Fields: `edge_address` (`host:port`, the host
+is the Sinete's), `edge_ca` and `portal_ca` (PEM, public certificates only),
+`portal_url` (https), `pairing_start` and `pairing_token` (absolute paths on
+the same origin, no query). A Vault with no `[vault.agent]` answers `404`.
+
+`POST <pairing_start>` (`/agent/pair/start`, JSON, at most 2 KiB):
+`{public_key, device_name, os, challenge}`. `public_key` is standard padded
+base64 of the DER `SubjectPublicKeyInfo` of a P-256 key. `device_name` and `os`
+are display text, at most 128 characters, no control character. `challenge` is
+the unpadded base64url SHA-256 of the verifier the agent keeps. There is no
+`device_id`: the Vault derives it, as the first 16 bytes of the SHA-256 of the
+DER, in lower case base32 without padding (26 characters). Any other field is
+`400`. Answer `{pair_id, user_code, verification_uri}`, where
+`verification_uri` is `<origin>/devices`. The gateway sets the
+`X-Sinete-Client-Address` header the Vault stores with the pairing for the page.
+
+`POST <pairing_token>` (`/agent/pair/token`, JSON): `{pair_id, verifier}`.
+`202` while no person confirmed the code, `404` for an unknown pairing or a
+wrong verifier, `403` for a device an administrator revoked, `200` with
+`{token, expires_at, device_certificate}` once. `device_certificate` is one PEM
+certificate for the agent's key: one URI name `urn:sinete:device:<id>`, client
+authentication, no CA flag, valid for 24 hours, signed by the device CA the Edge
+trusts. It is under 16 KiB. The token alone does not open a tunnel: the device
+must be released.
+
+`POST /devices` (browser form, existing fields): `action=release` with
+`device_id` releases a device that is waiting; `action=revoke` with `device_id`,
+by an administrator, ends the device for everyone (its sessions and unredeemed
+pairings too), and by any other person ends that person's own sessions for it.
+One administrator is enough. Each is one ledger event
+(`console.device.released`, `console.device.revoked` with `scope=administrator`)
+written in the transaction that changes the row. The answer is a `303` to
+`/devices?notice=released`, `revoked`, `revoked_own` or `invalid`.
+
+`POST /agent/portals` (JSON, at most 1 KiB): `{device_id, token}`. Answer
+`{released, portals: [{id, name, url, authorities}]}`: `released` is `false`, with no
+portals, until the device is released; then the pack's applications for which
+the person has an active usage rule, in the pack's order, at most 64 and under
+16 KiB. `id` is the application id with `/` written as `.`, `[A-Za-z0-9._-]{1,64}`;
+`name` is printable and at most 128 characters; `url` is `https://<host>/`.
+`authorities` is required: at most 32 distinct `host:port` pairs, each a
+lower-case DNS name with no wildcard, address, user information or path, and
+a port from 1 to 65535 in plain digits (no sign, no leading zero), at most 259
+characters. It lists the `host:port` of every listed host of the
+application, with the application's own port (443 when the pack names none),
+in the pack's order, then of its `passthrough_hosts` (third-party
+hosts the portal loads resources from, such as a captcha), read from the pack
+the Edge reads, so the two agree. The agent's browser proxy allows `CONNECT`
+only to the portal's own address and to these authorities, and the Edge still
+refuses any host the pack does not list. A portal whose list does not fit the
+limits is left out of the answer; an agent that gets a malformed `authorities`
+refuses the whole list. The Vault never lists or signs for a pass-through host.
+An unknown, expired or revoked token, another device's token and a revoked device
+are all `401` with no reason. Read-only: no ledger event.
+
+At the Edge, a session of an unreleased device is refused with `403` and
+`X-Sinete-Auth-Result: device-not-released`, as one exact value, next to the
+existing `assurance-required` and `session-invalid`. A revoked device is
+`session-invalid`.
 
 ## Open questions
 
