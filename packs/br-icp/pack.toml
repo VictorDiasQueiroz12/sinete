@@ -19,44 +19,63 @@ company_responsible_oid = "2.16.76.1.3.4"
 # observation mode (`observe_domains`), and are reviewed before they move
 # from draft to confirmed.
 
-# e-CAC, Receita Federal.
-# Source: Receita Federal, "Manual de uso do sistema Requerimentos Web",
-# which links the login at https://cav.receita.fazenda.gov.br/eCAC/publico/login.aspx
-# https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf
+# e-CAC, Receita Federal, with the gov.br login it depends on. One
+# application: since 2025 the e-CAC certificate step happens on gov.br, so a
+# session needs these hosts together and a host belongs to one application.
+# Hosts, in the order a login visits them:
+#   cav.receita.fazenda.gov.br          e-CAC login page and session
+#   sso.acesso.gov.br                   gov.br login ("Entrar com gov.br")
+#   certificado.sso.acesso.gov.br       gov.br certificate login host
+# Which of them sends a CertificateRequest is not published; the edge finds
+# out from the TLS handshake of each host and signs only where it is asked.
+# Reports place the request on certificado.sso.acesso.gov.br (the gov.br
+# GitHub issue and the Mozilla bug below); that is evidence, not a promise.
+# The service hosts used after login (servicos., solucoes., restituicao. under
+# receita.fazenda.gov.br and servicos.receitafederal.gov.br) are not listed
+# until a recorded session in observation mode confirms them; observation
+# reaches them through observe_domains.
+# Sources:
+#   ITI, "Certificado Digital ICP-Brasil permite acesso ao conteudo completo do e-CAC"
+#   https://www.gov.br/iti/pt-br/assuntos/noticias/indice-de-noticias/certificado-digital-icp-brasil-permite-acesso-ao-conteudo-completo-do-e-cac
+#   Serasa Experian, "Acesso ao e-CAC via Gov.Br" (gov.br login since 2025-07-02)
+#   https://www.serasaexperian.com.br/conteudos/acesso-ao-e-cac-via-gov-br/
+#   gov.br "manual-script-chatbot-login-unico", issue 38 (certificado.sso.acesso.gov.br)
+#   https://github.com/servicosgovbr/manual-script-chatbot-login-unico/issues/38
+#   Receita Federal, "Manual de uso do sistema Requerimentos Web"
+#   https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf
+# passthrough_hosts: the hCaptcha hosts the gov.br certificate step loads
+# resources from. UNVERIFIED: the list is the usual set of hCaptcha hosts, not
+# read from a recording of this login, and may be incomplete or too long.
+# They are served through the edge and recorded, and never get a certificate.
 [[application]]
 id = "br/ecac"
-name = "e-CAC (Receita Federal)"
-hosts = ["cav.receita.fazenda.gov.br"]
+name = "e-CAC (Receita Federal) e gov.br"
+hosts = [
+  "cav.receita.fazenda.gov.br",
+  "sso.acesso.gov.br",
+  "certificado.sso.acesso.gov.br",
+]
+passthrough_hosts = [
+  "hcaptcha.com",
+  "js.hcaptcha.com",
+  "newassets.hcaptcha.com",
+  "api.hcaptcha.com",
+  "api2.hcaptcha.com",
+  "imgs.hcaptcha.com",
+  "assets.hcaptcha.com",
+]
 status = "confirmed"
 sources = [
+  "https://www.gov.br/iti/pt-br/assuntos/noticias/indice-de-noticias/certificado-digital-icp-brasil-permite-acesso-ao-conteudo-completo-do-e-cac",
+  "https://www.serasaexperian.com.br/conteudos/acesso-ao-e-cac-via-gov-br/",
+  "https://github.com/servicosgovbr/manual-script-chatbot-login-unico/issues/38",
   "https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf",
 ]
-observe_domains = ["receita.fazenda.gov.br"]
+observe_domains = ["receita.fazenda.gov.br", "receitafederal.gov.br", "acesso.gov.br"]
 
-# gov.br login (Login Único). The "Entrar com gov.br" button leads to
-# https://sso.acesso.gov.br, where the user picks "Certificado digital".
-# Source: UFMG, "Orientações de acesso ao SCDP por meio do Login Único gov.br"
-# https://www.ufmg.br/proplan/wp-content/uploads/2022/07/Orientacoes-de-acesso-ao-SCDP-por-meio-do-Login-Unico-gov.br_.pdf
-# Also: Ministério da Defesa, SISCAPED login manual
-# https://www.gov.br/defesa/pt-br/assuntos/industria-de-defesa/comissao-mista-da-industria-de-defesa-cmid-1/sistema-de-cadastramento-de-produtos-e-empresas-de-defesa-siscaped/manual-login.pdf
-[[application]]
-id = "br/govbr"
-name = "gov.br (Login Único)"
-hosts = ["sso.acesso.gov.br"]
-status = "confirmed"
-sources = [
-  "https://www.ufmg.br/proplan/wp-content/uploads/2022/07/Orientacoes-de-acesso-ao-SCDP-por-meio-do-Login-Unico-gov.br_.pdf",
-  "https://www.gov.br/defesa/pt-br/assuntos/industria-de-defesa/comissao-mista-da-industria-de-defesa-cmid-1/sistema-de-cadastramento-de-produtos-e-empresas-de-defesa-siscaped/manual-login.pdf",
-]
-observe_domains = ["acesso.gov.br"]
-
-# gov.br certificate login host. Seen in browser traffic but not found in
-# any public document: unconfirmed.
-[[application]]
-id = "br/govbr-certificado"
-name = "gov.br (login com certificado)"
-hosts = ["certificado.sso.acesso.gov.br"]
-status = "draft"
+# The login of br/esocial also goes through the gov.br hosts above, which now
+# belong to br/ecac. Until eSocial has its own recorded flow, enabling only
+# br/esocial reaches login.esocial.gov.br but not the gov.br step.
 
 # eSocial web. Access page https://login.esocial.gov.br/ ("Entrar com
 # gov.br" redirects to the gov.br login).
@@ -89,3 +108,18 @@ name = "SEFAZ-SP NF-e (homologação)"
 hosts = ["homologacao.nfe.fazenda.sp.gov.br"]
 status = "confirmed"
 sources = ["https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WebServices.aspx"]
+
+# Prefeitura de Sao Paulo, NFS-e (Nota Fiscal Paulistana) web system.
+# Companies outside Simples Nacional log in with a digital certificate. Draft:
+# the sources are trade sites and city material, and which paths ask for the
+# certificate is unknown. Do not confuse with nfe.fazenda.sp.gov.br above.
+[[application]]
+id = "br/sp-nfse"
+name = "Prefeitura de Sao Paulo, NFS-e"
+hosts = ["nfe.prefeitura.sp.gov.br"]
+status = "draft"
+sources = [
+  "https://www.rotinafiscal.com.br/tributos-e-declaracoes/municipal/nota-fiscal-paulistana",
+  "https://www.prefeitura.sp.gov.br/cidade/upload/nfs-numeracao_1596830440.pdf",
+]
+observe_domains = ["prefeitura.sp.gov.br"]

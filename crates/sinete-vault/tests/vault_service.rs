@@ -783,7 +783,7 @@ async fn a_custody_publication_requires_an_exposed_application_even_with_quorum(
         user_id: uuid::Uuid::now_v7(),
         certificate_id: uuid::Uuid::now_v7(),
         version_id: uuid::Uuid::now_v7(),
-        application_id: "br/govbr-certificado".into(),
+        application_id: "br/sp-nfse".into(),
         confirmation: A1UsageConfirmation::ProviderSession,
         active: true,
         base_revision: 1,
