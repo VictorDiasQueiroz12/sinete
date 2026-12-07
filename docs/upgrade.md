@@ -37,7 +37,11 @@ deployment.
   lines, escaped. A person without the administrator role keeps only their own
   list and their own revoke.
 - The real e-CAC login hosts are reached through the Edge, and portals that
-  renegotiate for the client certificate can be reached.
+  renegotiate for the client certificate can be reached (the São Paulo NFS-e
+  entry is a draft, enabled with `include_draft = true`; it was measured, not
+  yet run with a certificate). Building the Edge now needs cmake, a C++
+  compiler and libclang (AWS-LC's libssl); the published image and archives
+  already carry it.
 
 ## What stops working at the upgrade
 
@@ -372,7 +376,7 @@ an unknown key or value, with no hint of what replaced it.
 | `vault.custody.gateway_client_ca` (optional) | required: the custody listener serves the one origin behind the gateway and requires mTLS |
 | `console.custody_gateway.session_url` (optional) | required; it must end in `/internal/login/session` |
 | `console_services.kek_file` | removed; the console has no audit key |
-| `edge.proxy.apps[].legacy_tls` | removed; no connector exists for TLS renegotiation |
+| `edge.proxy.apps[].legacy_tls` | removed; a portal that asks for the certificate in a TLS 1.2 renegotiation is marked `renegotiates = true` in the pack (`br/sp-nfse`, draft: needs `include_draft = true`), and the Edge reaches it with its libssl connector: TLS 1.2 only, one renegotiation per connection, the certificate and the signature only when the portal asks |
 | the hidden `sinete init` command | removed |
 | OIDC policy file `version = 1` | removed; delete the line (the fingerprint of the same content is unchanged) |
 | OIDC `[provider]` file (static endpoints, `trusted_acr`, inline `client_secret`) | removed; use `[oidc]`, `[admission]`, `[roles]` and `[assurance]`, with `client_secret_file` for a confidential client |

@@ -56,6 +56,7 @@ port = 443                # optional, default 443
 status = "confirmed"      # required: "confirmed" or "draft"
 sources = ["https://..."] # required (https://) for confirmed; optional for draft
 observe_domains = ["portal.xx"]  # optional: domains recorded in observation mode
+renegotiates = false      # optional: the portal asks for the certificate in a TLS 1.2 renegotiation
 passthrough_hosts = ["captcha.third.example"]  # optional: see below
 
 [upstream_trust]          # optional
@@ -86,6 +87,17 @@ vault lists, the user chooses if needed, the request is recorded, the vault
 signs). A host that does not is served over that connection, without any vault
 call, and its record carries no certificate. So a pack can list every host of
 a login flow and only the hosts that ask cost a signature.
+
+`renegotiates = true` marks a portal whose first handshake has no
+CertificateRequest: it sends a HelloRequest after the first request and asks
+for the certificate in the second handshake (IIS with per-path
+`SslNegotiateCert`). Rustls cannot do that, so the edge reaches only these
+applications with the renegotiating connector (`sinete-portal`
+`proxy::renegotiate`, backed by AWS-LC's libssl in `sinete-reneg-ffi`): TLS 1.2
+only, one renegotiation per connection, and only when the server asks. Every
+other application keeps the rustls connector. Measure a portal before setting
+the field (one request without credentials shows whether a HelloRequest
+follows); a wrong `true` only makes the connection TLS 1.2 only.
 
 The certificate profile fields are shaped for ICP-Brasil (holder data in
 `otherName` OIDs). Other profiles (Spanish NIF in `serialNumber`, Mexican RFC

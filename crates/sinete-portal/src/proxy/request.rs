@@ -21,7 +21,7 @@ use super::resolve::{ClientCertificate, Resolution};
 use super::response;
 use super::response::ProxyBody;
 use super::server::State;
-use super::tunnel::Tunnel;
+use super::tunnel::{Tunnel, Upstream};
 use super::upstream::{Probe, UpstreamError, UpstreamIo};
 use crate::recorder::{self, RequestRecord, SessionRecorder};
 use crate::signer::{NoClientCert, RemoteClientCert};
@@ -272,7 +272,10 @@ async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> 
                 tracing::warn!(app = %app.id, error = %e, "upstream request failed");
                 StatusCode::BAD_GATEWAY
             })?;
-            *tunnel.upstream.lock().await = Some(sender);
+            *tunnel.upstream.lock().await = Some(Upstream {
+                sender,
+                client_cert: None,
+            });
             *tunnel.certificate.lock().await = Some(ClientCertificate::Without);
             *asks = Some(false);
             Ok(())
@@ -308,24 +311,39 @@ async fn send_upstream(
 ) -> Result<Response<Incoming>, UpstreamError> {
     let mut guard = tunnel.upstream.lock().await;
     let reusable = match guard.as_mut() {
-        Some(sender) => sender.ready().await.is_ok(),
+        Some(upstream) => upstream.sender.ready().await.is_ok(),
         None => false,
     };
     if !reusable {
         *guard = None;
         *guard = Some(connect_upstream(state, tunnel, certificate).await?);
     }
-    let Some(sender) = guard.as_mut() else {
+    let Some(upstream) = guard.as_mut() else {
         return Err(UpstreamError::Timeout);
     };
-    Ok(sender.send_request(req).await?)
+    match upstream.sender.send_request(req).await {
+        Ok(response) => Ok(response),
+        Err(e) => {
+            // A portal that renegotiates asks for the certificate after the
+            // request went out, so a refused signature surfaces here, as a
+            // failed request: prefer the vault's answer.
+            match upstream
+                .client_cert
+                .as_ref()
+                .and_then(|cert| cert.take_failure())
+            {
+                Some(failure) => Err(UpstreamError::Sign(failure)),
+                None => Err(UpstreamError::Http(e)),
+            }
+        }
+    }
 }
 
 async fn connect_upstream(
     state: &State,
     tunnel: &Tunnel,
     certificate: Option<&CertificateId>,
-) -> Result<SendRequest<ProxyBody>, UpstreamError> {
+) -> Result<Upstream, UpstreamError> {
     let app = &tunnel.app;
     let connector = &state.connector;
     let remote = match certificate {
@@ -354,7 +372,11 @@ async fn connect_upstream(
             return Err(e);
         }
     };
-    start_http(io).await
+    let sender = start_http(io).await?;
+    Ok(Upstream {
+        sender,
+        client_cert: remote,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -368,6 +390,7 @@ mod tests {
             certificate: None,
             observation: false,
             listed: true,
+            renegotiates: false,
             passthrough_for: None,
         }
     }

@@ -437,6 +437,7 @@ mod tests {
             certificate: None,
             observation: false,
             listed: true,
+            renegotiates: false,
             passthrough_for: None,
         }
     }
