@@ -99,8 +99,9 @@ if [ "$VARIANT" = control ]; then
   sec "control: the same identity imported into the login keychain (no token)"
   PW=$(openssl rand -hex 12)
   "$OSSL" pkcs12 -export -inkey "$W/leaf.key" -in "$W/leaf.pem" -certfile "$W/inter.pem" -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -out "$W/leaf.p12" -passout "pass:$PW" 2>&1
-  security import "$W/leaf.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$PW" -A 2>&1 | tee -a "$OUT/summary.txt"
-  security import "$W/inter.pem" -k "$HOME/Library/Keychains/login.keychain-db" -A 2>&1 | tee -a "$OUT/summary.txt"
+  security unlock-keychain -p "" "$HOME/Library/Keychains/login.keychain-db" 2>&1 | tee -a "$OUT/summary.txt"
+  perl -e 'alarm 60; exec @ARGV' -- security import "$W/leaf.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$PW" -A 2>&1 | tee -a "$OUT/summary.txt"
+  perl -e 'alarm 60; exec @ARGV' -- security import "$W/inter.pem" -k "$HOME/Library/Keychains/login.keychain-db" -A 2>&1 | tee -a "$OUT/summary.txt"
   security find-identity -v 2>&1 | tee -a "$OUT/summary.txt"
 else
 sec "register: install, launch the host app, pluginkit"
@@ -156,6 +157,11 @@ if [ -x "$CHROME" ]; then
   sudo mkdir -p "/Library/Managed Preferences"
   sudo defaults write "/Library/Managed Preferences/com.google.Chrome" AutoSelectCertificateForUrls -array "$POL"
   sudo killall cfprefsd 2>/dev/null || true
+  UDP=$(mktemp -d)
+  perl -e 'alarm 40; exec @ARGV' -- "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$UDP" \
+    --virtual-time-budget=5000 --dump-dom chrome://policy > "$OUT/chrome-policy.html" 2>/dev/null
+  grep -o -i 'AutoSelectCertificateForUrls[^<]*' "$OUT/chrome-policy.html" | head -3 | tee -a "$OUT/summary.txt"
+  ls -la "/Library/Managed Preferences/" 2>&1 | tee -a "$OUT/summary.txt"
   for ver in tls1_3 tls1_2; do
     echo "--- server $ver" | tee -a "$OUT/summary.txt"
     "$OSSL" s_server -accept 8443 -"$ver" -cert "$W/srv.pem" -key "$W/srv.key" -CAfile "$W/roots.pem" \
