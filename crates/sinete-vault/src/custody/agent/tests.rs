@@ -773,6 +773,18 @@ async fn person(
     .bind(&registration)
     .execute(pool)
     .await?;
+    // The person's computer is one an administrator released.
+    sqlx::query(
+        "INSERT INTO custody.devices
+           (organization_id,device_id,public_key_sha256,name,os,first_paired_by,released_at,released_by)
+         VALUES ($1,$2,pg_catalog.sha256(pg_catalog.uuid_send($3)),'Fixture computer','Fixture OS',$3,
+                 pg_catalog.clock_timestamp(),$3)",
+    )
+    .bind(organization)
+    .bind(&device)
+    .bind(user)
+    .execute(pool)
+    .await?;
     Ok((
         user,
         RequestContext {
