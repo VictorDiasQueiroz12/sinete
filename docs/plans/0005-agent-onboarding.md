@@ -2,7 +2,7 @@
 
 Status: proposed. Scope set by the owner on 2026-12-07: there are no real users, so nothing is kept for compatibility, and the priority is a working flow delivered fast.
 
-Checked against: main at 87d9fa1 (tag `v0.1.0-alpha.7`). Citations `path:line` were opened at that commit. Nothing was built or run: no cargo, docker or browser. Anything not opened is marked "Unverified:". Decisions G1 to G8 are in part G of the [decision record](0000-decision-record.md) and await the owner's confirmation.
+Checked against: main at 87d9fa1 (tag `v0.1.0-alpha.7`). Citations `path:line` were opened at that commit. Nothing was built or run: no cargo, docker or browser. Anything not opened is marked "Unverified:". Decisions G1 to G9 are in part G of the [decision record](0000-decision-record.md) and await the owner's confirmation.
 
 ## 1. Goal and acceptance
 
@@ -25,6 +25,8 @@ Texts are Portuguese first (the app's default, `crates/sinete-agent-ui/src/strin
 |---|---|---|
 | First open | "Welcome. Type the address of your company's Sinete." One field, one button "Continue". Today this screen is "Agent not configured: ask the administrator for the file agent.toml" (`strings.rs:237`) | Type, for example, `sinete.company.com` |
 | Address checked | Quietly. The agent adds `https://`, asks the address for its settings and shows the code | Nothing |
+| Several portals | "Which portal?" A list of the portals released for this person, each with its name. One button each. With exactly one portal the app opens it at once | Pick one |
+| No portal yet | "Waiting for your administrator. Nothing is available for you on this computer yet." Checked again every 15 s. Same screen whether the computer is not released or no rule names the person (the person cannot act on the difference; the administrator sees it) | Ask an administrator |
 | Wrong address, or not a Sinete | "This address does not answer as a Sinete. Check the spelling." | Edit the address |
 | No network | "No connection. Check the internet and try again." | "Try again" |
 | The code | "Your code: XXXXX-XXXXX. Open Sinete, sign in, choose Computadores, type this code and confirm." Buttons "Open Sinete" (opens the Computadores page) and "Copy code". Countdown, 5 minutes | Do step 4 |
@@ -53,8 +55,10 @@ Every input the agent needs, and where it comes from (`crates/sinete-agent/src/p
 | `edge_ca` | copied out of a cluster Secret | discovery document, pinned at pairing |
 | `device_cert`, `device_key` | an operator makes a key with a LibreSSL flag, a CSR, a `CertificateRequest` signed by the device CA, and copies both files | the agent makes the key; the Vault signs the certificate when the pairing is redeemed |
 | `portal_ca`, `browser_portal_ca` | copied out of a cluster Secret | discovery document, pinned at pairing |
-| `portal_url` | file | discovery document |
+| `portal_url` | file, exactly one portal | the Vault's list of portals this person may open on this computer (4.6) |
 | `browser` | optional | removed from the file; found as today (`setup.rs`, `browser_candidates`) |
+
+No file that a person writes and no settings screen with these fields. The person types one thing, the Sinete address. The app keeps its own state in its per-user data folder, one subfolder per address (the folder rules of `setup.rs:default_profile`, with `Sinete/<address>/`), written only by the app: `site.json` (the stored discovery document), `device-key.pem`, `device-cert.pem`. `Config`, `Config::load*` and the `agent.toml` format are deleted. The one remaining use of a private CA is a lab or a test: the `portal` command (never the app) takes hidden flags `--data-dir <dir>`, `--extra-ca <pem>` (trust anchors added for the Sinete's HTTPS, in place of `console_ca`) and `--sinete <address>`; they are not documented as a user feature. The app takes `--data-dir` in place of `--config` for the same harness reason (`setup.rs:parse_args`).
 
 The device id is read from the certificate's single `urn:sinete:device:<id>` SAN (`config.rs:239-260`, `crates/sinete-portal/src/identity.rs:41-123`) and sent to `POST /agent/pair/start` (`pair.rs:143-146`, `crates/sinete-vault/src/login/pairing.rs:113-146`). The Edge accepts a connection without a device certificate only to show a block page (`identity.rs:212`, `ClientAuth::mtls`). The token is a bearer `sat.` value, valid 8 hours and tied to the approving browser session (`pairing.rs:262-275`, migration `20261128010008_custody_agent_pairing.sql`). The Vault checks it again on every signature (`identity.rs:12-16`; `custody.agent_session`, migration line 40 onward, called by `crates/sinete-vault/src/custody/agent.rs:395-425`).
 
@@ -74,7 +78,7 @@ For each part: the decision record's target, the cheapest change that removes th
 | Where the agent learns settings | Discovery modelled on RFC 8414 (A3) | One JSON document at `/.well-known/sinete`, six fields. ~1.5 d | **Cheapest.** A general standard is a rename later |
 | Tunnel | WebSocket on the origin's routes (A2), ~12 d: both ends, gateway, chart, smoke, plan 0004 changes | Keep ALPN `sinete-edge` and device mTLS. 0 d | **Keep.** The cost is the WebSocket library (a new crate, not in `Cargo.lock`), a rewrite of `Edge::tunnel` (`edge.rs:36-72`) and of the Edge's listener, and the gateway templates. Only the WebSocket step removes ALPN. Plan 0004 keeps its splice (section 7) |
 | Edge address, CAs | A pin stored at pairing (B2) | The same: from discovery, stored per address, changes need a new pairing | Same as target |
-| Portal list | The tenant's catalogue | One `portal_url` in the Vault's configuration | Cheapest; the catalogue is the step after |
+| Portal list | The tenant's catalogue | The Vault's existing application pack plus the person's published usage rules (4.6). ~1.5 d | Cheapest correct: no new data, no per-person file |
 | Proxy password (G4) | CDP over a pipe | CDP over a pipe, built with the standard library | See 4.5 |
 | Device release | A rule or an admin approval names the device (B9) | One administrator releases, one click, no quorum, recorded in the ledger. ~3 d | See 4.4 |
 | Several Sinetes | Switcher (P3) | None. Storage is one folder per Sinete address, which is free | Switcher is the step after |
@@ -108,6 +112,14 @@ Migration (expand only, one file): `custody.agent_pairings` gains `public_key`, 
 - B9 says the approval page "needs a fresh SSO login". Today it needs a live admitted SSO session only (E13). Decision G1 keeps one behaviour: the page requires a session younger than 10 minutes, else it sends the person through SSO again and back to the typed code. The prior session check is kept. Unverified: how the existing login flow returns to `/devices` (open question 3).
 - The single-administrator limit that remains: a certificate rule needs a second administrator (`service.rs:570-580`). That blocked the first real use. It is not part of the six steps and is open question 1.
 
+### 4.6 Which portals "open portal" offers
+
+Today a profile names one `portal_url`. A person cannot know it, so the server answers. The Vault already holds the application pack (`PortalHosts`, built from `packs/br-icp/pack.toml` or the configured pack, `crates/sinete-vault/src/custody/agent.rs:151-168`; each application has an id, a name and exact hosts, `pack.toml` `[[application]]`) and, per application, the certificates a person's published usage rules allow (`list_certificates(tx, session, app_id)`, `agent.rs:185-190`).
+
+New machine route `POST /agent/portals` (JSON of at most 1 KiB, no cookie, the same guards as the pairing calls, E12): `{device_id, token}` in, `{released: bool, portals: [{id, name, url}]}` out. `released` is false for a device that is not released (then `portals` is empty). Otherwise `portals` holds the pack applications for which the person has at least one allowed certificate through a published rule; `url` is `https://<first host>/` (the pack has no start path; a pack key `start_path` is added only if a portal needs one, Unverified). The route is read-only, takes the token the Vault already validates, and writes no ledger event. The tunnel target stays `host:443`, as `Portal::new` builds it today (`engine.rs:67-72`). The agent shows the screens of section 2: "Waiting for your administrator" for an empty answer, a picker for several, direct open for one. The list is fetched when the app starts, after each pairing and every 15 s while empty.
+
+What the administrator releases is the computer (4.3). What names the portals is the rule the administrator already publishes, so no new per-portal setting exists. Cost: about 1.5 days in S1, one gateway line, and one agent call.
+
 ### 4.4 The page
 
 The Computadores page (`crates/sinete-site/src/device_pair.rs`, the Vault's pages in `crates/sinete-vault/src/login/pages.rs`) gains: the confirmation page's four lines (name, system, address, time), the "Waiting for release" list, "Release" and "Revoke". The page is plain server-rendered markup, as the existing review page is. No JavaScript.
@@ -132,7 +144,7 @@ Integration branch `feat/agent-onboarding`, merged to `main` as a whole as `v2` 
 
 | Slice | Subject | Size | Starts |
 |---|---|---|---|
-| S1 | Server: migration, discovery, key-based pairing, certificate issue, release and revoke (Vault, database, gateway template, chart values) | 7 | at once |
+| S1 | Server: migration, discovery, portal list, key-based pairing, certificate issue, release and revoke (Vault, database, gateway template, chart values) | 7 | at once |
 | S2 | Agent engine: no `agent.toml`, first-run flow, discovery client, key file, per-address store, new error and event cases | 5 | at once, against the test kit's fixture Console |
 | S3 | Browser control channel: CDP over a pipe, password never shown (macOS and Linux) | 3 | at once (touches `portal/browser.rs` and `event.rs`) |
 | S4 | The page: Computadores shows the four lines, the release list, release, revoke | 2 | after S1's migration is on the branch |
@@ -142,19 +154,19 @@ Integration branch `feat/agent-onboarding`, merged to `main` as a whole as `v2` 
 
 Files, by slice:
 
-- S1: `crates/sinete-db/migrations/2026120xxxxxxx_agent_onboarding.sql`; `crates/sinete-vault/src/login/pairing.rs`, a new `login/device_ca.rs` and `login/discovery.rs`, the route table (`crates/sinete-vault/src/custody/login_pairing_http.rs`), `crates/sinete-vault/src/custody/agent.rs` (the marker), `crates/sinete-portal/src/identity.rs` and `grpc.rs` (carry the marker to the CONNECT answer); `deploy/custody-gateway/default.conf.template`; `deploy/helm/sinete-custody` and `deploy/custody-gateway/compose.yaml` (Vault mounts the device CA and the two public CA files); `docs/protocol/protocol.md` and `internal-devices.md`.
+- S1: `crates/sinete-db/migrations/2026120xxxxxxx_agent_onboarding.sql`; `crates/sinete-vault/src/login/pairing.rs`, a new `login/device_ca.rs` and `login/discovery.rs`, the route table (`crates/sinete-vault/src/custody/login_pairing_http.rs`), `crates/sinete-vault/src/custody/agent.rs` (the marker, the portal list), `login/portals.rs`, `crates/sinete-portal/src/identity.rs` and `grpc.rs` (carry the marker to the CONNECT answer); `deploy/custody-gateway/default.conf.template`; `deploy/helm/sinete-custody` and `deploy/custody-gateway/compose.yaml` (Vault mounts the device CA and the two public CA files); `docs/protocol/protocol.md` and `internal-devices.md`.
 - S2: `crates/sinete-agent/src/portal/{config,pair,engine,event,error}.rs`, a new `portal/site.rs` (discovery, per-address store, key), `crates/sinete-agent-testkit/src/{console,pki,lab}.rs`. `Config`'s file format and `Config::load*` are deleted.
 - S3: `crates/sinete-agent/src/portal/browser.rs`, a new `portal/cdp.rs`, `event.rs` (`ProxyCredentials` removed), `crates/sinete-agent-testkit/src/devtools.rs` (reused).
 - S4: `crates/sinete-vault/src/login/pages.rs`, `crates/sinete-site/src/device_pair.rs`, `docs/protocol/internal-devices.md`.
 - S5: `crates/sinete-agent-ui/src/{app,screens,setup,strings}.rs`, `deploy/macos-preview/launch.sh` (real is the default), `deploy/windows-preview/launch.cmd`.
-- S6: `crates/sinete-agent/tests/portal-smoke.mjs` (run by CI, job at `.github/workflows/ci.yml:364-403`; B24 says it is not run by hand), `deploy/local-sso`, `docs/upgrade.md`.
+- S6: `crates/sinete-agent/tests/portal-smoke.mjs` (it starts `sinete-agent portal --sinete <address> --data-dir <tmp> --extra-ca <lab CA>` in place of `--config`; the test kit's `Lab` builds those arguments in place of writing an `agent.toml`, `crates/sinete-agent-testkit/src/lab.rs`, `tests/common/mod.rs:36`) (run by CI, job at `.github/workflows/ci.yml:364-403`; B24 says it is not run by hand), `deploy/local-sso`, `docs/upgrade.md`.
 
 Existing tests that must change, and why: tests that build an `agent.toml` and a device certificate (`crates/sinete-agent/tests/{cli,tunnel,portal_handler,browser_mode,service}.rs`, `portal-smoke.mjs`) change their setup to the new flow; tests that assert the proxy credentials event or a typed password (`crates/sinete-agent/tests/browser_mode.rs`, `real_browser.rs`) assert the opposite. `crates/sinete-vault` tests of `agent_session` gain a released device in their fixtures. Each pull request body names the tests it edited.
 
 Acceptance, per slice (test names are proposed; the pull request maps each):
 
-- S1: `discovery_is_public_static_and_cached`; `discovery_refuses_to_start_on_a_bad_ca_file`; `pairing_start_stores_key_name_and_system`; `device_id_is_derived_from_the_key_by_the_vault`; `no_certificate_before_approval`; `issued_certificate_has_one_device_san_client_auth_and_24_hours`; `certificate_chain_verifies_with_the_device_ca_the_edge_loads`; `paired_but_unreleased_device_is_refused_with_the_marker` (database test through `custody.agent_session` and a gRPC test through the Edge verifier); `one_administrator_can_release`; `a_non_administrator_cannot_release`; `release_and_revoke_write_the_ledger_in_the_same_transaction`; `revoked_device_is_refused_on_the_next_connect_and_the_next_sign`; `release_survives_a_new_pairing_with_the_same_key`; `gateway_serves_the_discovery_path` (in `test-startup.py`). Rollback: the previous release's binaries; the migration only adds.
-- S2: `first_run_needs_only_the_address`; `discovery_over_http_is_refused`; `discovery_naming_another_host_is_refused`; `pairing_request_carries_no_private_key`; `key_file_is_0600_in_a_0700_directory` (Unix); `second_run_uses_the_stored_settings_without_refetching`; `changed_edge_ca_asks_to_pair_again`; `agent_debug_and_logs_hold_no_key_token_or_password` (extends the log scan in `crates/sinete-agent-testkit/src/logs.rs`); `device_not_released_is_its_own_event`.
+- S1: `portals_lists_only_applications_with_a_published_rule`; `portals_of_an_unreleased_device_is_empty_and_says_so`; `portals_refuses_a_bad_token_or_another_users_device`; `discovery_is_public_static_and_cached`; `discovery_refuses_to_start_on_a_bad_ca_file`; `pairing_start_stores_key_name_and_system`; `device_id_is_derived_from_the_key_by_the_vault`; `no_certificate_before_approval`; `issued_certificate_has_one_device_san_client_auth_and_24_hours`; `certificate_chain_verifies_with_the_device_ca_the_edge_loads`; `paired_but_unreleased_device_is_refused_with_the_marker` (database test through `custody.agent_session` and a gRPC test through the Edge verifier); `one_administrator_can_release`; `a_non_administrator_cannot_release`; `release_and_revoke_write_the_ledger_in_the_same_transaction`; `revoked_device_is_refused_on_the_next_connect_and_the_next_sign`; `release_survives_a_new_pairing_with_the_same_key`; `gateway_serves_the_discovery_path` (in `test-startup.py`). Rollback: the previous release's binaries; the migration only adds.
+- S2: `first_run_needs_only_the_address`; `the_portal_command_runs_from_flags_and_a_data_dir_with_no_file`; `extra_ca_is_not_read_by_the_app`; `one_portal_opens_directly_several_ask`; `discovery_over_http_is_refused`; `discovery_naming_another_host_is_refused`; `pairing_request_carries_no_private_key`; `key_file_is_0600_in_a_0700_directory` (Unix); `second_run_uses_the_stored_settings_without_refetching`; `changed_edge_ca_asks_to_pair_again`; `agent_debug_and_logs_hold_no_key_token_or_password` (extends the log scan in `crates/sinete-agent-testkit/src/logs.rs`); `device_not_released_is_its_own_event`.
 - S3: `proxy_credential_is_not_in_arguments_events_or_ui_text`; `proxy_without_credentials_gets_407`; `real_chrome_reaches_the_portal_without_a_typed_password` (the `real_browser` job, on macOS and Linux); `closing_the_browser_removes_the_profile` (existing assertion kept).
 - S4: `confirmation_page_shows_name_system_address_and_time_escaped`; `release_list_shows_only_unreleased_devices`; `no_pairing_in_any_link` (extends E13's test).
 - S5: `first_run_screen_has_one_field`; every message in section 2 has a string in the three languages (`strings` completeness test); `launcher_starts_real_mode_by_default`.
