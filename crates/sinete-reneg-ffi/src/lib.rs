@@ -107,6 +107,8 @@ struct State {
     pending: Option<SignFuture>,
     /// The finished signature, waiting for libssl's `complete` call.
     outcome: Option<Result<Vec<u8>, SignRefused>>,
+    /// Why the private-key method last failed, for the error message.
+    key_failure: &'static str,
 }
 
 /// The connection state of `ssl`.
@@ -186,6 +188,7 @@ extern "C" fn sign_callback(
         return KEY_FAILURE;
     };
     if input.is_null() || state.pending.is_some() {
+        state.key_failure = "sign called with no input or while a signature is pending";
         return KEY_FAILURE;
     }
     // SAFETY: libssl passes `input_len` readable bytes at `input`.
@@ -207,10 +210,19 @@ extern "C" fn complete_callback(
     };
     // Only retried by the stream once the signature is ready: no outcome
     // means a bug, which fails the handshake.
-    let Some(Ok(signature)) = state.outcome.take() else {
-        return KEY_FAILURE;
+    let signature = match state.outcome.take() {
+        Some(Ok(signature)) => signature,
+        Some(Err(SignRefused)) => {
+            state.key_failure = "the signer refused or failed";
+            return KEY_FAILURE;
+        }
+        None => {
+            state.key_failure = "complete called before the signature was ready";
+            return KEY_FAILURE;
+        }
     };
     if signature.len() > max_out || out.is_null() || out_len.is_null() {
+        state.key_failure = "the signature does not fit";
         return KEY_FAILURE;
     }
     // SAFETY: libssl provides `max_out` writable bytes at `out` and a
@@ -370,6 +382,7 @@ impl Ssl {
             handshake,
             pending: None,
             outcome: None,
+            key_failure: "",
         });
         let state = NonNull::from(Box::leak(state));
         // From here `this` owns the SSL and the state: Drop frees both.
@@ -488,7 +501,7 @@ impl Ssl {
 
     /// An error for a failed libssl operation, from the error queue (reason
     /// codes only, never data).
-    fn failure(code: c_int) -> io::Error {
+    fn failure(&mut self, code: c_int) -> io::Error {
         let mut reasons = Vec::new();
         loop {
             let mut file: *const c_char = ptr::null();
@@ -516,7 +529,13 @@ impl Ssl {
             };
             reasons.push(format!("{text}{origin}"));
         }
-        io::Error::other(format!("TLS error {code}: {}", reasons.join("; ")))
+        let key = self.state_mut().key_failure;
+        let key = if key.is_empty() {
+            String::new()
+        } else {
+            format!(" (private key method: {key})")
+        };
+        io::Error::other(format!("TLS error {code}: {}{key}", reasons.join("; ")))
     }
 
     /// What the last operation waits for (`SSL_want`): one of the
@@ -659,7 +678,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
                 && code != ERROR_WANT_READ
                 && code != ERROR_WANT_WRITE
                 && code != ERROR_WANT_PRIVATE_KEY_OPERATION)
-                .then(|| Ssl::failure(code));
+                .then(|| self.ssl.failure(code));
             // Whatever libssl produced goes out, also when it failed: an
             // alert tells the server why. A pending write registers a waker.
             self.ssl.take_output(&mut self.out);
