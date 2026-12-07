@@ -28,6 +28,7 @@ mod engine;
 mod error;
 mod event;
 mod key;
+mod native;
 mod opener;
 mod pair;
 mod site;
@@ -35,6 +36,10 @@ mod site;
 pub use self::engine::Portal;
 pub use self::error::Error;
 pub use self::event::{EventSender, PairingCode, PortalEvent};
+pub use self::native::{
+    Algorithm, DenyReason, NativeCertificate, NativeClient, NativeError, NativeList, ProgramClaim,
+    SignInput,
+};
 pub use self::opener::{
     MAX_URL_LEN, OpenerOs, is_safe_url, open_default_browser, open_url, opener_command,
 };

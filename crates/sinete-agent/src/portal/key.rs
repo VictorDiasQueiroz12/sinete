@@ -20,7 +20,9 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 use aws_lc_rs::rand::SystemRandom;
-use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+use aws_lc_rs::signature::{
+    ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair,
+};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use zeroize::Zeroizing;
@@ -129,6 +131,17 @@ impl DeviceKey {
     /// The DER `SubjectPublicKeyInfo` of the public key: all the Vault gets.
     pub(super) fn public_key_der(&self) -> &[u8] {
         &self.spki
+    }
+
+    /// Signs `message` with ECDSA P-256 and SHA-256 and returns the fixed
+    /// 64-byte form (`r` then `s`, big endian) the native proof uses.
+    pub(super) fn sign_proof(&self, message: &[u8]) -> Result<[u8; 64], Error> {
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &self.pkcs8)
+            .map_err(|_| Error::DeviceIdentity)?;
+        let signature = pair
+            .sign(&SystemRandom::new(), message)
+            .map_err(|_| Error::DeviceIdentity)?;
+        <[u8; 64]>::try_from(signature.as_ref()).map_err(|_| Error::DeviceIdentity)
     }
 }
 
