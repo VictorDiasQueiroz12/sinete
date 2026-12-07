@@ -43,9 +43,9 @@ fn libcrypto_parses_the_public_key_of_a_generated_certificate() {
 /// `EVP_parse_public_key`), step by step.
 #[test]
 fn the_key_is_found_where_libssl_looks_for_it() {
-    const SEQUENCE: u32 = 0x30;
+    const SEQUENCE: u32 = 0x2000_0010;
     const INTEGER: u32 = 0x02;
-    const CONTEXT_0: u32 = 0xa0;
+    const CONTEXT_0: u32 = 0xa000_0000;
     let key = rcgen::KeyPair::generate().unwrap();
     let params = rcgen::CertificateParams::new(vec!["portal.test".to_owned()]).unwrap();
     let cert = params.self_signed(&key).unwrap();
@@ -95,6 +95,7 @@ fn the_key_is_found_where_libssl_looks_for_it() {
     };
     assert!(
         steps.iter().all(|(_, ok)| *ok == 1) && parsed,
-        "steps {steps:?}, key parsed {parsed}"
+        "steps {steps:?}, key parsed {parsed}, certificate {}",
+        der.iter().map(|b| format!("{b:02x}")).collect::<String>()
     );
 }
