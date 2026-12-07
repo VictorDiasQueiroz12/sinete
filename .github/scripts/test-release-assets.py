@@ -66,6 +66,12 @@ class ReleaseAssets(unittest.TestCase):
         result, _ = self.select("v0.1.0", "false")
         self.assert_signed_msi_required(result)
 
+    def test_configured_stable_keeps_signed_msi_without_previews(self):
+        result, archives = self.select("v0.1.0", "true", signed=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_release_assets(archives, SIGNED_MSI, b"signed fixture")
+        self.assertEqual(self.output.read_text(), "release_warning=\n")
+
     def test_configured_prerelease_keeps_signed_msi(self):
         result, archives = self.select("v0.1.0-alpha.9", "true", signed=True)
         self.assertEqual(result.returncode, 0, result.stderr)
