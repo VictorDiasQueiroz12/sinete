@@ -1063,9 +1063,6 @@ impl App {
     }
 }
 
-/// A certificate rule asks for recent MFA: the confirmation page opens in
-/// the user's usual browser.
-
 fn view_picker_header<'a>(s: &'static Strings, pick: &'a PickRequest) -> El<'a> {
     let publisher: El<'a> = match &pick.program.publisher {
         Some(publisher) => row![

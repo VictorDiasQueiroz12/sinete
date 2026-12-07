@@ -1,5 +1,7 @@
 //! The agent holds no code that launches or drives a browser, or that
 //! answers a proxy challenge (plan 0006, section 4.7).
+// Test helpers outside `#[test]` functions may unwrap too.
+#![allow(clippy::unwrap_used)]
 
 use std::fs;
 use std::path::Path;
