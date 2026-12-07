@@ -55,7 +55,7 @@ mod store;
 mod windows_tests;
 
 #[cfg(windows)]
-pub use identity::{ClientIdentity, IdentityError, identify_client};
+pub use identity::{ClientIdentity, IdentityError, current_user_sid, identify_client};
 #[cfg(windows)]
 pub use provider::GetKeyStorageInterface;
 #[cfg(windows)]

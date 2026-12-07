@@ -30,6 +30,12 @@ use thiserror::Error;
 
 use crate::ffi::{self, Bool, CERT_CONTEXT, GetNamedPipeClientProcessId};
 
+/// The security identifier of the user this process runs as.
+#[must_use]
+pub fn current_user_sid() -> Option<String> {
+    ffi::current_user_sid()
+}
+
 /// What the system reports about the program on the other end of a pipe.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientIdentity {
