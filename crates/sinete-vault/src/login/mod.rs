@@ -40,10 +40,8 @@ pub(crate) mod webauthn_test_support;
 #[cfg(test)]
 mod webauthn_tests;
 
-use aws_lc_rs::{
-    digest::{SHA256, digest},
-    rand::{SecureRandom, SystemRandom},
-};
+use aws_lc_rs::digest::{self, SHA256};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
@@ -131,5 +129,5 @@ pub(crate) fn proof_hash(proof: &SecretString) -> Result<Vec<u8>, LoginError> {
     {
         return Err(LoginError::Unauthorized);
     }
-    Ok(digest(&SHA256, proof.as_bytes()).as_ref().to_vec())
+    Ok(digest::digest(&SHA256, proof.as_bytes()).as_ref().to_vec())
 }

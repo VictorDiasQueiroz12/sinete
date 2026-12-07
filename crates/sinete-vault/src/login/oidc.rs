@@ -16,23 +16,23 @@
 //! of logs. The application maps the verified (issuer, subject) to an explicitly
 //! linked local identity and applies its own access and second-factor policies.
 
-use std::{
-    collections::BTreeMap,
-    fmt,
-    path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::{constant_time::verify_slices_are_equal, digest, rand};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use jsonwebtoken::{
-    Algorithm, DecodingKey, Validation, crypto::CryptoProvider, decode, decode_header,
-};
+use aws_lc_rs::constant_time::verify_slices_are_equal;
+use aws_lc_rs::{digest, rand};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use jsonwebtoken::crypto::CryptoProvider;
+use jsonwebtoken::{Algorithm, DecodingKey, Validation};
 use reqwest::{RequestBuilder, Url, header};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sinete_keys::a1::LoginPendingKey;
-use url::{Host, form_urlencoded::byte_serialize};
+use url::Host;
+use url::form_urlencoded::{self, byte_serialize};
 use uuid::Uuid;
 use zeroize::{ZeroizeOnDrop, Zeroizing};
 
@@ -374,7 +374,7 @@ impl Callback {
         let mut code = None;
         let mut issuer = None;
         let mut error = None;
-        for (name, value) in url::form_urlencoded::parse(query.as_bytes()) {
+        for (name, value) in form_urlencoded::parse(query.as_bytes()) {
             match name.as_ref() {
                 "state" if state.is_none() => state = Some(SecretString::from(value.into_owned())),
                 "code" if code.is_none() => code = Some(SecretString::from(value.into_owned())),
@@ -920,7 +920,7 @@ fn signing_key_id(token: &str) -> Result<Option<String>, OidcError> {
     if token.len() > MAX_TOKEN_BYTES {
         return Err(OidcError::InvalidIdToken);
     }
-    let header = decode_header(token).map_err(|_| OidcError::InvalidIdToken)?;
+    let header = jsonwebtoken::decode_header(token).map_err(|_| OidcError::InvalidIdToken)?;
     if header.alg != Algorithm::RS256
         || header.crit.is_some()
         || header.enc.is_some()
@@ -989,7 +989,7 @@ fn verify_id_token(
     validation.set_issuer(&[&config.issuer]);
     validation.set_audience(&[&config.client_id]);
 
-    let claims = decode::<IdClaims>(token, key, &validation)
+    let claims = jsonwebtoken::decode::<IdClaims>(token, key, &validation)
         .map_err(|_| OidcError::InvalidIdToken)?
         .claims;
     let audience_matches = match &claims.aud {
