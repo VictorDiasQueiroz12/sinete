@@ -132,7 +132,7 @@ fn exchange(request: &Request) -> Result<Response, ClientError> {
     let deadline = Instant::now() + RESPONSE_TIMEOUT;
     let mut prefix = [0_u8; 4];
     read_exact_by(&mut file, &mut prefix, deadline)?;
-    let len = wire::frame_len(prefix).map_err(|_| ClientError::Protocol)?;
+    let len = wire::response_frame_len(prefix).map_err(|_| ClientError::Protocol)?;
     let mut body = vec![0_u8; len];
     read_exact_by(&mut file, &mut body, deadline)?;
     let response = wire::decode_response(&body).map_err(|_| ClientError::Protocol)?;

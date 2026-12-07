@@ -85,6 +85,11 @@ struct Active {
 
 struct State {
     generation: u64,
+    /// The owner's id of the session that is open, if it was begun with
+    /// [`Native::begin_session`].
+    owner: Option<u64>,
+    /// Owner ids below this were ended: they cannot begin any more.
+    first_open_owner: u64,
     active: Option<Active>,
     task: Option<AbortHandle>,
     info: NativeInfo,
@@ -185,6 +190,8 @@ impl Native {
             timing,
             state: Mutex::new(State {
                 generation: 0,
+                owner: None,
+                first_open_owner: 0,
                 active: None,
                 task: None,
                 info: off(),
@@ -225,15 +232,70 @@ impl Native {
 
     /// Opens the native side of a session: polls the Vault's list at the
     /// [`Timing`] and installs to match it. `on_end` is called if the Vault
-    /// stops accepting the session. A session already open is replaced.
+    /// stops accepting the session. A session already open is replaced, and
+    /// nothing of it carries over: its certificates are removed, its
+    /// questions and windows closed, and the broker offers nothing until the
+    /// new session's first list. Another person's confirmation is never
+    /// another person's.
     pub fn begin(self: &Arc<Self>, vault: Arc<dyn NativeVault>, on_end: EndCallback) {
         let Some(mut state) = self.lock() else {
             return;
         };
-        state.generation += 1;
-        if let Some(task) = state.task.take() {
-            task.abort();
+        // What is left of a store that refuses stays in the record; the new
+        // session's first list removes what it does not want.
+        let _ = self.finish(&mut state);
+        state.owner = None;
+        self.start(&mut state, vault, on_end);
+    }
+
+    /// As [`Native::begin`] for the session of the owner `session`, an id
+    /// that grows with every pairing. It refuses (`false`) when
+    /// [`Native::end_session`] already ended that id: a pairing that
+    /// finishes after the person signed out must not turn the engine back
+    /// on. The start and the end of a session are bound to its id and run
+    /// under one lock, so they cannot interleave.
+    pub fn begin_session(
+        self: &Arc<Self>,
+        session: u64,
+        vault: Arc<dyn NativeVault>,
+        on_end: EndCallback,
+    ) -> bool {
+        let Some(mut state) = self.lock() else {
+            return false;
+        };
+        if session < state.first_open_owner {
+            return false;
         }
+        let _ = self.finish(&mut state);
+        state.owner = Some(session);
+        self.start(&mut state, vault, on_end);
+        true
+    }
+
+    /// Ends the session of owner `through` and every earlier one, and
+    /// refuses their later [`Native::begin_session`]. A session of a later
+    /// owner is left alone (an old session's expiry cannot end the new
+    /// one). Returns how many certificates were removed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Native::end`].
+    pub fn end_session(&self, through: u64) -> Result<usize, InstallError> {
+        let mut state = self.lock().ok_or(InstallError::Change)?;
+        state.first_open_owner = state.first_open_owner.max(through.saturating_add(1));
+        if state.owner.is_some_and(|owner| owner > through) {
+            return Ok(0);
+        }
+        self.finish(&mut state)
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        state: &mut State,
+        vault: Arc<dyn NativeVault>,
+        on_end: EndCallback,
+    ) {
+        state.generation += 1;
         state.active = Some(Active {
             generation: state.generation,
             vault,
@@ -326,6 +388,27 @@ impl Native {
             .map_err(|_| SyncError::Store)
     }
 
+    /// Leftovers the installer does not list: ids the record kept after a
+    /// refused change and that nothing wants now.
+    fn remove_leftovers(
+        &self,
+        current: &mut BTreeSet<String>,
+        held: &BTreeSet<String>,
+        wanted_ids: &BTreeSet<&str>,
+    ) {
+        let leftovers: Vec<String> = current
+            .iter()
+            .filter(|id| !held.contains(*id) && !wanted_ids.contains(id.as_str()))
+            .cloned()
+            .collect();
+        for id in leftovers {
+            if self.installer.remove(&id).is_ok() {
+                current.remove(&id);
+                self.write_record(current);
+            }
+        }
+    }
+
     fn apply(&self, generation: u64, list: &NativeList) -> Result<SyncReport, SyncError> {
         let mut state = self.lock().ok_or(SyncError::Store)?;
         if state.generation != generation || state.active.is_none() {
@@ -352,7 +435,12 @@ impl Native {
             .iter()
             .map(|(listed, _)| listed.id.as_str())
             .collect();
+        // What the record names is what may be in the store: the ids held now
+        // plus the leftovers of a change the system refused. `usable` is the
+        // part that is really installed and wanted, and only that is offered.
         let mut current = held.clone();
+        current.extend(self.record.read());
+        let mut usable = held.clone();
         let mut added_labels: Vec<&str> = Vec::new();
         let mut removed_labels: Vec<&str> = Vec::new();
         // The new certificates first, so a renewal never leaves a gap.
@@ -360,28 +448,40 @@ impl Native {
             if held.contains(&listed.id) {
                 continue;
             }
-            // Recorded before it is installed: a crash in between is cleaned
-            // up at the next start.
-            current.insert(listed.id.clone());
-            self.write_record(&current);
+            // Recorded before it is installed, and only installed if the
+            // record was written: a crash in between is cleaned up at the
+            // next start, and nothing may be in the store that the record
+            // does not name.
+            let was_recorded = !current.insert(listed.id.clone());
+            if !self.write_record(&current) {
+                if !was_recorded {
+                    current.remove(&listed.id);
+                }
+                continue;
+            }
             if self.installer.install(certificate).is_ok() {
+                usable.insert(listed.id.clone());
                 added_labels.push(listed.label.as_str());
-            } else {
-                let _ = self.installer.remove(&listed.id);
+            } else if self.installer.remove(&listed.id).is_ok() {
                 current.remove(&listed.id);
                 self.write_record(&current);
             }
+            // A removal the system refused leaves the id in the record: part
+            // of the chain may be in the store, and only the id can find it.
         }
         for item in &installed {
             if wanted_ids.contains(item.id.as_str()) {
                 continue;
             }
+            // Not usable from now on, whether or not the system lets go of it.
+            usable.remove(&item.id);
             if self.installer.remove(&item.id).is_ok() {
                 current.remove(&item.id);
                 self.write_record(&current);
                 removed_labels.push(item.label.as_str());
             }
         }
+        self.remove_leftovers(&mut current, &held, &wanted_ids);
         let replaced = removed_labels
             .iter()
             .filter(|label| added_labels.contains(label))
@@ -391,10 +491,13 @@ impl Native {
             replaced,
             removed: removed_labels.len().saturating_sub(replaced),
         };
+        // What the broker offers: eligible (ready, not expired, a good
+        // chain) and installed. A certificate the Vault no longer lists as
+        // ready whose removal the system refused is not offered.
         state.ready = list
             .certificates
             .iter()
-            .filter(|listed| current.contains(&listed.id))
+            .filter(|listed| wanted_ids.contains(listed.id.as_str()) && usable.contains(&listed.id))
             .cloned()
             .collect();
         let info = NativeInfo {
@@ -407,7 +510,7 @@ impl Native {
                     label: listed.label.clone(),
                     not_after_unix: listed.not_after,
                     ready: listed.ready,
-                    installed: current.contains(&listed.id),
+                    installed: usable.contains(&listed.id),
                 })
                 .collect(),
             organization: list.organization.as_deref().and_then(clean_name),
@@ -417,7 +520,8 @@ impl Native {
         Ok(report)
     }
 
-    fn write_record(&self, ids: &BTreeSet<String>) {
+    /// Writes the record; `false` when it could not be written.
+    fn write_record(&self, ids: &BTreeSet<String>) -> bool {
         let written = if ids.is_empty() {
             self.record.clear();
             Ok(())
@@ -427,6 +531,7 @@ impl Native {
         if written.is_err() {
             tracing::warn!("cannot write the record of installed certificates");
         }
+        written.is_ok()
     }
 
     /// Everything the record names and the installer holds goes. Ids that
@@ -465,6 +570,7 @@ impl Native {
     fn finish(&self, state: &mut State) -> Result<usize, InstallError> {
         state.generation += 1;
         state.active = None;
+        state.owner = None;
         if let Some(task) = state.task.take() {
             task.abort();
         }
@@ -517,6 +623,26 @@ impl Native {
         callback(reason);
     }
 
+    /// Whether session `generation` is still the open one.
+    fn is_current(&self, generation: u64) -> bool {
+        self.lock()
+            .is_some_and(|state| state.generation == generation && state.active.is_some())
+    }
+
+    /// Hands out a signature the Vault made for session `generation`, if
+    /// that session is still the open one. The check and the end of a
+    /// session ([`Native::end`], a new session, the Vault's refusal) take
+    /// the same lock, so a signature is either handed out before the end
+    /// completes or dropped here: a sign-out that has answered can no
+    /// longer be followed by a delivery.
+    fn deliver(&self, generation: u64, signature: Vec<u8>) -> Result<Vec<u8>, GatewayError> {
+        if self.is_current(generation) {
+            Ok(signature)
+        } else {
+            Err(GatewayError::SessionEnded)
+        }
+    }
+
     async fn sign_one(&self, request: GatewaySign) -> Result<Vec<u8>, GatewayError> {
         let (generation, vault, label) = {
             let state = self.lock().ok_or(GatewayError::Unavailable)?;
@@ -535,10 +661,15 @@ impl Native {
         let program = peer::program_info(request.program.as_ref());
         if !self
             .confirm
-            .ask(&request.certificate_id, &label, program)
+            .ask_as(&request.certificate_id, &label, program, request.caller)
             .await
         {
             return Err(GatewayError::Declined);
+        }
+        // The person may have answered after the session ended: nothing of
+        // that generation goes to the Vault.
+        if !self.is_current(generation) {
+            return Err(GatewayError::SessionEnded);
         }
         let input = SignInput {
             certificate_id: request.certificate_id,
@@ -547,7 +678,7 @@ impl Native {
             program: request.program,
         };
         match vault.sign(input).await {
-            Ok(signature) => Ok(signature),
+            Ok(signature) => self.deliver(generation, signature),
             Err(NativeError::Unauthorized) => {
                 self.over(generation, SessionEndReason::Invalid);
                 Err(GatewayError::SessionEnded)

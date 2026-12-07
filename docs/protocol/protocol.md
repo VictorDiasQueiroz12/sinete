@@ -1407,6 +1407,18 @@ SHA-256 of the digest, never the digest), `used_at` (seconds since the epoch) an
 the agent's claim as `program_claim_path`, `program_claim_sha256` and
 `program_claim_publisher`. It has no host, no portal and no address.
 
+### The local broker's frames
+
+The macOS extension and the Windows provider talk to the agent's local broker
+in length-prefixed JSON frames (a 4-byte big-endian length, then the body).
+A request frame is at most 64 KiB. A response frame is at most 512 KiB:
+only the answer to `chain` can be large, because the DER of the leaf and
+the intermediates travels in standard Base64, and the Vault accepts chains
+of up to 256 KiB of DER (about 342 KiB of Base64). A client reads the
+announced length and refuses a frame above 512 KiB before allocating. The
+broker gives a peer 30 seconds to send a frame or take an answer and lets
+it go after that; at most 16 connections are served at once.
+
 ## Open questions
 
 Settled by part B and moved into the body: who holds the tenant CA key

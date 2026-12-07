@@ -21,6 +21,10 @@ use crate::scheme::Scheme;
 
 /// The largest frame body either side accepts, as in the agent's codec.
 pub const MAX_FRAME_LEN: usize = 64 * 1024;
+/// The largest response frame the broker sends, in bytes. Only the answer to
+/// a `chain` request can pass [`MAX_FRAME_LEN`]: its DER travels in Base64
+/// and the Vault accepts chains of up to 256 KiB of DER.
+pub const MAX_RESPONSE_FRAME_LEN: usize = 512 * 1024;
 
 /// What the provider asks of the broker.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -220,6 +224,19 @@ pub fn frame_len(prefix: [u8; 4]) -> Result<usize, FrameError> {
     Ok(len)
 }
 
+/// The body length a four-byte prefix of a response announces.
+///
+/// # Errors
+///
+/// [`FrameError::TooLarge`] when it is over [`MAX_RESPONSE_FRAME_LEN`].
+pub fn response_frame_len(prefix: [u8; 4]) -> Result<usize, FrameError> {
+    let len = usize::try_from(u32::from_be_bytes(prefix)).map_err(|_| FrameError::TooLarge)?;
+    if len > MAX_RESPONSE_FRAME_LEN {
+        return Err(FrameError::TooLarge);
+    }
+    Ok(len)
+}
+
 /// Reads a response from a frame body.
 ///
 /// # Errors
@@ -288,6 +305,10 @@ mod tests {
         assert_eq!(frame_len([0, 1, 0, 0]), Ok(65_536));
         assert_eq!(frame_len([0, 1, 0, 1]), Err(FrameError::TooLarge));
         assert_eq!(frame_len([0xff; 4]), Err(FrameError::TooLarge));
+        // A response may be larger than a request: a long chain.
+        assert_eq!(response_frame_len([0, 1, 0, 1]), Ok(65_537));
+        assert_eq!(response_frame_len([0, 8, 0, 0]), Ok(MAX_RESPONSE_FRAME_LEN));
+        assert_eq!(response_frame_len([0, 8, 0, 1]), Err(FrameError::TooLarge));
     }
 
     #[test]

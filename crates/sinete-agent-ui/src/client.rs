@@ -104,7 +104,7 @@ fn serve_broker(engine: &Arc<Native>) {
         return;
     };
     let gateway: Arc<dyn Gateway> = engine.clone();
-    let broker = Broker::new(gateway, PeerPolicy::Caller { user });
+    let broker = Broker::new(gateway, PeerPolicy::windows(user));
     match WindowsBroker::bind(broker) {
         Ok(pipe) => {
             tokio::spawn(async move {

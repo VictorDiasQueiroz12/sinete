@@ -146,3 +146,38 @@ impl WindowsBroker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::native::{Caller, PeerPolicy};
+
+    fn client(path: &str, publisher: Option<&str>) -> ClientIdentity {
+        ClientIdentity {
+            pid: 4242,
+            user_sid: "S-1-5-21-1".into(),
+            path: path.into(),
+            sha256: "a".repeat(64),
+            publisher: publisher.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn the_pipe_clients_the_system_names_decide_who_shares_a_window() {
+        let policy = PeerPolicy::windows(PeerUser::Sid("S-1-5-21-1".into()));
+        let chrome = peer_identity(client(
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            Some("Google LLC"),
+        ));
+        assert!(matches!(policy.caller(&chrome), Caller::Browser { .. }));
+        // The same file name without a verified publisher, or another
+        // program, is asked every time.
+        for other in [
+            client(r"C:\Users\a\chrome.exe", None),
+            client(r"C:\Users\a\tool.exe", Some("Google LLC")),
+            client(r"C:\Users\a\tool.exe", Some("Example Publisher")),
+        ] {
+            assert_eq!(policy.caller(&peer_identity(other)), Caller::Program);
+        }
+    }
+}

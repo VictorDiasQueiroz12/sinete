@@ -37,8 +37,9 @@ mod vault;
 mod windows;
 
 pub use self::broker::{
-    Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse, Gateway,
-    GatewayError, GatewaySign, MAX_BROKER_CONNECTIONS, broker_socket_path,
+    BROKER_IO_TIMEOUT, Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse,
+    Gateway, GatewayError, GatewaySign, MAX_BROKER_CONNECTIONS, MAX_BROKER_RESPONSE_LEN,
+    broker_socket_path,
 };
 pub use self::confirm::{CONFIRM_ASK_TIMEOUT, CONFIRM_WINDOW, Confirm};
 pub use self::engine::{EndCallback, Native, SyncError, SyncReport, Timing};
@@ -48,7 +49,8 @@ pub use self::installer::{
 #[cfg(unix)]
 pub use self::peer::UnixUidIdentifier;
 pub use self::peer::{
-    CodeIdentity, CodeRequirement, PeerError, PeerIdentifier, PeerIdentity, PeerPolicy, PeerUser,
+    BrowserRule, Caller, CodeIdentity, CodeRequirement, PeerError, PeerIdentifier, PeerIdentity,
+    PeerPolicy, PeerUser, PolicyError,
 };
 #[cfg(unix)]
 pub use self::unix::UnixBroker;

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -18,10 +18,10 @@ use sinete_agent::ipc::protocol::{
 };
 use sinete_agent::native::BoxFuture;
 use sinete_agent::native::{
-    Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse, Certificate,
-    CodeIdentity, CodeRequirement, Confirm, EndCallback, Gateway, GatewayError, GatewaySign,
-    InstallError, Installer, MemoryInstaller, Native, NativeVault, PeerError, PeerIdentity,
-    PeerPolicy, PeerUser, SyncError, SyncReport, Timing,
+    Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse, BrowserRule, Caller,
+    Certificate, CodeIdentity, CodeRequirement, Confirm, EndCallback, Gateway, GatewayError,
+    GatewaySign, InstallError, Installer, MAX_BROKER_RESPONSE_LEN, MemoryInstaller, Native,
+    NativeVault, PeerError, PeerIdentity, PeerPolicy, PeerUser, SyncError, SyncReport, Timing,
 };
 use sinete_agent::portal::{
     Algorithm, DenyReason, NativeCertificate, NativeError, NativeList, ProgramClaim, SignInput,
@@ -29,7 +29,7 @@ use sinete_agent::portal::{
 use sinete_agent::store::Record;
 use sinete_agent_testkit::{logs, random, secrets, tempdir::TempDir, wait};
 use tokio::io::DuplexStream;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 
 /// 2100-01-01: every certificate here is valid.
 const FAR: i64 = 4_102_444_800;
@@ -75,6 +75,8 @@ struct FakeVault {
     list: Mutex<Result<NativeList, NativeError>>,
     signature: Mutex<Result<Vec<u8>, NativeError>>,
     signs: Mutex<Vec<Signed>>,
+    /// While set, a signature waits for a permit before it answers.
+    gate: Mutex<Option<Arc<Semaphore>>>,
 }
 
 impl FakeVault {
@@ -83,7 +85,16 @@ impl FakeVault {
             list: Mutex::new(Ok(first)),
             signature: Mutex::new(Ok(bytes::<256>().to_vec())),
             signs: Mutex::new(Vec::new()),
+            gate: Mutex::new(None),
         })
+    }
+
+    /// Makes every signature wait until the returned semaphore has a
+    /// permit.
+    fn hold_signatures(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *self.gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
     }
 
     fn answer(&self, answer: Result<NativeList, NativeError>) {
@@ -113,7 +124,13 @@ impl NativeVault for FakeVault {
             program: input.program,
         });
         let answer = self.signature.lock().unwrap().clone();
-        Box::pin(async move { answer })
+        let gate = self.gate.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            answer
+        })
     }
 }
 
@@ -575,6 +592,116 @@ async fn broker_refuses_a_peer_that_is_not_the_extension() {
     assert_eq!(serving.await.unwrap(), Ok(()));
 }
 
+#[tokio::test]
+async fn a_peer_that_stalls_cannot_hold_the_broker() {
+    let gateway = Arc::new(FakeGateway::default());
+    let broker = Arc::new(
+        Broker::new(Arc::clone(&gateway) as Arc<dyn Gateway>, extension_policy())
+            .with_io_timeout(Duration::from_millis(150)),
+    );
+    let good = identity(501, Some("TEAM123456"), Some("br.com.sinete.token"));
+
+    // A peer that connects and sends nothing is let go.
+    let (_silent, server) = tokio::io::duplex(64 * 1024);
+    let serving = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        let good = good.clone();
+        async move { broker.serve(&good, server).await }
+    });
+    assert_eq!(
+        wait::bounded("the silent peer", serving).await.unwrap(),
+        Ok(())
+    );
+
+    // So is one that sends half a frame and stops.
+    let (mut half, server) = tokio::io::duplex(64 * 1024);
+    tokio::io::AsyncWriteExt::write_all(&mut half, &[0, 0, 0, 20, b'{'])
+        .await
+        .unwrap();
+    let serving = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        let good = good.clone();
+        async move { broker.serve(&good, server).await }
+    });
+    assert_eq!(
+        wait::bounded("the half frame", serving).await.unwrap(),
+        Ok(())
+    );
+
+    // And one that asks but never reads the answer (a tiny pipe that the
+    // answer does not fit in).
+    let (mut client, server) = tokio::io::duplex(64);
+    codec::send(&mut client, &BrokerRequest::List)
+        .await
+        .unwrap();
+    let serving = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.serve(&good, server).await }
+    });
+    assert_eq!(
+        wait::bounded("the peer that does not read", serving)
+            .await
+            .unwrap(),
+        Ok(())
+    );
+    drop(client);
+}
+
+/// A gateway whose one certificate has a chain of about 200 KiB of DER.
+struct BigChainGateway;
+
+impl Gateway for BigChainGateway {
+    fn certificates(&self) -> Vec<BrokerCertificate> {
+        Vec::new()
+    }
+
+    fn chain(&self, _certificate_id: &str) -> Option<Vec<String>> {
+        Some(
+            (0..4)
+                .map(|_| STANDARD.encode(vec![0x5a_u8; 50 * 1024]))
+                .collect(),
+        )
+    }
+
+    fn sign(&self, _request: GatewaySign) -> BoxFuture<'_, Result<Vec<u8>, GatewayError>> {
+        Box::pin(async { Err(GatewayError::NotReady) })
+    }
+}
+
+#[tokio::test]
+async fn a_chain_larger_than_a_request_frame_is_answered() {
+    let broker = Broker::new(Arc::new(BigChainGateway), extension_policy());
+    let (mut client, server) = tokio::io::duplex(1024 * 1024);
+    let good = identity(501, Some("TEAM123456"), Some("br.com.sinete.token"));
+    let serving = tokio::spawn(async move { broker.serve(&good, server).await });
+    codec::send(
+        &mut client,
+        &BrokerRequest::Chain {
+            certificate_id: "c1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let body = wait::bounded(
+        "the chain",
+        codec::read_frame_within(&mut client, MAX_BROKER_RESPONSE_LEN),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(body.len() > 64 * 1024);
+    let BrokerResponse::Chain { chain } = serde_json::from_slice(&body).unwrap() else {
+        panic!("expected the chain");
+    };
+    assert_eq!(chain.len(), 4);
+    assert_eq!(STANDARD.decode(&chain[0]).unwrap().len(), 50 * 1024);
+    // A request is still held to 64 KiB.
+    let too_big = vec![b' '; 64 * 1024 + 1];
+    assert!(codec::write_frame(&mut client, &too_big).await.is_err());
+    drop(client);
+    assert_eq!(serving.await.unwrap(), Ok(()));
+}
+
 fn browser() -> (PeerIdentity, PeerPolicy) {
     let user = PeerUser::Sid("S-1-5-21-0-0-0-1001".into());
     let identity = PeerIdentity {
@@ -586,7 +713,13 @@ fn browser() -> (PeerIdentity, PeerPolicy) {
             ..CodeIdentity::default()
         }),
     };
-    (identity, PeerPolicy::Caller { user })
+    // The fake publisher is a browser for these tests; the real policy
+    // names Chrome, Edge and Firefox.
+    let browsers = vec![BrowserRule {
+        publisher: "Example Publisher".into(),
+        executable: "browser.exe".into(),
+    }];
+    (identity, PeerPolicy::Caller { user, browsers })
 }
 
 #[tokio::test]
@@ -823,6 +956,341 @@ async fn confirmation_window_asks_once_per_window() {
     answerer.abort();
 }
 
+fn sign_request(certificate: &str) -> GatewaySign {
+    GatewaySign {
+        certificate_id: certificate.into(),
+        algorithm: Algorithm::RsaPkcs1Sha256,
+        digest: bytes::<32>().to_vec(),
+        program: None,
+        caller: Caller::Anonymous,
+    }
+}
+
+#[tokio::test]
+async fn a_signature_in_flight_is_not_delivered_after_sign_out() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    let (_asked, answerer) = harness.answer_confirmations(true);
+    let gate = harness.vault.hold_signatures();
+    let signing = tokio::spawn({
+        let native = Arc::clone(&harness.native);
+        async move { native.sign(sign_request("cert-1")).await }
+    });
+    wait::until("the Vault to receive the signature request", || {
+        harness.vault.signed() == 1
+    })
+    .await;
+    // The person signs out while the Vault is still signing.
+    assert_eq!(harness.native.end().unwrap(), 1);
+    gate.add_permits(1);
+    let result = wait::bounded("the signature request to end", signing)
+        .await
+        .unwrap();
+    assert_eq!(result, Err(GatewayError::SessionEnded));
+    // Nor does a request that was waiting for the person's answer.
+    answerer.abort();
+    let waiting = tokio::spawn({
+        let native = Arc::clone(&harness.native);
+        async move { native.sign(sign_request("cert-1")).await }
+    });
+    assert_eq!(
+        wait::bounded("the request without a session", waiting)
+            .await
+            .unwrap(),
+        Err(GatewayError::NotReady)
+    );
+}
+
+#[tokio::test]
+async fn a_new_pairing_inherits_no_window_and_no_certificate_of_the_old_one() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    let (asked, answerer) = harness.answer_confirmations(true);
+    // The first person confirms and signs.
+    assert!(harness.native.sign(sign_request("cert-1")).await.is_ok());
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.vault.signed(), 1);
+
+    // Another person pairs this computer; the same grant lists the same
+    // certificate.
+    let second = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    harness.native.begin(
+        Arc::clone(&second) as Arc<dyn NativeVault>,
+        Arc::new(|_| {}),
+    );
+    // The broker offers nothing until the new session's first list.
+    assert!(harness.native.certificates().is_empty());
+    assert_eq!(
+        harness.native.sign(sign_request("cert-1")).await,
+        Err(GatewayError::NotReady)
+    );
+    wait::until("the new session's list", || {
+        !harness.native.certificates().is_empty()
+    })
+    .await;
+    // The first person's minutes do not carry over: the second is asked.
+    assert!(harness.native.sign(sign_request("cert-1")).await.is_ok());
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(second.signed(), 1);
+    assert_eq!(harness.vault.signed(), 1);
+    answerer.abort();
+}
+
+#[tokio::test]
+async fn a_pairing_that_finishes_after_sign_out_never_turns_the_engine_on() {
+    let dir = TempDir::new("native-owner");
+    let installer = Arc::new(MemoryInstaller::new());
+    let (events, _received) = broadcast::channel(64);
+    let native = Native::new(
+        Arc::clone(&installer) as Arc<dyn Installer>,
+        dir.path(),
+        events,
+    );
+    let vault = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    let on_end: EndCallback = Arc::new(|_| {});
+    // The person signs out while pairing 5 is about to finish.
+    assert_eq!(native.end_session(5), Ok(0));
+    assert!(!native.begin_session(
+        5,
+        Arc::clone(&vault) as Arc<dyn NativeVault>,
+        Arc::clone(&on_end)
+    ));
+    assert_eq!(native.sync_now().await, Err(SyncError::NoSession));
+    assert!(installer.ids().is_empty());
+    assert_eq!(native.info().state, NativeState::Off);
+
+    // A later pairing starts, and an older session's end does not touch it.
+    assert!(native.begin_session(
+        6,
+        Arc::clone(&vault) as Arc<dyn NativeVault>,
+        Arc::clone(&on_end)
+    ));
+    wait::until("the certificate to be installed", || {
+        installer.ids() == ids(&["cert-1"])
+    })
+    .await;
+    assert_eq!(native.end_session(3), Ok(0));
+    assert_eq!(installer.ids(), ids(&["cert-1"]));
+    assert_eq!(native.info().state, NativeState::Ready);
+    // Its own end does, and then nothing of it can start again.
+    assert_eq!(native.end_session(6), Ok(1));
+    assert!(installer.ids().is_empty());
+    assert!(!native.begin_session(6, vault as Arc<dyn NativeVault>, on_end));
+}
+
+#[tokio::test]
+async fn a_certificate_the_vault_no_longer_lists_as_ready_is_not_offered_even_if_it_stays() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    assert_eq!(harness.native.certificates().len(), 1);
+    // The Vault says "not ready" and the system refuses to remove it.
+    harness
+        .vault
+        .answer(Ok(list(true, vec![cert("cert-1", "ACME", false)])));
+    harness.installer.refuse_changes(true);
+    harness.native.sync_now().await.unwrap();
+    assert_eq!(harness.installer.ids(), ids(&["cert-1"]));
+    assert!(harness.native.certificates().is_empty());
+    assert_eq!(harness.native.chain("cert-1"), None);
+    assert_eq!(
+        harness.native.sign(sign_request("cert-1")).await,
+        Err(GatewayError::NotReady)
+    );
+    assert_eq!(harness.vault.signed(), 0);
+    // The next look removes it.
+    harness.installer.refuse_changes(false);
+    harness.native.sync_now().await.unwrap();
+    assert!(harness.installer.ids().is_empty());
+}
+
+/// A store whose install fails after it wrote a piece of the chain that it
+/// cannot list, and whose removal can be made to fail.
+#[derive(Default)]
+struct LeakyInstaller {
+    inner: MemoryInstaller,
+    leaked: Mutex<BTreeSet<String>>,
+    fail_install: AtomicBool,
+    fail_remove: AtomicBool,
+}
+
+impl LeakyInstaller {
+    fn leaked(&self) -> BTreeSet<String> {
+        self.leaked.lock().unwrap().clone()
+    }
+}
+
+impl Installer for LeakyInstaller {
+    fn installed(&self) -> Result<Vec<sinete_agent::native::InstalledCertificate>, InstallError> {
+        self.inner.installed()
+    }
+
+    fn install(&self, certificate: &Certificate) -> Result<(), InstallError> {
+        if self.fail_install.load(Ordering::SeqCst) {
+            self.leaked.lock().unwrap().insert(certificate.id.clone());
+            return Err(InstallError::Change);
+        }
+        self.leaked.lock().unwrap().remove(&certificate.id);
+        self.inner.install(certificate)
+    }
+
+    fn remove(&self, id: &str) -> Result<(), InstallError> {
+        if self.fail_remove.load(Ordering::SeqCst) {
+            return Err(InstallError::Change);
+        }
+        self.leaked.lock().unwrap().remove(id);
+        self.inner.remove(id)
+    }
+}
+
+#[tokio::test]
+async fn an_id_stays_recorded_until_its_leftover_is_really_gone() {
+    let dir = TempDir::new("native-leak");
+    let installer = Arc::new(LeakyInstaller::default());
+    let (events, _received) = broadcast::channel(64);
+    let native = Native::with_parts(
+        Arc::clone(&installer) as Arc<dyn Installer>,
+        dir.path(),
+        events.clone(),
+        Timing {
+            interval: Duration::from_hours(1),
+            jitter: Duration::ZERO,
+        },
+        Confirm::new(events),
+    );
+    let vault = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    installer.fail_install.store(true, Ordering::SeqCst);
+    installer.fail_remove.store(true, Ordering::SeqCst);
+    native.begin(Arc::clone(&vault) as Arc<dyn NativeVault>, Arc::new(|_| {}));
+    wait::until("the failed install", || !installer.leaked().is_empty()).await;
+    wait::until("the first look to finish", || {
+        native.info().state == NativeState::Ready
+    })
+    .await;
+    // The piece is in the store and nothing can list it: only the record
+    // knows the id, so it must still be there.
+    assert_eq!(installer.leaked(), BTreeSet::from(["cert-1".to_owned()]));
+    assert_eq!(
+        Record::new(dir.path()).read(),
+        BTreeSet::from(["cert-1".to_owned()])
+    );
+    assert!(native.certificates().is_empty());
+
+    // The Vault no longer wants it and the store lets go: the next look
+    // finds the leftover through the record and removes it.
+    installer.fail_remove.store(false, Ordering::SeqCst);
+    vault.answer(Ok(list(true, Vec::new())));
+    native.sync_now().await.unwrap();
+    assert!(installer.leaked().is_empty());
+    assert!(Record::new(dir.path()).read().is_empty());
+    native.end().unwrap();
+}
+
+#[tokio::test]
+async fn nothing_is_installed_when_the_record_cannot_be_written() {
+    let dir = TempDir::new("native-norecord");
+    // A folder inside a regular file: the record cannot be created.
+    let blocker = dir.path().join("blocker");
+    std::fs::write(&blocker, b"x").unwrap();
+    let installer = Arc::new(MemoryInstaller::new());
+    let (events, _received) = broadcast::channel(64);
+    let native = Native::with_parts(
+        Arc::clone(&installer) as Arc<dyn Installer>,
+        &blocker.join("data"),
+        events.clone(),
+        Timing {
+            interval: Duration::from_hours(1),
+            jitter: Duration::ZERO,
+        },
+        Confirm::new(events),
+    );
+    let vault = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    native.begin(Arc::clone(&vault) as Arc<dyn NativeVault>, Arc::new(|_| {}));
+    wait::until("the first look to finish", || {
+        native.info().state == NativeState::Ready
+    })
+    .await;
+    assert!(installer.ids().is_empty());
+    assert!(native.certificates().is_empty());
+    native.end().unwrap();
+}
+
+#[tokio::test]
+async fn only_a_verified_browser_shares_the_window_and_every_other_program_asks_each_time() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    let (asked, answerer) = harness.answer_confirmations(true);
+    let (browser_peer, policy) = browser();
+    let broker = Arc::new(Broker::new(
+        Arc::clone(&harness.native) as Arc<dyn Gateway>,
+        policy,
+    ));
+    let sid = browser_peer.user.clone();
+    let program = |path: Option<&str>, publisher: Option<&str>| PeerIdentity {
+        user: sid.clone(),
+        code: Some(CodeIdentity {
+            path: path.map(str::to_owned),
+            sha256: Some(random::hex(32)),
+            publisher: publisher.map(str::to_owned),
+            ..CodeIdentity::default()
+        }),
+    };
+    let sign = BrokerRequest::Sign {
+        certificate_id: "cert-1".into(),
+        algorithm: Algorithm::RsaPkcs1Sha256,
+        digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
+    };
+    let serve = |peer: PeerIdentity| {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let broker = Arc::clone(&broker);
+        let serving = tokio::spawn(async move { broker.serve(&peer, server).await });
+        (client, serving)
+    };
+
+    // The browser is asked once and then goes through.
+    let (mut client, serving) = serve(browser_peer);
+    for _ in 0..3 {
+        let answer = call(&mut client, &sign).await;
+        assert!(
+            matches!(answer, BrokerResponse::Signature { .. }),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    // Another program of the same user, signed by a publisher the policy
+    // does not know as a browser, is asked every time even while the
+    // browser's window is open; so is one the system could not describe
+    // and one without a verified publisher under a browser's file name.
+    let strangers = [
+        program(Some(r"C:\Users\a\tool.exe"), Some("Example Publisher")),
+        program(Some(r"C:\Users\a\browser.exe"), None),
+        PeerIdentity {
+            user: sid.clone(),
+            code: None,
+        },
+    ];
+    let mut expected = 1;
+    for stranger in strangers {
+        let (mut other, other_serving) = serve(stranger.clone());
+        for _ in 0..2 {
+            let answer = call(&mut other, &sign).await;
+            assert!(
+                matches!(answer, BrokerResponse::Signature { .. }),
+                "{stranger:?} {answer:?}"
+            );
+            expected += 1;
+            assert_eq!(asked.load(Ordering::SeqCst), expected, "{stranger:?}");
+        }
+        drop(other);
+        other_serving.await.unwrap().unwrap();
+    }
+    // And the browser's own window was not touched by any of that.
+    let answer = call(&mut client, &sign).await;
+    assert!(
+        matches!(answer, BrokerResponse::Signature { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), expected);
+    drop(client);
+    serving.await.unwrap().unwrap();
+    answerer.abort();
+}
+
 #[tokio::test]
 async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
     let logs = logs::capture();
@@ -857,6 +1325,7 @@ async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
                 algorithm: Algorithm::RsaPssSha256,
                 digest: digest.clone(),
                 program: None,
+                caller: Caller::Anonymous,
             }
         ),
         format!("{:?}", harness.installer.get("cert-1")),

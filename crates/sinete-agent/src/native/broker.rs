@@ -16,19 +16,32 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time;
 
-use super::peer::{PeerError, PeerIdentity, PeerPolicy};
+use super::peer::{Caller, PeerError, PeerIdentity, PeerPolicy};
 use super::vault::BoxFuture;
 use crate::ipc::codec;
 use crate::portal::{Algorithm, DenyReason, ProgramClaim};
 
 /// How many connections the broker serves at once.
 pub const MAX_BROKER_CONNECTIONS: usize = 16;
+/// How long the broker waits for one frame to be read from a peer, or
+/// written to it, before it lets the peer go: a connection that sends
+/// nothing, sends a frame slowly or does not read its answer cannot hold one
+/// of the [`MAX_BROKER_CONNECTIONS`] places for long. A client that is idle
+/// longer than this connects again.
+pub const BROKER_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// The largest response frame, in bytes. Requests stay within
+/// [`codec::MAX_FRAME_LEN`] (64 KiB); only an answer can be larger, because
+/// a chain's DER travels in Base64 and the Vault accepts chains of up to
+/// 256 KiB of DER, which is about 342 KiB of Base64.
+pub const MAX_BROKER_RESPONSE_LEN: usize = 512 * 1024;
 /// File name of the broker's socket inside the App Group container.
 const SOCKET_NAME: &str = "sinete-broker.sock";
 
@@ -165,6 +178,15 @@ impl fmt::Debug for BrokerResponse {
     }
 }
 
+/// Writes `response` as one frame of at most [`MAX_BROKER_RESPONSE_LEN`].
+async fn send_response<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    response: &BrokerResponse,
+) -> Result<(), crate::ipc::IpcError> {
+    let body = serde_json::to_vec(response)?;
+    codec::write_frame_within(writer, &body, MAX_BROKER_RESPONSE_LEN).await
+}
+
 fn failure(code: BrokerErrorCode) -> BrokerResponse {
     let message = match code {
         BrokerErrorCode::NotReady => "the certificate is not available now",
@@ -191,6 +213,9 @@ pub struct GatewaySign {
     pub digest: Vec<u8>,
     /// The caller, from what the operating system said about it.
     pub program: Option<ProgramClaim>,
+    /// Who is asking, for the confirmation window: from the policy and what
+    /// the system said, never from what the caller said.
+    pub caller: Caller,
 }
 
 impl fmt::Debug for GatewaySign {
@@ -255,6 +280,7 @@ pub trait Gateway: Send + Sync + 'static {
 pub struct Broker {
     gateway: Arc<dyn Gateway>,
     policy: PeerPolicy,
+    io_timeout: Duration,
 }
 
 impl fmt::Debug for Broker {
@@ -269,13 +295,25 @@ impl Broker {
     /// A broker that serves `gateway` to the peers `policy` accepts.
     #[must_use]
     pub fn new(gateway: Arc<dyn Gateway>, policy: PeerPolicy) -> Self {
-        Self { gateway, policy }
+        Self {
+            gateway,
+            policy,
+            io_timeout: BROKER_IO_TIMEOUT,
+        }
+    }
+
+    /// The same broker with another read and write deadline
+    /// (see [`BROKER_IO_TIMEOUT`]).
+    #[must_use]
+    pub fn with_io_timeout(mut self, io_timeout: Duration) -> Self {
+        self.io_timeout = io_timeout;
+        self
     }
 
     /// Serves one connection whose peer the system identified as
     /// `identity`. A refused peer gets no answer and no byte is read from
-    /// it. Returns when the peer disconnects or sends something that is not
-    /// a request.
+    /// it. Returns when the peer disconnects, stays silent or stalls past the
+    /// I/O deadline, or sends something that is not a request.
     ///
     /// # Errors
     ///
@@ -285,17 +323,21 @@ impl Broker {
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let program = self.policy.check(identity)?;
+        let caller = self.policy.caller(identity);
         loop {
-            let Ok(Some(body)) = codec::read_frame(&mut stream).await else {
+            let Ok(Ok(Some(body))) =
+                time::timeout(self.io_timeout, codec::read_frame(&mut stream)).await
+            else {
                 return Ok(());
             };
             let (response, keep_going) = match serde_json::from_slice::<BrokerRequest>(&body) {
-                Ok(request) => (self.handle(request, program.as_ref()).await, true),
+                Ok(request) => (self.handle(request, program.as_ref(), &caller).await, true),
                 // A peer that sends garbage gets one error and is
                 // disconnected: resynchronizing is not worth the risk.
                 Err(_) => (failure(BrokerErrorCode::BadRequest), false),
             };
-            if codec::send(&mut stream, &response).await.is_err() || !keep_going {
+            let sent = time::timeout(self.io_timeout, send_response(&mut stream, &response)).await;
+            if !matches!(sent, Ok(Ok(()))) || !keep_going {
                 return Ok(());
             }
         }
@@ -305,6 +347,7 @@ impl Broker {
         &self,
         request: BrokerRequest,
         program: Option<&ProgramClaim>,
+        caller: &Caller,
     ) -> BrokerResponse {
         match request {
             BrokerRequest::List => BrokerResponse::Certificates {
@@ -333,6 +376,7 @@ impl Broker {
                     algorithm,
                     digest,
                     program: program.cloned(),
+                    caller: caller.clone(),
                 };
                 match self.gateway.sign(request).await {
                     Ok(signature) => BrokerResponse::Signature {

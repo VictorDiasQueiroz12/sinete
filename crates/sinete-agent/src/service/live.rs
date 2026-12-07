@@ -192,9 +192,9 @@ impl Shared {
     /// Ends the pairing and the session on the person's request and removes
     /// every certificate from the operating system before answering.
     fn sign_out(&self) -> Response {
-        let (pairing, session) = {
+        let (pairing, session, issued) = {
             let mut state = self.lock();
-            (state.pairing.take(), state.session.take())
+            (state.pairing.take(), state.session.take(), state.next_id)
         };
         if let Some(pairing) = pairing {
             pairing.task.abort();
@@ -202,7 +202,12 @@ impl Shared {
         if let Some(session) = session {
             session.expiry.abort();
         }
-        let removed = self.native.as_ref().map(|native| native.end());
+        // Every pairing issued so far is over, including one that finishes
+        // after this point: the engine refuses to begin it.
+        let removed = self
+            .native
+            .as_ref()
+            .map(|native| native.end_session(issued));
         self.emit(Event::SessionEnded {
             reason: SessionEndReason::SignedOut,
         });
@@ -244,7 +249,7 @@ impl Shared {
                 shared.native_ended(id, reason);
             }
         });
-        native.begin(Arc::new(client), on_end);
+        native.begin_session(id, Arc::new(client), on_end);
     }
 
     fn status(&self) -> Response {
@@ -329,10 +334,12 @@ impl Shared {
                 reason: SessionEndReason::PairingFailed,
             },
         };
-        drop(state);
+        // Begun under the handler's lock, bound to this pairing's id: a
+        // sign-out cannot slip in between the session and its engine.
         if let Some(session) = &opened {
             Self::begin_native(&shared, id, session);
         }
+        drop(state);
         shared.emit(event);
     }
 
@@ -343,10 +350,11 @@ impl Shared {
             return;
         }
         state.session = None;
-        drop(state);
+        // Ends this session's engine and no later one.
         if let Some(native) = &shared.native {
-            let _ = native.end();
+            let _ = native.end_session(id);
         }
+        drop(state);
         shared.emit(Event::SessionEnded {
             reason: SessionEndReason::Expired,
         });
