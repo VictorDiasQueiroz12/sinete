@@ -979,7 +979,10 @@ async fn allowed_flow_signs_via_grpc_and_records_first() {
             "portal-secret-cookie",
             "x=1",
         ] {
-            assert!(!contains(payload, secret), "{secret} in the ledger");
+            assert!(
+                !contains(payload, secret),
+                "a secret value is in the ledger"
+            );
         }
     }
 }
@@ -1426,16 +1429,18 @@ async fn no_body_or_query_string_is_ever_recorded() {
     ];
     for (_, payload) in &entries {
         for secret in &secrets {
-            assert!(!contains(payload, secret), "{secret} was recorded");
+            assert!(!contains(payload, secret), "a secret value was recorded");
         }
     }
     // What is recorded: the path, without query or path parameters.
     assert!(contains(&entries[1].1, "/login"));
     assert!(!contains(&entries[1].1, "jsessionid"));
-    assert_eq!(
-        *h.events.lock().unwrap(),
-        vec!["recorded /login".to_owned(), "portal /login".to_owned()]
-    );
+    // The record comes first; the portal still gets the target as sent,
+    // path parameter included.
+    let order = h.events.lock().unwrap().clone();
+    assert_eq!(order.len(), 2);
+    assert_eq!(order[0], "recorded /login");
+    assert!(order[1].starts_with("portal /login"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
