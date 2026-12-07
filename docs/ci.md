@@ -42,10 +42,10 @@ advisories) and on demand.
 | `msrv` | `cargo check --all-targets` on the `rust-version` from `Cargo.toml` (e.g. `1.98` → `1.98.0`) |
 | `deny` | `cargo deny check` (`deny.toml`: advisories, licenses, bans incl. `openssl`/`ring`, sources) |
 | `typos` | spell check (`typos.toml`) |
-| `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, the test support crates `sinete-agent-testkit` and `sinete-agent-fake-browser`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
-| `pc (macos)` | the browser's control pipe on macOS: the agent's browser-mode and handler tests with the fake browser, and a real Chrome loading the portal without a typed proxy password |
-| `pc (windows)` | clippy and tests for the PC-side crates on Windows (the tunnel, the loopback proxy and the browser launch run end to end against fakes on loopback; the fake browser is a Rust program, not a script), plus a release build of the KSP and PKCS#11 DLLs |
-| `smoke (end to end)` | `crates/sinete-agent/tests/portal-smoke.mjs`: the Vault (login, passkeys, device pairing, A1 upload), the Console, the Edge, a real NGINX from `deploy/custody-gateway` and the real agent, on one public origin, against a disposable `postgres:18` |
+| `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, the test support crate `sinete-agent-testkit`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
+| `pc (macos)` | the agent's `pair` command and first-run tests on macOS (the app's system libraries are not needed) |
+| `pc (windows)` | clippy and tests for the PC-side crates on Windows, plus a release build of the KSP and PKCS#11 DLLs |
+| `smoke (end to end)` | `crates/sinete-agent/tests/portal-smoke.mjs`: the Vault (login, passkeys, device pairing, A1 upload), the Console, a real NGINX from `deploy/custody-gateway` and the real agent (pairing, release and the session check only; the portal flow is gone and the end-to-end slice rewrites the script), on one public origin, against a disposable `postgres:18` |
 | `ci-ok` | passes only when every job above passed; the one check to require |
 
 Notes:

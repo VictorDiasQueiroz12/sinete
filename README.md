@@ -14,8 +14,8 @@ certificate inventory with direct A1 upload to the vault, scoped history
 and a client download page. See the [local setup](deploy/local-sso/README.md).
 The desktop release pipeline packages previews for macOS Apple Silicon and
 Windows x64. Starting with alpha.3, the archives also include the
-`sinete-agent portal` command. An admitted SSO user pairs a provisioned
-computer and uses the published grant for a specific A1 version and portal.
+`sinete-agent pair` command. An admitted SSO user pairs a provisioned
+computer. The agent no longer opens portals.
 The desktop preview UI uses simulated data. Each government portal still
 needs interoperability testing with its own certificate and account.
 See [binary releases](docs/releases.md).
@@ -117,9 +117,9 @@ crates/
   sinete-tasks     background tasks (not run by a process yet) AGPL-3.0-only
   sinete-rc2-ffi   legacy PKCS#12 decryption                  AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
-  sinete-agent     device agent and paired portal CLI         Apache-2.0
+  sinete-agent     device agent and pairing CLI               Apache-2.0
   sinete-agent-ui  agent app, iced (phase 4)                  Apache-2.0
-  sinete-agent-testkit, sinete-agent-fake-browser
+  sinete-agent-testkit
                    test support for the agent                 Apache-2.0
   sinete-ksp       Windows KSP (phase 4)                      Apache-2.0
   sinete-pkcs11    PKCS#11 module (phase 4)                   Apache-2.0
