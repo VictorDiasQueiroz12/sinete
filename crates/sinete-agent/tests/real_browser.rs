@@ -370,7 +370,17 @@ async fn refuses_the_unpinned_ca_then_kills_the_tree(kind: Kind) {
     let began = Instant::now();
     let mut run = start(&real, false).await;
 
-    let error = run.page.navigate(&portal_url()).await.unwrap();
+    // The agent is navigating this very page to the portal too, and two
+    // navigations of one page can supersede each other: ask again until one
+    // of them reports the certificate error.
+    let mut error = None;
+    for _ in 0..10 {
+        error = run.page.navigate(&portal_url()).await.unwrap();
+        if error.as_ref().is_some_and(|text| text.contains("CERT")) {
+            break;
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
     println!("navigation without the pin: {error:?}");
     assert!(
         error.is_some_and(|text| text.contains("CERT")),
