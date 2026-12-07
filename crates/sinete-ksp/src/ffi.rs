@@ -19,6 +19,7 @@ pub(crate) const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
 /// `TOKEN_USER`: the SID, then its attributes.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 pub(crate) struct TOKEN_USER {
     pub(crate) sid: *mut c_void,
     pub(crate) attributes: u32,
@@ -26,6 +27,7 @@ pub(crate) struct TOKEN_USER {
 
 /// `SECURITY_ATTRIBUTES`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 pub(crate) struct SECURITY_ATTRIBUTES {
     pub(crate) length: u32,
     pub(crate) security_descriptor: *mut c_void,
@@ -34,6 +36,7 @@ pub(crate) struct SECURITY_ATTRIBUTES {
 
 /// `CRYPT_DATA_BLOB`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 pub(crate) struct CRYPT_DATA_BLOB {
     pub(crate) len: u32,
     pub(crate) data: *mut u8,
@@ -41,6 +44,7 @@ pub(crate) struct CRYPT_DATA_BLOB {
 
 /// The start of `CERT_CONTEXT`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 pub(crate) struct CERT_CONTEXT {
     pub(crate) encoding_type: u32,
     pub(crate) encoded: *mut u8,
@@ -51,6 +55,7 @@ pub(crate) struct CERT_CONTEXT {
 
 /// `CRYPT_KEY_PROV_INFO`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 pub(crate) struct CRYPT_KEY_PROV_INFO {
     pub(crate) container_name: *mut u16,
     pub(crate) provider_name: *mut u16,
@@ -82,6 +87,7 @@ unsafe extern "system" {
         left_in_message: *mut u32,
     ) -> BOOL;
     pub(crate) fn GetNamedPipeClientProcessId(pipe: HANDLE, pid: *mut u32) -> BOOL;
+    #[cfg(test)]
     pub(crate) fn GetLastError() -> u32;
 }
 
@@ -239,7 +245,8 @@ pub(crate) fn process_image_path(process: &OwnedKernelHandle) -> Option<String> 
     Some(String::from_utf16_lossy(text))
 }
 
-/// The last error of the calling thread.
+/// The last error of the calling thread, for the tests.
+#[cfg(test)]
 pub(crate) fn last_error() -> u32 {
     // SAFETY: plain call, no arguments.
     unsafe { GetLastError() }

@@ -28,6 +28,7 @@ const KEY_STORAGE: &str = "KEY_STORAGE";
 
 /// `CRYPT_INTERFACE_REG`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read by the system")]
 struct InterfaceReg {
     interface: u32,
     flags: u32,
@@ -37,6 +38,7 @@ struct InterfaceReg {
 
 /// `CRYPT_IMAGE_REG`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read by the system")]
 struct ImageReg {
     image: *mut u16,
     interface_count: u32,
@@ -45,6 +47,7 @@ struct ImageReg {
 
 /// `CRYPT_PROVIDER_REG`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read by the system")]
 struct ProviderReg {
     alias_count: u32,
     aliases: *mut *mut u16,

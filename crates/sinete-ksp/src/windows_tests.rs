@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use aws_lc_rs::digest::{self, Digest};
+use aws_lc_rs::signature::KeyPair as _;
 use aws_lc_rs::signature::{
     self, RsaEncoding, RsaKeyPair, UnparsedPublicKey, VerificationAlgorithm,
 };
@@ -484,17 +485,20 @@ fn the_store_refuses_a_bad_id_and_an_empty_chain_and_leaves_foreign_intermediate
 // ---------------------------------------------------------------------------
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 struct Pkcs1Padding {
     algorithm: *const u16,
 }
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 struct PssPadding {
     algorithm: *const u16,
     salt: u32,
 }
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 struct FindPara {
     size: u32,
     usage: *const u8,
@@ -507,6 +511,7 @@ struct FindPara {
 }
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 struct ChainContext {
     size: u32,
     trust_error: u32,
@@ -516,6 +521,7 @@ struct ChainContext {
 }
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 struct SimpleChain {
     size: u32,
     trust_error: u32,
@@ -525,6 +531,7 @@ struct SimpleChain {
 }
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read or written by the system")]
 struct ChainElement {
     size: u32,
     certificate: *const ffi::CERT_CONTEXT,

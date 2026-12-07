@@ -80,7 +80,7 @@ fn wide_bytes(text: &str) -> Vec<u8> {
 }
 
 /// What the agent's refusal means to the program that called.
-fn status_of(error: &ClientError) -> Status {
+fn status_of(error: ClientError) -> Status {
     match error {
         ClientError::Agent(ErrorCode::Declined) => NTE_USER_CANCELLED,
         ClientError::Agent(ErrorCode::Denied | ErrorCode::Budget) => NTE_PERM,
@@ -167,7 +167,7 @@ unsafe extern "system" fn open_key(
     let modulus_len = match client::chain(&id) {
         Ok(chain) => chain.first().and_then(|leaf| der::rsa_modulus_len(leaf)),
         Err(ClientError::Agent(ErrorCode::NotReady)) => return NTE_BAD_KEYSET,
-        Err(error) => return status_of(&error),
+        Err(error) => return status_of(error),
     };
     let Some(modulus_len) = modulus_len else {
         return NTE_BAD_KEYSET;
@@ -341,7 +341,7 @@ unsafe extern "system" fn sign_hash(
     let digest = unsafe { std::slice::from_raw_parts(hash, digest_len) };
     let signature = match client::sign(&key.id, chosen, digest) {
         Ok(signature) => signature,
-        Err(error) => return status_of(&error),
+        Err(error) => return status_of(error),
     };
     if signature.len() != key.modulus_len {
         return NTE_FAIL;

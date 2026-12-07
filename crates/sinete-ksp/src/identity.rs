@@ -81,6 +81,7 @@ unsafe extern "system" {
 }
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read by the system")]
 struct Guid {
     data1: u32,
     data2: u16,
@@ -89,7 +90,7 @@ struct Guid {
 }
 
 /// `WINTRUST_ACTION_GENERIC_VERIFY_V2`.
-const GENERIC_VERIFY_V2: Guid = Guid {
+static GENERIC_VERIFY_V2: Guid = Guid {
     data1: 0x00aa_c56b,
     data2: 0xcd44,
     data3: 0x11d0,
@@ -97,6 +98,7 @@ const GENERIC_VERIFY_V2: Guid = Guid {
 };
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read by the system")]
 struct WintrustFileInfo {
     size: u32,
     file_path: *const u16,
@@ -105,6 +107,7 @@ struct WintrustFileInfo {
 }
 
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read by the system")]
 struct WintrustData {
     size: u32,
     policy_callback_data: *mut c_void,
@@ -123,6 +126,7 @@ struct WintrustData {
 
 /// The start of `CRYPT_PROVIDER_CERT`.
 #[repr(C)]
+#[allow(dead_code, reason = "fields are read by the system")]
 struct ProviderCert {
     size: u32,
     certificate: *const CERT_CONTEXT,
