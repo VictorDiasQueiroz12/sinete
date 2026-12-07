@@ -159,7 +159,13 @@ const PREVIOUS_RELEASE: [(i64, &str); 24] = [
 
 /// This release's migrations, in the order they must apply, all after the
 /// previous release's last one.
-const THIS_RELEASE: [i64; 3] = [20_261_206_000_001, 20_261_206_000_008, 20_261_206_000_010];
+const THIS_RELEASE: [i64; 5] = [
+    20_261_206_000_001,
+    20_261_206_000_008,
+    20_261_206_000_010,
+    20_261_207_000_001,
+    20_261_207_000_002,
+];
 
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -308,7 +314,8 @@ const SNAPSHOTS: [&str; 8] = [
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_users t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_oidc_links t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_sessions t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.agent_pairings t",
+    // The columns plan 0005 added to a pairing are left out, as `counts` is.
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts' - 'public_key' - 'device_name' - 'os' - 'remote_addr')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts' - 'public_key' - 'device_name' - 'os' - 'remote_addr')::text), '') FROM custody.agent_pairings t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.agent_sessions t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM public.console_webauthn_credentials t",
 ];
