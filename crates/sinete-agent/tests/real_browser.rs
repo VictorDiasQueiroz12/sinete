@@ -528,7 +528,7 @@ mod io_pipes {
             return;
         };
         println!("{}: io pipes answered: {frame}", kind.name());
-        let start = frame.find("{\"id\":1").expect("a reply with id 1");
+        let start = frame.find("{\"id\":1").unwrap();
         assert!(frame[start..].contains("\"product\""), "{frame}");
     }
 
