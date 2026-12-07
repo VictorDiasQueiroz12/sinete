@@ -7,6 +7,7 @@ use http::{
 };
 use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
+use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use rustls::client::ResolvesClientCert;
 use sinete_packs::apps::{Application, CertificateId};
