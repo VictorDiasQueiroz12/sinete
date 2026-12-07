@@ -128,7 +128,7 @@ struct Harness {
 
 impl Harness {
     async fn start(first: NativeList) -> Self {
-        Self::start_with(first, Duration::from_secs(600)).await
+        Self::start_with(first, Duration::from_mins(10)).await
     }
 
     async fn start_with(first: NativeList, window: Duration) -> Self {
@@ -142,7 +142,7 @@ impl Harness {
             events.clone(),
             // The loop must not poll again during a test.
             Timing {
-                interval: Duration::from_secs(3600),
+                interval: Duration::from_hours(1),
                 jitter: Duration::ZERO,
             },
             Confirm::with_times(events.clone(), window, Duration::from_secs(20)),

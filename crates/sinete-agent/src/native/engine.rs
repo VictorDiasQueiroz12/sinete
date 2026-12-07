@@ -40,7 +40,7 @@ pub struct Timing {
 impl Default for Timing {
     fn default() -> Self {
         Self {
-            interval: Duration::from_secs(60),
+            interval: Duration::from_mins(1),
             jitter: Duration::from_secs(10),
         }
     }

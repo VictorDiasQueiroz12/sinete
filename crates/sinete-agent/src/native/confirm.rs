@@ -14,9 +14,9 @@ use crate::ipc::protocol::{
 };
 
 /// How long an allowed use of one certificate stays open: 10 minutes.
-pub const CONFIRM_WINDOW: Duration = Duration::from_secs(10 * 60);
+pub const CONFIRM_WINDOW: Duration = Duration::from_mins(10);
 /// How long the agent waits for the person's answer before it refuses.
-pub const CONFIRM_ASK_TIMEOUT: Duration = Duration::from_secs(60);
+pub const CONFIRM_ASK_TIMEOUT: Duration = Duration::from_mins(1);
 
 #[derive(Default)]
 struct State {
@@ -224,7 +224,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_person_is_asked_once_per_window_and_per_certificate() {
-        let (confirm, mut received) = confirm(Duration::from_secs(600), Duration::from_secs(5));
+        let (confirm, mut received) = confirm(Duration::from_mins(10), Duration::from_secs(5));
         let asking = {
             let confirm = Arc::clone(&confirm);
             tokio::spawn(async move { confirm.ask("cert-1", "ACME", None).await })
@@ -281,7 +281,7 @@ mod tests {
 
     #[tokio::test]
     async fn callers_during_one_question_share_its_answer_and_silence_is_a_refusal() {
-        let (confirm, mut received) = confirm(Duration::from_secs(600), Duration::from_millis(80));
+        let (confirm, mut received) = confirm(Duration::from_mins(10), Duration::from_millis(80));
         let first = {
             let confirm = Arc::clone(&confirm);
             tokio::spawn(async move { confirm.ask("cert-1", "ACME", None).await })
@@ -301,7 +301,7 @@ mod tests {
 
     #[tokio::test]
     async fn reset_closes_windows_and_questions() {
-        let (confirm, mut received) = confirm(Duration::from_secs(600), Duration::from_secs(5));
+        let (confirm, mut received) = confirm(Duration::from_mins(10), Duration::from_secs(5));
         let asking = {
             let confirm = Arc::clone(&confirm);
             tokio::spawn(async move { confirm.ask("cert-1", "ACME", None).await })

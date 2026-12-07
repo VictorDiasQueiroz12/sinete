@@ -50,7 +50,7 @@ pub enum InstallError {
 }
 
 /// Puts the organization's certificates into the operating system and takes
-/// them out. One implementation per system: CryptoTokenKit on macOS, the
+/// them out. One implementation per system: `CryptoTokenKit` on macOS, the
 /// key storage provider and the `CurrentUser\My` and `CurrentUser\CA`
 /// stores on Windows. The calls are blocking and short.
 ///

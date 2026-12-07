@@ -20,7 +20,6 @@ use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::Error;
 use super::key::DeviceKey;
 use super::pair::{self, Session};
 
@@ -482,7 +481,7 @@ mod tests {
         let token = format!("sat.{}", URL_SAFE_NO_PAD.encode(random::<32>()));
         let session = Session {
             token: Arc::new(SecretString::from(token.clone())),
-            until: Instant::now() + Duration::from_secs(60),
+            until: Instant::now() + Duration::from_mins(1),
             device_id: "abcdefghijklmnopqrstuvwxyz".into(),
         };
         (session, token)

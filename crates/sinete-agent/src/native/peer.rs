@@ -85,7 +85,7 @@ pub trait PeerIdentifier<S>: Send + Sync + 'static {
 /// The decision about a peer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeerPolicy {
-    /// macOS: the peer must be the Sinete CryptoTokenKit extension, run as
+    /// macOS: the peer must be the Sinete `CryptoTokenKit` extension, run as
     /// `user`, and its code must meet one of `allowed`. The system does not
     /// name the program behind a signing request, so the caller is
     /// unknown.

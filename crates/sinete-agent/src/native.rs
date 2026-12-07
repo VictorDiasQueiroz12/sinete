@@ -17,7 +17,7 @@
 //!   app answers it through [`Event::ConfirmUse`](crate::ipc::protocol::Event)
 //!   and [`Request::ConfirmUse`](crate::ipc::protocol::Request).
 //!
-//! The real operating-system installers (CryptoTokenKit on macOS, the key
+//! The real operating-system installers (`CryptoTokenKit` on macOS, the key
 //! storage provider and `CurrentUser\My` on Windows) and the code-identity
 //! lookups of the peers are the work of the macOS and Windows slices; this
 //! module gives them the traits ([`Installer`], [`PeerIdentifier`]) and a
