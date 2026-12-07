@@ -811,9 +811,8 @@ impl App {
                 self.call(Call::Status, Request::Status)
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
-            (_, Response::Native(_)) => Task::none(),
             // An unsolicited answer is dropped.
-            (_, Response::Ack) => Task::none(),
+            (_, Response::Native(_) | Response::Ack) => Task::none(),
             (call, Response::Error(error)) => self.on_call_error(call, &error),
         }
     }

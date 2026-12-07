@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -185,7 +186,7 @@ impl Harness {
             while let Ok(event) = events.recv().await {
                 if let Event::ConfirmUse(question) = event {
                     count.fetch_add(1, Ordering::SeqCst);
-                    native.confirm().answer(ConfirmUseAnswer {
+                    let _ = native.confirm().answer(ConfirmUseAnswer {
                         request: question.id,
                         allow,
                     });
@@ -194,6 +195,14 @@ impl Harness {
         });
         (asked, task)
     }
+}
+
+/// `data` as lower case hex, the form a log line would carry it in.
+fn hex_of(data: &[u8]) -> String {
+    data.iter().fold(String::new(), |mut text, byte| {
+        let _ = write!(text, "{byte:02x}");
+        text
+    })
 }
 
 fn ids(items: &[&str]) -> Vec<String> {
@@ -458,7 +467,7 @@ async fn call(stream: &mut DuplexStream, request: &BrokerRequest) -> BrokerRespo
     let body = wait::bounded("a broker answer", codec::read_frame(stream))
         .await
         .unwrap()
-        .expect("the broker closed the connection");
+        .unwrap_or_else(|| panic!("the broker closed the connection"));
     serde_json::from_slice(&body).unwrap()
 }
 
@@ -844,8 +853,8 @@ async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
         format!("{digest:?}"),
         format!("{signature:?}"),
     ];
-    hidden.push(digest.iter().map(|byte| format!("{byte:02x}")).collect());
-    hidden.push(signature.iter().map(|byte| format!("{byte:02x}")).collect());
+    hidden.push(hex_of(&digest));
+    hidden.push(hex_of(&signature));
     let shown = shown.join("\n");
     secrets::assert_absent("a Debug text or an event", &shown, &hidden);
     secrets::assert_absent("the captured log lines", &logs.text(), &hidden);
