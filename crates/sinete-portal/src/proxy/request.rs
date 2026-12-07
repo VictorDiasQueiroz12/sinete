@@ -324,6 +324,7 @@ mod tests {
             certificate: None,
             observation: false,
             listed: true,
+            passthrough_for: None,
         }
     }
 

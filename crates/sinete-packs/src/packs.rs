@@ -17,6 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
 
 use crate::apps::{self, AppError, AppRegistry, Application};
@@ -101,6 +103,23 @@ pub struct PackApplication {
     /// Domains observed when the application runs in observation mode.
     #[serde(default)]
     pub observe_domains: Vec<String>,
+    /// Exact third-party hosts the portal loads resources from (a captcha,
+    /// for example). They are served through the edge, recorded, and never
+    /// get a client certificate. They share the application's namespace of
+    /// hosts: a host cannot be listed twice anywhere in the pack.
+    #[serde(default)]
+    pub passthrough_hosts: Vec<String>,
+}
+
+/// Extra trust the edge applies when verifying real portals.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpstreamTrust {
+    /// PEM certificates of intermediate CAs that portals fail to send. They
+    /// only help build the chain: the chain must still end at a configured
+    /// trust anchor, and name, validity and signatures are still checked.
+    #[serde(default)]
+    pub intermediates: Vec<String>,
 }
 
 /// A parsed and validated pack.
@@ -118,6 +137,9 @@ pub struct Pack {
     /// Certificate profile.
     #[serde(default)]
     pub certificate_profile: CertificateProfile,
+    /// Extra trust for verifying the pack's portals.
+    #[serde(default)]
+    pub upstream_trust: UpstreamTrust,
     /// Applications offered.
     #[serde(default, rename = "application")]
     pub applications: Vec<PackApplication>,
@@ -156,7 +178,7 @@ impl ApplicationPack {
             if app.status == PackStatus::Draft {
                 continue;
             }
-            for host in app.hosts {
+            for host in app.hosts.into_iter().chain(app.passthrough_hosts) {
                 let canonical = normalize_pack_host(&host).ok_or_else(|| PackError::Invalid {
                     pack: pack.id.clone(),
                     reason: "invalid application allowlist host".to_owned(),
@@ -302,6 +324,17 @@ impl Pack {
                     return Err(self.invalid(format!("{}: duplicate host {host:?}", app.id)));
                 }
             }
+            for host in &app.passthrough_hosts {
+                let normalized = normalize_pack_host(host).ok_or_else(|| {
+                    self.invalid(format!("{}: invalid passthrough host {host:?}", app.id))
+                })?;
+                if !hosts.insert(normalized) {
+                    return Err(self.invalid(format!(
+                        "{}: duplicate passthrough host {host:?}",
+                        app.id
+                    )));
+                }
+            }
             for domain in &app.observe_domains {
                 if apps::normalize_host(domain).is_none() {
                     return Err(self.invalid(format!("{}: invalid domain {domain:?}", app.id)));
@@ -317,7 +350,29 @@ impl Pack {
                 )));
             }
         }
+        self.parsed_intermediates()?;
         Ok(())
+    }
+
+    fn parsed_intermediates(&self) -> Result<Vec<CertificateDer<'static>>, PackError> {
+        self.upstream_trust
+            .intermediates
+            .iter()
+            .map(|pem| {
+                CertificateDer::from_pem_slice(pem.as_bytes())
+                    .map_err(|e| self.invalid(format!("upstream_trust intermediate: {e}")))
+            })
+            .collect()
+    }
+
+    /// The intermediate CA certificates of `[upstream_trust]`.
+    ///
+    /// # Errors
+    ///
+    /// [`PackError::Invalid`] if one is not a PEM certificate (checked at
+    /// parse time, so this only fails for a hand-built value).
+    pub fn upstream_intermediates(&self) -> Result<Vec<CertificateDer<'static>>, PackError> {
+        self.parsed_intermediates()
     }
 
     /// The application hosts `selection` enables from this pack.
@@ -362,6 +417,19 @@ impl Pack {
                     } else {
                         Vec::new()
                     },
+                    passthrough_for: None,
+                });
+            }
+            for host in &app.passthrough_hosts {
+                out.push(AppConfig {
+                    host: host.clone(),
+                    id: app.id.clone(),
+                    port: app.port,
+                    connect_to: None,
+                    certificate: None,
+                    observation,
+                    observe_domains: Vec::new(),
+                    passthrough_for: app.hosts.first().cloned(),
                 });
             }
         }
@@ -386,6 +454,22 @@ pub fn registry_from_parts(
         apps.extend(pack.app_configs(selection)?);
     }
     Ok(AppRegistry::new(apps)?)
+}
+
+/// The intermediate CA certificates of every selected pack's
+/// `[upstream_trust]`.
+///
+/// # Errors
+///
+/// Fails if a pack cannot be loaded.
+pub fn upstream_intermediates(
+    packs: &[PackRef],
+) -> Result<Vec<CertificateDer<'static>>, PackError> {
+    let mut out = Vec::new();
+    for selection in packs {
+        out.extend(Pack::load(&selection.path)?.upstream_intermediates()?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -447,6 +531,7 @@ mod tests {
             certificate: None,
             observation: false,
             listed: true,
+            passthrough_for: None,
         };
         assert!(pack.allows(&app));
         app.port = 443;
@@ -567,6 +652,76 @@ mod tests {
             ),
         ] {
             assert!(Pack::parse(text).is_err(), "{what}");
+        }
+    }
+    const WITH_PASSTHROUGH: &str = r#"
+        id = "xx"
+        name = "Test"
+        [[application]]
+        id = "xx/a"
+        name = "A"
+        hosts = ["login.example", "sso.example"]
+        passthrough_hosts = ["captcha.third.example"]
+        status = "confirmed"
+        sources = ["https://example.com/doc"]
+    "#;
+
+    #[test]
+    fn passthrough_hosts_follow_the_application_without_a_certificate() {
+        let pack = Pack::parse(WITH_PASSTHROUGH).unwrap();
+        let apps = pack.app_configs(&selection(&["xx/a"])).unwrap();
+        assert_eq!(apps.len(), 3);
+        assert!(apps[..2].iter().all(|a| a.passthrough_for.is_none()));
+        assert_eq!(apps[2].host, "captcha.third.example");
+        assert_eq!(apps[2].id, "xx/a");
+        assert_eq!(apps[2].passthrough_for.as_deref(), Some("login.example"));
+        let registry = AppRegistry::new(apps).unwrap();
+        let third = registry.resolve("captcha.third.example", 443).unwrap();
+        assert_eq!(third.passthrough_for.as_deref(), Some("login.example"));
+        assert!(
+            registry
+                .resolve("login.example", 443)
+                .unwrap()
+                .passthrough_for
+                .is_none()
+        );
+        // The allowlist exposes pass-through hosts of active entries only.
+        let allow = ApplicationPack::from_toml(WITH_PASSTHROUGH).unwrap();
+        assert!(allow.allows(&third));
+        let draft = WITH_PASSTHROUGH.replace("confirmed", "draft");
+        let allow = ApplicationPack::from_toml(&draft).unwrap();
+        assert!(!allow.allows(&third));
+    }
+
+    #[test]
+    fn passthrough_hosts_are_validated_like_hosts() {
+        for (what, extra) in [
+            ("wildcard", "passthrough_hosts = [\"*.third.example\"]"),
+            ("address", "passthrough_hosts = [\"127.0.0.1\"]"),
+            ("duplicate of a host", "passthrough_hosts = [\"login.example\"]"),
+            (
+                "duplicate inside the list",
+                "passthrough_hosts = [\"c.third.example\", \"C.third.example.\"]",
+            ),
+        ] {
+            let text = format!(
+                "id = \"xx\"\nname = \"T\"\n[[application]]\nid = \"xx/a\"\nname = \"A\"\nhosts = [\"login.example\"]\nstatus = \"draft\"\n{extra}\n"
+            );
+            assert!(Pack::parse(&text).is_err(), "{what}");
+        }
+        let other_app = "id = \"xx\"\nname = \"T\"\n[[application]]\nid = \"xx/a\"\nname = \"A\"\nhosts = [\"a.example\"]\npassthrough_hosts = [\"b.example\"]\nstatus = \"draft\"\n[[application]]\nid = \"xx/b\"\nname = \"B\"\nhosts = [\"b.example\"]\nstatus = \"draft\"\n";
+        assert!(Pack::parse(other_app).is_err(), "host of another application");
+    }
+
+    #[test]
+    fn upstream_trust_must_hold_pem_certificates() {
+        let ok = "id = \"xx\"\nname = \"T\"\n[upstream_trust]\nintermediates = []\n";
+        assert!(Pack::parse(ok).unwrap().upstream_intermediates().unwrap().is_empty());
+        for bad in ["not pem", "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----"] {
+            let text = format!(
+                "id = \"xx\"\nname = \"T\"\n[upstream_trust]\nintermediates = [\"\"\"{bad}\"\"\"]\n"
+            );
+            assert!(Pack::parse(&text).is_err(), "{bad}");
         }
     }
 }

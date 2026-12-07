@@ -572,6 +572,7 @@ async fn harness(opts: Opts) -> Harness {
             } else {
                 Vec::new()
             },
+            passthrough_for: None,
         },
         AppConfig {
             host: "draft.test".into(),
@@ -581,6 +582,7 @@ async fn harness(opts: Opts) -> Harness {
             certificate: None,
             observation: false,
             observe_domains: Vec::new(),
+            passthrough_for: None,
         },
     ])
     .unwrap();
