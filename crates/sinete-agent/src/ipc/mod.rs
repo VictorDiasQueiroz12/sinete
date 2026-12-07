@@ -1,7 +1,7 @@
 //! Local channel between the desktop app (`sinete-agent-ui`) and the
 //! agent service.
 //!
-//! - [`protocol`]: versioned request, response and event types.
+//! - [`protocol`]: request, response and event types.
 //! - [`codec`]: length-prefixed JSON framing with a size limit.
 //! - [`peer`]: OS-level authentication of the connecting process.
 //! - [`paths`]: socket location and directory permissions.
@@ -20,7 +20,6 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 pub use codec::MAX_FRAME_LEN;
-pub use protocol::PROTOCOL_VERSION;
 
 /// Errors on the local channel.
 #[derive(Debug, Error)]
@@ -28,9 +27,6 @@ pub enum IpcError {
     /// A frame exceeds [`MAX_FRAME_LEN`].
     #[error("frame of {0} bytes exceeds the limit of {MAX_FRAME_LEN} bytes")]
     FrameTooLarge(usize),
-    /// The peer speaks another protocol version.
-    #[error("unsupported protocol version {0}")]
-    UnsupportedVersion(u16),
     /// Malformed JSON, unknown field or unknown message type.
     #[error("invalid message: {0}")]
     Json(#[from] serde_json::Error),

@@ -57,11 +57,13 @@ fn file_log() -> Option<logfile::BoundedLog<std::fs::File>> {
 }
 
 fn init_logging() {
-    let builder = tracing_subscriber::fmt().with_env_filter(
-        tracing_subscriber::EnvFilter::try_from_default_env()
-            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-    );
-    match file_log() {
+    let log = file_log();
+    let rust_log = std::env::var("RUST_LOG").ok();
+    let directives = logfile::directives(log.is_some(), rust_log.as_deref());
+    let filter = tracing_subscriber::EnvFilter::try_new(&directives)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    match log {
         Some(log) => builder
             .with_ansi(false)
             .with_writer(std::sync::Mutex::new(log))

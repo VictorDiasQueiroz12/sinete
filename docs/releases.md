@@ -32,8 +32,9 @@ anyway**, after verifying the checksum). Signing needs the publisher's
 code-signing certificate and is not part of the preview. The package workflow
 unpacks the Windows ZIP on a Windows runner and runs what it ships (the CLI's
 version and refusal of a missing profile, and the app in both modes with a
-window), but SmartScreen, antivirus and a real browser profile can be checked
-only on a real machine.
+window). SmartScreen, antivirus and a browser profile with enterprise policies
+are not tested. What CI covers and what it does not is listed in the
+[agent's Windows notes](../crates/sinete-agent/README.md#windows).
 
 An operator upgrading a Custody installation follows [upgrade.md](upgrade.md):
 the order of operations, the keys that changed and the rollback limits. Each
