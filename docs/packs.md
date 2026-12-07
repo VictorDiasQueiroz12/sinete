@@ -80,6 +80,13 @@ name, validity and signatures are still checked. They are never trust anchors.
 Take a missing intermediate from the `caIssuers` entry of the portal's leaf
 certificate.
 
+Each certificate must be a CA (Basic Constraints `cA = true`) and valid now;
+the pack is refused otherwise, so an end-entity or expired certificate cannot
+be listed. The intermediates are pack-global: the edge offers all of them when
+it builds the chain of any portal of any enabled pack. They only add path
+candidates, the chain still has to end at a trust anchor and match the host,
+but they are not limited to the hosts of the pack's own applications.
+
 The edge asks for a client certificate only where the portal does: for each
 listed host it first opens a connection that sends no certificate. A host that
 sends a `CertificateRequest` in the handshake takes the certificate path (the

@@ -20,6 +20,9 @@ use std::path::{Path, PathBuf};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use serde::Deserialize;
+use x509_cert::Certificate;
+use x509_cert::der::Decode;
+use x509_cert::ext::pkix::BasicConstraints;
 
 use crate::apps::{self, AppError, AppRegistry, Application};
 use crate::config::{AppConfig, PackRef};
@@ -242,6 +245,31 @@ fn normalize_pack_host(host: &str) -> Option<String> {
     Some(host)
 }
 
+/// Checks that an `[upstream_trust]` certificate is a CA (Basic Constraints
+/// `cA = true`) and is valid now.
+fn check_intermediate(der: &CertificateDer<'_>) -> Result<(), &'static str> {
+    let certificate = Certificate::from_der(der.as_ref()).map_err(|_| "not a valid certificate")?;
+    let tbs = certificate.tbs_certificate();
+    let is_ca = matches!(
+        tbs.get_extension::<BasicConstraints>(),
+        Ok(Some((_, constraints))) if constraints.ca
+    );
+    if !is_ca {
+        return Err("not a CA certificate (Basic Constraints cA must be true)");
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| "system clock before 1970")?;
+    let validity = tbs.validity();
+    if now < validity.not_before.to_unix_duration() {
+        return Err("not valid yet");
+    }
+    if now > validity.not_after.to_unix_duration() {
+        return Err("expired");
+    }
+    Ok(())
+}
+
 impl Pack {
     /// Parses and validates pack text.
     ///
@@ -364,8 +392,11 @@ impl Pack {
             .intermediates
             .iter()
             .map(|pem| {
-                CertificateDer::from_pem_slice(pem.as_bytes())
-                    .map_err(|e| self.invalid(format!("upstream_trust intermediate: {e}")))
+                let der = CertificateDer::from_pem_slice(pem.as_bytes())
+                    .map_err(|e| self.invalid(format!("upstream_trust intermediate: {e}")))?;
+                check_intermediate(&der)
+                    .map_err(|why| self.invalid(format!("upstream_trust intermediate: {why}")))?;
+                Ok(der)
             })
             .collect()
     }
@@ -767,5 +798,40 @@ mod tests {
             );
             assert!(Pack::parse(&text).is_err(), "{bad}");
         }
+    }
+
+    fn pem_of(params: rcgen::CertificateParams) -> String {
+        let key = rcgen::KeyPair::generate().unwrap();
+        params.self_signed(&key).unwrap().pem()
+    }
+
+    fn trust_text(pem: &str) -> String {
+        format!(
+            "id = \"xx\"\nname = \"T\"\n[upstream_trust]\nintermediates = [\"\"\"{pem}\"\"\"]\n"
+        )
+    }
+
+    #[test]
+    fn upstream_trust_must_be_current_ca_certificates() {
+        let mut ca = rcgen::CertificateParams::new(vec!["ca.example".into()]).unwrap();
+        ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
+        assert!(Pack::parse(&trust_text(&pem_of(ca.clone()))).is_ok());
+
+        // An end-entity certificate is not an intermediate CA.
+        let leaf = rcgen::CertificateParams::new(vec!["leaf.example".into()]).unwrap();
+        let err = Pack::parse(&trust_text(&pem_of(leaf))).unwrap_err();
+        assert!(err.to_string().contains("not a CA"), "{err}");
+
+        // Expired, and not yet valid.
+        let mut expired = ca.clone();
+        expired.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        expired.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let err = Pack::parse(&trust_text(&pem_of(expired))).unwrap_err();
+        assert!(err.to_string().contains("expired"), "{err}");
+        let mut future = ca;
+        future.not_before = rcgen::date_time_ymd(4000, 1, 1);
+        future.not_after = rcgen::date_time_ymd(4001, 1, 1);
+        let err = Pack::parse(&trust_text(&pem_of(future))).unwrap_err();
+        assert!(err.to_string().contains("not valid yet"), "{err}");
     }
 }

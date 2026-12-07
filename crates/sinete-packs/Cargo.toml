@@ -17,3 +17,7 @@ rustls-pki-types = { workspace = true, features = ["std"] }
 serde.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+x509-cert.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true
