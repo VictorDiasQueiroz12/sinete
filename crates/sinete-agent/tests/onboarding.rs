@@ -1,7 +1,7 @@
 //! The agent's first run with no `agent.toml`: the person's only input is
-//! the Sinete's address. Discovery, the key file, the pairing request, the
-//! portal list and the new error and event cases, against the test kit's
-//! fixture Sinete on loopback.
+//! the Sinete's address. Discovery, the key file, the pairing request and
+//! the error and event cases, against the test kit's fixture Sinete on
+//! loopback.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
@@ -12,15 +12,12 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::{engine, handler, login, open_portal, spec, the_portal};
-use sinete_agent::ipc::protocol::{ErrorCode, Request, Response};
-use sinete_agent::portal::{Availability, Error, Portal, PortalEvent, PortalInfo};
-use sinete_agent::service::Handler;
+use common::{engine, spec};
+use sinete_agent::portal::{Error, Portal, PortalEvent};
 use sinete_agent_testkit::{
-    console::{Discovery, PortalEntry},
-    edge::Refusal,
+    console::Discovery,
     lab::{Lab, closed_origin},
-    logs, secrets, wait,
+    logs, secrets,
 };
 use tokio::sync::mpsc;
 
@@ -70,10 +67,6 @@ async fn first_run_needs_only_the_address() {
         "{shown:?}"
     );
 
-    let info = the_portal(&portal, &session).await;
-    let status = portal.get(&session, &info, None, &sink).await.unwrap();
-    assert_eq!(status.as_u16(), 200);
-
     // The Sinete's folder holds the three things the agent keeps.
     let mut names = fs::read_dir(lab.sinete_dir())
         .unwrap()
@@ -88,8 +81,6 @@ async fn first_run_needs_only_the_address() {
         fs::read_to_string(lab.sinete_dir().join("device-cert.pem")).unwrap(),
         certificates[0]
     );
-    assert_eq!(lab.edge.seen().len(), 1);
-    assert_eq!(lab.portal.connections(), 1);
 }
 
 #[tokio::test]
@@ -324,263 +315,7 @@ async fn second_run_uses_the_stored_settings_without_refetching() {
     let starts = lab.console.starts();
     assert_eq!(starts.len(), 2);
     assert_eq!(starts[0]["public_key"], starts[1]["public_key"]);
-    let info = the_portal(&portal, &session).await;
-    assert_eq!(
-        portal
-            .get(&session, &info, None, &sink)
-            .await
-            .unwrap()
-            .as_u16(),
-        200
-    );
-}
-
-#[tokio::test]
-async fn changed_edge_ca_asks_to_pair_again() {
-    let lab = Lab::start(spec()).await;
-    {
-        let portal = engine(&lab);
-        let (sink, _received) = events();
-        portal
-            .start_pairing(&sink)
-            .await
-            .unwrap()
-            .complete(&sink)
-            .await
-            .unwrap();
-    }
-    // The Sinete moved to another CA for its Edge: what the agent stored
-    // names a CA that no longer signs what the Edge presents.
-    let site = lab.sinete_dir().join("site.json");
-    let mut stored: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(&site).unwrap()).unwrap();
-    stored["edge_ca"] = serde_json::Value::String(lab.pki.other_portal_ca_pem().to_owned());
-    fs::write(&site, stored.to_string()).unwrap();
-
-    let portal = engine(&lab);
-    let (sink, mut received) = events();
-    let pairing = portal.start_pairing(&sink).await.unwrap();
-    let session = pairing.complete(&sink).await.unwrap();
-    let info = the_portal(&portal, &session).await;
-    drain(&mut received);
-    let result = portal.get(&session, &info, None, &sink).await;
-    assert!(matches!(result, Err(Error::SecurityChanged)), "{result:?}");
-    let shown = drain(&mut received);
-    assert!(
-        matches!(shown.as_slice(), [PortalEvent::SecurityChanged]),
-        "{shown:?}"
-    );
-    assert_eq!(lab.edge.seen().len(), 0, "no request reached the Edge");
-    assert!(!site.exists(), "the stale settings were dropped");
-
-    // Pairing again fetches the settings anew, and then it works.
-    let fetched = lab.console.discovery_requests();
-    let pairing = portal.start_pairing(&sink).await.unwrap();
-    assert_eq!(lab.console.discovery_requests(), fetched + 1);
-    let session = pairing.complete(&sink).await.unwrap();
-    assert!(site.exists());
-    let info = the_portal(&portal, &session).await;
-    assert_eq!(
-        portal
-            .get(&session, &info, None, &sink)
-            .await
-            .unwrap()
-            .as_u16(),
-        200
-    );
-}
-
-#[tokio::test]
-async fn device_not_released_is_its_own_event() {
-    let lab = Lab::start(spec()).await;
-    let portal = engine(&lab);
-    let (sink, mut received) = events();
-    let session = portal
-        .start_pairing(&sink)
-        .await
-        .unwrap()
-        .complete(&sink)
-        .await
-        .unwrap();
-    let info = the_portal(&portal, &session).await;
-    drain(&mut received);
-
-    lab.edge.script([Refusal::DeviceNotReleased]);
-    let result = portal.get(&session, &info, None, &sink).await;
-    assert!(
-        matches!(result, Err(Error::DeviceNotReleased)),
-        "{result:?}"
-    );
-    let shown = drain(&mut received);
-    assert!(
-        matches!(shown.as_slice(), [PortalEvent::DeviceNotReleased]),
-        "neither a denial nor an invalid session: {shown:?}"
-    );
-    // The same session works once the administrator released the computer.
-    assert_eq!(
-        portal
-            .get(&session, &info, None, &sink)
-            .await
-            .unwrap()
-            .as_u16(),
-        200
-    );
-}
-
-#[tokio::test]
-async fn one_portal_opens_directly_several_ask() {
-    let lab = Lab::start(spec()).await;
-    lab.console.set_portals(vec![
-        PortalEntry::fake("a", "Portal A"),
-        PortalEntry::fake("b", "Portal B"),
-    ]);
-    let (handler, mut received) = handler(&lab);
-    login(&handler, &mut received).await;
-    let availability = handler.availability().borrow().clone();
-    let Some(Availability::Portals(portals)) = availability else {
-        panic!("expected the portals, got {availability:?}");
-    };
-    assert_eq!(
-        portals.iter().map(PortalInfo::name).collect::<Vec<_>>(),
-        ["Portal A", "Portal B"]
-    );
-
-    // With several, the person picks first.
-    let Response::Error(asked) = handler.handle(Request::OpenPortal).await else {
-        panic!("expected a question, not an open portal");
-    };
-    assert_eq!(asked.code, ErrorCode::BadRequest);
-    assert!(!handler.select_portal("c"), "not one of the portals");
-    assert!(handler.select_portal("b"));
-    open_portal(&handler).await;
-    lab.browser.started().await;
-
-    // With exactly one, there is nothing to ask.
-    let lone = Lab::start(spec()).await;
-    let (handler, mut received) = common::handler(&lone);
-    login(&handler, &mut received).await;
-    let Some(Availability::Portals(portals)) = handler.availability().borrow().clone() else {
-        panic!("expected one portal");
-    };
-    assert_eq!(portals.len(), 1);
-    open_portal(&handler).await;
-}
-
-#[tokio::test]
-async fn waiting_for_an_administrator_checks_again_until_a_portal_appears() {
-    let lab = Lab::start(spec()).await;
-    lab.console.set_released(false);
-    let portal = engine(&lab).with_recheck_interval(Duration::from_millis(50));
-    let (sink, mut received) = events();
-    let session = portal
-        .start_pairing(&sink)
-        .await
-        .unwrap()
-        .complete(&sink)
-        .await
-        .unwrap();
-    drain(&mut received);
-
-    // The computer is released, but no rule names the person yet; later one
-    // does.
-    let console = &lab.console;
-    let release = async {
-        wait::until("the first checks", || console.portals_requests() >= 2).await;
-        console.set_released(true);
-        console.set_portals(Vec::new());
-        wait::until("the second kind of answer", || {
-            console.portals_requests() >= 4
-        })
-        .await;
-        console.set_portals(vec![PortalEntry::fake("a", "Portal A")]);
-    };
-    let (portals, ()) = tokio::join!(
-        async { wait::bounded("the portals", portal.wait_for_portals(&session, &sink)).await },
-        release
-    );
-    let portals = portals.unwrap();
-    assert_eq!(portals.len(), 1);
-    assert_eq!(portals[0].name(), "Portal A");
-    let shown = drain(&mut received);
-    let kinds = shown
-        .iter()
-        .map(|event| match event {
-            PortalEvent::DeviceNotReleased => "not released",
-            PortalEvent::NoPortals => "no portals",
-            PortalEvent::Portals(_) => "portals",
-            other => panic!("unexpected {other:?}"),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(kinds.first(), Some(&"not released"), "{kinds:?}");
-    assert!(kinds.contains(&"no portals"), "{kinds:?}");
-    assert_eq!(kinds.last(), Some(&"portals"), "{kinds:?}");
-    assert_eq!(
-        kinds.iter().filter(|kind| **kind == "portals").count(),
-        1,
-        "it stops at the first list"
-    );
-}
-
-#[tokio::test]
-async fn the_authorities_of_a_portal_reach_the_agent() {
-    let lab = Lab::start(spec()).await;
-    let portal = engine(&lab);
-    let (sink, _received) = events();
-    let session = portal
-        .start_pairing(&sink)
-        .await
-        .unwrap()
-        .complete(&sink)
-        .await
-        .unwrap();
-    let mut entry = PortalEntry::fake("a", "Portal A");
-    entry.authorities.extend([
-        "login.portal.test:443".to_owned(),
-        "captcha.third.test:443".to_owned(),
-    ]);
-    let sent = entry.authorities.clone();
-    lab.console.set_portals(vec![entry]);
-    let Availability::Portals(portals) = portal.portals(&session, &sink).await.unwrap() else {
-        panic!("expected the portals");
-    };
-    assert_eq!(portals[0].authorities(), sent);
-    assert_eq!(sent.len(), 3);
-
-    // A malformed authority makes the whole list invalid.
-    let mut bad = PortalEntry::fake("a", "Portal A");
-    bad.authorities.push("login.portal.test:0".to_owned());
-    lab.console.set_portals(vec![bad]);
-    assert!(matches!(
-        portal.portals(&session, &sink).await,
-        Err(Error::PairResponse)
-    ));
-}
-
-#[tokio::test]
-async fn the_portal_list_refuses_a_session_the_sinete_does_not_know() {
-    let lab = Lab::start(spec()).await;
-    let portal = engine(&lab);
-    let (sink, mut received) = events();
-    let session = portal
-        .start_pairing(&sink)
-        .await
-        .unwrap()
-        .complete(&sink)
-        .await
-        .unwrap();
-    drain(&mut received);
-    lab.console.set_portals_refused(true);
-    let result = portal.portals(&session, &sink).await;
-    assert!(matches!(result, Err(Error::SessionInvalid)), "{result:?}");
-    assert!(matches!(
-        drain(&mut received).as_slice(),
-        [PortalEvent::SessionInvalid]
-    ));
-    lab.console.set_portals_refused(false);
-    assert!(matches!(
-        portal.portals(&session, &sink).await,
-        Ok(Availability::Portals(_))
-    ));
+    assert!(!session.is_expired());
 }
 
 #[tokio::test]
@@ -594,19 +329,10 @@ async fn agent_debug_and_logs_hold_no_key_token_or_password() {
     shown.push(format!("{pairing:?}{pairing:#?}"));
     let session = pairing.complete(&sink).await.unwrap();
     shown.push(format!("{session:?}{session:#?}"));
-    let availability = portal.portals(&session, &sink).await.unwrap();
-    shown.push(format!("{availability:?}"));
-    let info = the_portal(&portal, &session).await;
-    shown.push(format!("{info:?}"));
-    lab.edge.script([Refusal::DeviceNotReleased]);
-    let refused = portal.get(&session, &info, None, &sink).await;
-    shown.push(format!("{refused:?}"));
-    let got = portal.get(&session, &info, None, &sink).await;
-    shown.push(format!("{got:?}"));
     for event in drain(&mut received) {
         shown.push(format!("{event:?}{event:#?}"));
     }
-    shown.push(format!("{:?}{:?}", lab.console.starts(), lab.edge.seen()));
+    shown.push(format!("{:?}", lab.console.starts()));
 
     let mut all = lab.secrets();
     // The token, the verifier, and every line of the key file.

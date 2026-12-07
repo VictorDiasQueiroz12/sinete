@@ -5,7 +5,7 @@
 //! `https://` URLs without whitespace or control characters are opened, and
 //! the URL is passed as a single argument, never through a shell. The check
 //! and the opener are the engine's ([`sinete_agent::portal::open_url`]), the
-//! same ones the `sinete-agent portal` command uses.
+//! same ones the `sinete-agent pair` command uses.
 
 #[cfg(test)]
 use sinete_agent::portal::MAX_URL_LEN;

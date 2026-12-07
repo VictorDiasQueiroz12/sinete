@@ -66,6 +66,31 @@ pub(crate) fn fill(template: &str, key: &str, value: &str) -> String {
     template.replace(&format!("{{{key}}}"), value)
 }
 
+/// Replaces every `{key}` of `template` in one pass, so a value that itself
+/// contains a placeholder (a program or certificate name) is never filled in
+/// again.
+pub(crate) fn fill_all(template: &str, values: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(at) = rest.find('{') {
+        out.push_str(&rest[..at]);
+        let tail = &rest[at + 1..];
+        let found = values.iter().find(|(key, _)| {
+            tail.strip_prefix(*key)
+                .is_some_and(|after| after.starts_with('}'))
+        });
+        if let Some((key, value)) = found {
+            out.push_str(value);
+            rest = &tail[key.len() + 1..];
+        } else {
+            out.push('{');
+            rest = tail;
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// One language's strings.
 #[derive(Debug)]
 // The tray entries are unused when the `tray` feature is off.
@@ -87,7 +112,6 @@ pub(crate) struct Strings {
     pub(crate) pill_connecting: &'static str,
     pub(crate) pill_unpaired: &'static str,
     pub(crate) pill_paired: &'static str,
-    pub(crate) pill_portal_open: &'static str,
     pub(crate) pill_setup: &'static str,
     pub(crate) not_paired: &'static str,
     pub(crate) pair_prompt: &'static str,
@@ -100,11 +124,7 @@ pub(crate) struct Strings {
     pub(crate) setup_profile_unreadable: &'static str,
     pub(crate) setup_profile_invalid: &'static str,
     pub(crate) setup_certificate: &'static str,
-    pub(crate) setup_browser_ca: &'static str,
     pub(crate) setup_identity: &'static str,
-    /// Template with `{path}`.
-    pub(crate) setup_browser_missing: &'static str,
-    pub(crate) setup_no_browser: &'static str,
     pub(crate) setup_engine: &'static str,
     pub(crate) setup_retry: &'static str,
     pub(crate) pair_title: &'static str,
@@ -118,31 +138,16 @@ pub(crate) struct Strings {
     pub(crate) address_continue: &'static str,
     pub(crate) address_not_a_sinete: &'static str,
     pub(crate) address_no_network: &'static str,
-    pub(crate) availability_checking: &'static str,
-    pub(crate) waiting_title: &'static str,
-    pub(crate) waiting_body: &'static str,
-    pub(crate) ready_title: &'static str,
-    pub(crate) portals_title: &'static str,
-    pub(crate) ended_security: &'static str,
-    pub(crate) portal_no_access: &'static str,
     pub(crate) paired_title: &'static str,
     /// Template with `{device}`.
     pub(crate) device: &'static str,
     pub(crate) session_label: &'static str,
     /// Template with `{time}`.
     pub(crate) session_expires: &'static str,
-    pub(crate) portal_title: &'static str,
-    pub(crate) portal_open: &'static str,
-    pub(crate) portal_opening: &'static str,
     pub(crate) ended_pairing: &'static str,
     pub(crate) ended_expired: &'static str,
     pub(crate) ended_invalid: &'static str,
-    pub(crate) ended_browser: &'static str,
-    pub(crate) assurance_title: &'static str,
-    pub(crate) assurance_body: &'static str,
-    pub(crate) assurance_open: &'static str,
     pub(crate) pair_failed: &'static str,
-    pub(crate) portal_failed: &'static str,
     pub(crate) check_device: &'static str,
     pub(crate) check_device_missing: &'static str,
     pub(crate) device_tpm: &'static str,
@@ -175,6 +180,31 @@ pub(crate) struct Strings {
     pub(crate) back: &'static str,
     /// Template with `{name}`.
     pub(crate) logged_in_as: &'static str,
+    pub(crate) native_org: &'static str,
+    pub(crate) native_address: &'static str,
+    pub(crate) native_computer: &'static str,
+    pub(crate) native_state_ready: &'static str,
+    pub(crate) native_state_waiting: &'static str,
+    pub(crate) native_state_unreachable: &'static str,
+    pub(crate) native_state_off: &'static str,
+    pub(crate) native_waiting_hint: &'static str,
+    pub(crate) native_unreachable_hint: &'static str,
+    pub(crate) native_off_hint: &'static str,
+    pub(crate) native_certs: &'static str,
+    pub(crate) native_certs_none: &'static str,
+    /// Template with `{date}`.
+    pub(crate) native_cert_expires: &'static str,
+    pub(crate) native_cert_installed: &'static str,
+    pub(crate) native_cert_installing: &'static str,
+    pub(crate) native_cert_confirm: &'static str,
+    pub(crate) native_sign_out: &'static str,
+    pub(crate) confirm_eyebrow: &'static str,
+    /// Template with `{program}`, `{certificate}` and `{minutes}`.
+    pub(crate) confirm_question: &'static str,
+    pub(crate) confirm_unknown_program: &'static str,
+    pub(crate) confirm_allow: &'static str,
+    pub(crate) confirm_deny: &'static str,
+    pub(crate) confirm_note: &'static str,
     pub(crate) picker_eyebrow: &'static str,
     pub(crate) picker_none: &'static str,
     /// Template with `{program}`.
@@ -232,10 +262,9 @@ static PT_BR: Strings = Strings {
     pill_connecting: "Conectando",
     pill_unpaired: "Não pareado",
     pill_paired: "Pareado",
-    pill_portal_open: "Portal aberto",
     pill_setup: "Configurar",
     not_paired: "Computador não pareado",
-    pair_prompt: "Pareie este computador para abrir o portal",
+    pair_prompt: "Pareie este computador com o Sinete",
     setup_title: "Agente não configurado",
     setup_hint: "Veja abaixo o que falta",
     setup_first_run: "Primeiro uso neste computador",
@@ -245,14 +274,11 @@ static PT_BR: Strings = Strings {
     setup_profile_unreadable: "Não foi possível ler a pasta de dados do agente. Confira se a sua conta pode ler e gravar nela.",
     setup_profile_invalid: "Os dados guardados para este Sinete são inválidos. Apague a pasta dele, indicada abaixo, e pareie de novo.",
     setup_certificate: "Não foi possível preparar a conexão segura com o Sinete.",
-    setup_browser_ca: "Não foi possível usar a autoridade certificadora do portal no navegador.",
     setup_identity: "A identidade deste computador é inválida. Apague os arquivos de chave e certificado na pasta do Sinete, indicada abaixo, e pareie de novo.",
-    setup_browser_missing: "O navegador não existe: {path}",
-    setup_no_browser: "Nenhum navegador compatível foi encontrado. Instale o Google Chrome.",
     setup_engine: "Erro do agente",
     setup_retry: "Tentar de novo",
     pair_title: "Pareie este computador",
-    pair_hint: "O Sinete confirma este computador com a sua conta da empresa. Depois disso, você abre o portal por aqui.",
+    pair_hint: "O Sinete confirma este computador com a sua conta da empresa.",
     pair_start: "Parear computador",
     pair_again: "Parear de novo",
     welcome_title: "Bem-vindo ao Sinete",
@@ -262,33 +288,18 @@ static PT_BR: Strings = Strings {
     address_continue: "Continuar",
     address_not_a_sinete: "Este endereço não responde como um Sinete. Confira a digitação.",
     address_no_network: "Sem conexão. Verifique a internet e tente de novo.",
-    availability_checking: "Verificando o que está liberado para você…",
-    waiting_title: "Aguardando o administrador",
-    waiting_body: "Este computador está pareado, mas ainda não há nada disponível para você nele. Peça a um administrador do Sinete. O app confere de novo a cada 15 segundos.",
-    ready_title: "Este computador está pronto.",
-    portals_title: "Qual portal?",
-    ended_security: "Este Sinete mudou as configurações de segurança. Pareie este computador de novo.",
-    portal_no_access: "Sua empresa ainda não liberou o acesso a este portal para você.",
     paired_title: "Computador pareado",
     device: "Dispositivo {device}",
     session_label: "Sessão",
     session_expires: "expira em {time}",
-    portal_title: "Portal",
-    portal_open: "Abrir portal",
-    portal_opening: "Abrindo o navegador…",
     ended_pairing: "O pareamento expirou ou foi recusado. Comece de novo.",
     ended_expired: "A sessão expirou. Pareie este computador de novo.",
-    ended_invalid: "O Sinete não aceita mais este computador ou esta sessão (por exemplo, um administrador o removeu). Pareie este computador de novo.",
-    ended_browser: "O navegador foi fechado. A sessão continua; você pode abrir o portal de novo.",
-    assurance_title: "Confirme sua identidade",
-    assurance_body: "Este certificado exige uma confirmação recente (MFA). Confirme no seu navegador de costume e recarregue o portal.",
-    assurance_open: "Confirmar identidade",
+    ended_invalid: "O Sinete não aceita mais este computador ou esta sessão (por exemplo, um administrador o removeu). Os certificados já foram retirados deste computador. Pareie de novo.",
     pair_failed: "Não foi possível parear",
-    portal_failed: "Não foi possível abrir o portal",
     check_device: "Dispositivo atestado",
     check_device_missing: "Dispositivo não atestado",
     device_tpm: "TPM",
-    check_proxy: "Proxy dos portais",
+    check_proxy: "Proxy de acesso",
     check_token: "Token para programas",
     active: "Ativo",
     paused: "Pausado",
@@ -315,6 +326,29 @@ static PT_BR: Strings = Strings {
     login_expired: "O código expirou. Comece de novo.",
     back: "Voltar",
     logged_in_as: "Conectado como {name}",
+    native_org: "Organização",
+    native_address: "Endereço do Sinete",
+    native_computer: "Este computador",
+    native_state_ready: "Liberado",
+    native_state_waiting: "Aguardando um administrador",
+    native_state_unreachable: "Sem contato com o Sinete",
+    native_state_off: "Certificados desligados",
+    native_waiting_hint: "Um administrador precisa liberar este computador. Os certificados aparecem aqui quando isso acontecer.",
+    native_unreachable_hint: "O que já está instalado continua até a conexão voltar.",
+    native_off_hint: "O uso dos certificados neste computador não está ligado.",
+    native_certs: "Certificados",
+    native_certs_none: "Nenhum certificado está disponível para você.",
+    native_cert_expires: "válido até {date}",
+    native_cert_installed: "Instalado neste computador",
+    native_cert_installing: "Instalando…",
+    native_cert_confirm: "Confirme sua identidade no Sinete para usar",
+    native_sign_out: "Sair",
+    confirm_eyebrow: "Pedido de uso",
+    confirm_question: "Permitir que {program} use o certificado {certificate} pelos próximos {minutes} minutos?",
+    confirm_unknown_program: "um programa deste computador",
+    confirm_allow: "Permitir",
+    confirm_deny: "Recusar",
+    confirm_note: "A chave continua no servidor. Fica registrado quem usou e quando.",
     picker_eyebrow: "Pedido de assinatura",
     picker_none: "Nenhum programa está pedindo um certificado.",
     picker_wants: "{program} quer assinar",
@@ -366,10 +400,9 @@ static ES: Strings = Strings {
     pill_connecting: "Conectando",
     pill_unpaired: "Sin vincular",
     pill_paired: "Vinculado",
-    pill_portal_open: "Portal abierto",
     pill_setup: "Configurar",
     not_paired: "Equipo sin vincular",
-    pair_prompt: "Vincule este equipo para abrir el portal",
+    pair_prompt: "Vincule este equipo con Sinete",
     setup_title: "Agente sin configurar",
     setup_hint: "Vea abajo lo que falta",
     setup_first_run: "Primer uso en este equipo",
@@ -379,14 +412,11 @@ static ES: Strings = Strings {
     setup_profile_unreadable: "No se pudo leer la carpeta de datos del agente. Verifique que su cuenta pueda leerla y escribir en ella.",
     setup_profile_invalid: "Los datos guardados para este Sinete no son válidos. Borre su carpeta, indicada abajo, y vincule de nuevo.",
     setup_certificate: "No se pudo preparar la conexión segura con Sinete.",
-    setup_browser_ca: "No se pudo usar la autoridad certificadora del portal en el navegador.",
     setup_identity: "La identidad de este equipo no es válida. Borre los archivos de clave y certificado de la carpeta del Sinete, indicada abajo, y vincule de nuevo.",
-    setup_browser_missing: "El navegador no existe: {path}",
-    setup_no_browser: "No se encontró un navegador compatible. Instale Google Chrome.",
     setup_engine: "Error del agente",
     setup_retry: "Reintentar",
     pair_title: "Vincule este equipo",
-    pair_hint: "Sinete confirma este equipo con su cuenta de la empresa. Después, abre el portal desde aquí.",
+    pair_hint: "Sinete confirma este equipo con su cuenta de la empresa.",
     pair_start: "Vincular equipo",
     pair_again: "Vincular de nuevo",
     welcome_title: "Bienvenido a Sinete",
@@ -396,33 +426,18 @@ static ES: Strings = Strings {
     address_continue: "Continuar",
     address_not_a_sinete: "Esta dirección no responde como un Sinete. Revise cómo la escribió.",
     address_no_network: "Sin conexión. Verifique internet e intente de nuevo.",
-    availability_checking: "Verificando qué está habilitado para usted…",
-    waiting_title: "Esperando al administrador",
-    waiting_body: "Este equipo está vinculado, pero todavía no hay nada disponible para usted en él. Pídaselo a un administrador de Sinete. La app vuelve a comprobar cada 15 segundos.",
-    ready_title: "Este equipo está listo.",
-    portals_title: "¿Qué portal?",
-    ended_security: "Este Sinete cambió su configuración de seguridad. Vincule este equipo de nuevo.",
-    portal_no_access: "Su empresa todavía no le dio acceso a este portal.",
     paired_title: "Equipo vinculado",
     device: "Dispositivo {device}",
     session_label: "Sesión",
     session_expires: "vence en {time}",
-    portal_title: "Portal",
-    portal_open: "Abrir portal",
-    portal_opening: "Abriendo el navegador…",
     ended_pairing: "La vinculación venció o fue rechazada. Comience de nuevo.",
     ended_expired: "La sesión venció. Vincule este equipo de nuevo.",
-    ended_invalid: "Sinete ya no acepta este equipo ni esta sesión (por ejemplo, un administrador lo quitó). Vincule este equipo de nuevo.",
-    ended_browser: "Se cerró el navegador. La sesión sigue; puede abrir el portal de nuevo.",
-    assurance_title: "Confirme su identidad",
-    assurance_body: "Este certificado exige una confirmación reciente (MFA). Confirme en su navegador habitual y recargue el portal.",
-    assurance_open: "Confirmar identidad",
+    ended_invalid: "Sinete ya no acepta este equipo ni esta sesión (por ejemplo, un administrador lo quitó). Los certificados ya se retiraron de este equipo. Vincule de nuevo.",
     pair_failed: "No se pudo vincular",
-    portal_failed: "No se pudo abrir el portal",
     check_device: "Dispositivo atestado",
     check_device_missing: "Dispositivo no atestado",
     device_tpm: "TPM",
-    check_proxy: "Proxy de portales",
+    check_proxy: "Proxy de acceso",
     check_token: "Token para programas",
     active: "Activo",
     paused: "En pausa",
@@ -449,6 +464,29 @@ static ES: Strings = Strings {
     login_expired: "El código venció. Comience de nuevo.",
     back: "Volver",
     logged_in_as: "Sesión iniciada como {name}",
+    native_org: "Organización",
+    native_address: "Dirección de Sinete",
+    native_computer: "Este equipo",
+    native_state_ready: "Liberado",
+    native_state_waiting: "Esperando a un administrador",
+    native_state_unreachable: "Sin contacto con Sinete",
+    native_state_off: "Certificados desactivados",
+    native_waiting_hint: "Un administrador debe liberar este equipo. Los certificados aparecen aquí cuando eso ocurra.",
+    native_unreachable_hint: "Lo que ya está instalado sigue hasta que vuelva la conexión.",
+    native_off_hint: "El uso de los certificados en este equipo no está activado.",
+    native_certs: "Certificados",
+    native_certs_none: "Ningún certificado está disponible para usted.",
+    native_cert_expires: "válido hasta {date}",
+    native_cert_installed: "Instalado en este equipo",
+    native_cert_installing: "Instalando…",
+    native_cert_confirm: "Confirme su identidad en Sinete para usarlo",
+    native_sign_out: "Salir",
+    confirm_eyebrow: "Solicitud de uso",
+    confirm_question: "¿Permitir que {program} use el certificado {certificate} durante los próximos {minutes} minutos?",
+    confirm_unknown_program: "un programa de este equipo",
+    confirm_allow: "Permitir",
+    confirm_deny: "Rechazar",
+    confirm_note: "La clave sigue en el servidor. Queda registrado quién la usó y cuándo.",
     picker_eyebrow: "Pedido de firma",
     picker_none: "Ningún programa está pidiendo un certificado.",
     picker_wants: "{program} quiere firmar",
@@ -500,10 +538,9 @@ static EN: Strings = Strings {
     pill_connecting: "Connecting",
     pill_unpaired: "Not paired",
     pill_paired: "Paired",
-    pill_portal_open: "Portal open",
     pill_setup: "Set up",
     not_paired: "Computer not paired",
-    pair_prompt: "Pair this computer to open the portal",
+    pair_prompt: "Pair this computer with Sinete",
     setup_title: "Agent not set up",
     setup_hint: "See below what is missing",
     setup_first_run: "First use on this computer",
@@ -513,14 +550,11 @@ static EN: Strings = Strings {
     setup_profile_unreadable: "Could not read the agent's data folder. Check that your account can read and write it.",
     setup_profile_invalid: "The data stored for this Sinete is not valid. Remove its folder, shown below, and pair again.",
     setup_certificate: "Could not set up the secure connection to the Sinete.",
-    setup_browser_ca: "Could not use the portal's certificate authority in the browser.",
     setup_identity: "This computer's identity is invalid. Remove the key and certificate files in the Sinete's folder, shown below, and pair again.",
-    setup_browser_missing: "The browser does not exist: {path}",
-    setup_no_browser: "No compatible browser was found. Install Google Chrome.",
     setup_engine: "Agent error",
     setup_retry: "Try again",
     pair_title: "Pair this computer",
-    pair_hint: "Sinete confirms this computer with your company account. After that, you open the portal from here.",
+    pair_hint: "Sinete confirms this computer with your company account.",
     pair_start: "Pair computer",
     pair_again: "Pair again",
     welcome_title: "Welcome to Sinete",
@@ -530,33 +564,18 @@ static EN: Strings = Strings {
     address_continue: "Continue",
     address_not_a_sinete: "This address does not answer as a Sinete. Check the spelling.",
     address_no_network: "No connection. Check the internet and try again.",
-    availability_checking: "Checking what is available for you…",
-    waiting_title: "Waiting for your administrator",
-    waiting_body: "This computer is paired, but nothing is available for you on it yet. Ask a Sinete administrator. The app checks again every 15 seconds.",
-    ready_title: "This computer is ready.",
-    portals_title: "Which portal?",
-    ended_security: "This Sinete changed its security settings. Pair this computer again.",
-    portal_no_access: "Your company has not given you access to this portal yet.",
     paired_title: "Computer paired",
     device: "Device {device}",
     session_label: "Session",
     session_expires: "expires in {time}",
-    portal_title: "Portal",
-    portal_open: "Open portal",
-    portal_opening: "Opening the browser…",
     ended_pairing: "The pairing expired or was refused. Start again.",
     ended_expired: "The session expired. Pair this computer again.",
-    ended_invalid: "Sinete no longer accepts this computer or session (for example, an administrator removed it). Pair this computer again.",
-    ended_browser: "The browser was closed. The session continues; you can open the portal again.",
-    assurance_title: "Confirm your identity",
-    assurance_body: "This certificate requires a recent confirmation (MFA). Confirm in your usual browser, then reload the portal.",
-    assurance_open: "Confirm identity",
+    ended_invalid: "Sinete no longer accepts this computer or session (for example, an administrator removed it). The certificates were already removed from this computer. Pair again.",
     pair_failed: "Could not pair",
-    portal_failed: "Could not open the portal",
     check_device: "Device attested",
     check_device_missing: "Device not attested",
     device_tpm: "TPM",
-    check_proxy: "Portal proxy",
+    check_proxy: "Access proxy",
     check_token: "Token for programs",
     active: "Active",
     paused: "Paused",
@@ -583,6 +602,29 @@ static EN: Strings = Strings {
     login_expired: "The code expired. Start again.",
     back: "Back",
     logged_in_as: "Signed in as {name}",
+    native_org: "Organization",
+    native_address: "Sinete address",
+    native_computer: "This computer",
+    native_state_ready: "Released",
+    native_state_waiting: "Waiting for an administrator",
+    native_state_unreachable: "Cannot reach Sinete",
+    native_state_off: "Certificates off",
+    native_waiting_hint: "An administrator has to release this computer. The certificates show up here when that happens.",
+    native_unreachable_hint: "What is already installed stays until the connection is back.",
+    native_off_hint: "Using certificates on this computer is not turned on.",
+    native_certs: "Certificates",
+    native_certs_none: "No certificate is available to you.",
+    native_cert_expires: "valid until {date}",
+    native_cert_installed: "Installed on this computer",
+    native_cert_installing: "Installing…",
+    native_cert_confirm: "Confirm your identity in Sinete to use it",
+    native_sign_out: "Sign out",
+    confirm_eyebrow: "Use request",
+    confirm_question: "Allow {program} to use the certificate {certificate} for the next {minutes} minutes?",
+    confirm_unknown_program: "a program on this computer",
+    confirm_allow: "Allow",
+    confirm_deny: "Deny",
+    confirm_note: "The key stays on the server. Who used it, and when, is recorded.",
     picker_eyebrow: "Signature request",
     picker_none: "No program is asking for a certificate.",
     picker_wants: "{program} wants to sign",
@@ -643,7 +685,6 @@ mod tests {
                 (s.picker_remember, "program"),
                 (s.usage_period, "days"),
                 (s.usage_count, "count"),
-                (s.setup_browser_missing, "path"),
                 (s.device, "device"),
                 (s.session_expires, "time"),
             ] {
@@ -656,7 +697,7 @@ mod tests {
     }
 
     /// The moments of the first run (plan 0005, section 2) that need text.
-    fn first_run_texts(s: &Strings) -> [&'static str; 22] {
+    fn first_run_texts(s: &Strings) -> [&'static str; 14] {
         [
             s.welcome_title,
             s.welcome_body,
@@ -670,14 +711,6 @@ mod tests {
             s.login_open_browser,
             s.login_copy,
             s.login_expired,
-            s.availability_checking,
-            s.waiting_title,
-            s.waiting_body,
-            s.ready_title,
-            s.portals_title,
-            s.portal_open,
-            s.portal_no_access,
-            s.ended_security,
             s.ended_invalid,
             s.pair_again,
         ]
@@ -696,9 +729,9 @@ mod tests {
         // text copied (the placeholder address and the name of the page may
         // coincide).
         let [pt, es, en] = Lang::ALL.map(|lang| first_run_texts(lang.strings()));
-        let same = |a: &[&str; 22], b: &[&str; 22]| a.iter().zip(b).filter(|(x, y)| x == y).count();
+        let same = |a: &[&str; 14], b: &[&str; 14]| a.iter().zip(b).filter(|(x, y)| x == y).count();
         // Only a few words are the same in Portuguese and Spanish
-        // ("Continuar", "Abrir Sinete", "Copiar código", "Abrir portal");
+        // ("Continuar", "Abrir Sinete", "Copiar código");
         // English shares nothing.
         assert!(
             same(&pt, &es) <= 4,
@@ -725,6 +758,42 @@ mod tests {
                 for word in ["agent.toml", "--config", "password", "contraseña", "senha"] {
                     assert!(!lower.contains(word), "{lang:?}: {text}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn fill_all_fills_once_and_never_refills_a_value() {
+        assert_eq!(
+            fill_all(
+                "{a} usa {b} por {c}",
+                &[("a", "{b}"), ("b", "x"), ("c", "10")]
+            ),
+            "{b} usa x por 10"
+        );
+        assert_eq!(fill_all("sem {chave} {", &[]), "sem {chave} {");
+    }
+
+    #[test]
+    fn the_confirmation_question_has_its_three_placeholders_in_every_language() {
+        for lang in Lang::ALL {
+            let s = lang.strings();
+            for key in ["program", "certificate", "minutes"] {
+                assert!(
+                    s.confirm_question.contains(&format!("{{{key}}}")),
+                    "{lang:?}"
+                );
+            }
+            assert!(s.native_cert_expires.contains("{date}"), "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn no_portal_text_in_any_language() {
+        for lang in Lang::ALL {
+            let shown = format!("{:?}", lang.strings()).to_lowercase();
+            for word in ["portal", "portais", "portales"] {
+                assert!(!shown.contains(word), "{lang:?} says {word}");
             }
         }
     }

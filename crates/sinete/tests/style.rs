@@ -33,8 +33,8 @@
 //! `_tests` and the support files `testing.rs`, `test_support.rs` and
 //! `*_test_support.rs` are test code as well. Non-test code needs a `/src/`
 //! component in its path, so build scripts and `crates/db-tests-build.rs` are
-//! out. The test support crates (`sinete-agent-testkit`,
-//! `sinete-agent-fake-browser`) are scanned like any other crate. Only the
+//! out. The test support crate (`sinete-agent-testkit`) is scanned like any
+//! other crate. Only the
 //! glob rule also reads test code, since it is about what test code may
 //! import.
 //!

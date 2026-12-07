@@ -255,6 +255,8 @@ def check_gateway(data, chart_template, compose_template):
     for route in ("/admin/users/[0-9A-Fa-f-]+/disable$", "/account/passkeys(?:/start)?$", "POST:/devices$"):
         assert route in vault_map, route
     assert "agent/pair/(?:start|token)$" in machine_map
+    assert "agent/native/(?:certificates|sign)$" in machine_map
+    assert "agent/native" not in console_map and "agent/native" not in vault_map
     assert "agent/pair" not in vault_map
 
 

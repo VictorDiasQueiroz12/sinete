@@ -243,8 +243,9 @@ LOGIN_ROUTES = [
 MACHINE_ROUTES = [
     ("POST", "/agent/pair/start", "application/json"),
     ("POST", "/agent/pair/token", "application/json"),
-    # Plan 0005: the portals a released computer may open.
-    ("POST", "/agent/portals", "application/json"),
+    # Plan 0006: the certificates a person may use natively, and one signature.
+    ("POST", "/agent/native/certificates", "application/json"),
+    ("POST", "/agent/native/sign", "application/json"),
 ]
 # The document an agent reads before it pairs: GET, no body, no cookie.
 DISCOVERY_PATH = "/.well-known/sinete"
@@ -298,6 +299,11 @@ NEAR_MISSES = [
     ("POST", "/agent/pair/start/"), ("POST", "/agent/pair/start?x=1"),
     ("POST", "/agent/pair%2Fstart"), ("POST", "/agent/pair/Token"), ("GET", "/agent/pair/start"),
     ("GET", "/agent/pair/token"), ("PUT", "/agent/pair/token"), ("POST", "/agent/pair/unknown"),
+    ("POST", "/agent/native/sign/"), ("POST", "/agent/native/sign?x=1"),
+    ("POST", "/agent/native/Sign"), ("POST", "/agent/native%2Fsign"), ("POST", "/agent/native"),
+    ("POST", "/agent/native/certificates/"), ("POST", "/agent/native/certificates?x=1"),
+    ("POST", "/agent/native/unknown"), ("GET", "/agent/native/sign"),
+    ("GET", "/agent/native/certificates"), ("PUT", "/agent/native/sign"),
     # Reserved for the protocol step (plan 0003, 4.1): nothing is routed under /vault/.
     ("GET", "/vault/"), ("POST", "/vault/"), ("POST", "/vault/auth/oidc/login"),
     ("GET", "/vault/auth/oidc/callback?code=x"),
@@ -315,6 +321,8 @@ STAYS_WITH_CONSOLE = [
 # invitations and the OIDC link form), and the Console's own former handling of
 # the moved routes: method, exact URI, Content-Type.
 REMOVED_ROUTES = [
+    # Plan 0006: the agent opens no portal, so nothing lists them.
+    ("POST", "/agent/portals", "application/json"),
     ("POST", "/auth/oidc/link", FORM),
     ("POST", "/auth/login/start", "application/json"),
     ("POST", "/auth/login/finish", "application/json"),
