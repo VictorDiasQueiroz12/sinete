@@ -90,7 +90,7 @@ impl LocalAgent {
 }
 
 /// Each running Windows agent handles the installer's notice in its own
-/// account, where it can safely remove its CurrentUser certificates.
+/// account, where it can safely remove its `CurrentUser` certificates.
 #[cfg(windows)]
 fn watch_uninstall(handler: &Arc<PortalHandler>) {
     use sinete_agent::native::WindowsInstaller;
