@@ -2366,6 +2366,14 @@ mod tests {
         assert_eq!(page.computer.0, s.native_state_unreachable);
         assert_eq!(page.hint, Some(s.native_unreachable_hint));
         assert_eq!(page.certificates.len(), 1);
+        // The system's component is missing: the person is told to install
+        // again and nothing is listed.
+        let app = released_app(native_info(NativeState::ComponentMissing, Vec::new()));
+        let page = app.released(Instant::now());
+        assert_eq!(page.computer.0, s.native_state_component);
+        assert_eq!(page.hint, Some(s.native_component_hint));
+        assert!(!page.lists_certificates);
+        let _ = app.view();
         // Native use off: nothing is listed.
         let app = released_app(native_info(NativeState::Off, Vec::new()));
         assert_eq!(app.released(Instant::now()).hint, Some(s.native_off_hint));

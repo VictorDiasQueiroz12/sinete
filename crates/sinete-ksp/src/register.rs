@@ -216,3 +216,26 @@ pub fn unregister_provider() -> Result<(), RegisterError> {
     }
     Ok(())
 }
+
+#[link(name = "ncrypt")]
+unsafe extern "system" {
+    fn NCryptOpenStorageProvider(provider: *mut usize, name: *const u16, flags: u32) -> i32;
+    fn NCryptFreeObject(object: usize) -> i32;
+}
+
+/// Whether the provider can be opened through the key storage router, which
+/// is what every program that uses a Sinete certificate does first. `false`
+/// when the MSI never ran, was removed, or the DLL is not in `System32`.
+#[must_use]
+pub fn provider_available() -> bool {
+    let name = ffi::wide(PROVIDER_NAME);
+    let mut provider = 0_usize;
+    // SAFETY: `name` is NUL-terminated and `provider` a valid out pointer.
+    let status = unsafe { NCryptOpenStorageProvider(&raw mut provider, name.as_ptr(), 0) };
+    if status != 0 {
+        return false;
+    }
+    // SAFETY: the handle was just opened and is freed once.
+    unsafe { NCryptFreeObject(provider) };
+    true
+}

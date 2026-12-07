@@ -324,6 +324,25 @@ impl Native {
                 })
                 .map_err(|_| SyncError::Store);
         }
+        if !self.installer.component_ready() {
+            // Nothing can be used without the component: do not put
+            // certificates in the store that would fail to sign.
+            let removed = self.remove_everything();
+            state.ready.clear();
+            self.set_info(
+                &mut state,
+                NativeInfo {
+                    state: NativeState::ComponentMissing,
+                    certificates: Vec::new(),
+                },
+            );
+            return removed
+                .map(|removed| SyncReport {
+                    removed,
+                    ..SyncReport::default()
+                })
+                .map_err(|_| SyncError::Store);
+        }
         let installed = self.installer.installed().map_err(|_| SyncError::Store)?;
         let today = now();
         let wanted: Vec<(&NativeCertificate, Certificate)> = list

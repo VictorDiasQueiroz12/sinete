@@ -30,6 +30,10 @@ impl WindowsInstaller {
 }
 
 impl Installer for WindowsInstaller {
+    fn component_ready(&self) -> bool {
+        sinete_ksp::provider_available()
+    }
+
     fn installed(&self) -> Result<Vec<InstalledCertificate>, InstallError> {
         let held = self.store.installed().map_err(|_| InstallError::Read)?;
         Ok(held

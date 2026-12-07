@@ -60,7 +60,7 @@ pub use identity::{ClientIdentity, IdentityError, current_user_sid, identify_cli
 #[cfg(windows)]
 pub use provider::GetKeyStorageInterface;
 #[cfg(windows)]
-pub use register::{RegisterError, register_provider, unregister_provider};
+pub use register::{RegisterError, provider_available, register_provider, unregister_provider};
 #[cfg(windows)]
 pub use server::PipeServer;
 #[cfg(windows)]
