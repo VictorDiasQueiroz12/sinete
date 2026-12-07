@@ -112,7 +112,11 @@ impl PipeServer {
         let handle = connected.as_raw_handle() as usize;
         // Hashing and checking a signature are blocking work.
         let identity = tokio::task::spawn_blocking(move || {
-            identity::identify_client(ptr::with_exposed_provenance_mut::<c_void>(handle))
+            let pipe = ptr::with_exposed_provenance_mut::<c_void>(handle);
+            // SAFETY: `connected` owns the pipe instance and is held by the
+            // async fn, which is suspended at this await until the blocking
+            // task finishes, so the handle stays open for the call.
+            unsafe { identity::identify_client(pipe) }
         })
         .await
         .map_err(io::Error::other)?

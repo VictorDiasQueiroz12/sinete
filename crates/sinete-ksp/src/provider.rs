@@ -355,7 +355,6 @@ unsafe extern "system" fn sign_hash(
 /// Defines a table entry that reports "not supported".
 macro_rules! unsupported {
     ($name:ident, $label:literal, ($($ty:ty),*)) => {
-        #[doc = $label]
         unsafe extern "system" fn $name($(_: $ty),*) -> Status {
             NTE_NOT_SUPPORTED
         }

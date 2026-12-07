@@ -28,7 +28,7 @@ use std::time::SystemTime;
 use aws_lc_rs::digest::{Context, SHA256};
 use thiserror::Error;
 
-use crate::ffi::{self, BOOL, CERT_CONTEXT, GetNamedPipeClientProcessId};
+use crate::ffi::{self, Bool, CERT_CONTEXT, GetNamedPipeClientProcessId};
 
 /// What the system reports about the program on the other end of a pipe.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,7 +62,7 @@ unsafe extern "system" {
     fn WTHelperGetProvSignerFromChain(
         provider: *mut c_void,
         signer: u32,
-        counter_signer: BOOL,
+        counter_signer: Bool,
         counter: u32,
     ) -> *mut c_void;
     fn WTHelperGetProvCertFromChain(signer: *mut c_void, index: u32) -> *mut ProviderCert;
@@ -150,7 +150,12 @@ const NO_WINDOW: isize = -1;
 ///
 /// [`IdentityError::Unidentified`] when the system does not name the
 /// client's process, its owner or its executable.
-pub fn identify_client(pipe: RawHandle) -> Result<ClientIdentity, IdentityError> {
+///
+/// # Safety
+///
+/// `pipe` must be the handle of a connected named pipe server instance that
+/// stays open for the duration of the call.
+pub unsafe fn identify_client(pipe: RawHandle) -> Result<ClientIdentity, IdentityError> {
     let mut pid = 0_u32;
     // SAFETY: `pipe` is the handle of a connected named pipe server
     // instance held by the caller; `pid` is a valid out pointer.
@@ -209,6 +214,17 @@ fn file_facts(path: &str) -> Option<Facts> {
     Some(facts)
 }
 
+/// Lower case hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut text = String::with_capacity(bytes.len().saturating_mul(2));
+    for byte in bytes {
+        text.push(char::from(DIGITS[usize::from(byte >> 4)]));
+        text.push(char::from(DIGITS[usize::from(byte & 0x0f)]));
+    }
+    text
+}
+
 fn sha256_hex(path: &Path) -> Option<String> {
     let mut file = std::fs::File::open(path).ok()?;
     let mut context = Context::new(&SHA256);
@@ -221,13 +237,7 @@ fn sha256_hex(path: &Path) -> Option<String> {
         context.update(buffer.get(..read)?);
     }
     let digest = context.finish();
-    Some(
-        digest
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
-    )
+    Some(hex(digest.as_ref()))
 }
 
 /// The signer's name when the file's Authenticode signature is valid and

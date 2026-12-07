@@ -10,8 +10,8 @@
 use std::ffi::c_void;
 use std::ptr;
 
-pub(crate) type HANDLE = *mut c_void;
-pub(crate) type BOOL = i32;
+pub(crate) type Handle = *mut c_void;
+pub(crate) type Bool = i32;
 
 pub(crate) const TOKEN_QUERY: u32 = 0x0008;
 pub(crate) const TOKEN_USER_CLASS: u32 = 1;
@@ -31,7 +31,7 @@ pub(crate) struct TOKEN_USER {
 pub(crate) struct SECURITY_ATTRIBUTES {
     pub(crate) length: u32,
     pub(crate) security_descriptor: *mut c_void,
-    pub(crate) inherit_handle: BOOL,
+    pub(crate) inherit_handle: Bool,
 }
 
 /// `CRYPT_DATA_BLOB`.
@@ -68,54 +68,54 @@ pub(crate) struct CRYPT_KEY_PROV_INFO {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    pub(crate) fn CloseHandle(handle: HANDLE) -> BOOL;
-    pub(crate) fn GetCurrentProcess() -> HANDLE;
-    pub(crate) fn OpenProcess(access: u32, inherit: BOOL, pid: u32) -> HANDLE;
+    pub(crate) fn CloseHandle(handle: Handle) -> Bool;
+    pub(crate) fn GetCurrentProcess() -> Handle;
+    pub(crate) fn OpenProcess(access: u32, inherit: Bool, pid: u32) -> Handle;
     pub(crate) fn QueryFullProcessImageNameW(
-        process: HANDLE,
+        process: Handle,
         flags: u32,
         name: *mut u16,
         len: *mut u32,
-    ) -> BOOL;
+    ) -> Bool;
     pub(crate) fn LocalFree(memory: *mut c_void) -> *mut c_void;
     pub(crate) fn PeekNamedPipe(
-        pipe: HANDLE,
+        pipe: Handle,
         buffer: *mut c_void,
         buffer_len: u32,
         read: *mut u32,
         available: *mut u32,
         left_in_message: *mut u32,
-    ) -> BOOL;
-    pub(crate) fn GetNamedPipeClientProcessId(pipe: HANDLE, pid: *mut u32) -> BOOL;
+    ) -> Bool;
+    pub(crate) fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> Bool;
     #[cfg(test)]
     pub(crate) fn GetLastError() -> u32;
 }
 
 #[link(name = "advapi32")]
 unsafe extern "system" {
-    pub(crate) fn OpenProcessToken(process: HANDLE, access: u32, token: *mut HANDLE) -> BOOL;
+    pub(crate) fn OpenProcessToken(process: Handle, access: u32, token: *mut Handle) -> Bool;
     pub(crate) fn GetTokenInformation(
-        token: HANDLE,
+        token: Handle,
         class: u32,
         information: *mut c_void,
         len: u32,
         needed: *mut u32,
-    ) -> BOOL;
-    pub(crate) fn ConvertSidToStringSidW(sid: *mut c_void, string: *mut *mut u16) -> BOOL;
+    ) -> Bool;
+    pub(crate) fn ConvertSidToStringSidW(sid: *mut c_void, string: *mut *mut u16) -> Bool;
     pub(crate) fn ConvertStringSecurityDescriptorToSecurityDescriptorW(
         sddl: *const u16,
         revision: u32,
         descriptor: *mut *mut c_void,
         size: *mut u32,
-    ) -> BOOL;
+    ) -> Bool;
 }
 
 /// An owned kernel handle, closed on drop.
-pub(crate) struct OwnedKernelHandle(HANDLE);
+pub(crate) struct OwnedKernelHandle(Handle);
 
 impl OwnedKernelHandle {
     /// The raw handle, for calls that borrow it.
-    pub(crate) fn raw(&self) -> HANDLE {
+    pub(crate) fn raw(&self) -> Handle {
         self.0
     }
 }
@@ -158,8 +158,8 @@ pub(crate) unsafe fn read_wide(p: *const u16, max: usize) -> Option<String> {
 
 /// The user of the process whose handle is `process`, as a string
 /// security identifier. `None` when the system will not say.
-pub(crate) fn process_user_sid(process: HANDLE) -> Option<String> {
-    let mut token: HANDLE = ptr::null_mut();
+pub(crate) fn process_user_sid(process: Handle) -> Option<String> {
+    let mut token: Handle = ptr::null_mut();
     // SAFETY: `process` is a valid process handle held by the caller and
     // `token` is a valid out pointer.
     if unsafe { OpenProcessToken(process, TOKEN_QUERY, &raw mut token) } == 0 {

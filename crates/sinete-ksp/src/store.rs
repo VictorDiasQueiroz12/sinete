@@ -21,7 +21,7 @@ use std::ptr;
 use thiserror::Error;
 
 use crate::PROVIDER_NAME;
-use crate::ffi::{self, BOOL, CERT_CONTEXT, CRYPT_DATA_BLOB, CRYPT_KEY_PROV_INFO};
+use crate::ffi::{self, Bool, CERT_CONTEXT, CRYPT_DATA_BLOB, CRYPT_KEY_PROV_INFO};
 
 const X509_ASN_ENCODING: u32 = 1;
 /// `CERT_STORE_PROV_SYSTEM_W`, a small integer passed as the "provider" pointer.
@@ -51,7 +51,7 @@ unsafe extern "system" {
         flags: u32,
         parameter: *const c_void,
     ) -> *mut c_void;
-    fn CertCloseStore(store: *mut c_void, flags: u32) -> BOOL;
+    fn CertCloseStore(store: *mut c_void, flags: u32) -> Bool;
     fn CertAddEncodedCertificateToStore(
         store: *mut c_void,
         encoding: u32,
@@ -59,26 +59,26 @@ unsafe extern "system" {
         len: u32,
         disposition: u32,
         context: *mut *const CERT_CONTEXT,
-    ) -> BOOL;
+    ) -> Bool;
     fn CertSetCertificateContextProperty(
         context: *const CERT_CONTEXT,
         property: u32,
         flags: u32,
         data: *const c_void,
-    ) -> BOOL;
+    ) -> Bool;
     fn CertGetCertificateContextProperty(
         context: *const CERT_CONTEXT,
         property: u32,
         data: *mut c_void,
         len: *mut u32,
-    ) -> BOOL;
+    ) -> Bool;
     fn CertEnumCertificatesInStore(
         store: *mut c_void,
         previous: *const CERT_CONTEXT,
     ) -> *const CERT_CONTEXT;
-    fn CertDeleteCertificateFromStore(context: *const CERT_CONTEXT) -> BOOL;
+    fn CertDeleteCertificateFromStore(context: *const CERT_CONTEXT) -> Bool;
     fn CertDuplicateCertificateContext(context: *const CERT_CONTEXT) -> *const CERT_CONTEXT;
-    fn CertFreeCertificateContext(context: *const CERT_CONTEXT) -> BOOL;
+    fn CertFreeCertificateContext(context: *const CERT_CONTEXT) -> Bool;
 }
 
 /// Why a store could not be read or changed.
@@ -344,9 +344,10 @@ impl CertificateStore {
                 let label = get_bytes(context, CERT_FRIENDLY_NAME_PROP_ID)
                     .map(|bytes| {
                         let units: Vec<u16> = bytes
-                            .chunks_exact(2)
-                            .filter_map(|pair| <[u8; 2]>::try_from(pair).ok())
-                            .map(u16::from_le_bytes)
+                            .as_chunks::<2>()
+                            .0
+                            .iter()
+                            .map(|pair| u16::from_le_bytes(*pair))
                             .take_while(|unit| *unit != 0)
                             .collect();
                         String::from_utf16_lossy(&units)
@@ -417,11 +418,11 @@ impl CertificateStore {
                 }
                 present = true;
                 // Only an intermediate we added has an owner list.
-                if let Some(mut list) = owners(existing) {
-                    if !list.iter().any(|owner| owner == id) {
-                        list.push(id.to_owned());
-                        set_owners(existing, &list)?;
-                    }
+                if let Some(mut list) = owners(existing)
+                    && !list.iter().any(|owner| owner == id)
+                {
+                    list.push(id.to_owned());
+                    set_owners(existing, &list)?;
                 }
                 Ok(false)
             })?;
