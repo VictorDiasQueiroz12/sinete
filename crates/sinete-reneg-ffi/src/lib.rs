@@ -354,6 +354,26 @@ struct Ssl {
 // (the stream needs `&mut`), and the state holds only `Send` values.
 unsafe impl Send for Ssl {}
 
+/// Fails a connection that could be renegotiated unsafely: the server must
+/// support secure renegotiation (RFC 5746) and the extended master secret
+/// (RFC 7627), or an attacker could splice their own session into ours.
+fn ensure_safe_renegotiation(
+    secure_renegotiation: bool,
+    extended_master_secret: bool,
+) -> io::Result<()> {
+    if !secure_renegotiation {
+        return Err(io::Error::other(
+            "the server does not support secure renegotiation (RFC 5746)",
+        ));
+    }
+    if !extended_master_secret {
+        return Err(io::Error::other(
+            "the server does not support the extended master secret (RFC 7627)",
+        ));
+    }
+    Ok(())
+}
+
 /// What a poll operation asks of libssl.
 enum Op<'a> {
     Handshake,
@@ -556,6 +576,18 @@ impl Ssl {
         unsafe { lc::SSL_shutdown(self.handle.as_ptr()) };
     }
 
+    /// Whether the server proved RFC 5746 secure renegotiation support.
+    fn secure_renegotiation_supported(&self) -> bool {
+        // SAFETY: A live SSL, after its first handshake.
+        unsafe { lc::SSL_get_secure_renegotiation_support(self.handle.as_ptr().cast_const()) == 1 }
+    }
+
+    /// Whether the session uses the extended master secret (RFC 7627).
+    fn extended_master_secret(&self) -> bool {
+        // SAFETY: A live SSL, after its first handshake.
+        unsafe { lc::SSL_get_extms_support(self.handle.as_ptr().cast_const()) == 1 }
+    }
+
     fn renegotiations(&self) -> u32 {
         // SAFETY: A live SSL.
         let count = unsafe { lc::SSL_total_renegotiations(self.handle.as_ptr().cast_const()) };
@@ -608,6 +640,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
             close_sent: false,
         };
         std::future::poll_fn(|cx| stream.poll_io(cx, &mut Op::Handshake)).await?;
+        // Renegotiation is only safe with RFC 5746 and the extended master
+        // secret (triple handshake): check before any application data.
+        ensure_safe_renegotiation(
+            stream.ssl.secure_renegotiation_supported(),
+            stream.ssl.extended_master_secret(),
+        )?;
         Ok(stream)
     }
 
@@ -751,5 +789,21 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<S> {
         }
         ready!(this.poll_flush_out(cx))?;
         Pin::new(&mut this.io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::ensure_safe_renegotiation;
+
+    #[test]
+    fn a_server_without_secure_renegotiation_or_the_extended_master_secret_is_refused() {
+        assert!(ensure_safe_renegotiation(true, true).is_ok());
+        let no_ri = ensure_safe_renegotiation(false, true).unwrap_err();
+        assert!(no_ri.to_string().contains("RFC 5746"), "{no_ri}");
+        let no_ems = ensure_safe_renegotiation(true, false).unwrap_err();
+        assert!(no_ems.to_string().contains("RFC 7627"), "{no_ems}");
+        assert!(ensure_safe_renegotiation(false, false).is_err());
     }
 }
