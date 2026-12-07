@@ -117,7 +117,7 @@ the administrator lease itself. See the
 | `sinete-tasks` | Upload, checkpoint, export and verify tasks; not run by any process yet |
 | `sinete` | The binary and CLI |
 | `sinete-agent`, `sinete-agent-ui`, `sinete-ksp`, `sinete-pkcs11` | PC side (Apache-2.0) |
-| `sinete-agent-testkit`, `sinete-agent-fake-browser` | Test support for the PC side (Apache-2.0): fakes of the Console, the Edge and a portal, and a recording fake browser |
+| `sinete-agent-testkit` | Test support for the PC side (Apache-2.0): the PKI and a fake Console (discovery and pairing) |
 
 `crates/sinete/tests/boundaries.rs` pins every dependency between workspace
 crates. The proposed next architecture is in ADRs 0011 to 0014 and in

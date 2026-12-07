@@ -34,8 +34,9 @@ const MAX_NAME: usize = 64;
 
 /// A device session issued by the Console after pairing.
 ///
-/// The `sat` token stays inside: it is only sent to the Edge, never shown
-/// by `Debug`, and zeroized when the last clone is dropped.
+/// The `sat` token stays inside: it is only handed out as a secret by
+/// [`Session::bearer`], never shown by `Debug`, and zeroized when the last
+/// clone is dropped.
 #[derive(Clone)]
 pub struct Session {
     pub(super) token: Arc<SecretString>,
@@ -48,6 +49,13 @@ impl Session {
     #[must_use]
     pub fn device_id(&self) -> &str {
         &self.device_id
+    }
+
+    /// The session token, to send to the Sinete's machine routes as the
+    /// bearer credential and nowhere else. Never log or display it.
+    #[must_use]
+    pub fn bearer(&self) -> &SecretString {
+        &self.token
     }
 
     /// When the session expires.

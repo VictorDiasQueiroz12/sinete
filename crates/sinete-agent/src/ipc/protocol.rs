@@ -10,9 +10,8 @@
 //! understood. The frames carry no version: both ends ship in the same
 //! archive and speak one current shape.
 //!
-//! The device session token, the device key and the ephemeral password of
-//! the local portal proxy never leave the service (the service answers the
-//! proxy's challenge itself). The device-flow user code shown during login
+//! The device session token and the device key never leave the service.
+//! The device-flow user code shown during login
 //! is meant to be read by the user and is not a credential on its own.
 
 use serde::{Deserialize, Serialize};
@@ -104,14 +103,11 @@ pub enum Request {
     ListNotices,
     /// What this user did with certificates recently.
     MyUsage,
-    /// Pause or resume the local proxy and the token relay.
+    /// Pause or resume the token relay.
     SetPaused {
         /// `true` to pause, `false` to resume.
         paused: bool,
     },
-    /// Open the configured portal in the isolated browser, behind the
-    /// local proxy. Needs a paired device session.
-    OpenPortal,
 }
 
 /// Responses from the service.
@@ -131,9 +127,6 @@ pub enum Response {
     Notices(NoticeList),
     /// Answer to [`Request::MyUsage`].
     Usage(UsageReport),
-    /// Answer to [`Request::OpenPortal`]: the isolated browser was started.
-    /// It carries nothing: nobody types the proxy password.
-    PortalOpened,
     /// The request was accepted and has no other result.
     Ack,
     /// The request failed.
@@ -160,14 +153,7 @@ pub enum Event {
         /// Whether the agent is now paused.
         paused: bool,
     },
-    /// A certificate rule asks for recent identity confirmation before the
-    /// portal can be used: the user opens this page in their usual browser,
-    /// then reloads the portal.
-    AssuranceRequired {
-        /// The Console's confirmation page.
-        confirmation_uri: String,
-    },
-    /// The login attempt, the device session or the isolated browser ended.
+    /// The login attempt or the device session ended.
     SessionEnded {
         /// What ended and why.
         reason: SessionEndReason,
@@ -182,10 +168,8 @@ pub enum SessionEndReason {
     PairingFailed,
     /// The device session reached its expiry; the user logs in again.
     Expired,
-    /// The Edge no longer accepts the device session (revoked or invalid).
+    /// The Sinete no longer accepts the device session (revoked or invalid).
     Invalid,
-    /// The isolated browser was closed; the device session stays open.
-    BrowserClosed,
 }
 
 /// The device session opened by the device-flow login.
@@ -208,9 +192,10 @@ pub struct StatusInfo {
     pub user: Option<UserInfo>,
     /// Whether the device key is in the TPM and attested by the server.
     pub device_attested: bool,
-    /// Whether the mTLS tunnel to the edge is up.
+    /// Whether the mTLS tunnel to the edge is up. The live agent has no
+    /// tunnel and always reports `false`.
     pub edge_connected: bool,
-    /// Whether the proxy and relay are paused.
+    /// Whether the relay is paused.
     pub paused: bool,
     /// A certificate choice waiting for the user, if any.
     pub pending_pick: Option<PickRequest>,

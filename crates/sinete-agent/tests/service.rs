@@ -57,7 +57,7 @@ fn macos_requires_an_explicit_agent_mode() {
     };
     let missing = agent(&[]);
     assert!(!missing.status.success());
-    let message = "select `portal --sinete <address>` or `--demo`";
+    let message = "select `pair --sinete <address>` or `--demo`";
     assert!(
         String::from_utf8_lossy(&missing.stdout).contains(message)
             || String::from_utf8_lossy(&missing.stderr).contains(message)
@@ -65,16 +65,16 @@ fn macos_requires_an_explicit_agent_mode() {
     for invalid in [
         &["--unknown"][..],
         &["--demo", "--unknown"],
-        &["--demo", "portal"],
-        &["portal"],
+        &["--demo", "pair"],
+        &["pair"],
     ] {
         assert!(!agent(invalid).status.success());
     }
-    let help = agent(&["portal", "--help"]);
+    let help = agent(&["pair", "--help"]);
     assert!(help.status.success());
     // The lab flags exist but are not documented as a user feature.
     let shown = String::from_utf8_lossy(&help.stdout);
-    assert!(shown.contains("--browser"), "{shown}");
+    assert!(shown.contains("--manual-pairing"), "{shown}");
     // The usage line still names the required `--sinete`; the option list
     // must not.
     let options: Vec<&str> = shown

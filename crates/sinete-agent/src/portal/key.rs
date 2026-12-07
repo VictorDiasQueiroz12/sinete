@@ -23,7 +23,6 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use rustls_pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use zeroize::Zeroizing;
 
 use super::Error;
@@ -130,13 +129,6 @@ impl DeviceKey {
     /// The DER `SubjectPublicKeyInfo` of the public key: all the Vault gets.
     pub(super) fn public_key_der(&self) -> &[u8] {
         &self.spki
-    }
-
-    /// The private key for the Edge's mutual TLS. rustls takes ownership of
-    /// a plain `Vec` it does not zeroize, so this one copy is the exception
-    /// to the rule that the key lives only in a [`Zeroizing`] buffer.
-    pub(super) fn private_key(&self) -> PrivateKeyDer<'static> {
-        PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.pkcs8.to_vec()))
     }
 }
 

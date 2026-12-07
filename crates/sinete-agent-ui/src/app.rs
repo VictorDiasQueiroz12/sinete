@@ -2,23 +2,20 @@
 //!
 //! All decisions live in [`App::update`], which is a plain function over
 //! [`App`] and [`Message`] and is unit-tested without opening a window.
-//! Side effects (calls to the agent, opening the browser, window commands)
-//! are returned as [`Task`]s.
+//! Side effects (calls to the agent, opening the system browser for the
+//! pairing page, window commands) are returned as [`Task`]s.
 //!
 //! The app runs in one of two modes, chosen at launch ([`Launch`]):
 //!
 //! - **Demo** (`--demo`): simulated data from the demo service or the
-//!   in-memory fake; sign-in and the portal are disabled.
-//! - **Live** (the default): the agent's portal engine in this process
-//!   ([`crate::client::LocalAgent`]). Its answers and events drive pairing,
-//!   the session, the isolated browser and the identity confirmation. When
-//!   the engine cannot start, the app says why (with the profile path) and
-//!   never shows simulated data.
+//!   in-memory fake; sign-in is disabled.
+//! - **Live** (the default): the agent's device engine in this process
+//!   ([`crate::client::LocalAgent`]). Its answers and events drive pairing
+//!   and the session. When the engine cannot start, the app says why (with
+//!   the profile path) and never shows simulated data.
 //!
 //! In the live mode the app holds, in memory only, the paired session's
-//! device id and expiry. The session token and the proxy password stay
-//! inside the engine: nobody types the password, the engine answers the
-//! browser's proxy challenge itself.
+//! device id and expiry. The session token stays inside the engine.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -27,13 +24,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Subscription, Task, Theme, window};
 use sinete_agent::ipc::protocol::{
-    CertificateId, DeviceFlowInfo, ErrorCode, ErrorInfo, Event, Notice, PickCertificateResponse,
-    PickRequest, Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
+    CertificateId, DeviceFlowInfo, ErrorInfo, Event, Notice, PickCertificateResponse, PickRequest,
+    Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
 };
-use sinete_agent::portal::{self, Availability};
 
 use crate::browser;
-use crate::client::{self, AgentClient, AvailabilityFeed, ClientError, EventFeed};
+use crate::client::{self, AgentClient, ClientError, EventFeed};
 use crate::clock;
 use crate::setup::{self, AddressProblem, Engine, Launch, Opened, SetupError};
 use crate::strings::{Lang, Strings};
@@ -95,18 +91,6 @@ pub(crate) struct Paired {
     pub(crate) until: Instant,
 }
 
-/// The isolated browser, in the live mode.
-#[derive(Debug, Default)]
-pub(crate) enum PortalView {
-    /// Not running.
-    #[default]
-    Closed,
-    /// `OpenPortal` was sent; waiting for the engine to start the browser.
-    Opening,
-    /// Running.
-    Open,
-}
-
 /// A certificate choice the user asked to remember ("até o fim do dia").
 /// Only offered for signed programs, and matched on path and publisher.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,8 +120,6 @@ pub(crate) enum Call {
     Usage,
     /// [`Request::SetPaused`].
     SetPaused,
-    /// [`Request::OpenPortal`].
-    OpenPortal,
 }
 
 /// Everything that can happen in the app.
@@ -161,21 +143,12 @@ pub(crate) enum Message {
     Countdown,
     /// The browser opener finished; `true` on success.
     BrowserOpened(bool),
-    /// Open the portal in the isolated browser.
-    OpenPortal,
-    /// Open the identity confirmation page in the system browser.
-    ConfirmIdentity,
     /// Start the live engine again after the profile was fixed.
     RetrySetup,
     /// The person typed in the address field.
     AddressChanged(String),
     /// Check the typed address and start pairing with it.
     SubmitAddress,
-    /// What the Sinete offers this person changed (`None`: nothing is known
-    /// for the current session).
-    Availability(Option<Availability>),
-    /// Open the portal with this id, among several.
-    ChoosePortal(String),
     /// The user highlighted a certificate in the picker.
     SelectCertificate(CertificateId),
     /// Tick or untick "remember until the end of the day".
@@ -214,12 +187,9 @@ impl Message {
                 | Self::StartLogin
                 | Self::OpenBrowser
                 | Self::CopyCode
-                | Self::OpenPortal
-                | Self::ConfirmIdentity
                 | Self::RetrySetup
                 | Self::AddressChanged(_)
                 | Self::SubmitAddress
-                | Self::ChoosePortal(_)
         )
     }
 }
@@ -227,7 +197,7 @@ impl Message {
 /// Which agent the app talks to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Mode {
-    /// Simulated data, sign-in and portal disabled.
+    /// Simulated data, sign-in disabled.
     Demo,
     /// The real device flow in this process.
     Live,
@@ -239,8 +209,6 @@ pub(crate) struct App {
     client: Option<Arc<dyn AgentClient>>,
     /// The live engine's events.
     feed: Option<EventFeed>,
-    /// What the Sinete offers this person, as the live engine learns it.
-    availability_feed: Option<AvailabilityFeed>,
     mode: Mode,
     /// Live mode: the profile in use, when a location is known.
     profile: Option<PathBuf>,
@@ -250,18 +218,9 @@ pub(crate) struct App {
     pub(crate) address: String,
     /// Live mode: why the typed address did not lead to a pairing.
     pub(crate) address_problem: Option<AddressProblem>,
-    /// Live mode: what the Sinete offers this person on this computer.
-    pub(crate) availability: Option<Availability>,
-    /// Live mode: the Sinete's certificates changed since this computer was
-    /// paired; the person pairs again.
-    pub(crate) security_changed: bool,
     /// Live mode: the paired device session.
     pub(crate) session: Option<Paired>,
-    /// Live mode: the isolated browser.
-    pub(crate) portal: PortalView,
-    /// Live mode: the page where the user confirms their identity (MFA).
-    pub(crate) assurance: Option<String>,
-    /// Live mode: how the last pairing, session or browser ended.
+    /// Live mode: how the last pairing or session ended.
     pub(crate) ended: Option<SessionEndReason>,
     pub(crate) connection: Connection,
     pub(crate) screen: Screen,
@@ -295,11 +254,7 @@ impl fmt::Debug for App {
             .field("setup", &self.setup)
             .field("address", &self.address)
             .field("address_problem", &self.address_problem)
-            .field("availability", &self.availability)
-            .field("security_changed", &self.security_changed)
             .field("session", &self.session)
-            .field("portal", &self.portal)
-            .field("assurance", &self.assurance)
             .field("ended", &self.ended)
             .field("connection", &self.connection)
             .field("screen", &self.screen)
@@ -328,17 +283,12 @@ impl App {
         Self {
             client: None,
             feed: None,
-            availability_feed: None,
             mode,
             profile: None,
             setup: None,
             address: String::new(),
             address_problem: None,
-            availability: None,
-            security_changed: false,
             session: None,
-            portal: PortalView::Closed,
-            assurance: None,
             ended: None,
             connection: Connection::Connecting,
             screen: Screen::Status,
@@ -386,9 +336,7 @@ impl App {
     fn attach(&mut self, engine: Engine) {
         self.client = Some(Arc::new(engine.client));
         self.feed = Some(engine.feed);
-        self.availability_feed = Some(engine.availability);
         self.address = engine.address;
-        self.availability = None;
         self.setup = None;
     }
 
@@ -488,16 +436,9 @@ impl App {
             },
             Message::CopyCode => self.copy_code(),
             Message::Countdown => Task::none(),
-            Message::OpenPortal => self.open_portal(),
-            Message::ConfirmIdentity => match self.assurance.clone() {
-                Some(uri) => self.open_url(uri),
-                None => Task::none(),
-            },
             Message::RetrySetup => self.retry_setup(),
             Message::AddressChanged(text) => self.edit_address(text),
             Message::SubmitAddress => self.submit_address(),
-            Message::Availability(availability) => self.on_availability(availability),
-            Message::ChoosePortal(id) => self.choose_portal(&id),
             Message::ToggleRemember(on) => self.toggle_remember(on),
             Message::BrowserOpened(true) => Task::none(),
             Message::BrowserOpened(false) => {
@@ -588,10 +529,6 @@ impl App {
                 // The user approved in the browser: bring the app back.
                 self.update(Message::ShowWindow)
             }
-            Event::AssuranceRequired { confirmation_uri } => {
-                self.assurance = Some(confirmation_uri);
-                self.update(Message::ShowWindow)
-            }
             Event::SessionEnded { reason } => self.session_ended(reason),
             // The live agent has no certificate choices, notices or pause;
             // the status poll carries them for other agents.
@@ -609,39 +546,14 @@ impl App {
                 self.login_deadline = None;
                 Task::none()
             }
-            SessionEndReason::BrowserClosed => {
-                // The session stays; the portal can be opened again.
-                self.close_portal();
-                Task::none()
-            }
             SessionEndReason::Expired | SessionEndReason::Invalid => {
                 self.session = None;
-                self.availability = None;
-                self.close_portal();
                 self.login = Login::Idle;
                 self.login_deadline = None;
                 self.screen = Screen::Login;
                 self.update(Message::ShowWindow)
             }
         }
-    }
-
-    /// Forgets the isolated browser.
-    fn close_portal(&mut self) {
-        self.portal = PortalView::Closed;
-        self.assurance = None;
-    }
-
-    fn open_portal(&mut self) -> Task<Message> {
-        if self.session.is_none() || !matches!(self.portal, PortalView::Closed) {
-            return Task::none();
-        }
-        self.portal = PortalView::Opening;
-        self.assurance = None;
-        if self.ended == Some(SessionEndReason::BrowserClosed) {
-            self.ended = None;
-        }
-        self.call(Call::OpenPortal, Request::OpenPortal)
     }
 
     /// Ticks or unticks "remember until the end of the day"; only signed
@@ -671,8 +583,6 @@ impl App {
     fn start_login(&mut self) -> Task<Message> {
         self.login = Login::Starting;
         self.ended = None;
-        self.security_changed = false;
-        self.availability = None;
         self.screen = Screen::Login;
         self.call(Call::StartLogin, Request::StartLogin)
     }
@@ -722,39 +632,11 @@ impl App {
         self.address_problem = Some(problem);
         self.client = None;
         self.feed = None;
-        self.availability_feed = None;
         self.login = Login::Idle;
         self.login_deadline = None;
         self.screen = Screen::Status;
         if let Some(profile) = self.profile.clone() {
             self.setup = Some(SetupError::ProfileMissing(profile));
-        }
-    }
-
-    fn on_availability(&mut self, availability: Option<Availability>) -> Task<Message> {
-        if availability == Some(Availability::SecurityChanged) {
-            // The engine dropped the stored settings: pair again.
-            self.session = None;
-            self.close_portal();
-            self.security_changed = true;
-            self.availability = None;
-            self.screen = Screen::Status;
-            return self.update(Message::ShowWindow);
-        }
-        self.availability = availability;
-        Task::none()
-    }
-
-    /// The person picked one of several portals.
-    fn choose_portal(&mut self, id: &str) -> Task<Message> {
-        let chosen = self
-            .client
-            .as_ref()
-            .is_some_and(|client| client.select_portal(id));
-        if chosen {
-            self.open_portal()
-        } else {
-            Task::none()
         }
     }
 
@@ -920,21 +802,13 @@ impl App {
                 self.usage = Some(report);
                 Task::none()
             }
-            (Call::OpenPortal, Response::PortalOpened) => {
-                // Only for the browser the user asked for; if it closed or
-                // the session ended meanwhile, the answer is dropped.
-                if matches!(self.portal, PortalView::Opening) && self.session.is_some() {
-                    self.portal = PortalView::Open;
-                }
-                Task::none()
-            }
             (Call::Pick, Response::Ack) => {
                 self.clear_pick();
                 self.call(Call::Status, Request::Status)
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
             // An unsolicited answer is dropped.
-            (_, Response::Ack | Response::PortalOpened) => Task::none(),
+            (_, Response::Ack) => Task::none(),
             (call, Response::Error(error)) => self.on_call_error(call, &error),
         }
     }
@@ -953,26 +827,6 @@ impl App {
                     return Task::none();
                 }
                 format!("{}: {}", s.pair_failed, error.message)
-            }
-            Call::OpenPortal => {
-                self.portal = PortalView::Closed;
-                if error.code == ErrorCode::NotLoggedIn {
-                    self.session = None;
-                }
-                if error.message == portal::Error::DeviceNotReleased.to_string() {
-                    // The waiting card says it; the engine also reports it
-                    // through the availability.
-                    self.availability = Some(Availability::NotReleased);
-                    return Task::none();
-                }
-                if error.message == portal::Error::SecurityChanged.to_string() {
-                    return self.on_availability(Some(Availability::SecurityChanged));
-                }
-                if error.message == portal::Error::EdgeDenied(403).to_string() {
-                    self.error = Some(s.portal_no_access.to_owned());
-                    return Task::none();
-                }
-                format!("{}: {}", s.portal_failed, error.message)
             }
             Call::Pick => {
                 // The choice expired or was answered elsewhere.
@@ -1086,12 +940,6 @@ impl App {
             subscriptions
                 .push(Subscription::run_with(feed.clone(), client::events).map(Message::Agent));
         }
-        if let Some(feed) = &self.availability_feed {
-            subscriptions.push(
-                Subscription::run_with(feed.clone(), client::availability)
-                    .map(Message::Availability),
-            );
-        }
         Subscription::batch(subscriptions)
     }
 
@@ -1108,13 +956,7 @@ impl App {
             }
             SetupError::ProfileInvalid(_) => (s.setup_failed, s.setup_profile_invalid.to_owned()),
             SetupError::Certificate(_) => (s.setup_failed, s.setup_certificate.to_owned()),
-            SetupError::BrowserPortalCa(_) => (s.setup_failed, s.setup_browser_ca.to_owned()),
             SetupError::DeviceIdentity(_) => (s.setup_failed, s.setup_identity.to_owned()),
-            SetupError::BrowserMissing { browser, .. } => (
-                s.setup_failed,
-                crate::strings::fill(s.setup_browser_missing, "path", &setup::display(browser)),
-            ),
-            SetupError::NoBrowser(_) => (s.setup_failed, s.setup_no_browser.to_owned()),
             SetupError::Engine { message, .. } => {
                 (s.setup_failed, format!("{}: {message}", s.setup_engine))
             }
@@ -1149,32 +991,10 @@ impl App {
         self.address_problem.map(|problem| match problem {
             AddressProblem::NotASinete => s.address_not_a_sinete,
             AddressProblem::NoNetwork => s.address_no_network,
-            AddressProblem::NoBrowser => s.setup_no_browser,
         })
     }
 
-    /// Whether "Abrir portal" can be pressed: the Sinete offers exactly one
-    /// portal (with several, the person picks one instead).
-    pub(crate) fn can_open_portal(&self) -> bool {
-        matches!(&self.availability, Some(Availability::Portals(portals)) if portals.len() == 1)
-    }
-
-    /// What the paired computer's portal card says before any button: the
-    /// state of what the Sinete offers this person.
-    pub(crate) fn availability_text(&self) -> (&'static str, Option<&'static str>) {
-        let s = self.strings();
-        match &self.availability {
-            None => (s.availability_checking, None),
-            Some(Availability::NotReleased | Availability::NoPortals) => {
-                (s.waiting_title, Some(s.waiting_body))
-            }
-            Some(Availability::Portals(portals)) if portals.len() == 1 => (s.ready_title, None),
-            Some(Availability::Portals(_)) => (s.portals_title, None),
-            Some(Availability::SecurityChanged) => (s.ended_security, None),
-        }
-    }
-
-    /// What the last end of a pairing, session or browser means for the
+    /// What the last end of a pairing or session means for the
     /// user, if anything is to be said.
     pub(crate) fn ended_text(&self) -> Option<&'static str> {
         let s = self.strings();
@@ -1182,7 +1002,6 @@ impl App {
             SessionEndReason::PairingFailed => s.ended_pairing,
             SessionEndReason::Expired => s.ended_expired,
             SessionEndReason::Invalid => s.ended_invalid,
-            SessionEndReason::BrowserClosed => s.ended_browser,
         })
     }
 
@@ -1212,19 +1031,7 @@ impl App {
         }
         texts.extend(self.address_problem_text().map(str::to_owned));
         texts.extend(self.ended_text().map(str::to_owned));
-        if self.security_changed {
-            texts.push(self.strings().ended_security.to_owned());
-        }
-        if self.session.is_some() {
-            let (title, body) = self.availability_text();
-            texts.push(title.to_owned());
-            texts.extend(body.map(str::to_owned));
-            if let Some(Availability::Portals(portals)) = &self.availability {
-                texts.extend(portals.iter().map(|portal| portal.name().to_owned()));
-            }
-        }
         texts.extend(self.session_left(Instant::now()));
-        texts.extend(self.assurance.clone());
         texts
     }
 }
@@ -1255,20 +1062,16 @@ mod tests {
     use super::*;
     use crate::client::CallFuture;
     use sinete_agent::ipc::protocol::{
-        CertificateKind, CertificateSummary, NoticeLevel, PickRequestId, ProgramInfo, UserInfo,
+        CertificateKind, CertificateSummary, ErrorCode, NoticeLevel, PickRequestId, ProgramInfo,
+        UserInfo,
     };
-    use sinete_agent::portal::{EDGE_ALPN, Portal, TOKEN_PREFIX};
+    use sinete_agent::portal::{self, Portal, TOKEN_PREFIX};
     use sinete_agent_testkit::{
-        console::{PortalEntry, USER_CODE},
+        console::USER_CODE,
         lab::{self, Lab, LabSpec},
         pki::DEVICE_ID,
         secrets,
     };
-    // Only the portal-path test uses these, and it is Unix only.
-    #[cfg(unix)]
-    use sinete_agent::portal::PROXY_USER;
-    #[cfg(unix)]
-    use sinete_agent_testkit::{browser_client, logs};
 
     /// An agent that is never reached in these tests: update is tested by
     /// feeding it replies directly.
@@ -1427,8 +1230,6 @@ mod tests {
             Message::StartLogin,
             Message::OpenBrowser,
             Message::CopyCode,
-            Message::OpenPortal,
-            Message::ConfirmIdentity,
             Message::RetrySetup,
         ] {
             assert_eq!(app.update(message).units(), 0);
@@ -1919,10 +1720,6 @@ mod tests {
         }))
     }
 
-    fn portal_opened() -> Message {
-        reply(Call::OpenPortal, Response::PortalOpened)
-    }
-
     /// A live app paired as device `pc-1`, on the status screen.
     fn paired_app() -> App {
         let mut app = app();
@@ -1991,44 +1788,6 @@ mod tests {
     }
 
     #[test]
-    fn open_portal_shows_no_credential_and_ends_when_the_browser_closes() {
-        let mut app = paired_app();
-        // Nothing to open without a session, and only one browser at a time.
-        assert_eq!(self::app().update(Message::OpenPortal).units(), 0);
-        let _ = app.update(Message::OpenPortal);
-        assert!(matches!(app.portal, PortalView::Opening));
-        assert_eq!(app.update(Message::OpenPortal).units(), 0);
-        let _ = app.update(portal_opened());
-        assert!(matches!(app.portal, PortalView::Open));
-
-        // The browser closed: the session stays and
-        // the portal can be opened again.
-        let _ = app.update(ended(SessionEndReason::BrowserClosed));
-        assert!(matches!(app.portal, PortalView::Closed));
-        assert!(app.session.is_some());
-        assert_eq!(app.screen, Screen::Status);
-        assert_eq!(app.ended_text(), Some(Lang::PtBr.strings().ended_browser));
-        let _ = app.update(Message::OpenPortal);
-        assert!(matches!(app.portal, PortalView::Opening));
-        assert_eq!(app.ended_text(), None);
-        let _ = app.update(portal_opened());
-        assert!(matches!(app.portal, PortalView::Open));
-    }
-
-    #[test]
-    fn an_answer_that_arrives_after_the_browser_closed_is_dropped() {
-        let mut app = paired_app();
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(ended(SessionEndReason::BrowserClosed));
-        let _ = app.update(portal_opened());
-        assert!(matches!(app.portal, PortalView::Closed));
-        // Nor is an unsolicited one shown.
-        let mut app = paired_app();
-        let _ = app.update(portal_opened());
-        assert!(matches!(app.portal, PortalView::Closed));
-    }
-
-    #[test]
     fn expired_and_invalid_sessions_go_back_to_pairing_with_their_message() {
         let s = Lang::PtBr.strings();
         for (reason, text) in [
@@ -2036,15 +1795,8 @@ mod tests {
             (SessionEndReason::Invalid, s.ended_invalid),
         ] {
             let mut app = paired_app();
-            let _ = app.update(Message::OpenPortal);
-            let _ = app.update(portal_opened());
-            let _ = app.update(event(Event::AssuranceRequired {
-                confirmation_uri: "https://console.example.test/auth/reauth".into(),
-            }));
             let _ = app.update(ended(reason));
             assert!(app.session.is_none(), "{reason:?}");
-            assert!(matches!(app.portal, PortalView::Closed));
-            assert!(app.assurance.is_none());
             assert_eq!(app.screen, Screen::Login);
             assert_eq!(app.login, Login::Idle);
             assert_eq!(app.ended_text(), Some(text));
@@ -2058,67 +1810,8 @@ mod tests {
     }
 
     #[test]
-    fn assurance_required_offers_the_confirmation_page() {
-        let mut app = paired_app();
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(portal_opened());
-        let uri = "https://console.example.test/auth/reauth";
-        let _ = app.update(event(Event::AssuranceRequired {
-            confirmation_uri: uri.into(),
-        }));
-        assert_eq!(app.assurance.as_deref(), Some(uri));
-        assert!(app.live_texts().iter().any(|text| text == uri));
-        assert!(matches!(app.portal, PortalView::Open), "the browser stays");
-        assert!(app.update(Message::ConfirmIdentity).units() > 0);
-        assert!(app.error.is_none());
-        let _ = app.view();
-        // An unsafe address is refused.
-        let _ = app.update(event(Event::AssuranceRequired {
-            confirmation_uri: "file:///etc/passwd".into(),
-        }));
-        let _ = app.update(Message::ConfirmIdentity);
-        assert_eq!(app.error.as_deref(), Some(Lang::PtBr.strings().invalid_url));
-        // Closing the browser clears it.
-        let _ = app.update(ended(SessionEndReason::BrowserClosed));
-        assert!(app.assurance.is_none());
-    }
-
-    #[test]
-    fn open_portal_errors_are_shown_and_close_the_portal() {
-        let mut app = paired_app();
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(reply(
-            Call::OpenPortal,
-            Response::Error(ErrorInfo::new(
-                ErrorCode::Internal,
-                "cannot start the configured browser or its local proxy",
-            )),
-        ));
-        assert!(matches!(app.portal, PortalView::Closed));
-        assert!(app.session.is_some());
-        let error = app.error.clone().unwrap();
-        assert!(
-            error.starts_with(Lang::PtBr.strings().portal_failed),
-            "{error}"
-        );
-        // The agent no longer has a session: pair again.
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(reply(
-            Call::OpenPortal,
-            Response::Error(ErrorInfo::new(
-                ErrorCode::NotLoggedIn,
-                "pair this device first",
-            )),
-        ));
-        assert!(app.session.is_none());
-    }
-
-    #[test]
     fn nothing_the_app_shows_names_a_proxy_password() {
-        let mut app = paired_app();
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(portal_opened());
-        assert!(matches!(app.portal, PortalView::Open));
+        let app = paired_app();
         let shown = format!("{:?} {:?}", app.live_texts(), app.title());
         for word in ["password", "senha", "contraseña", "127.0.0.1"] {
             assert!(!shown.to_lowercase().contains(word), "{word} in {shown}");
@@ -2186,13 +1879,7 @@ mod tests {
             SetupError::ProfileUnreadable(profile.clone()),
             SetupError::ProfileInvalid(profile.clone()),
             SetupError::Certificate(profile.clone()),
-            SetupError::BrowserPortalCa(profile.clone()),
             SetupError::DeviceIdentity(profile.clone()),
-            SetupError::NoBrowser(profile.clone()),
-            SetupError::BrowserMissing {
-                profile: profile.clone(),
-                browser: PathBuf::from("/opt/chrome"),
-            },
             SetupError::Engine {
                 profile: profile.clone(),
                 message: "cannot generate a secure random value".into(),
@@ -2212,19 +1899,6 @@ mod tests {
             assert_eq!(app.live_identity().0, Lang::PtBr.strings().setup_title);
             let _ = app.view();
         }
-        let app = App::live(
-            Some(profile.clone()),
-            Err(SetupError::BrowserMissing {
-                profile,
-                browser: PathBuf::from("/opt/chrome"),
-            }),
-            Lang::PtBr,
-        );
-        assert!(
-            app.live_texts()
-                .iter()
-                .any(|text| text.contains("/opt/chrome"))
-        );
     }
 
     /// A live app in the first run: nothing stored in its data folder.
@@ -2341,99 +2015,6 @@ mod tests {
     }
 
     #[test]
-    fn waiting_for_an_administrator_is_one_screen_for_both_causes() {
-        let s = Lang::PtBr.strings();
-        let mut app = paired_app();
-        // Before the Sinete answers.
-        assert!(
-            app.live_texts()
-                .iter()
-                .any(|t| t == s.availability_checking)
-        );
-        assert!(!app.can_open_portal());
-        let _ = app.update(Message::Availability(Some(Availability::NotReleased)));
-        let not_released = app.live_texts();
-        assert!(not_released.iter().any(|t| t == s.waiting_title));
-        assert!(not_released.iter().any(|t| t == s.waiting_body));
-        assert!(!app.can_open_portal(), "\"Abrir portal\" is disabled");
-        let _ = app.view();
-        let _ = app.update(Message::Availability(Some(Availability::NoPortals)));
-        assert_eq!(app.live_texts(), not_released, "the person cannot tell");
-        assert!(!app.can_open_portal());
-        let _ = app.view();
-        // The session ending forgets the answer.
-        let _ = app.update(ended(SessionEndReason::Expired));
-        assert!(app.availability.is_none());
-    }
-
-    #[test]
-    fn a_computer_that_is_not_released_when_the_portal_opens_shows_the_waiting_screen() {
-        let mut app = paired_app();
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(reply(
-            Call::OpenPortal,
-            Response::Error(ErrorInfo::new(
-                ErrorCode::Internal,
-                portal::Error::DeviceNotReleased.to_string(),
-            )),
-        ));
-        assert!(matches!(app.portal, PortalView::Closed));
-        assert_eq!(app.availability, Some(Availability::NotReleased));
-        assert!(app.error.is_none(), "no raw message");
-        assert!(app.session.is_some());
-        let s = Lang::PtBr.strings();
-        assert!(app.live_texts().iter().any(|t| t == s.waiting_title));
-    }
-
-    #[test]
-    fn a_rule_that_is_still_missing_says_so_in_the_persons_words() {
-        let mut app = paired_app();
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(reply(
-            Call::OpenPortal,
-            Response::Error(ErrorInfo::new(
-                ErrorCode::Internal,
-                portal::Error::EdgeDenied(403).to_string(),
-            )),
-        ));
-        assert_eq!(
-            app.error.as_deref(),
-            Some(Lang::PtBr.strings().portal_no_access)
-        );
-        assert!(app.session.is_some());
-    }
-
-    #[test]
-    fn a_sinete_that_changed_its_security_asks_to_pair_again() {
-        let s = Lang::PtBr.strings();
-        let mut app = paired_app();
-        let _ = app.update(Message::Availability(Some(Availability::SecurityChanged)));
-        assert!(app.session.is_none());
-        assert!(app.security_changed);
-        assert!(matches!(app.portal, PortalView::Closed));
-        assert_eq!(app.live_identity().0, s.not_paired);
-        assert!(app.live_texts().iter().any(|t| t == s.ended_security));
-        let _ = app.view();
-        // "Parear de novo" asks for a new code at once and clears the notice.
-        assert!(app.update(Message::StartLogin).units() > 0);
-        assert!(!app.security_changed);
-        assert_eq!(app.login, Login::Starting);
-        assert_eq!(app.screen, Screen::Login);
-        // The same news from a refused open.
-        let mut app = paired_app();
-        let _ = app.update(Message::OpenPortal);
-        let _ = app.update(reply(
-            Call::OpenPortal,
-            Response::Error(ErrorInfo::new(
-                ErrorCode::Internal,
-                portal::Error::SecurityChanged.to_string(),
-            )),
-        ));
-        assert!(app.security_changed && app.session.is_none());
-        assert!(app.error.is_none());
-    }
-
-    #[test]
     fn every_end_of_a_session_has_words_and_offers_pairing_again() {
         let s = Lang::PtBr.strings();
         // Code expired, session ended, computer removed.
@@ -2449,51 +2030,20 @@ mod tests {
         }
     }
 
-    /// Waits for the next answer of the Sinete that `keep` accepts.
-    async fn next_availability(
-        stream: &mut (impl iced::futures::Stream<Item = Option<Availability>> + Unpin),
-        keep: impl Fn(&Availability) -> bool,
-    ) -> Availability {
-        use iced::futures::StreamExt;
-
-        tokio::time::timeout(Duration::from_secs(30), async {
-            loop {
-                match stream.next().await {
-                    Some(Some(answer)) if keep(&answer) => return answer,
-                    Some(_) => {}
-                    None => panic!("the engine stopped"),
-                }
-            }
-        })
-        .await
-        .unwrap()
-    }
-
     #[tokio::test]
     async fn a_typed_address_opens_the_engine_for_that_sinete() {
         let lab = Lab::start(lab_spec()).await;
         let typed = format!("https://{}/", lab.address());
-        let engine = setup::open_address_with(
-            lab.data_dir(),
-            &typed,
-            &[lab.browser.path().to_path_buf()],
-            Some(lab.extra_ca()),
-        )
-        .unwrap();
+        let engine =
+            setup::open_address_with(lab.data_dir(), &typed, Some(lab.extra_ca())).unwrap();
         assert_eq!(engine.address, lab.address());
     }
 
     #[tokio::test]
-    async fn the_first_run_pairs_waits_for_the_administrator_and_asks_which_portal() {
+    async fn the_first_run_pairs_through_the_typed_address() {
         use iced::futures::StreamExt;
 
-        let s = Lang::PtBr.strings();
         let lab = Lab::start(lab_spec()).await;
-        lab.console.set_released(false);
-        lab.console.set_portals(vec![
-            PortalEntry::fake("a", "Portal A"),
-            PortalEntry::fake("b", "Portal B"),
-        ]);
         let data = lab.data_dir().to_path_buf();
         let mut app = App::live(
             Some(data.clone()),
@@ -2504,14 +2054,10 @@ mod tests {
         let _ = app.update(Message::AddressChanged(lab.address().to_owned()));
 
         // What `SubmitAddress` does with the typed address, with the lab's
-        // CA (the app never takes one) and a short wait between checks.
-        let portal = Portal::open(&app.address, &data, Some(lab.extra_ca()))
-            .unwrap()
-            .with_recheck_interval(Duration::from_millis(50));
-        let engine = setup::start_portal(portal, &data, &[lab.browser.path().to_path_buf()])
-            .unwrap_or_else(|_| panic!("the engine starts"));
+        // CA (the app never takes one).
+        let portal = Portal::open(&app.address, &data, Some(lab.extra_ca())).unwrap();
+        let engine = setup::start_portal(portal);
         let mut events = Box::pin(client::events(&engine.feed));
-        let mut available = Box::pin(client::availability(&engine.availability));
         assert!(app.address_opened(Ok(engine)).units() > 0);
         assert!(!app.asks_address() && app.setup.is_none());
         assert_eq!(
@@ -2533,51 +2079,25 @@ mod tests {
             .unwrap();
         let _ = app.update(Message::Agent(event));
         assert!(app.session.is_some());
-
-        // Not released yet: the waiting screen, and no way to open.
-        let waiting = next_availability(&mut available, |a| *a == Availability::NotReleased).await;
-        let _ = app.update(Message::Availability(Some(waiting)));
-        assert!(app.live_texts().iter().any(|t| t == s.waiting_title));
-        assert!(!app.can_open_portal());
-        let _ = app.view();
-
-        // An administrator releases it; the app learns without being asked.
-        lab.console.set_released(true);
-        let several =
-            next_availability(&mut available, |a| matches!(a, Availability::Portals(_))).await;
-        let _ = app.update(Message::Availability(Some(several)));
-        let texts = app.live_texts();
-        for shown in [s.portals_title, "Portal A", "Portal B"] {
-            assert!(texts.iter().any(|t| t == shown), "{shown} in {texts:?}");
-        }
-        assert!(!app.can_open_portal(), "with several, the person picks");
-        let _ = app.view();
-
-        // A portal that is not on the list cannot be chosen; one that is
-        // starts the browser.
-        assert_eq!(app.update(Message::ChoosePortal("c".into())).units(), 0);
-        assert!(matches!(app.portal, PortalView::Closed));
-        assert!(app.update(Message::ChoosePortal("b".into())).units() > 0);
-        assert!(matches!(app.portal, PortalView::Opening));
         let _ = app.view();
         secrets::assert_absent(
             "the app's texts",
-            &format!("{:?}{:?}", app.live_texts(), app.portal),
+            &format!("{:?}", app.live_texts()),
             &lab.secrets(),
         );
     }
 
-    /// The usual lab: the agent's own ALPN and token prefix.
+    /// The usual lab: the agent's own token prefix.
     fn lab_spec() -> LabSpec {
-        LabSpec::new(EDGE_ALPN, TOKEN_PREFIX)
+        LabSpec::new(TOKEN_PREFIX)
     }
 
     /// The in-process engine for the lab's Sinete: its address, a data
     /// folder and the lab's CA (which only the lab's engine takes, never
-    /// the app), with the lab's fake browser.
-    fn lab_engine(lab: &Lab) -> Result<setup::Engine, SetupError> {
+    /// the app).
+    fn lab_engine(lab: &Lab) -> setup::Engine {
         let portal = Portal::open(lab.address(), lab.data_dir(), Some(lab.extra_ca())).unwrap();
-        setup::start_portal(portal, lab.data_dir(), &[lab.browser.path().to_path_buf()])
+        setup::start_portal(portal)
     }
 
     #[tokio::test]
@@ -2585,7 +2105,7 @@ mod tests {
         let mut spec = lab_spec();
         spec.console_origin = Some(lab::closed_origin().await);
         let lab = Lab::start(spec).await;
-        let engine = lab_engine(&lab);
+        let engine = Ok(lab_engine(&lab));
         let mut app = App::live(Some(lab.data_dir().to_path_buf()), engine, Lang::PtBr);
         assert!(app.setup.is_none(), "{:?}", app.setup);
         let _ = app.update(Message::Navigate(Screen::Login));
@@ -2617,7 +2137,7 @@ mod tests {
 
         let lab = Lab::start(lab_spec()).await;
         let origin = lab.console.origin().to_owned();
-        let engine = lab_engine(&lab).unwrap();
+        let engine = lab_engine(&lab);
         // What the app's subscription runs.
         let mut events = Box::pin(client::events(&engine.feed));
         let mut app = App::live(Some(lab.data_dir().to_path_buf()), Ok(engine), Lang::PtBr);
@@ -2650,105 +2170,5 @@ mod tests {
             panic!("expected the status, got {answer:?}");
         };
         assert_eq!(status.session.unwrap().device_id, DEVICE_ID);
-    }
-
-    /// The path the Windows app takes, with the real engine in process:
-    /// pair, open the portal (the browser is started and the engine answers
-    /// its proxy challenge), read the page through the proxy and the Edge
-    /// tunnel with the credential the browser learned over its control
-    /// channel, then close the browser and see the session end.
-    // Unix only: the fake browser reaches the control pipe through /dev/fd.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn in_process_agent_runs_the_whole_portal_path_and_the_app_shows_each_step() {
-        use iced::futures::StreamExt;
-
-        let logs = logs::capture();
-        let lab = Lab::start(lab_spec()).await;
-        let engine = lab_engine(&lab).unwrap();
-        let mut events = Box::pin(client::events(&engine.feed));
-        let mut available = Box::pin(client::availability(&engine.availability));
-        let mut app = App::live(Some(lab.data_dir().to_path_buf()), Ok(engine), Lang::PtBr);
-        let client = app.client.clone().unwrap();
-
-        // Pair.
-        let _ = app.update(Message::Navigate(Screen::Login));
-        let _ = app.update(Message::StartLogin);
-        let answer = client.call(Request::StartLogin).await;
-        let _ = app.update(Message::Replied(Call::StartLogin, answer));
-        let event = tokio::time::timeout(Duration::from_secs(60), events.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert!(matches!(event, Event::LoginCompleted(_)), "{event:?}");
-        let _ = app.update(Message::Agent(event));
-        assert!(app.session.is_some());
-
-        // The Sinete offers one portal: the app says the computer is ready
-        // and "Abrir portal" can be pressed.
-        let one =
-            next_availability(&mut available, |a| matches!(a, Availability::Portals(_))).await;
-        let _ = app.update(Message::Availability(Some(one)));
-        assert!(app.can_open_portal());
-        let texts = app.live_texts();
-        assert!(
-            texts
-                .iter()
-                .any(|text| text == Lang::PtBr.strings().ready_title),
-            "{texts:?}"
-        );
-
-        // Open the portal: the answer carries nothing secret.
-        let _ = app.update(Message::OpenPortal);
-        assert!(matches!(app.portal, PortalView::Opening));
-        let answer = client.call(Request::OpenPortal).await;
-        let _ = app.update(Message::Replied(Call::OpenPortal, answer));
-        assert!(matches!(app.portal, PortalView::Open));
-        let started = lab.browser.started().await;
-        assert!(started.profile().is_dir() && lab.browser.is_running());
-
-        // What the browser learned from the engine's answer to its proxy
-        // challenge, used to read the portal's page.
-        let proxy = lab.browser.proxy().await;
-        assert_eq!(proxy.username, PROXY_USER);
-        assert!(proxy.address.starts_with("127.0.0.1:"));
-        assert_eq!(proxy.password.len(), 16);
-        let page = browser_client::fetch_page(
-            &proxy.address,
-            Some((&proxy.username, &proxy.password)),
-            lab.pki.portal_ca_pem(),
-        )
-        .await
-        .unwrap_or_else(|reply| panic!("the proxy refused: {}", reply.head));
-        assert_eq!(page.status, 200);
-        assert_eq!(page.body, lab.portal.body());
-        assert_eq!(lab.edge.seen().len(), 1);
-        assert_eq!(lab.portal.connections(), 1);
-
-        // The user closes the browser: the session stays, the proxy goes.
-        let profile = started.profile();
-        lab.browser.quit(0);
-        let event = tokio::time::timeout(Duration::from_secs(60), events.next())
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            event,
-            Event::SessionEnded {
-                reason: SessionEndReason::BrowserClosed
-            }
-        );
-        let _ = app.update(Message::Agent(event));
-        assert!(matches!(app.portal, PortalView::Closed));
-        assert_eq!(app.ended, Some(SessionEndReason::BrowserClosed));
-        assert!(app.session.is_some());
-        assert!(!profile.exists());
-
-        // None of the secrets is on any text the app shows or logs.
-        let mut secrets = lab.secrets();
-        secrets.push(proxy.password);
-        let shown = format!("{:?}{:?}", app.live_texts(), app.portal);
-        secrets::assert_absent("the app's texts", &shown, &secrets);
-        secrets::assert_absent("the captured log lines", &logs.text(), &secrets);
     }
 }

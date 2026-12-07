@@ -1,6 +1,6 @@
 # Server crates are the workspace `default-members`; the PC-side crates are
 # built with the `pc-*` recipes (they need desktop system libraries).
-pc_crates := "-p sinete-agent -p sinete-agent-ui -p sinete-agent-testkit -p sinete-agent-fake-browser -p sinete-ksp -p sinete-pkcs11"
+pc_crates := "-p sinete-agent -p sinete-agent-ui -p sinete-agent-testkit -p sinete-ksp -p sinete-pkcs11"
 image_name := "sinete:dev"
 
 export SQLX_OFFLINE := "true"

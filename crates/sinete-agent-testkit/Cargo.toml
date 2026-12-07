@@ -1,6 +1,6 @@
 [package]
 name = "sinete-agent-testkit"
-description = "Test support for the PC-side crates: PKI, fake Console, fake Edge, fake portal and fake browser"
+description = "Test support for the PC-side crates: PKI and fake Console"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
@@ -14,7 +14,7 @@ workspace = true
 
 # Only the dev-dependencies of the PC-side crates use this crate. It never
 # depends on a Sinete crate (boundaries.rs): the agent's own constants (the
-# Edge ALPN, the token prefix) are passed in by the tests.
+# token prefix) are passed in by the tests.
 [dependencies]
 aws-lc-rs.workspace = true
 base64.workspace = true

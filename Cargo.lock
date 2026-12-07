@@ -5283,12 +5283,8 @@ version = "0.1.0-alpha.8"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
- "bytes",
  "clap",
  "http",
- "http-body-util",
- "hyper",
- "hyper-util",
  "rcgen",
  "reqwest",
  "rustls",
@@ -5299,7 +5295,6 @@ dependencies = [
  "sinete-agent-testkit",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "url",
@@ -5307,10 +5302,6 @@ dependencies = [
  "x509-cert",
  "zeroize",
 ]
-
-[[package]]
-name = "sinete-agent-fake-browser"
-version = "0.1.0-alpha.8"
 
 [[package]]
 name = "sinete-agent-testkit"

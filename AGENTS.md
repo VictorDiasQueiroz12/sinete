@@ -33,7 +33,7 @@ action does not happen.
 | `sinete-rc2-ffi` | RC2-40 compatibility for legacy PKCS#12 imports (FFI) | AGPL-3.0-only |
 | `sinete-reneg-ffi` | TLS 1.2 client over AWS-LC's libssl for portals that ask for the client certificate in a renegotiation (FFI); used by the Edge | AGPL-3.0-only |
 | `sinete` | The binary and CLI | AGPL-3.0-only |
-| `sinete-agent*`, `sinete-ksp`, `sinete-pkcs11` | PC side, including the test support crates `sinete-agent-testkit` and `sinete-agent-fake-browser` | Apache-2.0 |
+| `sinete-agent*`, `sinete-ksp`, `sinete-pkcs11` | PC side, including the test support crate `sinete-agent-testkit` | Apache-2.0 |
 
 Apache-2.0 crates must never depend on AGPL-3.0 crates. The test
 `crates/sinete/tests/boundaries.rs` enforces this and pins every edge between
