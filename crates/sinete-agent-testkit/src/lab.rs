@@ -16,12 +16,10 @@ use crate::pki::Pki;
 use crate::tempdir::TempDir;
 use crate::tokens::{DEFAULT_TTL, Tokens};
 
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "independent switches of a fixture"
-)]
 /// How a [`Lab`] is set up. Start from [`LabSpec::new`] and change fields.
 pub struct LabSpec {
+    /// Prefix of the tokens the Console issues.
+    pub token_prefix: String,
     /// Lifetime of a session, in whole seconds as the Console reports it.
     pub session_ttl: Duration,
     /// Hand the agent this address instead of the Sinete's (for example
