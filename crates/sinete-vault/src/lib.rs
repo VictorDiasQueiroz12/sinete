@@ -31,15 +31,20 @@ pub mod service;
 pub mod session;
 pub mod store;
 
-use std::{future::Future, io, net::SocketAddr};
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
 
-use axum::{Router, http::StatusCode, routing::get};
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::get;
 pub use config::{
     ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig, Installation,
     KekConfig, LoginConfig, TlsConfig, check_public_origin,
 };
 pub use custody::CustodyConfig;
-use tokio::{net::TcpListener, sync::watch};
+use tokio::net::TcpListener;
+use tokio::sync::watch;
 
 /// Default port of the `vault` process (health endpoints).
 pub const DEFAULT_PORT: u16 = 7401;

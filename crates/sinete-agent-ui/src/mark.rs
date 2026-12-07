@@ -13,7 +13,8 @@ use std::f32::consts::PI;
 
 use iced::mouse;
 use iced::widget::canvas::path::lyon_path;
-use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke, path::Arc, path::Builder};
+use iced::widget::canvas::path::{Arc, Builder};
+use iced::widget::canvas::{self, Frame, Geometry, Path, Stroke};
 use iced::widget::canvas::{LineCap, LineJoin};
 use iced::{Color, Element, Length, Point, Radians, Rectangle, Renderer, Size, Theme, Vector};
 

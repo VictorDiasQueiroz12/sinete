@@ -1,9 +1,7 @@
-use aws_lc_rs::digest::{SHA256, digest};
-use sinete_core::{
-    audit::{AuditEvent, EventKind},
-    id::ActorId,
-};
-use sqlx::{PgPool, Postgres, Transaction};
+use aws_lc_rs::digest::{self, SHA256};
+use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::id::ActorId;
+use sqlx::{PgExecutor, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use sinete_keys::a1::{CertificateContext, LocalA1Vault, SealedA1};
@@ -47,7 +45,7 @@ impl From<sqlx::Error> for KekError {
     }
 }
 
-async fn get_witness<'e>(db: impl sqlx::PgExecutor<'e>) -> Result<Option<KekWitness>, sqlx::Error> {
+async fn get_witness<'e>(db: impl PgExecutor<'e>) -> Result<Option<KekWitness>, sqlx::Error> {
     sqlx::query_as("SELECT kek_id, witness FROM custody.vault_kek_witness WHERE singleton")
         .fetch_optional(db)
         .await
@@ -373,7 +371,7 @@ pub(super) async fn write(
 
 fn fingerprint(certificate_der: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
-    let hash = digest(&SHA256, certificate_der);
+    let hash = digest::digest(&SHA256, certificate_der);
     let mut encoded = String::with_capacity(64);
     for &byte in hash.as_ref() {
         encoded.push(char::from(HEX[usize::from(byte >> 4)]));

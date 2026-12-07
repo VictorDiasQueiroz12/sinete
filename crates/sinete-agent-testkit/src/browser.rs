@@ -4,13 +4,11 @@
 //! The helper's contract (the files it reads and writes next to itself) is
 //! documented in that crate. [`FakeBrowser`] is the test's side of it.
 
-use std::{
-    env::consts::EXE_SUFFIX,
-    fs::{self, File, TryLockError},
-    path::{Path, PathBuf},
-    process::Command,
-    sync::OnceLock,
-};
+use std::env::consts::EXE_SUFFIX;
+use std::fs::{self, File, TryLockError};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
 
 use crate::wait;
 
