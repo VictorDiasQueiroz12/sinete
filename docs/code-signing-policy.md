@@ -1,7 +1,12 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io/),
-certificate by [SignPath Foundation](https://signpath.org/).
+Windows release signing uses [SignPath.io](https://about.signpath.io/) with
+a certificate from [SignPath Foundation](https://signpath.org/) once configured.
+Stable releases require Authenticode signing. While SignPath is unconfigured,
+prereleases ship `sinete-windows-x86_64-unsigned.msi`. Windows SmartScreen will
+warn. Verify its SHA-256 against `SHA256SUMS` and verify its GitHub build
+provenance with
+`gh attestation verify sinete-windows-x86_64-unsigned.msi --repo ryro-hq/sinete`.
 
 ## Roles
 
