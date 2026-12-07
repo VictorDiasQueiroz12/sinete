@@ -40,6 +40,7 @@ load = lambda path: plistlib.loads(path.read_bytes())
 app_info = load(bundle / "Info.plist")
 token_info = load(token / "Contents/Info.plist")
 assert app_info["CFBundleExecutable"] == "SinetePreview"
+assert app_info["SineteAdHocDevelopment"] is (team == "not set")
 assert token_info["CFBundleIdentifier"] == app_info["CFBundleIdentifier"] + ".token"
 extension = token_info["NSExtension"]
 assert extension["NSExtensionPointIdentifier"] == "com.apple.ctk-tokens"

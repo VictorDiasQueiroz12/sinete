@@ -4,10 +4,13 @@
 set -euo pipefail
 umask 077
 
-if [[ $# -ne 2 || $(/usr/bin/uname -s) != Darwin || $(/usr/bin/uname -m) != arm64 ]]; then
-    printf 'On a Mac with Apple Silicon, run %s <binary-directory> <output-directory>.\n' "$0" >&2
+if [[ $# -ne 3 || $(/usr/bin/uname -s) != Darwin || $(/usr/bin/uname -m) != arm64 ||
+      ( $1 != --ad-hoc-development && $1 != --developer-id ) ]]; then
+    printf 'On a Mac with Apple Silicon, run %s [--ad-hoc-development | --developer-id] <binary-directory> <output-directory>.\n' "$0" >&2
     exit 2
 fi
+mode=$1
+shift
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 repo_dir=$(cd -- "$script_dir/../.." && pwd -P)
 bin_dir=$(cd -- "$1" && pwd -P)
@@ -64,7 +67,7 @@ for size in 16 32 128 256 512; do
 done
 /usr/bin/iconutil -c icns "$stage/Sinete.iconset" -o "$bundle/Contents/Resources/Sinete.icns"
 
-# Release jobs supply this set together. Partial credentials are an error.
+# Release jobs require the complete credential set.
 secrets=(APPLE_TEAM_ID APPLE_DEVELOPER_ID_APPLICATION_P12_BASE64
     APPLE_DEVELOPER_ID_APPLICATION_P12_PASSWORD APPLE_NOTARY_KEY_ID
     APPLE_NOTARY_ISSUER_ID APPLE_NOTARY_KEY_P8_BASE64 APPLE_KEYCHAIN_PASSWORD)
@@ -81,7 +84,7 @@ cleanup() {
     /bin/rm -rf -- "$stage"
 }
 trap cleanup EXIT
-if [[ $available -ne 0 ]]; then
+if [[ $mode == --developer-id ]]; then
     if [[ $available -ne ${#secrets[@]} || ! $APPLE_TEAM_ID =~ ^[A-Z0-9]{10}$ ]]; then
         printf 'The Developer ID and notarization credentials must be configured together.\n' >&2
         exit 2
@@ -102,6 +105,12 @@ if [[ $available -ne 0 ]]; then
         exit 2
     fi
     options=(--keychain "$keychain" --timestamp --options runtime)
+else
+    if [[ $available -ne 0 ]]; then
+        printf 'Apple signing credentials supplied with the ad hoc development mode.\n' >&2
+        exit 2
+    fi
+    /usr/libexec/PlistBuddy -c 'Set :SineteAdHocDevelopment true' "$bundle/Contents/Info.plist"
 fi
 
 for plist in "$bundle/Contents/Info.plist" "$token/Contents/Info.plist"; do
