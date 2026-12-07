@@ -104,9 +104,8 @@ async fn demo() -> Result<(), sinete_agent::ipc::IpcError> {
     };
     #[cfg(target_os = "macos")]
     let (dir, verifier, _instance_guard) = {
-        use sinete_agent::ipc::IpcError;
-        use sinete_agent::ipc::paths;
         use sinete_agent::ipc::peer::MacOsDemoPeerVerifier;
+        use sinete_agent::ipc::{IpcError, paths};
 
         let (dir, session_uid) =
             paths::prepare_macos_demo_socket_dir(&paths::macos_demo_runtime_dir()?)?;
