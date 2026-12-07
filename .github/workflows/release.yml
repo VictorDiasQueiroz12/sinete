@@ -24,6 +24,7 @@ jobs:
     name: package
     permissions:
       contents: read
+      actions: read # SignPath artifact origin verification in package.yml
     uses: $/.github/workflows/package.yml
     with:
       release_tag: ${{ github.ref_name }}
@@ -51,16 +52,22 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: |
-          shopt -s nullglob
-          archives=(*.tar.gz *.zip)
-          expected=2
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            expected=4
-            test -f sinete-macos-arm64-preview.zip
-            test -f sinete-windows-x86_64-preview.zip
+          assets=(
+            "sinete-${GITHUB_REF_NAME}-x86_64-unknown-linux-gnu.tar.gz"
+            "sinete-${GITHUB_REF_NAME}-x86_64-unknown-linux-musl.tar.gz"
+            sinete-windows-x86_64.msi
+          )
+          if [[ ! -f sinete-windows-x86_64.msi ]]; then
+            echo "::error::The required signed Windows MSI is missing. Check tag protection and the release signing configuration."
+            exit 1
           fi
-          test "${#archives[@]}" -eq "$expected"
-          sha256sum -- "${archives[@]}" > SHA256SUMS
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            assets+=(sinete-macos-arm64-preview.zip sinete-windows-x86_64-preview.zip)
+          fi
+          shopt -s nullglob
+          actual=(*.tar.gz *.zip *.msi)
+          test "${#actual[@]}" -eq "${#assets[@]}"
+          sha256sum -- "${assets[@]}" > SHA256SUMS
           sha256sum --check SHA256SUMS
 
       # SBOM of the source dependency graph (Cargo.lock) for this tag.
@@ -100,9 +107,26 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows_client_validation:
+    name: approve Windows 10 and 11 validation
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: windows-client-validation
+    permissions: {}
+    steps:
+      - name: Require configured client validation
+        env:
+          CLIENT_VALIDATION_ENABLED: ${{ vars.WINDOWS_CLIENT_VALIDATION_ENABLED }}
+        run: |
+          if [[ "$CLIENT_VALIDATION_ENABLED" != true ]]; then
+            echo "::error::Configure required reviewers for windows-client-validation before enabling the client gate."
+            exit 1
+          fi
+
   publish:
     name: draft release
-    needs: attest
+    needs: windows_client_validation
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
