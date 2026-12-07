@@ -167,18 +167,35 @@ fn launch(arguments: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// The executable that acts as the launcher: `sinete-agent.exe` in the
-/// directory of the running program or, for programs the build tool puts in
-/// a `deps` directory, in its parent.
+/// Where the launcher executable may be, given the running program:
+/// `sinete-agent.exe` next to it. Only a program that runs from a build
+/// tool's `deps` directory (a test) may also use its parent, where the build
+/// puts `sinete-agent.exe`; an installed program never looks outside its own
+/// folder.
+#[cfg(any(windows, test))]
+fn launcher_candidates(current: &Path) -> Vec<std::path::PathBuf> {
+    let Some(directory) = current.parent() else {
+        return Vec::new();
+    };
+    let mut candidates = vec![directory.join("sinete-agent.exe")];
+    if directory.file_name().is_some_and(|name| name == "deps")
+        && let Some(parent) = directory.parent()
+    {
+        candidates.push(parent.join("sinete-agent.exe"));
+    }
+    candidates
+}
+
+/// The executable that acts as the launcher (see [`launcher_candidates`]).
 #[cfg(windows)]
 pub(super) fn executable() -> Result<std::path::PathBuf, super::Error> {
     let current = std::env::current_exe().map_err(|_| super::Error::Browser)?;
-    let directory = current.parent().ok_or(super::Error::Browser)?;
-    [Some(directory), directory.parent()]
+    launcher_candidates(&current)
         .into_iter()
-        .flatten()
-        .map(|dir| dir.join("sinete-agent.exe"))
-        .find(|candidate| candidate.is_file())
+        .find(|candidate| {
+            std::fs::symlink_metadata(candidate)
+                .is_ok_and(|metadata| metadata.file_type().is_file())
+        })
         .ok_or(super::Error::Browser)
 }
 
@@ -281,5 +298,25 @@ mod tests {
             check(&args(&["not-absolute"]), false, false, &temp()),
             Err(Refusal::NotAbsolute)
         );
+    }
+
+    #[test]
+    fn the_launcher_is_looked_for_one_directory_up_only_from_a_deps_folder() {
+        let at = |path: &str| launcher_candidates(Path::new(path));
+        let base = temp().join("sinete-app");
+        let installed = base.join("sinete-agent-ui.exe");
+        assert_eq!(
+            launcher_candidates(&installed),
+            vec![base.join("sinete-agent.exe")]
+        );
+        let test = base.join("deps").join("real_browser-1234.exe");
+        assert_eq!(
+            launcher_candidates(&test),
+            vec![
+                base.join("deps").join("sinete-agent.exe"),
+                base.join("sinete-agent.exe")
+            ]
+        );
+        assert!(at("").is_empty());
     }
 }
