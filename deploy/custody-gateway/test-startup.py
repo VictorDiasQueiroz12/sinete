@@ -257,7 +257,7 @@ MACHINE_FORWARDED = {
 DISCOVERY_FORWARDED = {"host", "connection", "accept"}
 LOGIN_FORWARDED = {
     "host", "connection", "content-length", "transfer-encoding", "content-type", "origin",
-    "cookie", "sec-fetch-site", "accept",
+    "cookie", "sec-fetch-site", "accept", "x-sinete-client-address",
 }
 A1_FORWARDED = {
     "host", "connection", "content-length", "transfer-encoding", "content-type", "origin",
@@ -502,6 +502,36 @@ def verify_discovery_to_vault(port, context, fixture):
     check(len(hits(fixture)) == before, "a near miss of the discovery path reached an upstream")
 
 
+def verify_client_address(gateway, project, fixture):
+    """The Vault gets the address of the TCP peer, not of the gateway's inner hop."""
+    template = ('{{(index .NetworkSettings.Networks "' + project + '_custody").IPAddress}}')
+    client = subprocess.check_output(
+        ["docker", "inspect", "--format", template, fixture], text=True, timeout=10,
+    ).strip()
+    check(client != "", "the fixture has no address on the custody network")
+    # The fixture container is the client: its address is known and not loopback.
+    script = """
+        const [host, servername, path, type] = process.argv.slice(1);
+        const request = require("node:https").request({
+            host, port: 8443, servername, path, method: "POST", rejectUnauthorized: false,
+            headers: {
+                Host: servername, "Content-Type": type, "Content-Length": 2,
+                "X-Sinete-Client-Address": "203.0.113.77",
+            },
+        }, (response) => response.pipe(process.stdout));
+        request.setTimeout(5000, () => request.destroy(new Error("timeout")));
+        request.end("{}");
+    """
+    # The Vault also limits the devices form by address when no session is live.
+    for _, path, content_type in MACHINE_ROUTES + [("POST", "/devices", FORM)]:
+        raw = subprocess.check_output(
+            ["docker", "exec", fixture, "node", "-e", script, gateway, HOST, path,
+             content_type], timeout=20,
+        )
+        sent = received_headers(json.loads(raw))
+        check(sent.get("x-sinete-client-address") == client, path, sent, client)
+
+
 def exchange_edge(port, context, hostname, edge_certificate=None):
     with socket.create_connection(("127.0.0.1", port), timeout=3) as connection:
         with context.wrap_socket(connection, server_hostname=hostname) as encrypted:
@@ -582,6 +612,7 @@ def check_routing():
 
             verify_login_to_vault(port, browser, fixture)
             verify_removed_routes(port, browser, fixture)
+            verify_client_address(gateway, project, fixture)
 
             print(f"Login routes: {CHECKS} checks passed (Vault routes, removed routes).")
         finally:

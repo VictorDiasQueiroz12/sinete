@@ -64,7 +64,7 @@ pub(super) const NATIVE_SIGN_PATH: &str = "/agent/native/sign";
 /// The discovery document an agent reads before it pairs.
 pub(super) const DISCOVERY_PATH: &str = "/.well-known/sinete";
 /// Header the gateway sets with the address it saw. Clients cannot set it: the
-/// gateway replaces it on the machine routes.
+/// gateway replaces it on the login and machine locations.
 const CLIENT_ADDRESS: &str = "x-sinete-client-address";
 /// Internal endpoint of the console's `/devices` page.
 pub(super) const DEVICES_INTERNAL_PATH: &str = "/internal/login/devices";
