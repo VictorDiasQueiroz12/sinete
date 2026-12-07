@@ -10,6 +10,7 @@ default-members = [
     "crates/sinete-proto",
     "crates/sinete-vault",
     "crates/sinete-portal",
+    "crates/sinete-reneg-ffi",
     "crates/sinete-packs",
     "crates/sinete-keys",
     "crates/sinete-site",

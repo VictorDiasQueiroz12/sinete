@@ -38,3 +38,63 @@ fn libcrypto_parses_the_public_key_of_a_generated_certificate() {
     // SAFETY: `pubkey` is a key returned above, freed once.
     unsafe { lc::EVP_PKEY_free(pubkey) };
 }
+
+/// The walk libssl makes to find the key (`ssl_cert_skip_to_spki`, then
+/// `EVP_parse_public_key`), step by step.
+#[test]
+fn the_key_is_found_where_libssl_looks_for_it() {
+    const SEQUENCE: u32 = 0x30;
+    const INTEGER: u32 = 0x02;
+    const CONTEXT_0: u32 = 0xa0;
+    let key = rcgen::KeyPair::generate().unwrap();
+    let params = rcgen::CertificateParams::new(vec!["portal.test".to_owned()]).unwrap();
+    let cert = params.self_signed(&key).unwrap();
+    let der = cert.der().to_vec();
+    let mut steps = Vec::new();
+    // SAFETY: Every CBS reads inside `der`, which outlives them; the calls
+    // follow ssl_cert_skip_to_spki.
+    let parsed = unsafe {
+        let mut buf = lc::CBS::default();
+        lc::CBS_init(&raw mut buf, der.as_ptr(), der.len());
+        let mut top = lc::CBS::default();
+        let mut tbs = lc::CBS::default();
+        let mut present = 0;
+        steps.push((
+            "certificate",
+            lc::CBS_get_asn1(&raw mut buf, &raw mut top, SEQUENCE),
+        ));
+        steps.push((
+            "tbs",
+            lc::CBS_get_asn1(&raw mut top, &raw mut tbs, SEQUENCE),
+        ));
+        steps.push((
+            "version",
+            lc::CBS_get_optional_asn1(
+                &raw mut tbs,
+                std::ptr::null_mut(),
+                &raw mut present,
+                CONTEXT_0,
+            ),
+        ));
+        steps.push((
+            "serial",
+            lc::CBS_get_asn1(&raw mut tbs, std::ptr::null_mut(), INTEGER),
+        ));
+        for name in ["signature", "issuer", "validity", "subject"] {
+            steps.push((
+                name,
+                lc::CBS_get_asn1(&raw mut tbs, std::ptr::null_mut(), SEQUENCE),
+            ));
+        }
+        let pubkey = lc::EVP_parse_public_key(&raw mut tbs);
+        let ok = !pubkey.is_null();
+        if ok {
+            lc::EVP_PKEY_free(pubkey);
+        }
+        ok
+    };
+    assert!(
+        steps.iter().all(|(_, ok)| *ok == 1) && parsed,
+        "steps {steps:?}, key parsed {parsed}"
+    );
+}
