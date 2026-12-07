@@ -13,10 +13,7 @@ use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
 
 use super::login_http::LoginSlot;
-use super::{
-    Custody, CustodyConfig, Storage, approval_permits, browser_permits, health, http, login_http,
-    parse_origin, store, tls,
-};
+use super::{Custody, CustodyConfig, Storage, health, http, login_http, store, tls};
 use crate::ConfigError;
 
 pub(crate) async fn serve(
@@ -47,10 +44,10 @@ async fn serve_intake(
     let health_address = config.health_listen;
     let oidc_files = config.oidc_files();
     let fetch = config.fetch_guard();
-    let login_permits = Arc::new(Semaphore::new(browser_permits(
+    let login_permits = Arc::new(Semaphore::new(super::browser_permits(
         config.database_max_connections,
     )));
-    let console_permits = Arc::new(Semaphore::new(approval_permits(
+    let console_permits = Arc::new(Semaphore::new(super::approval_permits(
         config.database_max_connections,
     )));
     let public_origin = config.installation.public_origin.clone().ok_or_else(|| {
@@ -59,7 +56,7 @@ async fn serve_intake(
             ConfigError::PublicOriginMissing.to_string(),
         )
     })?;
-    parse_origin(&public_origin)?;
+    super::parse_origin(&public_origin)?;
     if let Some(files) = &oidc_files {
         // A permanent mistake in the login inputs stops the Vault here instead
         // of being retried for as long as it runs.
