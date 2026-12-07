@@ -1,22 +1,26 @@
 //! A Sinete Console on loopback that answers the two pairing endpoints.
 
-use std::{
-    collections::HashMap,
-    convert::Infallible,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::collections::HashMap;
+use std::convert::Infallible;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use aws_lc_rs::digest::{SHA256, digest};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use aws_lc_rs::digest::{self, SHA256};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
-use hyper::{Request, Response, StatusCode, body::Incoming, service::service_fn};
+use hyper::body::Incoming;
+use hyper::service;
+use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
-use tokio::{net::TcpListener, task::JoinHandle};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 
-use crate::{pki::Pki, random, tokens::Tokens};
+use crate::pki::Pki;
+use crate::random;
+use crate::tokens::Tokens;
 
 /// Pairing code the Console issues (valid for the agent's code check).
 pub const USER_CODE: &str = "ABCDE-FGH23";
@@ -85,7 +89,8 @@ impl Console {
                     let Ok(tls) = acceptor.accept(tcp).await else {
                         return;
                     };
-                    let service = service_fn(move |request| answer(request, Arc::clone(&shared)));
+                    let service =
+                        service::service_fn(move |request| answer(request, Arc::clone(&shared)));
                     let _ = hyper::server::conn::http1::Builder::new()
                         .serve_connection(TokioIo::new(tls), service)
                         .await;
@@ -185,7 +190,7 @@ fn redeem(shared: &Shared, body: &serde_json::Value) -> Response<Full<Bytes>> {
     let Some(pair) = state.pairs.get_mut(pair_id) else {
         return reply(StatusCode::NOT_FOUND, &serde_json::json!({}));
     };
-    if URL_SAFE_NO_PAD.encode(digest(&SHA256, verifier.as_bytes())) != pair.challenge {
+    if URL_SAFE_NO_PAD.encode(digest::digest(&SHA256, verifier.as_bytes())) != pair.challenge {
         return reply(StatusCode::BAD_REQUEST, &serde_json::json!({}));
     }
     let token = pair

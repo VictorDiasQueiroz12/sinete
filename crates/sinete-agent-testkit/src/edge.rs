@@ -10,37 +10,30 @@
 //! is not the portal (403). A test can also script refusals the agent maps
 //! ([`Refusal`]).
 
-use std::{
-    collections::VecDeque,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicUsize, Ordering},
-    },
-    time::Duration,
-};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
-use rustls::{
-    RootCertStore, ServerConfig, crypto::aws_lc_rs::default_provider, server::WebPkiClientVerifier,
-};
-use rustls_pki_types::{CertificateDer, pem::PemObject};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpListener, TcpStream},
-    task::JoinHandle,
-    time::timeout,
-};
-use tokio_rustls::{TlsAcceptor, server::TlsStream};
-use x509_cert::{
-    Certificate,
-    der::Decode,
-    ext::pkix::{SubjectAltName, name::GeneralName},
-};
+use rustls::crypto;
+use rustls::server::WebPkiClientVerifier;
+use rustls::{RootCertStore, ServerConfig};
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+use tokio::time;
+use tokio_rustls::TlsAcceptor;
+use tokio_rustls::server::TlsStream;
+use x509_cert::Certificate;
+use x509_cert::der::Decode;
+use x509_cert::ext::pkix::SubjectAltName;
+use x509_cert::ext::pkix::name::GeneralName;
 
-use crate::{
-    pki::{PORTAL_HOST, Pki},
-    portal::FakePortal,
-    tokens::Tokens,
-};
+use crate::pki::{PORTAL_HOST, Pki};
+use crate::portal::FakePortal;
+use crate::tokens::Tokens;
 
 /// Longest the Edge waits for a client to send its request head.
 const HEAD_TIMEOUT: Duration = Duration::from_secs(20);
@@ -121,19 +114,20 @@ impl Edge {
             .unwrap();
         let verifier = WebPkiClientVerifier::builder_with_provider(
             Arc::new(roots),
-            Arc::new(default_provider()),
+            Arc::new(crypto::aws_lc_rs::default_provider()),
         )
         .build()
         .unwrap();
-        let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_client_cert_verifier(verifier)
-            .with_single_cert(
-                vec![pki.server().cert_der.clone()],
-                pki.server().key_der.clone_key(),
-            )
-            .unwrap();
+        let mut config =
+            ServerConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_client_cert_verifier(verifier)
+                .with_single_cert(
+                    vec![pki.server().cert_der.clone()],
+                    pki.server().key_der.clone_key(),
+                )
+                .unwrap();
         // An empty `alpn` makes an Edge that negotiates no protocol at all.
         config.alpn_protocols = if alpn.is_empty() {
             Vec::new()
@@ -218,7 +212,7 @@ async fn connection(tcp: TcpStream, state: Arc<State>) {
     };
     state.handshakes.fetch_add(1, Ordering::SeqCst);
     let device_id = device_id(&tls);
-    let Ok(Ok(head)) = timeout(HEAD_TIMEOUT, read_head(&mut tls)).await else {
+    let Ok(Ok(head)) = time::timeout(HEAD_TIMEOUT, read_head(&mut tls)).await else {
         return;
     };
     let (target, bearer) = parse(&head);

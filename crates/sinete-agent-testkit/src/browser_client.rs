@@ -2,16 +2,18 @@
 //! `CONNECT` with Basic credentials, then TLS to the portal through the
 //! tunnel and an HTTP request.
 
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
+use std::time::Duration;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
-use rustls::{ClientConfig, RootCertStore, crypto::aws_lc_rs::default_provider};
-use rustls_pki_types::{CertificateDer, ServerName, pem::PemObject};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    time::timeout,
-};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use rustls::crypto;
+use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, ServerName};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time;
 use tokio_rustls::TlsConnector;
 
 use crate::pki::PORTAL_HOST;
@@ -64,7 +66,7 @@ pub async fn connect(proxy: &str, credentials: Option<(&str, &str)>, target: &st
     let request = format!("CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n{authorization}\r\n");
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut head = Vec::new();
-    timeout(STEP, async {
+    time::timeout(STEP, async {
         while !head.ends_with(b"\r\n\r\n") {
             head.push(stream.read_u8().await.unwrap());
         }
@@ -86,7 +88,7 @@ pub async fn send_raw(proxy: &str, request: &str) -> String {
     let mut stream = TcpStream::connect(proxy).await.unwrap();
     stream.write_all(request.as_bytes()).await.unwrap();
     let mut head = Vec::new();
-    timeout(STEP, async {
+    time::timeout(STEP, async {
         while !head.ends_with(b"\r\n\r\n") {
             head.push(stream.read_u8().await.unwrap());
         }
@@ -127,11 +129,12 @@ pub async fn fetch_page(
     roots
         .add(CertificateDer::from_pem_slice(portal_ca_pem.as_bytes()).unwrap())
         .unwrap();
-    let config = ClientConfig::builder_with_provider(Arc::new(default_provider()))
-        .with_safe_default_protocol_versions()
-        .unwrap()
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+    let config =
+        ClientConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
     let mut tls = TlsConnector::from(Arc::new(config))
         .connect(ServerName::try_from(PORTAL_HOST).unwrap(), reply.stream)
         .await
@@ -143,7 +146,7 @@ pub async fn fetch_page(
     .await
     .unwrap();
     let mut response = Vec::new();
-    timeout(STEP, async {
+    time::timeout(STEP, async {
         // The portal closes after the response; a missing close_notify is
         // not an error for this reader.
         let _ = tls.read_to_end(&mut response).await;
