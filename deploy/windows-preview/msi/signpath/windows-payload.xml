@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
+  <parameters>
+    <parameter name="version" required="true" />
+  </parameters>
+  <zip-file>
+    <pe-file-set product-name="Sinete" product-version="${version}" company-name="Ryro">
+      <include path="sinete-agent-ui.exe" />
+      <include path="sinete-agent.exe" />
+      <include path="sinete-ksp-setup.exe" />
+      <include path="sinete_ksp.dll" />
+      <for-each>
+        <authenticode-sign hash-algorithm="sha256" />
+      </for-each>
+    </pe-file-set>
+  </zip-file>
+</artifact-configuration>

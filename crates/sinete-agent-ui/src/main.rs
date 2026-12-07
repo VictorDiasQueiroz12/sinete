@@ -81,6 +81,18 @@ fn main() -> iced::Result {
         }
     };
     tracing::info!(?launch, "start mode");
+    // Login and a Start menu launch can race. Hold the per-user lock for
+    // the app's lifetime so only one agent reconciles CurrentUser.
+    #[cfg(windows)]
+    let _installed_instance = match setup::lock_installed_instance(&launch) {
+        Ok(setup::InstalledInstance::Running) => return Ok(()),
+        Ok(setup::InstalledInstance::Locked(file)) => Some(file),
+        Ok(setup::InstalledInstance::Unmanaged) => None,
+        Err(error) => {
+            tracing::error!(%error, "cannot lock the installed app");
+            std::process::exit(1);
+        }
+    };
     let (width, height) = screens::WINDOW;
     let mut application = iced::application(
         move || app::App::boot(launch.clone()),

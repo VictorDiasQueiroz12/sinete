@@ -1,0 +1,27 @@
+# Replace the placeholders with values from a published stable release.
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.10.0.schema.json
+PackageIdentifier: Ryro.Sinete
+PackageVersion: "<stable-semver>"
+PackageLocale: en-US
+Publisher: Ryro
+PackageName: Sinete
+PackageUrl: https://github.com/ryro-hq/sinete
+License: Apache-2.0
+LicenseUrl: https://github.com/ryro-hq/sinete/blob/main/LICENSES/Apache-2.0.txt
+ShortDescription: Use company certificates from Sinete in Windows applications.
+MinimumOSVersion: 10.0.10240.0
+InstallerType: wix
+Scope: machine
+UpgradeBehavior: install
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/ryro-hq/sinete/releases/download/v<stable-semver>/sinete-windows-x86_64.msi
+    InstallerSha256: "<final-signed-msi-sha256>"
+    ProductCode: "{<msi-product-code>}"
+    AppsAndFeaturesEntries:
+      - DisplayName: Sinete
+        Publisher: Ryro
+        DisplayVersion: "<msi-product-version>"
+        UpgradeCode: "{6F1D0A7E-5C9B-4D3A-9A52-2C8E4B7F1A30}"
+ManifestType: singleton
+ManifestVersion: 1.10.0

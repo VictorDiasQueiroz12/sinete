@@ -18,7 +18,7 @@ Windows x64. Starting with alpha.3, the archives also include the
 computer. The agent no longer opens portals.
 The desktop preview UI uses simulated data. Each government portal still
 needs interoperability testing with its own certificate and account.
-See [binary releases](docs/releases.md).
+See [binary releases](docs/releases.md) and the [Code signing policy](docs/code-signing-policy.md).
 
 **Install Custody with one public hostname.** A single HTTPS gateway serves the
 console, sends sign-in (SSO) and A1 uploads to the Vault, and the console reads

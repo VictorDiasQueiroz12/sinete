@@ -137,6 +137,39 @@ pub(crate) fn default_data_dir(os: Os, var: &dyn Fn(&str) -> Option<OsString>) -
     })
 }
 
+#[cfg(windows)]
+pub(crate) enum InstalledInstance {
+    Unmanaged,
+    Running,
+    Locked(std::fs::File),
+}
+
+#[cfg(windows)]
+pub(crate) fn lock_installed_instance(launch: &Launch) -> std::io::Result<InstalledInstance> {
+    use std::fs::{self, OpenOptions, TryLockError};
+    use std::io::Error;
+
+    let managed = sinete_agent::native::WindowsInstaller::installation_marker().is_some();
+    if launch == &Launch::Demo || !managed {
+        return Ok(InstalledInstance::Unmanaged);
+    }
+    let folder = non_empty(&|name| std::env::var_os(name), "LOCALAPPDATA")
+        .map(|local| local.join("Sinete"))
+        .ok_or_else(|| Error::other("the Windows user data folder is unavailable"))?;
+    fs::create_dir_all(&folder)?;
+    let lock = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(folder.join("agent.lock"))?;
+    match lock.try_lock() {
+        Ok(()) => Ok(InstalledInstance::Locked(lock)),
+        Err(TryLockError::WouldBlock) => Ok(InstalledInstance::Running),
+        Err(TryLockError::Error(error)) => Err(error),
+    }
+}
+
 /// Why the real mode cannot start. Each case names the profile, so the
 /// screen can say which file to fix.
 #[derive(Debug, Clone, PartialEq, Eq)]

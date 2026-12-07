@@ -3,6 +3,7 @@
 //! `sinete-ksp`; this file only joins it to the agent's traits.
 
 use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use sinete_ksp::{CertificateStore, ClientIdentity, PipeServer};
@@ -16,22 +17,42 @@ use crate::ipc::IpcError;
 /// Puts the certificates into `CurrentUser\My` (key provider information
 /// pointing at the Sinete provider) and the intermediates into
 /// `CurrentUser\CA`.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone)]
 pub struct WindowsInstaller {
     store: CertificateStore,
+    marker: Option<PathBuf>,
 }
 
 impl WindowsInstaller {
     /// An installer for the current user's stores.
     #[must_use]
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            store: CertificateStore::new(),
+            marker: Self::installation_marker(),
+        }
+    }
+
+    /// The machine installation's marker when launched from the MSI folder.
+    /// The installer removes it during uninstall. ZIP builds have no marker.
+    #[must_use]
+    pub fn installation_marker() -> Option<PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let marker = exe.parent()?.join("installed");
+        marker.is_dir().then_some(marker)
+    }
+}
+
+impl Default for WindowsInstaller {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 impl Installer for WindowsInstaller {
     fn component_ready(&self) -> bool {
-        sinete_ksp::provider_available()
+        self.marker.as_ref().is_none_or(|marker| marker.is_dir())
+            && sinete_ksp::provider_available()
     }
 
     fn installed(&self) -> Result<Vec<InstalledCertificate>, InstallError> {
