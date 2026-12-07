@@ -490,6 +490,42 @@ async fn native_list_does_not_read_grants_while_the_setting_is_being_disabled(po
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_list_pages_past_unusable_candidates(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let expected = f.id_at(1).await;
+    sqlx::query(
+        "WITH earlier AS (
+             INSERT INTO custody.vault_a1_inventory
+                 (id, organization_id, label, version_id, certificate_der, envelope, fingerprint)
+             SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+                    $1, 'Unusable', gen_random_uuid(), decode('00', 'hex'), source.envelope,
+                    source.fingerprint
+             FROM generate_series(1, 129) AS n
+             CROSS JOIN custody.vault_a1_inventory AS source WHERE source.id = $2
+             RETURNING id
+         )
+         INSERT INTO custody.native_use_grants
+             (organization_id, user_id, certificate_id, confirmation, active, revision)
+         SELECT $1, $3, id, 'provider_session', TRUE, 1 FROM earlier",
+    )
+    .bind(f.organization)
+    .bind(f.cert)
+    .bind(f.user)
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+
+    let reply = f.list().await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let listing = reply.json();
+    let certificates = listing["certificates"].as_array().unwrap();
+    assert_eq!(certificates.len(), 1);
+    assert_eq!(certificates[0]["id"], expected);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_list_of_an_unreleased_or_revoked_device_is_empty_or_401(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

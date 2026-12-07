@@ -13,6 +13,7 @@ use super::proof::{self, Access, Proof, Session};
 use super::shared::{self, Failure, Selected};
 
 const MAX_CERTIFICATES: usize = 128;
+const LIST_BATCH_SIZE: i64 = 128;
 const MAX_RESPONSE_CERTIFICATE_BYTES: usize = 3 * 1024 * 1024;
 /// Match the maximum chain produced by the A1 importer, including the leaf.
 const MAX_LIST_CHAIN_BYTES: i64 = 256 * 1024;
@@ -193,51 +194,60 @@ async fn list_certificates(
     session: &Session,
 ) -> Result<Vec<Entry>, Failure> {
     let now = u64::try_from(shared::now_seconds()).map_err(shared::unavailable)?;
-    let rows: Vec<ListedRow> = sqlx::query_as(
-        "SELECT cert.id, cert.version_id, grant_row.id AS grant_id, grant_row.revision, cert.label, cert.certificate_der,
-                CASE WHEN COALESCE(pg_catalog.array_ndims(cert.certificate_intermediates), 1) = 1
-                     AND COALESCE(pg_catalog.array_lower(cert.certificate_intermediates, 1), 1) = 1
-                     AND (SELECT pg_catalog.octet_length(cert.certificate_der)
-                                 + COALESCE(pg_catalog.sum(pg_catalog.octet_length(issuer.der)), 0)
-                          FROM pg_catalog.unnest(cert.certificate_intermediates) AS issuer(der)
-                          HAVING pg_catalog.count(*) = pg_catalog.count(issuer.der)) <= $4
-                     THEN cert.certificate_intermediates END AS certificate_intermediates,
-                grant_row.ready
-         FROM custody.vault_a1_inventory AS cert
-         JOIN LATERAL (
-             SELECT g.id, g.revision,
-                    (g.confirmation = 'provider_session'
-                     OR COALESCE($3 > pg_catalog.transaction_timestamp(), FALSE)) AS ready
-             FROM custody.preferred_native_use_rule(cert.organization_id, $2, cert.id) AS g
-         ) AS grant_row ON TRUE
-         WHERE cert.organization_id = $1
-         ORDER BY cert.id LIMIT $5",
-    )
-    .bind(session.organization_id)
-    .bind(session.user_id)
-    .bind(session.use_confirmed_until)
-    .bind(MAX_LIST_CHAIN_BYTES)
-    .bind(i64::try_from(MAX_CERTIFICATES + 1).map_err(shared::unavailable)?)
-    .fetch_all(&mut **tx)
-    .await
-    .map_err(shared::unavailable)?;
     let mut entries = Vec::new();
     let mut chain_bytes = 0_usize;
     let mut skipped = false;
-    for row in rows {
-        let Some(entry) = row.entry(now) else {
-            skipped = true;
-            continue;
-        };
-        if entries.len() == MAX_CERTIFICATES {
-            // Too many to list whole: refuse rather than hide some.
-            return Err(Failure::Unavailable);
+    let mut after = None;
+    loop {
+        let rows: Vec<ListedRow> = sqlx::query_as(
+            "SELECT cert.id, cert.version_id, grant_row.id AS grant_id, grant_row.revision, cert.label, cert.certificate_der,
+                    CASE WHEN COALESCE(pg_catalog.array_ndims(cert.certificate_intermediates), 1) = 1
+                         AND COALESCE(pg_catalog.array_lower(cert.certificate_intermediates, 1), 1) = 1
+                         AND (SELECT pg_catalog.octet_length(cert.certificate_der)
+                                     + COALESCE(pg_catalog.sum(pg_catalog.octet_length(issuer.der)), 0)
+                              FROM pg_catalog.unnest(cert.certificate_intermediates) AS issuer(der)
+                              HAVING pg_catalog.count(*) = pg_catalog.count(issuer.der)) <= $4
+                         THEN cert.certificate_intermediates END AS certificate_intermediates,
+                    grant_row.ready
+             FROM custody.vault_a1_inventory AS cert
+             JOIN LATERAL (
+                 SELECT g.id, g.revision,
+                        (g.confirmation = 'provider_session'
+                         OR COALESCE($3 > pg_catalog.transaction_timestamp(), FALSE)) AS ready
+                 FROM custody.preferred_native_use_rule(cert.organization_id, $2, cert.id) AS g
+             ) AS grant_row ON TRUE
+             WHERE cert.organization_id = $1 AND ($6::uuid IS NULL OR cert.id > $6)
+             ORDER BY cert.id LIMIT $5",
+        )
+        .bind(session.organization_id)
+        .bind(session.user_id)
+        .bind(session.use_confirmed_until)
+        .bind(MAX_LIST_CHAIN_BYTES)
+        .bind(LIST_BATCH_SIZE)
+        .bind(after)
+        .fetch_all(&mut **tx)
+        .await
+        .map_err(shared::unavailable)?;
+        let last_batch = rows.len() < LIST_BATCH_SIZE as usize;
+        for row in rows {
+            after = Some(row.id);
+            let Some(entry) = row.entry(now) else {
+                skipped = true;
+                continue;
+            };
+            if entries.len() == MAX_CERTIFICATES {
+                // Too many to list whole: refuse rather than hide some.
+                return Err(Failure::Unavailable);
+            }
+            chain_bytes += entry.chain.iter().map(String::len).sum::<usize>();
+            if chain_bytes > MAX_RESPONSE_CERTIFICATE_BYTES {
+                return Err(Failure::Unavailable);
+            }
+            entries.push(entry);
         }
-        chain_bytes += entry.chain.iter().map(String::len).sum::<usize>();
-        if chain_bytes > MAX_RESPONSE_CERTIFICATE_BYTES {
-            return Err(Failure::Unavailable);
+        if last_batch {
+            break;
         }
-        entries.push(entry);
     }
     if skipped {
         tracing::debug!("ignored unusable certificate material during native listing");
