@@ -13,7 +13,7 @@ use std::io;
 use std::os::windows::io::AsRawHandle;
 use std::ptr;
 
-use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::net::windows::named_pipe::{NamedPipeServer, PipeMode, ServerOptions};
 
 use crate::ffi::{
     self, ConvertStringSecurityDescriptorToSecurityDescriptorW, LocalFree, SECURITY_ATTRIBUTES,
@@ -22,7 +22,7 @@ use crate::identity::{self, ClientIdentity};
 
 /// `SDDL_REVISION_1`.
 const SDDL_REVISION_1: u32 = 1;
-/// Size of each direction's buffer. A frame is at most 64 KiB.
+/// Buffer capacity per direction. Responses can span multiple reads.
 const BUFFER_SIZE: u32 = 64 * 1024;
 
 /// The agent's pipe: one instance waiting for a client at all times.
@@ -70,15 +70,22 @@ fn instance(name: &str, sid: &str, first: bool) -> io::Result<NamedPipeServer> {
     };
     let mut options = ServerOptions::new();
     options
+        .pipe_mode(PipeMode::Message)
         .first_pipe_instance(first)
         .reject_remote_clients(true)
         .in_buffer_size(BUFFER_SIZE)
         .out_buffer_size(BUFFER_SIZE);
     // SAFETY: `attributes` is a valid `SECURITY_ATTRIBUTES` whose descriptor
     // lives until after the call; the system copies it into the pipe.
-    unsafe {
+    let pipe = unsafe {
         options.create_with_security_attributes_raw(name, (&raw mut attributes).cast::<c_void>())
+    }?;
+    // Use byte reads on both handles. Tokio may read only part of a
+    // message, while framing preserves the length of each request.
+    if !ffi::set_pipe_mode(&pipe, 0) {
+        return Err(io::Error::last_os_error());
     }
+    Ok(pipe)
 }
 
 impl PipeServer {
@@ -146,6 +153,7 @@ mod tests {
         let sid = ffi::current_user_sid().unwrap();
         let path = format!(r"\\.\pipe\sinete-cancel-test-{}", std::process::id());
         let server = instance(&path, &sid, true).unwrap();
+        assert_eq!(server.info().unwrap().mode, PipeMode::Message);
         let _client = OpenOptions::new()
             .read(true)
             .write(true)

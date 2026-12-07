@@ -393,6 +393,15 @@ fn the_client_reports_what_the_agent_refuses_and_an_absent_agent() {
 }
 
 #[test]
+fn message_type_pipe_delivers_a_chain_across_partial_reads() {
+    let pki = pki();
+    let id = random_id();
+    let chain = vec![pki.leaf_der, vec![0_u8; 150 * 1024]];
+    let _agent = FakeAgent::start(&id, pki.leaf_key, &chain);
+    assert_eq!(client::chain(&id).unwrap(), chain);
+}
+
+#[test]
 fn the_client_refuses_a_pipe_hosted_by_an_unexpected_image() {
     let pki = pki();
     let agent = FakeAgent::start(
