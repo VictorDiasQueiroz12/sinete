@@ -4,9 +4,12 @@
 #   docker compose run --rm dev just check       dev toolbox (target "dev")
 
 FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS base
-# aws-lc-sys builds its C code with the system compiler.
+# aws-lc-sys builds AWS-LC (libcrypto and, for the Edge's renegotiating
+# connector, libssl) with the system compiler and CMake, and generates the
+# libssl bindings with bindgen, which needs libclang and clang's own headers
+# (stddef.h).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends cmake perl \
+ && apt-get install -y --no-install-recommends cmake make perl g++ clang libclang-dev \
  && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rustfmt clippy
 
@@ -30,6 +33,13 @@ RUN cargo install --locked cargo-auditable@0.7.7 \
 # The build never talks to a database: sqlx uses the committed `.sqlx/` data.
 ARG CARGO_BUILD_JOBS
 ENV SQLX_OFFLINE=true
+# AWS-LC's libssl is C++ and musl-tools has no C++ compiler. The host g++
+# compiles it (libssl needs no C++ runtime: no exceptions, no RTTI, no STL
+# objects), without glibc's fortified libc calls, which musl does not have.
+ENV CXX_x86_64_unknown_linux_musl=g++ \
+    CXX_aarch64_unknown_linux_musl=g++ \
+    CXXFLAGS_x86_64_unknown_linux_musl=-U_FORTIFY_SOURCE \
+    CXXFLAGS_aarch64_unknown_linux_musl=-U_FORTIFY_SOURCE
 WORKDIR /src
 COPY . .
 # A shared target directory can contain objects newer than source files from

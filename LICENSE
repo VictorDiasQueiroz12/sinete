@@ -4,7 +4,8 @@ own in its Cargo.toml.
 AGPL-3.0-only (LICENSES/AGPL-3.0-only.txt)
   The server: crates/sinete, crates/sinete-vault, crates/sinete-portal,
   crates/sinete-site, crates/sinete-db, crates/sinete-rc2-ffi,
-  crates/sinete-tasks, crates/sinete-packs, crates/sinete-keys.
+  crates/sinete-reneg-ffi, crates/sinete-tasks, crates/sinete-packs,
+  crates/sinete-keys.
   It is also the license of every file in this repository that is not listed
   under Apache-2.0 below, such as documentation, deployment files and country
   packs.
