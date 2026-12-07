@@ -2412,3 +2412,73 @@ async fn the_portal_list_has_a_budget_per_device(pool: PgPool) {
     let reply = ask("PC-2", &first, "198.51.100.202".to_owned()).await;
     assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
 }
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn one_person_cannot_leave_more_than_five_computers_waiting(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let other = h.seed(&Seed::new()).await;
+    for index in 1..=5 {
+        pair_unreleased(&h, &app, &person, &format!("PC-{index}")).await;
+    }
+
+    // The sixth is refused with a reason, and nothing of it is kept: not the
+    // device, not the event, and the pairing stays unconfirmed.
+    let sixth = begin_pairing(&h, &app, "PC-6").await;
+    let reply = approve(&h, &app, &person, &sixth).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert!(reply.body.contains("Too many of your computers"));
+    assert_eq!(h.count("custody.devices").await, 5);
+    assert_eq!(device_events(&h, "console.device.approved").await, 5);
+    assert_eq!(
+        redeem(&h, &app, &sixth.id, &sixth.verifier).await.status,
+        StatusCode::ACCEPTED,
+        "the pairing was not bound to the session"
+    );
+
+    // A computer already waiting can be confirmed again at the limit.
+    let again = begin_pairing(&h, &app, "PC-1").await;
+    assert_eq!(
+        approve(&h, &app, &person, &again).await.status,
+        StatusCode::SEE_OTHER
+    );
+    // Another person has their own allowance.
+    pair_unreleased(&h, &app, &other, "PC-7").await;
+    // Releasing one makes room.
+    release(&h, "PC-2").await;
+    let reply = approve(&h, &app, &person, &sixth).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(h.count("custody.devices").await, 7);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn confirming_an_old_computer_again_does_not_reorder_the_waiting_list(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let admin = administrator(&h).await;
+    for label in ["PC-1", "PC-2", "PC-3"] {
+        pair_unreleased(&h, &app, &person, label).await;
+    }
+    let waiting = || async {
+        let body = devices_reply(&h, &app, &admin.cookie).await.json();
+        body["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["device_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![dev("PC-3"), dev("PC-2"), dev("PC-1")];
+    assert_eq!(waiting().await, expected, "newest first");
+
+    // The oldest computer is confirmed again: its confirmation time moves, its
+    // place does not.
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    assert_eq!(
+        approve(&h, &app, &person, &pairing).await.status,
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(waiting().await, expected);
+}

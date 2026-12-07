@@ -78,6 +78,43 @@ pub(crate) struct Devices {
     pub(crate) released: Vec<Listed>,
 }
 
+/// Fails with [`PairingError::TooManyWaiting`] when `person` already has
+/// [`MAX_WAITING_PER_USER`](super::pairing::MAX_WAITING_PER_USER) computers other
+/// than `device` that they confirmed and nobody released or revoked. A computer
+/// the person confirmed before is not counted against itself, so confirming it
+/// again always works. Takes a lock on the person's count, so two confirmations
+/// at once cannot both pass.
+///
+/// # Errors
+/// [`PairingError::TooManyWaiting`]; storage errors.
+pub(crate) async fn require_room_to_wait(
+    tx: &mut Transaction<'_, Postgres>,
+    organization: Uuid,
+    person: Uuid,
+    device: &str,
+) -> Result<(), PairingError> {
+    sqlx::query(
+        "SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended($1::text, 0))",
+    )
+    .bind(person.to_string())
+    .execute(&mut **tx)
+    .await?;
+    let waiting: i64 = sqlx::query_scalar(
+        "SELECT pg_catalog.count(*) FROM custody.devices
+         WHERE organization_id = $1 AND first_paired_by = $2 AND device_id <> $3
+           AND released_at IS NULL AND revoked_at IS NULL",
+    )
+    .bind(organization)
+    .bind(person)
+    .bind(device)
+    .fetch_one(&mut **tx)
+    .await?;
+    if waiting >= super::pairing::MAX_WAITING_PER_USER {
+        return Err(PairingError::TooManyWaiting);
+    }
+    Ok(())
+}
+
 /// Records that `person` confirmed the code of `key`'s device.
 ///
 /// A new key is inserted as waiting for release. A key that is already
@@ -250,7 +287,9 @@ pub(crate) async fn revoke(
 }
 
 /// The devices of `organization` for the Computadores page, newest first, at
-/// most 200 of each list.
+/// most 200 of each list. The waiting list is ordered by when each device was
+/// first confirmed, which a later confirmation does not change, so confirming an
+/// old device again cannot push the others down the list.
 ///
 /// # Errors
 /// Storage errors.
@@ -265,7 +304,7 @@ pub(crate) async fn listing(
          JOIN custody.console_users AS u
            ON u.organization_id = d.organization_id AND u.id = d.first_paired_by
          WHERE d.organization_id = $1 AND d.released_at IS NULL AND d.revoked_at IS NULL
-         ORDER BY d.paired_at DESC, d.device_id LIMIT $2",
+         ORDER BY d.first_paired_at DESC, d.device_id LIMIT $2",
     )
     .bind(organization)
     .bind(LIST_LIMIT)

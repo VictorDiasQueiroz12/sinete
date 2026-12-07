@@ -212,6 +212,9 @@ enum Refusal {
     Unauthorized,
     /// The form is for another session than the cookie's. `409`.
     Conflict,
+    /// The person already has the most computers waiting for release. `409`,
+    /// and the body says what to do.
+    WaitingFull,
     /// The body is over the limit. `413`.
     TooLarge,
     /// The client took too long to send the body. `408`.
@@ -235,7 +238,7 @@ impl IntoResponse for Refusal {
             Self::Input => StatusCode::BAD_REQUEST,
             Self::Forbidden | Self::AssuranceRequired => StatusCode::FORBIDDEN,
             Self::Unauthorized => StatusCode::UNAUTHORIZED,
-            Self::Conflict => StatusCode::CONFLICT,
+            Self::Conflict | Self::WaitingFull => StatusCode::CONFLICT,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
             Self::TooManyRequests | Self::Busy => StatusCode::TOO_MANY_REQUESTS,
@@ -244,6 +247,9 @@ impl IntoResponse for Refusal {
         };
         let text = match self {
             Self::AssuranceRequired => "Confirm your identity again to continue.",
+            Self::WaitingFull => {
+                "Too many of your computers wait for release. Ask an administrator to release or revoke some."
+            }
             _ => status.canonical_reason().unwrap_or("error"),
         };
         let mut response = (status, text).into_response();
@@ -285,6 +291,7 @@ impl From<PairingError> for Refusal {
     fn from(error: PairingError) -> Self {
         match error {
             PairingError::Input => Self::Input,
+            PairingError::TooManyWaiting => Self::WaitingFull,
             PairingError::Random | PairingError::Certificate => {
                 tracing::error!(error = %error, "vault pairing operation failed");
                 Self::Internal
@@ -321,7 +328,7 @@ impl From<sqlx::Error> for Refusal {
 impl From<PairingError> for InternalError {
     fn from(error: PairingError) -> Self {
         match error {
-            PairingError::Input => Self::InvalidRequest,
+            PairingError::Input | PairingError::TooManyWaiting => Self::InvalidRequest,
             PairingError::Random | PairingError::Certificate => Self::Unavailable,
             PairingError::Login(error) => error.into(),
         }

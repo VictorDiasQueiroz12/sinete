@@ -36,6 +36,10 @@ use super::{LoginError, devices, store};
 
 /// Prefix of an agent session token.
 pub(crate) const TOKEN_PREFIX: &str = "sat.";
+/// Most computers one person may have confirmed that nobody released or revoked
+/// yet. Past it a further confirmation is refused until an administrator
+/// releases or revokes one, so one account cannot fill the administrators' list.
+pub(crate) const MAX_WAITING_PER_USER: i64 = 5;
 /// The characters of a user code: no `0`, `1`, `I` or `O`.
 const PAIRING_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -54,6 +58,10 @@ pub(crate) enum PairingError {
     /// The device certificate could not be signed.
     #[error("could not issue the device certificate")]
     Certificate,
+    /// The person already has [`MAX_WAITING_PER_USER`] computers waiting for
+    /// release.
+    #[error("too many computers wait for release")]
+    TooManyWaiting,
     /// The login storage or the ledger refused the operation.
     #[error(transparent)]
     Login(#[from] LoginError),
@@ -416,7 +424,10 @@ pub(crate) async fn review(
 /// longer qualifies.
 ///
 /// # Errors
-/// [`PairingError::Input`] for a malformed code; storage and audit errors.
+/// [`PairingError::Input`] for a malformed code;
+/// [`PairingError::TooManyWaiting`] when the person already has
+/// [`MAX_WAITING_PER_USER`] other computers waiting for release (the caller
+/// must roll back); storage and audit errors.
 pub(crate) async fn approve(
     tx: &mut Transaction<'_, Postgres>,
     browser: Browser,
@@ -465,6 +476,8 @@ pub(crate) async fn approve(
     if key.id() != device {
         return Err(PairingError::Input);
     }
+    // Refusing here rolls the binding above back with the caller's transaction.
+    devices::require_room_to_wait(tx, browser.organization, browser.user, &device).await?;
     devices::record_pairing(
         tx,
         browser.organization,
