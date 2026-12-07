@@ -24,7 +24,7 @@ jobs:
     name: package
     permissions:
       contents: read
-    uses: ./.github/workflows/package.yml
+    uses: $/.github/workflows/package.yml
     with:
       release_tag: ${{ github.ref_name }}
 
