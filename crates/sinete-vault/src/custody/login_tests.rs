@@ -2354,5 +2354,6 @@ async fn an_administrator_whose_link_moved_on_stays_signed_in_without_a_role(poo
 }
 
 mod admin_tests;
+mod native;
 mod pairing;
 mod passkey_tests;

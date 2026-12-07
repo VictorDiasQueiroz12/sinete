@@ -4,6 +4,10 @@
 pub enum EventKind {
     /// A certificate signed something (TLS handshake, token or document).
     CertificateUsed,
+    /// A certificate signed a digest for a computer's operating system store
+    /// (the native path). It records the person, the computer and the digest's
+    /// hash, and no host: the Vault is never told one.
+    CertificateUsedNative,
     /// A policy denied a use of a certificate.
     PolicyDenied,
     /// A proxied session to a portal was opened.
@@ -34,6 +38,7 @@ impl EventKind {
     pub const fn name(self) -> &'static str {
         match self {
             Self::CertificateUsed => "sinete.certificate.used",
+            Self::CertificateUsedNative => "sinete.certificate.used_native",
             Self::PolicyDenied => "sinete.policy.denied",
             Self::SessionOpened => "sinete.session.opened",
             Self::RequestForwarded => "sinete.request.forwarded",
@@ -53,6 +58,7 @@ impl EventKind {
     pub fn from_name(name: &str) -> Option<Self> {
         [
             Self::CertificateUsed,
+            Self::CertificateUsedNative,
             Self::PolicyDenied,
             Self::SessionOpened,
             Self::RequestForwarded,
