@@ -1,0 +1,47 @@
+# Spike S0w of plan 0006: register the Sinete CNG key storage provider on a
+# Windows runner and watch Chrome and Edge call it. Disposable VM, runs as an
+# administrator, removes everything it adds. Not a required check.
+name: spike s0w
+
+on:
+  pull_request:
+    paths:
+      - crates/sinete-ksp/**
+      - .github/workflows/spike-s0w.yml
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows:
+    name: spike s0w (windows)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain (rust-toolchain.toml)
+        shell: bash
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - name: Build the KSP DLL (unsigned)
+        shell: bash
+        run: cargo build --locked --release -p sinete-ksp
+      - name: Register, sign, bind a certificate, run Chrome and Edge, unregister
+        shell: pwsh
+        env:
+          S0W_DLL: target/release/sinete_ksp.dll
+        run: ./crates/sinete-ksp/spike/s0w.ps1
