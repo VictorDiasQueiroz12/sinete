@@ -1,7 +1,7 @@
 # Threat model
 
 Working draft, reviewed on significant changes using STRIDE. Covers phase 0
-integration and the Custody OIDC policy introduced in alpha.3.
+integration, Custody OIDC and alpha.9 native signing.
 
 ## Assets
 
@@ -65,7 +65,7 @@ compromise scenarios below use the Workspace passkey and quorum controls.
 
 | Compromised | Attacker can | What limits the damage |
 |---|---|---|
-| User's PC | Use that user's sessions, within that user's rules and hours | The key is never on the PC. Device certificate plus session token, both revocable; periodic reauthentication; full history |
+| User's PC | Use the person's authorized certificates while their session and device remain active | The certificate key stays in the Vault. Native requests need the session and device proof, pass grant and budget checks, and commit a ledger event. Revocation ends further use |
 | Edge | Request signatures for users with active sessions, within what rules allow; read and alter proxied traffic in clear | The vault verifies every user token itself. The edge holds no certificate keys; its role cannot read keys or policies |
 | Console | See configuration, metadata and history the console role allows; insert a passkey row for an administrator, which does not count toward a quorum (see residual risks) | No keys; the vault applies changes only with a quorum of admin passkey signatures it verifies itself |
 | SSO provider | Log in to the console as an employee | The Sinete passkey is still required to administer; group claims never grant the admin role |
@@ -112,23 +112,11 @@ ledger event, and an unseal that cannot be recorded seals again.
 
 ### Edge: device mTLS and session token (`sinete_portal::identity`, `signer`)
 
-The agent connects with a client certificate from the organization's device
-CA (`urn:sinete:device:<id>`, optional TPM-attested policy OID, CRLs) and
-sends the Sinete session token in `Proxy-Authorization`; the vault verifies
-the token again on every `Sign`. The edge mints portal leaves with the
-company CA and asks the vault to sign each TLS client handshake.
-
-The optional Custody agent profile routes the exact device ALPN and public
-hostname through the gateway to Edge. Edge authenticates the outer TLS client.
-The CLI opens a browser pairing challenge and redeems it once using a private
-verifier. The Vault binds that credential to the exact device and live SSO
-session and checks the current user, application, host, certificate version
-and published grant for every TLS signature. The independent A1 wrapping
-key is mounted only in the Vault. A person with access to the Edge portal CA
-private key can impersonate sites to clients trusting that CA. Scope trust to
-the isolated browser or the managed clients used for this purpose. The profile
-protects subsequent uses after revocation. A portal can still accept a cookie
-from a session that it created before revocation.
+The optional Edge process authenticates an outer TLS client with a device
+certificate (`urn:sinete:device:<id>`) and a session token. The Vault checks
+the token, active user, application, host, certificate version and portal
+grant for each TLS signature. Edge's ALPN route is dormant for native use
+and the Custody chart leaves it disabled by default.
 
 | | Threat | Mitigation | Residual |
 |---|---|---|---|
@@ -138,6 +126,27 @@ from a session that it created before revocation.
 | I | Recorded bodies contain credentials and personal data | Per-session DEK, AES-256-GCM, object key and header as AAD; cookies and authorization headers stored as SHA-256 | The company CA key is a file in the edge (development only, `ca.rs`); with it an attacker can impersonate portals to PCs that trust the CA |
 | D | Floods of tunnels or large bodies | Body limits (413), vault timeouts, `Sign` never retried; HPA | No per-user rate limit on the edge yet |
 | E | A PC reaches portals outside the policy | Only listed hosts are tunneled with a certificate; observation mode records unlisted hosts without one | Observation mode tunnels unlisted hosts of the observed domains (no certificate) |
+
+### Windows native certificates and Vault signing
+
+```text
+Windows browser (CNG KSP) ── per-user pipe ──▶ agent ── HTTPS ──▶ gateway ── mTLS ──▶ Vault
+```
+
+The Vault checks the organization switch, device release, live provider
+session and the applicable certificate grant. A successful signature
+requires the ledger transaction to commit. The ledger records the person,
+device, certificate version, scheme, digest hash and time, plus any program
+claim from the agent.
+
+| | Threat | Mitigation | Residual |
+|---|---|---|---|
+| T/E | A bug in the KSP DLL affects the browser process that loads it | The CNG provider forwards supported RSA digest requests over the pipe and holds no certificate private key | The DLL runs with the browser's privileges. A provider fault can disrupt or compromise that process |
+| S | Another process connects to the named pipe or claims to be a browser | The pipe rejects remote clients and its ACL allows the user and LocalSystem. The agent checks the peer's user and uses the executable name and verified publisher to classify browsers | A process under the same user can invoke the OS signing API. Publisher and executable identity do not establish what a site asked to sign |
+| E | A local program requests signatures after a user approves one | Verified browsers get a ten-minute window per certificate and browser identity. Other programs prompt each time. Denial, timeout and session end close access. The Vault independently checks the grant's SSO confirmation | An approved browser can request further signatures inside its window. The agent and Vault receive a digest without the destination site |
+| S/T | A bearer token is stolen or a native request is modified or replayed | Each request is bound to its route and fields, the session token hash, the device id, a timestamp and a random nonce by the paired P-256 key. The Vault checks freshness and consumes the nonce in Postgres | Alpha.9 stores the device key in a user-readable file. Malware with both the key and a live token can make fresh requests |
+| D | An authorized signer or an HTTP flood exhausts service capacity | Signature limits are 60 per minute and 2,000 per UTC day for each person and certificate, and for each person and device. The native routes also share HTTP request limits per address and per device | An authorized caller can consume its allowance and delay legitimate work |
+| T/E | A tampered installer or DLL runs with elevated or browser privileges | Obtain the MSI from the official release and verify its SHA-256 against the published checksums before approving elevation | Alpha.9 ships without Authenticode signatures. Expect a SmartScreen warning. The checksum depends on the integrity of the release channel, and managed Windows policy may block execution |
 
 ### Console: browser security, OIDC and quorum (`sinete_site`, `sinete_vault`)
 
@@ -275,15 +284,6 @@ yet).
    operators should treat the ledger as holding what the portal puts in URLs.
    Events of a third-party pass-through host carry `passthrough_for`, so the
    audit can tell a captcha host from the application's own host.
-10. **The agent forgets the Edge CA on `UnknownIssuer`.** When the Edge's
-   certificate no longer chains to the CA stored at pairing (or its signature
-   fails), the agent reports that the Sinete changed its security settings
-   and deletes the stored settings, so the next pairing starts again. It does
-   not refetch the CA itself: that needs the discovery document over verified
-   HTTPS and a new pairing approved by the user, and a silent refetch would
-   let whoever can present a certificate replace the pin. The cost is one
-   re-pairing after a legitimate CA rotation, which the product accepts.
-
 ## Out of scope for 1.0
 
 - A3 certificates on tokens or smart cards (the key cannot leave the hardware).

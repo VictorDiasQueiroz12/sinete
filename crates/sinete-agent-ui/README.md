@@ -8,9 +8,8 @@ It runs as the user in one of two explicit modes:
   `sinete_agent::service::PortalHandler`) in its own process and calls it
   directly, with no socket. The person types only the address of their
   Sinete; the app discovers the rest and pairs the computer with a code the
-  person confirms in the Sinete. The app opens no portal. It never shows
-  simulated data: if the data folder, the device identity or the Sinete fail,
-  the screen says so, with the folder path.
+  person confirms in the Sinete. On Windows, the installed app syncs native
+  certificates. Setup failures appear in the status screen.
 - **Demo** (`--demo`): simulated data, with pairing disabled. On macOS and Linux it talks to the demo service
   (`sinete-agent --demo`) over its OS-authenticated socket
   (`$TMPDIR/sinete-demo/agent.sock` on macOS,
@@ -67,13 +66,10 @@ because its agent has no usage, notices or pause yet. What the person sees:
   countdown, and the Sinete's *Computadores* page, which opens in the
   default browser by itself (and with *Abrir Sinete*; *Copiar código* copies
   the code). A refused or expired code returns here with a message.
-- *Paired*: device id and time left in the session.
-- *Ended*: an expired or invalidated session (for example, an administrator
-  removed the computer) returns to pairing; the button reads *Parear de novo*
-  and asks for a new code at once.
-
-The screens of the native certificate (the organization, the certificates by
-name, the computer's state) come with plan 0006.
+- *Paired*: organization and person, whether the computer is released, and
+  the authorized certificates by name and expiry.
+- *Ended*: an expired or revoked session returns to pairing. Signing out
+  removes the installed certificates from the user's store.
 
 The theme is the brand's "Tinta e lacre" (`src/theme.rs`, see
 `assets/brand/README.md`). The mark and the line icons are drawn with the
