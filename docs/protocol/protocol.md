@@ -1395,7 +1395,9 @@ every refusal after the first:
 
 A refusal of 2 to 5 is `403` with `{"denied": reason}`, `reason` being
 `native_off`, `certificate_version`, `native_grant` or `confirmation_required`; a
-spent budget is `429` with `Retry-After`; a storage, ledger or key failure is `503`.
+spent signing budget is `429` with `Retry-After` in seconds until the exhausted
+UTC minute or day resets (the later reset if both are exhausted). A storage,
+ledger or key failure is `503`.
 Otherwise the key signs, the event is written, the transaction commits, and only
 then the answer `{signature, ledger_seq}` is sent, the signature in unpadded
 base64url.

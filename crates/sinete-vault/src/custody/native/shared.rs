@@ -21,8 +21,8 @@ pub(in crate::custody) enum Failure {
     /// The decision is no. The reason is recorded in the ledger and told to the
     /// caller, who has just proved who they are.
     Denied(&'static str),
-    /// The person's budget on this computer is spent. Recorded.
-    Budget,
+    /// A signing budget is spent. Recorded, with seconds until it resets.
+    Budget(u32),
     /// The computer's own request budget is spent.
     TooManyRequests,
     /// Storage, the ledger or the signing key could not answer.

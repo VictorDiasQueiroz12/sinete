@@ -12,14 +12,14 @@ use super::shared::{Failure, unavailable};
 pub(super) const SIGNATURES_PER_MINUTE: i32 = 60;
 /// Signatures one person may make per UTC day per certificate or computer.
 pub(super) const SIGNATURES_PER_DAY: i32 = 2_000;
-/// Charges both allowances, returning false when either is exhausted.
+/// Charges both allowances, or returns the seconds until the exhausted windows reset.
 pub(super) async fn spend(
     tx: &mut Transaction<'_, Postgres>,
     organization: Uuid,
     user: Uuid,
     device: &str,
     certificate: Uuid,
-) -> Result<bool, Failure> {
+) -> Result<Option<u32>, Failure> {
     let wait: i32 = sqlx::query_scalar("SELECT custody.native_use_spend($1, $2, $3, $4, $5, $6)")
         .bind(organization)
         .bind(user)
@@ -30,5 +30,6 @@ pub(super) async fn spend(
         .fetch_one(&mut **tx)
         .await
         .map_err(unavailable)?;
-    Ok(wait == 0)
+    let wait = u32::try_from(wait).map_err(unavailable)?;
+    Ok((wait > 0).then_some(wait))
 }

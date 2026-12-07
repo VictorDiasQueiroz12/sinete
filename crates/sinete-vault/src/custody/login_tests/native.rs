@@ -1281,6 +1281,18 @@ async fn room_in_the_minute() {
     }
 }
 
+/// Retry-After should name the boundary of the exhausted UTC window.
+fn assert_budget_reset(reply: &Reply, before: i64, window: i64) {
+    let delay: i64 = reply.headers[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=window).contains(&delay));
+    let reset = (before.div_euclid(window) + 1) * window;
+    assert!((before..=unix_now()).contains(&(reset - delay)));
+}
+
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
     let f = fixture(pool).await;
@@ -1338,7 +1350,9 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
         f.sign(&id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
     );
+    let before = unix_now();
     let refused = f.sign(&id, "rsa-pss-sha256", &digest).await;
+    assert_budget_reset(&refused, before, 60);
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(!refused.body.contains("signature"));
     let used: i32 =
@@ -1358,10 +1372,10 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
         f.sign(&id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
     );
-    assert_eq!(
-        f.sign(&id, "rsa-pss-sha256", &digest).await.status,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    let before = unix_now();
+    let refused = f.sign(&id, "rsa-pss-sha256", &digest).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_budget_reset(&refused, before, 86_400);
     assert_eq!(f.events_of(EventKind::PolicyDenied).await.len(), 2);
 
     // A second computer shares the same certificate allowance.

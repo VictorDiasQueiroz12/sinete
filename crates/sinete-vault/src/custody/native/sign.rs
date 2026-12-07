@@ -348,7 +348,7 @@ async fn allow(
 
     // The budget. Nothing is spent unless it covers this signature, and the
     // spend rolls back with the transaction if the signature is not made.
-    let spent = budget::spend(
+    let retry_after = budget::spend(
         &mut tx,
         session.organization_id,
         session.user_id,
@@ -356,8 +356,8 @@ async fn allow(
         selected.id,
     )
     .await?;
-    if !spent {
-        return Err(deny(tx, facts, Some(&rule), "budget", Failure::Budget).await);
+    if let Some(seconds) = retry_after {
+        return Err(deny(tx, facts, Some(&rule), "budget", Failure::Budget(seconds)).await);
     }
     Ok(Allowed {
         tx,

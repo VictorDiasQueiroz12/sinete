@@ -228,6 +228,8 @@ enum Refusal {
     Timeout,
     /// The budget of this route is spent. `429` with `Retry-After`.
     TooManyRequests,
+    /// A native signing budget is spent, with seconds until it resets.
+    NativeBudget(u32),
     /// No permit for a database transaction is free. `429` with a short
     /// `Retry-After`: the shipped agent retries a `429` and treats any other
     /// status as an expired pairing, so a burst of logins must not abort one.
@@ -248,7 +250,9 @@ impl IntoResponse for Refusal {
             Self::Conflict | Self::WaitingFull => StatusCode::CONFLICT,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
-            Self::TooManyRequests | Self::Busy => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooManyRequests | Self::NativeBudget(_) | Self::Busy => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -265,6 +269,11 @@ impl IntoResponse for Refusal {
                 response
                     .headers_mut()
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+            }
+            Self::NativeBudget(seconds) => {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
             }
             Self::Busy => {
                 response
@@ -648,7 +657,8 @@ impl From<native::Failure> for Refusal {
         match failure {
             native::Failure::Unauthorized => Self::Unauthorized,
             native::Failure::Input => Self::Input,
-            native::Failure::TooManyRequests | native::Failure::Budget => Self::TooManyRequests,
+            native::Failure::TooManyRequests => Self::TooManyRequests,
+            native::Failure::Budget(seconds) => Self::NativeBudget(seconds),
             native::Failure::Unavailable => Self::Unavailable,
             // Answered by the route with its reason; reaching here is a bug.
             native::Failure::Denied(_) => Self::Internal,
