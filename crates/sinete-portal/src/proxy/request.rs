@@ -16,6 +16,7 @@ use super::block::BlockReason;
 use super::chooser;
 use super::chooser::{CHOOSE_PATH, ChooserPage, MAX_FORM, RESERVED_PREFIX};
 use super::meter::{Exchange, ResponseMeter};
+use super::renegotiate::RESPONSE_HEADER_TIMEOUT;
 use super::resolve;
 use super::resolve::{ClientCertificate, Resolution};
 use super::response;
@@ -321,7 +322,17 @@ async fn send_upstream(
     let Some(upstream) = guard.as_mut() else {
         return Err(UpstreamError::Timeout);
     };
-    match upstream.sender.send_request(req).await {
+    let sending = upstream.sender.send_request(req);
+    // A portal that renegotiates answers only after the second handshake: a
+    // stalled one must not hold the request forever.
+    let sent = if tunnel.app.renegotiates {
+        tokio::time::timeout(RESPONSE_HEADER_TIMEOUT, sending)
+            .await
+            .map_err(|_| UpstreamError::Timeout)?
+    } else {
+        sending.await
+    };
+    match sent {
         Ok(response) => Ok(response),
         Err(e) => {
             // A portal that renegotiates asks for the certificate after the

@@ -45,6 +45,10 @@ use super::upstream::{Probe, UpstreamConnector, UpstreamError, UpstreamIo};
 use crate::signer::{BoxFuture, SCHEME_PREFERENCE};
 use sinete_packs::apps::Application;
 
+/// How long a request to a renegotiating portal may wait for the response
+/// head, renegotiation included (the handshake itself has its own limit).
+pub const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// What the connector needs, built once.
 struct Setup {
     config: Config,
@@ -80,7 +84,7 @@ impl RenegotiatingConnector {
             .build()
             .map_err(|e| format!("server certificate verifier: {e}"))
             .and_then(|verifier| {
-                Config::new()
+                Config::new(timeout)
                     .map(|config| Setup { config, verifier })
                     .map_err(|e| format!("TLS 1.2 client: {e}"))
             });

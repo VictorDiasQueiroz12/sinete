@@ -32,6 +32,7 @@ use std::pin::Pin;
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use aws_lc_sys as lc;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -315,6 +316,8 @@ fn set_chain_and_method(ssl: *mut lc::SSL, certificate: &ClientCertificate) -> c
 /// Shared TLS settings, made once and used for any number of connections.
 pub struct Config {
     ctx: NonNull<lc::SSL_CTX>,
+    /// How long a handshake, the first or a renegotiation, may take.
+    handshake_limit: Duration,
 }
 
 // SAFETY: An SSL_CTX is reference counted and internally synchronized in
@@ -326,16 +329,21 @@ unsafe impl Sync for Config {}
 
 impl Config {
     /// TLS 1.2 only, no tickets, no session cache, the server verified
-    /// through [`Handshake::verify_server`].
+    /// through [`Handshake::verify_server`]. A handshake, the first or a
+    /// renegotiation, that takes longer than `handshake_limit` (counted from
+    /// when it starts) fails the connection.
     ///
     /// # Errors
     ///
     /// Fails if libssl cannot allocate or accept the settings.
-    pub fn new() -> io::Result<Self> {
+    pub fn new(handshake_limit: Duration) -> io::Result<Self> {
         // SAFETY: No arguments to check; null means allocation failure.
         let ctx = NonNull::new(unsafe { lc::SSL_CTX_new(lc::TLS_client_method()) })
             .ok_or_else(|| io::Error::other("SSL_CTX_new failed"))?;
-        let config = Self { ctx };
+        let config = Self {
+            ctx,
+            handshake_limit,
+        };
         let raw = ctx.as_ptr();
         // SAFETY: `raw` is a live context owned by `config`, which is freed
         // on every return path; the callbacks have the types libssl expects.
@@ -607,6 +615,12 @@ impl Ssl {
         unsafe { lc::SSL_shutdown(self.handle.as_ptr()) };
     }
 
+    /// Whether libssl is in a handshake (the first or a renegotiation).
+    fn in_init(&self) -> bool {
+        // SAFETY: A live SSL.
+        unsafe { lc::SSL_in_init(self.handle.as_ptr().cast_const()) == 1 }
+    }
+
     /// Whether the server proved RFC 5746 secure renegotiation support.
     fn secure_renegotiation_supported(&self) -> bool {
         // SAFETY: A live SSL, after its first handshake.
@@ -647,6 +661,9 @@ pub struct TlsStream<S> {
     out: Vec<u8>,
     out_pos: usize,
     close_sent: bool,
+    /// How long a handshake may take, and the timer of the one in progress.
+    handshake_limit: Duration,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
@@ -669,6 +686,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
             out: Vec::new(),
             out_pos: 0,
             close_sent: false,
+            handshake_limit: config.handshake_limit,
+            deadline: None,
         };
         std::future::poll_fn(|cx| stream.poll_io(cx, &mut Op::Handshake)).await?;
         // Renegotiation is only safe with RFC 5746 and the extended master
@@ -714,6 +733,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
         Poll::Ready(self.ssl.feed(buf.filled()))
     }
 
+    /// Bounds a handshake, the first or a renegotiation: the timer starts
+    /// when libssl is in a handshake (`SSL_in_init`) and stops when it is not.
+    fn poll_deadline(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if !self.ssl.in_init() {
+            self.deadline = None;
+            return Ok(());
+        }
+        let limit = self.handshake_limit;
+        let deadline = self
+            .deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the TLS handshake or renegotiation took too long",
+            ));
+        }
+        Ok(())
+    }
+
     /// Drives one libssl operation to completion: runs it, sends what it
     /// produced, and waits for the socket or for the vault's signature
     /// (`ssl_private_key_retry`) whenever libssl needs one of them.
@@ -723,6 +762,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
             // must not reach libssl before the signature is ready: libssl
             // would call `complete` at once and fail the handshake.
             ready!(self.ssl.poll_signature(cx));
+            if let Err(timeout) = self.poll_deadline(cx) {
+                return Poll::Ready(Err(timeout));
+            }
             let ret = self.ssl.run(op);
             let mut code = if ret > 0 {
                 ERROR_NONE
