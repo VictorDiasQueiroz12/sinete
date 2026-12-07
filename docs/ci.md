@@ -64,7 +64,7 @@ Notes:
   this HTTP integration test.
 - The runner resolves `console.localhost` and `idp.localhost` to loopback. The
   NGINX image is pinned in `deploy/custody-gateway/gateway.compose.yaml` and
-  runs on the host network because the templates fix TCP 8443 and 8444. The
+  runs on the host network because the templates fix TCP 8443, 8444 and 8445. The
   OIDC issuer, keys, certificate and sessions are disposable fixtures.
 - The Postgres service image is pinned by digest in `ci.yml`. Dependabot does
   not update service containers; bump it by hand together with

@@ -4,7 +4,7 @@ resolver ${NGINX_LOCAL_RESOLVERS} valid=10s;
 
 map $ssl_preread_server_name $device_upstream {
     default 127.0.0.1:1;
-    "${PUBLIC_HOST}" "${EDGE_UPSTREAM}";
+    "${PUBLIC_HOST}" 127.0.0.1:8445;
 }
 
 map $ssl_preread_alpn_protocols $tls_upstream {
@@ -18,5 +18,17 @@ server {
     preread_timeout 10s;
     proxy_connect_timeout 5s;
     proxy_timeout 10m;
+    # The loopback listeners would otherwise see 127.0.0.1 as every client.
+    # This applies to the whole server, so Edge is reached through 8445.
+    proxy_protocol on;
     proxy_pass $tls_upstream;
+}
+
+# Takes the PROXY header off again: Edge gets the client's TLS bytes only.
+server {
+    listen 127.0.0.1:8445 proxy_protocol;
+    set $edge_upstream "${EDGE_UPSTREAM}";
+    proxy_connect_timeout 5s;
+    proxy_timeout 10m;
+    proxy_pass $edge_upstream;
 }

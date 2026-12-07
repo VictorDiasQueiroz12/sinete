@@ -45,7 +45,7 @@
 //     them to /etc/hosts. By hand, add the line
 //     `127.0.0.1 console.localhost idp.localhost`: the agent and the Vault
 //     resolve names with the system resolver;
-//   - TCP 8443 and 8444 on loopback free: the gateway template fixes them.
+//   - TCP 8443, 8444 and 8445 on loopback free: the gateway template fixes them.
 //
 // Nothing secret is kept in the repository: the CA, every key, the A1 password,
 // the wrapping key and the passkeys are generated for each run, and the failure
@@ -93,10 +93,10 @@ const pgEnv = {
 };
 
 // The one public origin. The gateway template fixes its listeners (8443 on the
-// public side, 8444 behind it), so the port is fixed too.
+// public side, 8444 and 8445 behind it), so the port is fixed too.
 const publicHost = 'console.localhost';
 const gatewayPort = 8443;
-const gatewayInnerPort = 8444;
+const gatewayInnerPorts = [8444, 8445];
 const origin = 'https://' + publicHost + ':' + gatewayPort;
 const idpHost = 'idp.localhost';
 const portalHost = 'portal.example.test';
@@ -1119,7 +1119,7 @@ try {
       name + ' must resolve to loopback (add `127.0.0.1 ' + publicHost + ' ' + idpHost + '` to /etc/hosts)');
   }
   await assertFree(gatewayPort, '0.0.0.0');
-  await assertFree(gatewayInnerPort, '127.0.0.1');
+  for (const port of gatewayInnerPorts) await assertFree(port, '127.0.0.1');
   relay = await startRelay(gatewayPort);
 
   phase = 'disposable database and policy';
