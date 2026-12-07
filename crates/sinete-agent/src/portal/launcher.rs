@@ -33,7 +33,7 @@ pub const LAUNCHER_FLAG: &str = "--sinete-browser-launcher";
 /// and output are not terminals (they are the control pipe), the program is
 /// the absolute path of a known Chromium-family executable, and the
 /// arguments carry `--remote-debugging-pipe` and the agent's temporary
-/// profile (see [`check`]).
+/// profile.
 #[must_use]
 pub fn run_browser_launcher(arguments: Vec<OsString>) -> ExitCode {
     let allowed = check(
