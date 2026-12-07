@@ -413,6 +413,8 @@ jobs:
         run: |
           $list = certutil -csplist | Out-String
           if ($list -notmatch 'Sinete Key Storage Provider') { $list; throw 'the provider is not listed' }
+          # certutil leaves a non-zero exit code even when it lists.
+          exit 0
       - name: Sign through the provider (PKCS#1 and PSS) and the agent's pipe
         run: cargo test --locked -p sinete-ksp --lib -- --ignored --nocapture --test-threads=1 ksp_signs_
       - name: Unregister the key storage provider
@@ -423,6 +425,7 @@ jobs:
         run: |
           $list = certutil -csplist | Out-String
           if ($list -match 'Sinete Key Storage Provider') { throw 'the provider is still listed' }
+          exit 0
 
   # End to end through the real gateway (docs/ci.md): Postgres, the Vault with
   # the login in it, the Console, the Edge, NGINX from deploy/custody-gateway

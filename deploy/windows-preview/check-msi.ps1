@@ -38,3 +38,5 @@ if (Test-Listed) { throw 'The provider is still registered after the uninstall.'
 if (Test-Path -LiteralPath $dll) { throw 'The DLL is still in System32 after the uninstall.' }
 if (Test-Path -LiteralPath $folder) { throw "$folder is still there after the uninstall." }
 Write-Output 'The MSI installs, registers, unregisters and removes cleanly.'
+# certutil leaves a non-zero exit code even when it lists.
+exit 0
