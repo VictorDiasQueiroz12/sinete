@@ -121,6 +121,36 @@ pub struct NativeList {
     pub list_revision: String,
     /// The certificates the person may use natively.
     pub certificates: Vec<NativeCertificate>,
+    /// The organization's display name. Dropped unless it is printable text
+    /// of at most [`MAX_NAME_CHARS`] characters.
+    #[serde(default, deserialize_with = "name")]
+    pub organization: Option<String>,
+    /// The display name of the person behind the session; dropped as above.
+    #[serde(default, deserialize_with = "name")]
+    pub person: Option<String>,
+}
+
+/// The longest organization or person name the agent keeps, in characters.
+pub const MAX_NAME_CHARS: usize = 128;
+
+/// A name the app may show: trimmed, not empty, at most [`MAX_NAME_CHARS`]
+/// characters, no control character. The Vault checks the same; the agent
+/// does not trust it.
+#[must_use]
+pub fn clean_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.chars().any(char::is_control))
+    .then(|| name.to_owned())
+}
+
+fn name<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let name = Option::<String>::deserialize(deserializer)?;
+    Ok(name.as_deref().and_then(clean_name))
 }
 
 /// The agent's description of the program that asked, a claim the Vault
@@ -471,6 +501,31 @@ fn refusal(status: StatusCode, body: &[u8]) -> Option<NativeError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_list_names_are_kept_only_when_printable_and_short() {
+        let parse = |organization: &str, person: &str| -> super::NativeList {
+            serde_json::from_value(serde_json::json!({
+                "released": true,
+                "list_revision": "r",
+                "certificates": [],
+                "organization": organization,
+                "person": person,
+            }))
+            .unwrap()
+        };
+        let list = parse(" Empresa Ação ", "Ana Lima");
+        assert_eq!(list.organization.as_deref(), Some("Empresa Ação"));
+        assert_eq!(list.person.as_deref(), Some("Ana Lima"));
+        let list = parse("Org\u{1b}[31m", &"x".repeat(super::MAX_NAME_CHARS + 1));
+        assert_eq!((list.organization, list.person), (None, None));
+        // Absent names are fine: an older or unreleased answer has none.
+        let list: super::NativeList = serde_json::from_value(serde_json::json!({
+            "released": false, "list_revision": "r", "certificates": []
+        }))
+        .unwrap();
+        assert_eq!((list.organization, list.person), (None, None));
+    }
+
     use std::time::Duration;
 
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};

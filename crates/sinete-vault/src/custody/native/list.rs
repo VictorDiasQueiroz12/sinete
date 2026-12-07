@@ -35,11 +35,32 @@ pub(in crate::custody) struct Entry {
     ready: bool,
 }
 
+/// The longest organization or person name the list carries, in characters.
+const MAX_NAME_CHARS: usize = 128;
+
+/// A name the app may show: trimmed, not empty, at most [`MAX_NAME_CHARS`]
+/// characters and no control character. Anything else is left out rather
+/// than cut or repaired.
+fn clean_name(name: &str) -> Option<String> {
+    let name = name.trim();
+    (!name.is_empty()
+        && name.chars().count() <= MAX_NAME_CHARS
+        && !name.chars().any(char::is_control))
+    .then(|| name.to_owned())
+}
+
 /// The answer of [`list()`].
 #[derive(Serialize)]
 pub(in crate::custody) struct Listing {
     /// `false` until an administrator releases the computer.
     released: bool,
+    /// The organization's display name, for the app's screen. Absent for a
+    /// computer that is not released, or when the name is not printable text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    organization: Option<String>,
+    /// The display name of the person behind the session; absent as above.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person: Option<String>,
     /// Changes whenever the list or a certificate's readiness changes.
     list_revision: String,
     certificates: Vec<Entry>,
@@ -111,6 +132,8 @@ pub(in crate::custody) async fn list(
             tx.commit().await.map_err(shared::unavailable)?;
             return Ok(Listing {
                 released: false,
+                organization: None,
+                person: None,
                 list_revision: revision_of(&[]),
                 certificates: Vec::new(),
             });
@@ -130,9 +153,25 @@ pub(in crate::custody) async fn list(
     } else {
         Vec::new()
     };
+    let names: Option<(String, String)> = sqlx::query_as(
+        "SELECT o.name, u.display_name
+         FROM custody.console_organizations AS o
+         JOIN custody.console_users AS u ON u.organization_id = o.id
+         WHERE o.id = $1 AND u.id = $2",
+    )
+    .bind(session.organization_id)
+    .bind(session.user_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(shared::unavailable)?;
     tx.commit().await.map_err(shared::unavailable)?;
+    let (organization, person) = names.map_or((None, None), |(organization, person)| {
+        (clean_name(&organization), clean_name(&person))
+    });
     Ok(Listing {
         released: true,
+        organization,
+        person,
         list_revision: revision_of(&certificates),
         certificates,
     })
@@ -212,4 +251,21 @@ async fn list_certificates(
         tracing::debug!("ignored unusable certificate material during native listing");
     }
     Ok(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_NAME_CHARS, clean_name};
+
+    #[test]
+    fn a_name_is_trimmed_printable_and_at_most_128_characters() {
+        assert_eq!(clean_name("  Ana Lima "), Some("Ana Lima".to_owned()));
+        assert_eq!(clean_name("Empresa Ação"), Some("Empresa Ação".to_owned()));
+        assert_eq!(clean_name("   "), None);
+        assert_eq!(clean_name("Ana\nLima"), None);
+        assert_eq!(clean_name("Ana\u{7}"), None);
+        let longest = "ç".repeat(MAX_NAME_CHARS);
+        assert_eq!(clean_name(&longest), Some(longest));
+        assert_eq!(clean_name(&"ç".repeat(MAX_NAME_CHARS + 1)), None);
+    }
 }

@@ -343,8 +343,8 @@ for (const form of document.querySelectorAll("form[data-usage-form]")) {
         void perform(button, async () => {
             await post(location.pathname, fields, {
                 401: "Sua sessão expirou. Entre novamente no Sinete.",
-                409: "A proposta já existe ou os dados mudaram. Atualize a página para conferir.",
-                422: "Confira os campos da proposta e tente novamente.",
+                409: "A regra já existe ou os dados mudaram. Atualize a página para conferir.",
+                422: "Confira os campos e tente novamente.",
             });
             location.reload();
         }, form.querySelector(".usage-feedback"));

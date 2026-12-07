@@ -466,7 +466,7 @@ fn a1_record(record: &A1Record, editable: bool) -> Markup {
                         (form_feedback())
                         p { "Cada regra define quem pode usar esta versão, em qual portal e se precisa confirmar a identidade." }
                         a class="secondary-action console-card-action"
-                            href=(format!("/certificates/{}/usage", record.id)) { "Regras de uso" }
+                            href=(format!("/certificates/{}/usage", record.id)) { "Uso nativo" }
                     }
                     @if editable {
                         div class="inventory-editor" {

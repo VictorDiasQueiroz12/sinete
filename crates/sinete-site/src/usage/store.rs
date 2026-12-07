@@ -7,6 +7,8 @@ use crate::auth::AuthError;
 use crate::store::{self, Session};
 
 pub(super) struct Page {
+    /// The certificate of a certificate's page; nil on a person's page.
+    pub(super) certificate_id: Uuid,
     pub(super) target_name: String,
     pub(super) target_disabled: bool,
     pub(super) candidates: Vec<Candidate>,
@@ -22,6 +24,8 @@ pub(super) struct Candidate {
 #[derive(sqlx::FromRow)]
 pub(super) struct Entry {
     pub(super) id: Uuid,
+    /// `None`: the rule is for everyone admitted to the organization.
+    pub(super) user_id: Option<Uuid>,
     pub(super) certificate_label: String,
     pub(super) user_label: String,
     pub(super) user_disabled: bool,
@@ -109,7 +113,7 @@ pub(super) async fn load(
 
     let (certificate, user) = scope_ids(scope);
     let entries = sqlx::query_as(
-        "SELECT d.id, c.label || ' · …' || right(c.fingerprint, 8) AS certificate_label,
+        "SELECT d.id, d.user_id, c.label || ' · …' || right(c.fingerprint, 8) AS certificate_label,
                 COALESCE(u.display_name || ' · @' || u.username,
                          'Todos os usuários da organização') AS user_label,
                 COALESCE(u.disabled_at IS NOT NULL, FALSE) AS user_disabled,
@@ -137,6 +141,7 @@ pub(super) async fn load(
     .await?;
 
     Ok(Page {
+        certificate_id: certificate.unwrap_or_default(),
         target_name,
         target_disabled,
         candidates,
@@ -468,20 +473,23 @@ async fn record(
     clippy::unwrap_used,
     reason = "a failed fixture must fail its database test"
 )]
-mod tests {
+pub(in crate::usage) mod tests {
     use sqlx::PgPool;
 
     use super::*;
 
-    const APPLICATION: &str = "br/ecac";
+    pub(in crate::usage) const APPLICATION: &str = "br/ecac";
 
-    struct Fixture {
-        actor: Session,
-        member: Uuid,
-        certificate: Uuid,
+    pub(in crate::usage) struct Fixture {
+        pub(in crate::usage) actor: Session,
+        pub(in crate::usage) member: Uuid,
+        pub(in crate::usage) certificate: Uuid,
     }
 
-    async fn seed(tx: &mut Transaction<'_, Postgres>, origin: &str) -> Fixture {
+    pub(in crate::usage) async fn seed(
+        tx: &mut Transaction<'_, Postgres>,
+        origin: &str,
+    ) -> Fixture {
         let organization = Uuid::now_v7();
         let admin = Uuid::now_v7();
         let member = Uuid::now_v7();
@@ -539,7 +547,7 @@ mod tests {
     /// Gives the fixture's administrator what `custody.primary_admin_org`
     /// checks: an SSO link, a live session with an administrator lease and
     /// membership of an administrator group of the workspace organization.
-    async fn make_admin(tx: &mut Transaction<'_, Postgres>, local: &Fixture) {
+    pub(in crate::usage) async fn make_admin(tx: &mut Transaction<'_, Postgres>, local: &Fixture) {
         sqlx::query(
             "INSERT INTO custody.console_oidc_links
                  (issuer, subject, user_id, last_oidc_issued_at, last_oidc_admin)
@@ -597,7 +605,10 @@ mod tests {
         .unwrap()
     }
 
-    async fn ledger_mentions(tx: &mut Transaction<'_, Postgres>, text: &str) -> i64 {
+    pub(in crate::usage) async fn ledger_mentions(
+        tx: &mut Transaction<'_, Postgres>,
+        text: &str,
+    ) -> i64 {
         sqlx::query_scalar(
             "SELECT count(*) FROM public.ledger_entries
              WHERE position(convert_to($1, 'UTF8') in payload) > 0",

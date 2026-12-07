@@ -3,6 +3,7 @@
 mod application;
 mod change;
 mod confirmation;
+mod native;
 mod routes;
 mod scope;
 mod store;

@@ -182,6 +182,8 @@ impl Shared {
             || NativeInfo {
                 state: NativeState::Off,
                 certificates: Vec::new(),
+                organization: None,
+                person: None,
             },
             |native| native.info(),
         )
