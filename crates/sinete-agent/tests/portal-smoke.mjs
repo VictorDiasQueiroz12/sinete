@@ -758,22 +758,15 @@ function assertion(credential, payload) {
 async function confirm(browser, identity) {
   status(await browser.authenticate(identity, { reauth: true, stepUp: true }), 200, identity + ' confirmed MFA through the Vault');
 }
-async function submit(admin, adminIdentity, approvers, rulePath, operation, draft) {
+// An administrator publishes or withdraws a rule at once, with no second
+// approver (decision G11); the ledger says so.
+async function submit(admin, adminIdentity, rulePath, operation, draft) {
   await confirm(admin, adminIdentity);
-  const response = await admin.send(rulePath, { method: 'POST', accept: 'application/json', json: { operation, draft_id: draft } });
-  status(response, 204, 'the Console creates a certificate proposal');
-  const proposal = JSON.parse(sql("SELECT to_jsonb(found)::text FROM (SELECT p.id,encode(p.change_plain,'hex') AS change FROM public.console_proposals p JOIN custody.a1_usage_proposals a ON a.proposal_id=p.id WHERE a.draft_id="
-    + quote(draft) + " ORDER BY p.proposed_at DESC,p.id DESC LIMIT 1) found"));
-  check(/^[0-9a-f]+$/.test(proposal.change), 'the proposal carries its change bytes');
-  const payload = Buffer.from(proposal.change, 'hex');
-  for (const [index, credential] of approvers.entries()) {
-    await confirm(credential.reviewer, credential.identity);
-    status(await credential.reviewer.send('/approvals/' + proposal.id + '/approve', {
-      method: 'POST', accept: 'application/json', json: assertion(credential, payload),
-    }), 204, 'the Console sends the assertion to the Vault, which verifies the passkey');
-    same(sql('SELECT status FROM public.console_proposals WHERE id = ' + quote(proposal.id)), index === 0 ? 'pending' : 'applied',
-      'the proposal applies only after the second approver');
-  }
+  const before = sql("SELECT count(*) FROM public.ledger_entries WHERE position(convert_to('administrator_without_second_approver','UTF8') in payload) > 0");
+  status(await admin.send(rulePath, { method: 'POST', accept: 'application/json', json: { operation, draft_id: draft } }),
+    204, 'the Console applies the ' + operation + ' operation at once, without a second approver');
+  same(sql("SELECT count(*) FROM public.ledger_entries WHERE position(convert_to('administrator_without_second_approver','UTF8') in payload) > 0"),
+    String(Number(before) + 1), 'the ledger records that an administrator acted without a second approver');
 }
 async function importA1(admin, adminIdentity, operation, name, existing) {
   await confirm(admin, adminIdentity);
@@ -1059,7 +1052,7 @@ try {
   const [rule, draft] = await registerRule(admin, adminIdentity, a1, memberId, 'provider_session');
   await portalGet(config, member, 'draft-only', false);
   same(hits, 0, 'a draft does not connect to the portal');
-  await submit(admin, adminIdentity, approvers, rule, 'publish', draft);
+  await submit(admin, adminIdentity, rule, 'publish', draft);
   await portalGet(config, member, 'authorized', true);
   same(hits, 1, 'the published rule lets the portal see the A1');
   const firstVersion = { user: memberId, organization: org, certificate: a1.id, version: a1.version_id };
@@ -1067,17 +1060,17 @@ try {
   await portalGet(agentConfig('denial-agent.toml', { portalPath: '/denied' }), member, 'upstream-denial', false);
   same(spoofedDenials, 1, 'a valid upstream 403 cannot urge the agent to prompt for MFA');
   assertLatestUse(2, firstVersion, 'upstream-denial');
-  out('PASS import through the gateway, publication by Vault quorum, use by a paired SSO member without MFA');
+  out('PASS import through the gateway, publication by one administrator, use by a paired SSO member without MFA');
 
   phase = 'revocation, optional MFA and version change';
-  await submit(admin, adminIdentity, approvers, rule, 'withdraw', draft);
+  await submit(admin, adminIdentity, rule, 'withdraw', draft);
   await portalGet(config, member, 'withdrawn', false);
   same(hits, 1, 'revocation takes effect on the next use');
   await confirm(admin, adminIdentity);
   status(await admin.send(rule, { method: 'POST', accept: 'application/json', json: {
     operation: 'set_confirmation', draft_id: draft, current_confirmation: 'provider_session', confirmation: 'verified_mfa',
   } }), 204, 'the administrator selects recent MFA for this rule only');
-  await submit(admin, adminIdentity, approvers, rule, 'publish', draft);
+  await submit(admin, adminIdentity, rule, 'publish', draft);
   await portalGet(config, member, 'requires-mfa', false);
   same(hits, 1, 'an MFA-gated rule rejects the same SSO session before confirmation');
   await confirm(member, 'member-mfa');
@@ -1097,11 +1090,11 @@ try {
 
   phase = 'rule republished for the new A1 version';
   const [replacementRule, replacementDraft] = await registerRule(admin, adminIdentity, replacement, memberId, 'provider_session');
-  await submit(admin, adminIdentity, approvers, replacementRule, 'publish', replacementDraft);
+  await submit(admin, adminIdentity, replacementRule, 'publish', replacementDraft);
   await portalGet(config, member, 'republished', true);
   same(hits, 3, 'the rule published for the new version authorizes the replacement A1');
   assertLatestUse(4, { ...firstVersion, version: replacement.version_id }, 'republished');
-  out('PASS rule republished for the new A1 version by Vault quorum, and use resumes on that version');
+  out('PASS rule republished for the new A1 version by one administrator, and use resumes on that version');
 
   phase = 'device revocation';
   let relay = await heldRelay(gatewayPort);

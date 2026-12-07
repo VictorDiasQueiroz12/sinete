@@ -15,10 +15,7 @@ use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{self, EcdsaKeyPair, KeyPair, RsaKeyPair, UnparsedPublicKey};
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::change::{
-    A1UsageChange, A1UsageConfirmation, CERTIFICATE_IMPORT, CONTENT_ACCESS, Change, PasskeyChange,
-    RULE_SET,
-};
+use sinete_core::change::{CERTIFICATE_IMPORT, CONTENT_ACCESS, Change, PasskeyChange, RULE_SET};
 use sinete_core::crypto::{self, LocalKekProvider};
 use sinete_core::policy::{EXAMPLE_POLICIES, PolicyEngine};
 use sinete_core::signing::KeyAlgorithm;
@@ -769,47 +766,6 @@ fn rule_change(proposal: &str, base_version: u64, cedar: &str) -> Vec<u8> {
 }
 
 const RULE: &str = r#"@id("fiscal") permit(principal, action, resource);"#;
-
-#[tokio::test]
-async fn a_custody_publication_requires_an_exposed_application_even_with_quorum() {
-    let audit = Arc::new(InMemoryAuditSink::new());
-    let (svc, _, changes) = service_with_changes(SharedSink(audit.clone()), WEDNESDAY_10H_BRT);
-    let approvers = [Passkey::new("user:bia", 2), Passkey::new("user:caio", 3)];
-    for key in &approvers {
-        changes.add_credential("acme", key.credential.clone());
-    }
-    let mut grant = A1UsageChange {
-        organization_id: uuid::Uuid::now_v7(),
-        user_id: uuid::Uuid::now_v7(),
-        certificate_id: uuid::Uuid::now_v7(),
-        version_id: uuid::Uuid::now_v7(),
-        application_id: "br/govbr-certificado".into(),
-        confirmation: A1UsageConfirmation::ProviderSession,
-        active: true,
-        base_revision: 1,
-    };
-    let apply = |id: &str, grant: &A1UsageChange| {
-        let change = grant.proposal(id, "user:ana").canonical_bytes().to_vec();
-        let approvals = approvers
-            .iter()
-            .map(|key| key.approve(&change, 1))
-            .collect();
-        svc.apply_signed_change(Request::new(ApplySignedChangeRequest { change, approvals }))
-    };
-    let err = apply(&uuid::Uuid::now_v7().to_string(), &grant)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), Code::PermissionDenied);
-    assert_eq!(audit.kinds(), vec![EventKind::PolicyDenied]);
-
-    grant.active = false;
-    let err = apply(&uuid::Uuid::now_v7().to_string(), &grant)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code(), Code::FailedPrecondition);
-    assert_eq!(err.message(), "custody usage requires a database");
-    assert_eq!(audit.kinds(), vec![EventKind::PolicyDenied]);
-}
 
 #[tokio::test]
 async fn apply_signed_change_needs_a_quorum_of_distinct_admins() {

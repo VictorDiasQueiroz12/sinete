@@ -62,6 +62,10 @@ pub enum Action {
     A1UsagePublished,
     /// The Vault withdrew the approved usage grant.
     A1UsageWithdrawn,
+    /// An administrator published a usage rule at once, with no second approver.
+    A1UsagePublishedByAdministrator,
+    /// An administrator withdrew a usage rule at once, with no second approver.
+    A1UsageWithdrawnByAdministrator,
     /// The operator granted local rule approval membership.
     CustodyQuorumGranted,
     /// The operator removed local rule approval membership.
@@ -314,6 +318,12 @@ fn rule_change(action: &str) -> Option<Action> {
         "console.a1_usage.withdrawal_requested" => Some(Action::A1UsageWithdrawalRequested),
         "vault.a1_usage.published" => Some(Action::A1UsagePublished),
         "vault.a1_usage.withdrawn" => Some(Action::A1UsageWithdrawn),
+        "console.a1_usage.published_by_administrator" => {
+            Some(Action::A1UsagePublishedByAdministrator)
+        }
+        "console.a1_usage.withdrawn_by_administrator" => {
+            Some(Action::A1UsageWithdrawnByAdministrator)
+        }
         "console.custody_quorum.granted" => Some(Action::CustodyQuorumGranted),
         "console.custody_quorum.revoked" => Some(Action::CustodyQuorumRevoked),
         _ => None,

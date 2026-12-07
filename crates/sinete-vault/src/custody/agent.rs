@@ -173,10 +173,6 @@ impl CustodySigner {
         })
     }
 
-    pub(crate) fn exposes_application(&self, app: &str) -> bool {
-        self.portals.exposes_application(app)
-    }
-
     pub(crate) async fn list(
         &self,
         ctx: &RequestContext,

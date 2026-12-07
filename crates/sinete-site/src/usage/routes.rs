@@ -44,13 +44,7 @@ async fn index(state: &Console, headers: &HeaderMap, scope: Scope) -> Result<Res
     let admin = http::require_admin(state, headers).await?;
     let mut tx = state.pool.begin().await?;
     let page = store::load(&mut tx, admin.organization_id, scope).await?;
-    let can_submit = if state.usage_approval_quorum.is_some() {
-        store::proposer(&mut tx, &admin, &admin.issuer)
-            .await?
-            .is_some()
-    } else {
-        false
-    };
+    let can_submit = store::proposer(&mut tx, &admin).await?.is_some();
     tx.commit().await?;
     let workspace_page = match scope {
         Scope::Certificate(_) => WorkspacePage::CertificateUsage,
@@ -129,22 +123,13 @@ async fn save(
         Change::Remove { draft_id } => store::remove(&mut tx, &admin, scope, draft_id).await?,
         Change::Publish { draft_id } | Change::Withdraw { draft_id } => {
             let publish = matches!(change, Change::Publish { .. });
-            let quorum = state.usage_approval_quorum.ok_or(AuthError::Forbidden)?;
-            let author = store::proposer(&mut tx, &admin, &admin.issuer)
-                .await?
-                .ok_or(AuthError::Forbidden)?;
-            store::submit(
+            store::publish(
                 &mut tx,
                 &admin,
                 scope,
                 draft_id,
                 publish,
-                store::Submission {
-                    issuer: &admin.issuer,
-                    author: &author,
-                    quorum,
-                    applications: &state.applications,
-                },
+                &state.applications,
             )
             .await?;
         }

@@ -1,6 +1,4 @@
 use sinete_core::audit::EventKind;
-use sinete_core::change::{self, A1UsageChange, A1UsageConfirmation};
-use sinete_db::console_store::{ConsoleStore, NewProposal};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -33,8 +31,6 @@ pub(super) struct Entry {
     pub(super) confirmation: Confirmation,
     pub(super) active_confirmation: Option<String>,
     pub(super) active_revision: Option<i64>,
-    pub(super) approval_status: Option<String>,
-    pub(super) approval_active: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -52,13 +48,6 @@ struct ActiveGrant {
     confirmation: String,
     active: bool,
     revision: i64,
-}
-
-pub(super) struct Submission<'a> {
-    pub(super) issuer: &'a str,
-    pub(super) author: &'a str,
-    pub(super) quorum: u8,
-    pub(super) applications: &'a [Application],
 }
 
 fn scope_ids(scope: Scope) -> (Option<Uuid>, Option<Uuid>) {
@@ -125,10 +114,7 @@ pub(super) async fn load(
                 u.display_name || ' · @' || u.username AS user_label,
                 u.disabled_at IS NOT NULL AS user_disabled, d.application_id, d.confirmation,
                 CASE WHEN g.active THEN g.confirmation END AS active_confirmation,
-                CASE WHEN g.active THEN g.revision END AS active_revision,
-                CASE WHEN p.stale THEN 'superseded'
-                     WHEN p.last_error IS NOT NULL THEN 'failed' ELSE p.status END AS approval_status,
-                p.active AS approval_active
+                CASE WHEN g.active THEN g.revision END AS active_revision
          FROM custody.console_a1_usage_drafts d
          JOIN custody.vault_a1_inventory c
            ON c.organization_id = d.organization_id AND c.id = d.certificate_id
@@ -138,15 +124,6 @@ pub(super) async fn load(
            ON g.organization_id = d.organization_id AND g.user_id = d.user_id
           AND g.certificate_id = d.certificate_id AND g.version_id = d.version_id
           AND g.application_id = d.application_id
-         LEFT JOIN LATERAL (
-             SELECT q.status, q.last_error, bridge.active,
-                    (q.status IN ('pending', 'quorum') AND bridge.sso_revision <> policy.revision) AS stale
-             FROM custody.a1_usage_proposals AS bridge
-             JOIN public.console_proposals q ON q.id = bridge.proposal_id
-             CROSS JOIN custody.sso_policy AS policy
-             WHERE bridge.draft_id = d.id
-             ORDER BY q.proposed_at DESC, q.id DESC LIMIT 1
-         ) AS p ON TRUE
          WHERE d.organization_id = $1
            AND ($2::uuid IS NULL OR d.certificate_id = $2)
            AND ($3::uuid IS NULL OR d.user_id = $3)
@@ -267,10 +244,9 @@ pub(super) async fn remove(
     draft: Uuid,
 ) -> Result<(), AuthError> {
     let locked = lock_draft(tx, actor, scope, draft).await?;
-    if proposal_open(tx, locked.id, true, true).await?
-        || active_grant(tx, actor, &locked)
-            .await?
-            .is_some_and(|grant| grant.active)
+    if active_grant(tx, actor, &locked)
+        .await?
+        .is_some_and(|grant| grant.active)
     {
         return Err(AuthError::Conflict);
     }
@@ -320,29 +296,6 @@ async fn lock_draft(
     .ok_or(AuthError::Conflict)
 }
 
-async fn proposal_open(
-    tx: &mut Transaction<'_, Postgres>,
-    draft: Uuid,
-    include_failed: bool,
-    include_publication: bool,
-) -> Result<bool, AuthError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM custody.a1_usage_proposals AS bridge
-            JOIN public.console_proposals AS q ON q.id = bridge.proposal_id
-            JOIN custody.sso_policy AS policy ON policy.revision = bridge.sso_revision
-            WHERE bridge.draft_id = $1 AND q.status IN ('pending', 'quorum')
-              AND ($2 OR q.last_error IS NULL)
-              AND ($3 OR NOT bridge.active)
-         )",
-    )
-    .bind(draft)
-    .bind(include_failed)
-    .bind(include_publication)
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
 async fn active_grant(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
@@ -362,133 +315,94 @@ async fn active_grant(
     .await?)
 }
 
+/// The workspace id of `actor` when they are an administrator allowed to
+/// publish rules (a live administrator lease and membership of an
+/// administrator group), else `None`.
 pub(super) async fn proposer(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
-    issuer: &str,
 ) -> Result<Option<String>, AuthError> {
     Ok(
         sqlx::query_scalar("SELECT custody.a1_usage_proposer($1, $2, $3, $4)")
             .bind(actor.user_id)
             .bind(actor.organization_id)
             .bind(actor.id)
-            .bind(issuer)
+            .bind(&actor.issuer)
             .fetch_one(&mut **tx)
             .await?,
     )
 }
 
-pub(super) async fn submit(
+/// Publishes (`publish`) or withdraws the rule in draft `id` at once, by the
+/// administrator `actor`, with no second approver (decision G11). The grant
+/// and its ledger event commit in the caller's transaction.
+///
+/// `Forbidden` when `actor` is not an administrator or the portal is not
+/// available in this environment; `Conflict` when the draft, the user or the
+/// certificate changed or the rule is already in the requested state.
+pub(super) async fn publish(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
     scope: Scope,
     id: Uuid,
     publish: bool,
-    submission: Submission<'_>,
+    applications: &[Application],
 ) -> Result<(), AuthError> {
+    if proposer(tx, actor).await?.is_none() {
+        return Err(AuthError::Forbidden);
+    }
     let draft = lock_draft(tx, actor, scope, id).await?;
-    let available = submission
-        .applications
+    let available = applications
         .iter()
         .any(|app| app.available && app.id == draft.application_id);
     if publish && !available {
         return Err(AuthError::Forbidden);
     }
-    // A disabled portal's stalled publication must not strand an existing grant.
-    if proposal_open(tx, draft.id, false, available).await? {
-        return Err(AuthError::Conflict);
-    }
     let current = active_grant(tx, actor, &draft).await?;
+    // A disabled portal's rule can still be withdrawn.
     let confirmation = match (publish, current.as_ref()) {
         (true, Some(grant)) if grant.active && grant.confirmation == draft.confirmation => {
             return Err(AuthError::Conflict);
         }
-        (true, _) => &draft.confirmation,
-        (false, Some(grant)) if grant.active => &grant.confirmation,
+        (true, _) => draft.confirmation.as_str(),
+        (false, Some(grant)) if grant.active => grant.confirmation.as_str(),
         (false, _) => return Err(AuthError::Conflict),
     };
     let base_revision = current.as_ref().map_or(0, |grant| grant.revision);
-    let grant = A1UsageChange {
-        organization_id: actor.organization_id,
-        user_id: draft.user_id,
-        certificate_id: draft.certificate_id,
-        version_id: draft.version_id,
-        application_id: draft.application_id.clone(),
-        confirmation: A1UsageConfirmation::from_name(confirmation).ok_or(AuthError::Data)?,
-        active: publish,
-        base_revision: u64::try_from(base_revision).map_err(|_| AuthError::Data)?,
-    };
-    queue(tx, actor, &draft, &grant, submission).await
-}
-
-async fn queue(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Session,
-    draft: &Draft,
-    grant: &A1UsageChange,
-    submission: Submission<'_>,
-) -> Result<(), AuthError> {
-    let proposal = Uuid::now_v7();
-    let change = grant
-        .proposal(&proposal.to_string(), submission.author)
-        .canonical_bytes();
-    let hash = change::challenge_of(&change);
-    let title = if grant.active {
-        "Publicar permissão de uso do A1"
-    } else {
-        "Retirar permissão de uso do A1"
-    };
-    let diff = format!(
-        " Organização: {}\n Usuário: {}\n Certificado: {}\n Versão: {}\n Aplicação: {}\n Ação: tls_client_auth\n Confirmação: {}\n Revisão anterior: {}\n",
-        grant.organization_id,
-        grant.user_id,
-        grant.certificate_id,
-        grant.version_id,
-        grant.application_id,
-        grant.confirmation.name(),
-        grant.base_revision,
-    );
-    let row = NewProposal {
-        id: proposal,
-        kind: "rule-change",
-        applies_in: "vault",
-        title,
-        target: Some(&grant.application_id),
-        subject: None,
-        diff: &diff,
-        impact: "[]",
-        proposed_by: submission.author,
-        required: i16::from(submission.quorum),
-        change_plain: Some(change.as_slice()),
-        change_sealed: None,
-        change_sha256: &hash,
-        grant_user: None,
-        grant_target: None,
-    };
-    ConsoleStore::insert_proposal_in(tx, &row)
-        .await
-        .map_err(|_| AuthError::Storage)?;
-    sqlx::query(
-        "INSERT INTO custody.a1_usage_proposals (proposal_id, draft_id, active, issuer, sso_revision)
-         SELECT $1, $2, $3, $4, revision FROM custody.sso_policy WHERE singleton",
+    let revision: Option<i64> = sqlx::query_scalar(
+        "SELECT custody.publish_a1_usage_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
     )
-        .bind(proposal)
-        .bind(draft.id)
-        .bind(grant.active)
-        .bind(submission.issuer)
-        .execute(&mut **tx)
-        .await?;
-    let action = if grant.active {
-        "console.a1_usage.publication_requested"
+    .bind(actor.organization_id)
+    .bind(actor.user_id)
+    .bind(actor.id)
+    .bind(&actor.issuer)
+    .bind(draft.user_id)
+    .bind(draft.certificate_id)
+    .bind(draft.version_id)
+    .bind(&draft.application_id)
+    .bind(confirmation)
+    .bind(publish)
+    .bind(base_revision)
+    .fetch_one(&mut **tx)
+    .await?;
+    let revision = revision.ok_or(AuthError::Conflict)?;
+    let action = if publish {
+        "console.a1_usage.published_by_administrator"
     } else {
-        "console.a1_usage.withdrawal_requested"
+        "console.a1_usage.withdrawn_by_administrator"
     };
     store::audit(
         tx,
         &store::user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
             .with("action", action)
-            .with("proposal_id", proposal.to_string())
-            .with("draft_id", draft.id.to_string()),
+            .with("approval", "administrator_without_second_approver")
+            .with("draft_id", draft.id.to_string())
+            .with("certificate_id", draft.certificate_id.to_string())
+            .with("version_id", draft.version_id.to_string())
+            .with("user_id", draft.user_id.to_string())
+            .with("application_id", draft.application_id.as_str())
+            .with("confirmation", confirmation)
+            .with("revision", revision.to_string()),
     )
     .await
 }
@@ -588,23 +502,206 @@ mod tests {
         }
     }
 
+    /// Gives the fixture's administrator what `custody.primary_admin_org`
+    /// checks: an SSO link, a live session with an administrator lease and
+    /// membership of an administrator group of the workspace organization.
+    async fn make_admin(tx: &mut Transaction<'_, Postgres>, local: &Fixture) {
+        sqlx::query(
+            "INSERT INTO custody.console_oidc_links
+                 (issuer, subject, user_id, last_oidc_issued_at, last_oidc_admin)
+             VALUES ($1, $2, $3, 1, TRUE)",
+        )
+        .bind(&local.actor.issuer)
+        .bind(format!("admin-{}", local.actor.user_id))
+        .bind(local.actor.user_id)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_sessions
+                 (proof_hash, id, user_id, expires_at, oidc_registration, oidc_admin_issued_at,
+                  oidc_privileged_until)
+             VALUES (sha256(uuid_send($1)), $1, $2, clock_timestamp() + interval '1 hour',
+                     decode(repeat('01', 32), 'hex'), 1, clock_timestamp() + interval '1 hour')",
+        )
+        .bind(local.actor.id)
+        .bind(local.actor.user_id)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+        let group = format!("admins-{}", local.actor.organization_id);
+        sqlx::query(
+            "INSERT INTO public.console_groups (id, org_id, name, admin)
+             SELECT $1, o.primary_id, 'Administrators', TRUE FROM custody.primary_organizations o
+             WHERE o.custody_id = $2",
+        )
+        .bind(&group)
+        .bind(local.actor.organization_id)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO public.console_group_members (group_id, user_id, source)
+             SELECT $1, u.primary_id, 'local' FROM custody.primary_users u WHERE u.custody_id = $2",
+        )
+        .bind(&group)
+        .bind(local.actor.user_id)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+    }
+
+    async fn rule(tx: &mut Transaction<'_, Postgres>, local: &Fixture) -> Option<(bool, i64)> {
+        sqlx::query_as(
+            "SELECT active, revision FROM custody.a1_usage_grants
+             WHERE organization_id = $1 AND user_id = $2",
+        )
+        .bind(local.actor.organization_id)
+        .bind(local.member)
+        .fetch_optional(&mut **tx)
+        .await
+        .unwrap()
+    }
+
+    async fn ledger_mentions(tx: &mut Transaction<'_, Postgres>, text: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM public.ledger_entries
+             WHERE position(convert_to($1, 'UTF8') in payload) > 0",
+        )
+        .bind(text)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+    }
+
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-    async fn a_disabled_portal_remains_withdrawable_while_its_publication_is_pending(pool: PgPool) {
+    async fn an_admin_publishes_a_rule_alone_and_the_ledger_says_so(pool: PgPool) {
         let mut tx = pool.begin().await.unwrap();
         let local = seed(&mut tx, "https://local.example.test").await;
-        sqlx::query("INSERT INTO public.console_organizations (id, name) VALUES ('test', 'Test')")
+        make_admin(&mut tx, &local).await;
+        sqlx::query("SET LOCAL ROLE sinete_console")
             .execute(&mut *tx)
             .await
             .unwrap();
-        sqlx::query(
-            "INSERT INTO public.console_users (id, org_id, email, display_name, origin,
-                                               webauthn_user_handle)
-             VALUES ('user:admin', 'test', 'admin@example.test', 'Admin', 'sso',
-                     decode(repeat('01', 32), 'hex'))",
+        let scope = Scope::Certificate(local.certificate);
+        add(
+            &mut tx,
+            &local.actor,
+            scope,
+            local.version,
+            local.member,
+            APPLICATION,
+            Confirmation::ProviderSession,
         )
-        .execute(&mut *tx)
         .await
         .unwrap();
+        let draft = load(&mut tx, local.actor.organization_id, scope)
+            .await
+            .unwrap()
+            .entries[0]
+            .id;
+        assert_eq!(rule(&mut tx, &local).await, None);
+        let applications = super::super::applications(None, None).unwrap();
+        publish(&mut tx, &local.actor, scope, draft, true, &applications)
+            .await
+            .unwrap();
+        assert_eq!(rule(&mut tx, &local).await, Some((true, 1)));
+        assert_eq!(
+            ledger_mentions(&mut tx, "administrator_without_second_approver").await,
+            1
+        );
+        assert_eq!(
+            ledger_mentions(&mut tx, "console.a1_usage.published_by_administrator").await,
+            1
+        );
+        let proposals: i64 = sqlx::query_scalar("SELECT count(*) FROM public.console_proposals")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(proposals, 0, "no proposal is queued for a second approver");
+
+        // Withdrawing is as immediate, and stays on the ledger.
+        publish(&mut tx, &local.actor, scope, draft, false, &applications)
+            .await
+            .unwrap();
+        assert_eq!(rule(&mut tx, &local).await, Some((false, 2)));
+        assert_eq!(
+            ledger_mentions(&mut tx, "console.a1_usage.withdrawn_by_administrator").await,
+            1
+        );
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn a_non_admin_cannot_publish_a_rule(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let local = seed(&mut tx, "https://local.example.test").await;
+        make_admin(&mut tx, &local).await;
+        // The member holds a session of their own but no administrator group.
+        let member = Session {
+            issuer: local.actor.issuer.clone(),
+            id: Uuid::now_v7(),
+            user_id: local.member,
+            organization_id: local.actor.organization_id,
+            is_admin: false,
+            is_auditor: false,
+            oidc_registration: None,
+            expires_at: i64::MAX,
+            oidc_privileged_until: None,
+            display_name: "Member".into(),
+            organization_name: "Organization".into(),
+        };
+        sqlx::query("SET LOCAL ROLE sinete_console")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let scope = Scope::Certificate(local.certificate);
+        add(
+            &mut tx,
+            &local.actor,
+            scope,
+            local.version,
+            local.member,
+            APPLICATION,
+            Confirmation::ProviderSession,
+        )
+        .await
+        .unwrap();
+        let draft = load(&mut tx, local.actor.organization_id, scope)
+            .await
+            .unwrap()
+            .entries[0]
+            .id;
+        let applications = super::super::applications(None, None).unwrap();
+        assert!(matches!(
+            publish(&mut tx, &member, scope, draft, true, &applications).await,
+            Err(AuthError::Forbidden)
+        ));
+        // The database refuses it too, whatever the Console checked: the
+        // function runs as the Console role and finds no administrator.
+        let direct: Option<i64> = sqlx::query_scalar(
+            "SELECT custody.publish_a1_usage_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE, 0)",
+        )
+        .bind(member.organization_id)
+        .bind(member.user_id)
+        .bind(member.id)
+        .bind(&member.issuer)
+        .bind(local.member)
+        .bind(local.certificate)
+        .bind(local.version)
+        .bind(APPLICATION)
+        .bind("provider_session")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(direct, None);
+        assert_eq!(rule(&mut tx, &local).await, None);
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn a_disabled_portal_remains_withdrawable(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let local = seed(&mut tx, "https://local.example.test").await;
+        make_admin(&mut tx, &local).await;
         sqlx::query(
             "INSERT INTO custody.a1_usage_grants
                 (organization_id, user_id, certificate_id, version_id, application_id,
@@ -642,54 +739,26 @@ mod tests {
             .id;
         let enabled = super::super::applications(None, None).unwrap();
         let disabled = super::super::applications(None, Some(&[])).unwrap();
-        let request = |applications| Submission {
-            issuer: "https://sso.example.test",
-            author: "user:admin",
-            quorum: 1,
-            applications,
-        };
-        submit(&mut tx, &local.actor, scope, draft, true, request(&enabled))
+        publish(&mut tx, &local.actor, scope, draft, true, &enabled)
+            .await
+            .unwrap();
+        assert_eq!(rule(&mut tx, &local).await, Some((true, 2)));
+        assert!(matches!(
+            publish(&mut tx, &local.actor, scope, draft, true, &disabled).await,
+            Err(AuthError::Forbidden)
+        ));
+        publish(&mut tx, &local.actor, scope, draft, false, &disabled)
             .await
             .unwrap();
         assert!(matches!(
-            submit(
-                &mut tx,
-                &local.actor,
-                scope,
-                draft,
-                true,
-                request(&disabled)
-            )
-            .await,
-            Err(AuthError::Forbidden)
-        ));
-        submit(
-            &mut tx,
-            &local.actor,
-            scope,
-            draft,
-            false,
-            request(&disabled),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(
-            submit(
-                &mut tx,
-                &local.actor,
-                scope,
-                draft,
-                false,
-                request(&disabled)
-            )
-            .await,
+            publish(&mut tx, &local.actor, scope, draft, false, &disabled).await,
             Err(AuthError::Conflict)
         ));
         let page = load(&mut tx, local.actor.organization_id, scope)
             .await
             .unwrap();
-        assert_eq!(page.entries[0].approval_active, Some(false));
-        assert_eq!(page.entries[0].active_revision, Some(1));
+        assert_eq!(page.entries[0].active_revision, None);
+        assert_eq!(rule(&mut tx, &local).await, Some((false, 3)));
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
