@@ -1,19 +1,20 @@
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use aws_lc_rs::digest::{self, SHA256};
-use base64::Engine;
-use base64::engine::general_purpose::STANDARD;
+use aws_lc_rs::digest::{SHA256, digest};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::pem::PemObject;
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, pem::PemObject};
 use serde::Deserialize;
 use url::Url;
-use x509_cert::Certificate;
-use x509_cert::der::{Decode, Encode};
-use x509_cert::ext::pkix::SubjectAltName;
-use x509_cert::ext::pkix::name::GeneralName;
+use x509_cert::{
+    Certificate,
+    der::{Decode, Encode},
+    ext::pkix::{SubjectAltName, name::GeneralName},
+};
 
 use super::Error;
 
@@ -189,7 +190,7 @@ fn spki_sha256(der: &[u8]) -> Result<String, Error> {
         .subject_public_key_info()
         .to_der()
         .map_err(|_| Error::BrowserPortalCa)?;
-    Ok(STANDARD.encode(digest::digest(&SHA256, &spki)))
+    Ok(STANDARD.encode(digest(&SHA256, &spki)))
 }
 
 fn https_url(value: &str) -> Result<Url, Error> {
@@ -383,7 +384,7 @@ browser = "bin/chromium"
 
     /// Base64 SHA-256 of `spki`, computed without the code under test.
     fn expected_pin(spki: &[u8]) -> String {
-        STANDARD.encode(digest::digest(&SHA256, spki))
+        STANDARD.encode(digest(&SHA256, spki))
     }
 
     #[test]

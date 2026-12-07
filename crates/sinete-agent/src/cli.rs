@@ -5,12 +5,14 @@
 //! asked not to, and requires a terminal in browser mode because that is
 //! where the proxy password is shown.
 
-use std::fmt;
-use std::io::{self, IsTerminal, Write};
-use std::path::Path;
+use std::{
+    fmt,
+    io::{self, IsTerminal, Write},
+    path::Path,
+};
 
 use secrecy::ExposeSecret;
-use sinete_agent::portal::{self, Portal, PortalEvent};
+use sinete_agent::portal::{self, Portal, PortalEvent, open_default_browser};
 use tokio::sync::mpsc;
 
 #[derive(Debug, thiserror::Error)]
@@ -32,7 +34,7 @@ pub(crate) async fn portal(
     let (events, mut received) = mpsc::unbounded_channel();
     let pairing = portal.start_pairing(&events).await?;
     show_pending(&mut received)?;
-    if manual_pairing || portal::open_default_browser(pairing.code().verification_uri()).is_err() {
+    if manual_pairing || open_default_browser(pairing.code().verification_uri()).is_err() {
         terminal(format_args!(
             "Open the address above in the browser that holds your company session."
         ))?;

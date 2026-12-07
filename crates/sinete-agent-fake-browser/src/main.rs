@@ -18,12 +18,16 @@
 //! tells that it is running on every system without `unsafe` code. It stops
 //! by itself after three minutes so that a failed test leaves nothing behind.
 
-use std::ffi::OsString;
-use std::fs::{self, File, OpenOptions, TryLockError};
-use std::path::{Path, PathBuf};
-use std::process::{self, Command, ExitCode, Stdio};
-use std::time::{Duration, Instant};
-use std::{env, io, thread};
+use std::{
+    env,
+    ffi::OsString,
+    fs::{self, File, OpenOptions, TryLockError},
+    io,
+    path::{Path, PathBuf},
+    process::{self, Command, ExitCode, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
 
 /// First argument of the process that writes into the profile late.
 const LATE_WRITER: &str = "--sinete-late-writer";

@@ -9,7 +9,7 @@ use std::path::Path;
 use tokio::net::UnixStream;
 
 use super::IpcError;
-use super::codec;
+use super::codec::{decode_server, read_frame, send};
 use super::protocol::{ClientFrame, Event, Request, Response, ServerMessage};
 
 /// Events kept between calls to [`IpcClient::take_events`]; older ones are
@@ -56,12 +56,12 @@ impl IpcClient {
     pub async fn request(&mut self, request: Request) -> Result<Response, IpcError> {
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1);
-        codec::send(&mut self.stream, &ClientFrame::new(id, request)).await?;
+        send(&mut self.stream, &ClientFrame::new(id, request)).await?;
         loop {
-            let body = codec::read_frame(&mut self.stream)
+            let body = read_frame(&mut self.stream)
                 .await?
                 .ok_or(IpcError::Closed)?;
-            match codec::decode_server(&body)?.message {
+            match decode_server(&body)?.message {
                 ServerMessage::Reply { id: got, response } if got == id => return Ok(response),
                 ServerMessage::Reply { .. } => return Err(IpcError::UnexpectedReply),
                 ServerMessage::Event { event } => {

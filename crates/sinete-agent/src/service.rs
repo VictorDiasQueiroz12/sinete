@@ -14,8 +14,10 @@
 
 mod live;
 
-use std::future::Future;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::{
+    future::Future,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use tokio::sync::broadcast;
 
@@ -128,7 +130,7 @@ mod unix {
 
     use super::{Handler, MAX_CONNECTIONS};
     use crate::ipc::IpcError;
-    use crate::ipc::codec;
+    use crate::ipc::codec::{decode_client, read_frame, send};
     use crate::ipc::paths::SOCKET_NAME;
     use crate::ipc::peer::PeerVerifier;
     use crate::ipc::protocol::{ErrorCode, ErrorInfo, Event, Response, ServerFrame};
@@ -261,7 +263,7 @@ mod unix {
         let writer = tokio::spawn(write_loop(writer, rx, events));
 
         let result = loop {
-            let body = match codec::read_frame(&mut reader).await {
+            let body = match read_frame(&mut reader).await {
                 Ok(Some(body)) => body,
                 Ok(None) => break Ok(()),
                 Err(error) => {
@@ -269,7 +271,7 @@ mod unix {
                     break Err(error);
                 }
             };
-            match codec::decode_client(&body) {
+            match decode_client(&body) {
                 Ok(frame) => {
                     let response = handler.handle(frame.request).await;
                     if tx
@@ -309,11 +311,11 @@ mod unix {
         loop {
             tokio::select! {
                 reply = replies.recv() => match reply {
-                    Some(frame) => codec::send(&mut writer, &frame).await?,
+                    Some(frame) => send(&mut writer, &frame).await?,
                     None => return Ok(()),
                 },
                 event = events.recv(), if events_open => match event {
-                    Ok(event) => codec::send(&mut writer, &ServerFrame::event(event)).await?,
+                    Ok(event) => send(&mut writer, &ServerFrame::event(event)).await?,
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
                         tracing::debug!(skipped, "app is slow, events skipped");
                     }
