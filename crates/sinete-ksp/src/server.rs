@@ -127,13 +127,13 @@ impl PipeServer {
 
 async fn identify_connected(
     connected: NamedPipeServer,
-    identify: impl FnOnce(&NamedPipeServer) -> Result<ClientIdentity, identity::IdentityError>
+    lookup: impl FnOnce(&NamedPipeServer) -> Result<ClientIdentity, identity::IdentityError>
     + Send
     + 'static,
 ) -> io::Result<(NamedPipeServer, ClientIdentity)> {
     // Cancelling the await detaches the task, which still owns the pipe.
     tokio::task::spawn_blocking(move || {
-        let identity = identify(&connected)
+        let identity = lookup(&connected)
             .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
         Ok((connected, identity))
     })
