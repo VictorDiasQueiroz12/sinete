@@ -473,13 +473,25 @@ impl NativeClient {
             .await
             .map_err(|_| NativeError::Network)?;
         let status = response.status();
-        let body = pair::read_limited(response, limit)
-            .await
-            .map_err(|_| NativeError::Response)?;
-        match refusal(status, &body) {
-            None => Ok(body.to_vec()),
-            Some(error) => Err(error),
+        // The Vault gives no reason with a 401: the headers say it all, and a
+        // body that is cut short or too large must not hide that the session
+        // is over.
+        if status == StatusCode::UNAUTHORIZED {
+            return Err(NativeError::Unauthorized);
         }
+        let body = pair::read_limited(response, limit).await.ok();
+        outcome(status, body.as_deref().map(Vec::as_slice))
+    }
+}
+
+/// The result of an answer: `body` is `None` when it could not be read
+/// (truncated or over the limit). A refusal is told by its status alone
+/// then; only a success needs its body.
+fn outcome(status: StatusCode, body: Option<&[u8]>) -> Result<Vec<u8>, NativeError> {
+    match (refusal(status, body.unwrap_or_default()), body) {
+        (None, Some(body)) => Ok(body.to_vec()),
+        (None, None) => Err(NativeError::Response),
+        (Some(error), _) => Err(error),
     }
 }
 
@@ -630,6 +642,27 @@ mod tests {
             refusal(StatusCode::SERVICE_UNAVAILABLE, b""),
             Some(NativeError::Unavailable)
         );
+    }
+
+    #[test]
+    fn a_refusal_is_told_by_its_status_even_when_the_body_cannot_be_read() {
+        // A 401 with a truncated or oversized body is still "the session is
+        // over", not a read error that keeps the certificates.
+        assert_eq!(
+            outcome(StatusCode::UNAUTHORIZED, None),
+            Err(NativeError::Unauthorized)
+        );
+        assert_eq!(
+            outcome(StatusCode::TOO_MANY_REQUESTS, None),
+            Err(NativeError::Budget)
+        );
+        assert_eq!(
+            outcome(StatusCode::FORBIDDEN, None),
+            Err(NativeError::Denied(DenyReason::Other))
+        );
+        // A success needs its body.
+        assert_eq!(outcome(StatusCode::OK, None), Err(NativeError::Response));
+        assert_eq!(outcome(StatusCode::OK, Some(b"{}")), Ok(b"{}".to_vec()));
     }
 
     #[test]
