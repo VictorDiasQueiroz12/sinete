@@ -86,8 +86,6 @@ BheS1LHxSa8rZ7o=
 # Sources:
 #   ITI, "Certificado Digital ICP-Brasil permite acesso ao conteudo completo do e-CAC"
 #   https://www.gov.br/iti/pt-br/assuntos/noticias/indice-de-noticias/certificado-digital-icp-brasil-permite-acesso-ao-conteudo-completo-do-e-cac
-#   Serasa Experian, "Acesso ao e-CAC via Gov.Br" (gov.br login since 2025-07-02)
-#   https://www.serasaexperian.com.br/conteudos/acesso-ao-e-cac-via-gov-br/
 #   gov.br "manual-script-chatbot-login-unico", issue 38 (certificado.sso.acesso.gov.br)
 #   https://github.com/servicosgovbr/manual-script-chatbot-login-unico/issues/38
 #   Receita Federal, "Manual de uso do sistema Requerimentos Web"
@@ -116,7 +114,6 @@ passthrough_hosts = [
 status = "confirmed"
 sources = [
   "https://www.gov.br/iti/pt-br/assuntos/noticias/indice-de-noticias/certificado-digital-icp-brasil-permite-acesso-ao-conteudo-completo-do-e-cac",
-  "https://www.serasaexperian.com.br/conteudos/acesso-ao-e-cac-via-gov-br/",
   "https://github.com/servicosgovbr/manual-script-chatbot-login-unico/issues/38",
   "https://www.gov.br/receitafederal/pt-br/centrais-de-conteudo/publicacoes/passo-a-passo/manual-de-uso-sistema-requerimentos-web.pdf",
 ]
