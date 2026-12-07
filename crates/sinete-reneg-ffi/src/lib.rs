@@ -878,7 +878,52 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<S> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use super::ensure_safe_renegotiation;
+    use std::time::Duration;
+
+    use super::{
+        ClientCertificate, Config, Handshake, KEY_METHOD, SignFuture, SignRefused, Ssl,
+        ensure_safe_renegotiation, lc, set_chain_and_method,
+    };
+
+    struct Silent;
+
+    impl Handshake for Silent {
+        fn verify_server(&mut self, _: &[&[u8]]) -> bool {
+            false
+        }
+
+        fn client_certificate(&mut self) -> Option<ClientCertificate> {
+            None
+        }
+
+        fn sign(&mut self, _: u16, _: &[u8]) -> SignFuture {
+            Box::pin(std::future::ready(Err(SignRefused)))
+        }
+    }
+
+    /// The behaviour behind "the Edge holds no key": after the chain is
+    /// given to libssl, libssl has no private key and the only way to sign is
+    /// the static method, which cannot decrypt.
+    #[test]
+    fn a_chain_is_given_to_libssl_with_the_method_and_no_private_key() {
+        let config = Config::new(Duration::from_secs(1)).unwrap();
+        let ssl = Ssl::new(&config, None, Box::new(Silent)).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["portal.test".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let certificate = ClientCertificate {
+            chain: vec![cert.der().to_vec()],
+            schemes: vec![0x0403],
+        };
+        assert_eq!(set_chain_and_method(ssl.handle.as_ptr(), &certificate), 1);
+        // SAFETY: A live SSL owned by `ssl`.
+        let privkey = unsafe { lc::SSL_get_privatekey(ssl.handle.as_ptr().cast_const()) };
+        assert!(privkey.is_null(), "libssl holds a private key");
+        assert!(KEY_METHOD.decrypt.is_none());
+        assert!(KEY_METHOD.sign.is_some() && KEY_METHOD.complete.is_some());
+    }
 
     #[test]
     fn a_server_without_secure_renegotiation_or_the_extended_master_secret_is_refused() {
