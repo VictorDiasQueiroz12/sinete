@@ -27,7 +27,6 @@
 //! | `rule.set` | `rule_id`, `cedar`, `base_version` (decimal) | vault |
 //! | `certificate.import` | `pfx`, `password`, `file_name` | vault |
 //! | `content.access` | `grantee`, `target`, `valid_secs` (decimal) | console |
-//! | `custody.a1_usage.set` | `organization_id`, `user_id`, `certificate_id`, `version_id`, `application_id`, `action`, `confirmation`, `active`, `base_revision` | vault |
 //! | `custody.passkey.enrol` | `organization_id`, `user_id`, `credential_id` (lowercase hex), `public_key_sha256` (lowercase hex) | vault |
 //! | `custody.passkey.remove` | the same four fields | vault |
 //!
@@ -52,8 +51,6 @@ pub const RULE_SET: &str = "rule.set";
 pub const CERTIFICATE_IMPORT: &str = "certificate.import";
 /// `content.access`: let a person open recorded content for a while.
 pub const CONTENT_ACCESS: &str = "content.access";
-/// Publish or withdraw an exact browser custody A1 usage grant.
-pub const CUSTODY_A1_USAGE_SET: &str = "custody.a1_usage.set";
 
 /// Let a registered passkey count toward the quorum.
 pub const CUSTODY_PASSKEY_ENROL: &str = "custody.passkey.enrol";
@@ -250,8 +247,6 @@ pub enum ChangeKind {
         /// For how long, in seconds.
         valid_secs: u64,
     },
-    /// Publish or withdraw a reviewed grant for TLS client authentication.
-    CustodyA1Usage(A1UsageChange),
     /// Let one registered passkey count toward the quorum.
     PasskeyEnrol(PasskeyChange),
     /// Stop one registered passkey counting toward the quorum.
@@ -332,77 +327,6 @@ pub fn unhex_lower(text: &str) -> Option<Vec<u8>> {
         .collect()
 }
 
-/// The authentication evidence required when a person uses an A1.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum A1UsageConfirmation {
-    /// An active, admitted SSO session is sufficient.
-    ProviderSession,
-    /// A fresh proof at the configured authentication level is required.
-    VerifiedMfa,
-}
-
-impl A1UsageConfirmation {
-    /// The canonical representation.
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::ProviderSession => "provider_session",
-            Self::VerifiedMfa => "verified_mfa",
-        }
-    }
-
-    /// Parses a value in the signed change or storage.
-    #[must_use]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            "provider_session" => Some(Self::ProviderSession),
-            "verified_mfa" => Some(Self::VerifiedMfa),
-            _ => None,
-        }
-    }
-}
-
-/// The exact user, certificate version and application in an approved grant.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct A1UsageChange {
-    /// Browser custody organization.
-    pub organization_id: Uuid,
-    /// Browser custody user.
-    pub user_id: Uuid,
-    /// Browser custody certificate.
-    pub certificate_id: Uuid,
-    /// Specific version of that certificate.
-    pub version_id: Uuid,
-    /// An application id in the portal pack.
-    pub application_id: String,
-    /// Authentication evidence to use this certificate.
-    pub confirmation: A1UsageConfirmation,
-    /// Published when true, withdrawn when false.
-    pub active: bool,
-    /// The grant revision under review. Zero denotes an unused scope.
-    pub base_revision: u64,
-}
-
-impl A1UsageChange {
-    /// Builds the canonical change for the existing quorum workflow.
-    #[must_use]
-    pub fn proposal(&self, id: &str, proposed_by: &str) -> Change {
-        Change::new(CUSTODY_A1_USAGE_SET, id, proposed_by)
-            .with(
-                "organization_id",
-                self.organization_id.to_string().as_bytes(),
-            )
-            .with("user_id", self.user_id.to_string().as_bytes())
-            .with("certificate_id", self.certificate_id.to_string().as_bytes())
-            .with("version_id", self.version_id.to_string().as_bytes())
-            .with("application_id", self.application_id.as_bytes())
-            .with("action", b"tls_client_auth")
-            .with("confirmation", self.confirmation.name().as_bytes())
-            .with("active", if self.active { b"true" } else { b"false" })
-            .with("base_revision", self.base_revision.to_string().as_bytes())
-    }
-}
-
 impl std::fmt::Debug for ChangeKind {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -430,7 +354,6 @@ impl std::fmt::Debug for ChangeKind {
                 .field("target", target)
                 .field("valid_secs", valid_secs)
                 .finish(),
-            Self::CustodyA1Usage(change) => std::fmt::Debug::fmt(change, f),
             Self::PasskeyEnrol(change) => f.debug_tuple("PasskeyEnrol").field(change).finish(),
             Self::PasskeyRemove(change) => f.debug_tuple("PasskeyRemove").field(change).finish(),
         }
@@ -445,7 +368,6 @@ impl ChangeKind {
             Self::RuleSet { .. } => RULE_SET,
             Self::CertificateImport { .. } => CERTIFICATE_IMPORT,
             Self::ContentAccess { .. } => CONTENT_ACCESS,
-            Self::CustodyA1Usage(_) => CUSTODY_A1_USAGE_SET,
             Self::PasskeyEnrol(_) => CUSTODY_PASSKEY_ENROL,
             Self::PasskeyRemove(_) => CUSTODY_PASSKEY_REMOVE,
         }
@@ -477,17 +399,6 @@ impl ApprovedChange {
             RULE_SET => &["base_version", "cedar", "rule_id"],
             CERTIFICATE_IMPORT => &["file_name", "password", "pfx"],
             CONTENT_ACCESS => &["grantee", "target", "valid_secs"],
-            CUSTODY_A1_USAGE_SET => &[
-                "action",
-                "active",
-                "application_id",
-                "base_revision",
-                "certificate_id",
-                "confirmation",
-                "organization_id",
-                "user_id",
-                "version_id",
-            ],
             CUSTODY_PASSKEY_ENROL | CUSTODY_PASSKEY_REMOVE => &[
                 "credential_id",
                 "organization_id",
@@ -555,7 +466,6 @@ impl ApprovedChange {
                 target: text("target")?,
                 valid_secs: number("valid_secs")?,
             },
-            CUSTODY_A1_USAGE_SET => ChangeKind::CustodyA1Usage(parse_a1_usage(&text, &number)?),
             CUSTODY_PASSKEY_ENROL => ChangeKind::PasskeyEnrol(parse_passkey(&text)?),
             CUSTODY_PASSKEY_REMOVE => ChangeKind::PasskeyRemove(parse_passkey(&text)?),
             _ => return Err(ChangeError::UnknownKind),
@@ -593,92 +503,9 @@ fn parse_passkey(
     })
 }
 
-fn parse_a1_usage(
-    text: &impl Fn(&'static str) -> Result<String, ChangeError>,
-    number: &impl Fn(&'static str) -> Result<u64, ChangeError>,
-) -> Result<A1UsageChange, ChangeError> {
-    let uuid = |field| {
-        let value = text(field)?;
-        let id = Uuid::parse_str(&value).map_err(|_| ChangeError::Field(field))?;
-        if id.is_nil() || id.to_string() != value {
-            return Err(ChangeError::Field(field));
-        }
-        Ok(id)
-    };
-    let application_id = text("application_id")?;
-    if application_id.len() > 96
-        || !application_id.split('/').all(|segment| {
-            !segment.is_empty()
-                && segment
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_".contains(&b))
-        })
-    {
-        return Err(ChangeError::Field("application_id"));
-    }
-    if text("action")? != "tls_client_auth" {
-        return Err(ChangeError::Field("action"));
-    }
-    let active = match text("active")?.as_str() {
-        "true" => true,
-        "false" => false,
-        _ => return Err(ChangeError::Field("active")),
-    };
-    let confirmation = A1UsageConfirmation::from_name(&text("confirmation")?)
-        .ok_or(ChangeError::Field("confirmation"))?;
-    Ok(A1UsageChange {
-        organization_id: uuid("organization_id")?,
-        user_id: uuid("user_id")?,
-        certificate_id: uuid("certificate_id")?,
-        version_id: uuid("version_id")?,
-        application_id,
-        confirmation,
-        active,
-        base_revision: number("base_revision")?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn custody_usage_changes_sign_the_complete_scope_and_revision() {
-        let grant = A1UsageChange {
-            organization_id: Uuid::now_v7(),
-            user_id: Uuid::now_v7(),
-            certificate_id: Uuid::now_v7(),
-            version_id: Uuid::now_v7(),
-            application_id: "br/ecac".into(),
-            confirmation: A1UsageConfirmation::VerifiedMfa,
-            active: true,
-            base_revision: 4,
-        };
-        let bytes = grant.proposal("fixture", "user:author").canonical_bytes();
-        let approved = ApprovedChange::parse(&bytes).unwrap();
-        assert!(matches!(approved.kind, ChangeKind::CustodyA1Usage(value) if value == grant));
-        let withdrawn = grant
-            .proposal("fixture", "user:author")
-            .with("active", b"false")
-            .canonical_bytes();
-        assert_ne!(challenge_of(&bytes), challenge_of(&withdrawn));
-
-        for (field, value) in [
-            ("action", b"document_sign".as_slice()),
-            ("application_id", b"br/../ecac"),
-            ("confirmation", b"unknown"),
-            ("base_revision", b"04"),
-            ("version_id", b""),
-        ] {
-            let invalid = grant
-                .proposal("fixture", "user:author")
-                .with(field, value)
-                .canonical_bytes();
-            assert!(
-                matches!(ApprovedChange::parse(&invalid), Err(ChangeError::Field(name)) if name == field)
-            );
-        }
-    }
 
     #[test]
     fn encoding_is_canonical_and_round_trips() {
@@ -916,41 +743,5 @@ mod tests {
             ApprovedChange::parse(&missing),
             Err(ChangeError::Field(_))
         ));
-    }
-
-    /// The field set of the A1 usage kind, which existed before the passkey
-    /// kinds, is unchanged (`known_vector` pins the bytes of the encoding).
-    #[test]
-    fn a1_usage_field_set_is_unchanged() {
-        let grant = A1UsageChange {
-            organization_id: Uuid::from_u128(1),
-            user_id: Uuid::from_u128(2),
-            certificate_id: Uuid::from_u128(3),
-            version_id: Uuid::from_u128(4),
-            application_id: "br/ecac".into(),
-            confirmation: A1UsageConfirmation::VerifiedMfa,
-            active: true,
-            base_revision: 4,
-        };
-        let bytes = grant.proposal("p1", "user:author").canonical_bytes();
-        let decoded = decode(&bytes).unwrap();
-        assert_eq!(decoded.kind, CUSTODY_A1_USAGE_SET);
-        let names: Vec<&str> = decoded.fields.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(
-            names,
-            [
-                "action",
-                "active",
-                "application_id",
-                "base_revision",
-                "certificate_id",
-                "confirmation",
-                "organization_id",
-                "proposal_id",
-                "proposed_by",
-                "user_id",
-                "version_id"
-            ]
-        );
     }
 }

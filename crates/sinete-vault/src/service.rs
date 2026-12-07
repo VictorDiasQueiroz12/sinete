@@ -612,18 +612,6 @@ where
                     .await);
             }
         };
-        if let ChangeKind::CustodyA1Usage(grant) = &change.kind
-            && grant.active
-            && !self
-                .custody
-                .as_ref()
-                .is_some_and(|custody| custody.exposes_application(&grant.application_id))
-        {
-            return Err(self
-                .record_refused_change(Some(&change), &hash, "custody_application_disabled")
-                .await);
-        }
-
         let applied = match self
             .parts
             .changes
@@ -656,14 +644,11 @@ where
 }
 
 /// Why a change of this kind is refused before its approvals are looked at,
-/// if it is. The quorum's own passkey decisions and the custody grants are
-/// accepted in `custody_only` mode, which has no other way to enrol a second
-/// passkey.
+/// if it is. The quorum's own passkey decisions are accepted in
+/// `custody_only` mode, which has no other way to enrol a second passkey.
 fn preflight(kind: &ChangeKind, custody_only: bool) -> Option<&'static str> {
     match kind {
-        ChangeKind::CustodyA1Usage(_)
-        | ChangeKind::PasskeyEnrol(_)
-        | ChangeKind::PasskeyRemove(_) => None,
+        ChangeKind::PasskeyEnrol(_) | ChangeKind::PasskeyRemove(_) => None,
         _ if custody_only => Some("custody_only"),
         ChangeKind::ContentAccess { .. } => Some("applied_by_console"),
         ChangeKind::RuleSet { rule_id, cedar, .. }

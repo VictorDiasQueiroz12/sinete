@@ -100,7 +100,7 @@ pub(crate) async fn access(
 }
 
 /// The portals `user` may open: the pack's applications with a published usage
-/// rule for them.
+/// rule for them, the person's own or the organization's (decision G10).
 ///
 /// # Errors
 /// Storage errors.
@@ -120,8 +120,8 @@ pub(crate) async fn allowed(
          FROM custody.a1_usage_grants AS g
          JOIN custody.vault_a1_inventory AS c
            ON c.organization_id = g.organization_id AND c.id = g.certificate_id
-          AND c.version_id = g.version_id
-         WHERE g.organization_id = $1 AND g.user_id = $2
+         WHERE g.organization_id = $1 AND (g.user_id = $2 OR g.user_id IS NULL)
+           AND g.version_id IS NULL
            AND g.active AND g.revision > 0 AND g.application_id = ANY($3)",
     )
     .bind(organization)
