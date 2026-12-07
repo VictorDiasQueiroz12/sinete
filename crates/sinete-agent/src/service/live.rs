@@ -404,6 +404,14 @@ impl Shared {
                 "no isolated browser is configured for the portal",
             );
         };
+        let paired = shared
+            .lock()
+            .session
+            .as_ref()
+            .is_some_and(|open| !open.session.is_expired());
+        if !paired {
+            return error(ErrorCode::NotLoggedIn, "pair this device first");
+        }
         // The list is asked for right after the pairing; if the person is
         // quicker than that, ask now.
         if shared.availability.borrow().is_none() {
