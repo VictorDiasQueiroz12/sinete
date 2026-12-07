@@ -642,6 +642,42 @@ mod tests {
     }
 
     #[test]
+    fn the_authorities_of_the_portal_list_become_the_proxy_allow_set() {
+        use crate::portal::site::RawPortals;
+
+        let json = r#"{"released": true, "portals": [{"id": "br.ecac", "name": "e-CAC",
+            "url": "https://portal.example.test/",
+            "authorities": ["portal.example.test:443", "sso.example.test:443",
+                            "captcha.third.test:443"]}]}"#;
+        let list = serde_json::from_str::<RawPortals>(json)
+            .unwrap()
+            .check()
+            .unwrap();
+        let authorities: Vec<&str> = list.portals[0]
+            .authorities()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let edge = test_edge(&authorities);
+        for allowed in [
+            "portal.example.test:443",
+            "sso.example.test:443",
+            "captcha.third.test:443",
+        ] {
+            assert!(
+                allowed_tunnel(&Method::CONNECT, &allowed.parse().unwrap(), &edge).is_some(),
+                "{allowed}"
+            );
+        }
+        for denied in ["other.example.test:443", "sso.example.test:8443"] {
+            assert!(
+                allowed_tunnel(&Method::CONNECT, &denied.parse().unwrap(), &edge).is_none(),
+                "{denied}"
+            );
+        }
+    }
+
+    #[test]
     fn proxy_authentication_rejects_guesses_and_duplicate_credentials() {
         let proof = pair::random_secret::<12>().unwrap();
         let session = ProxyAuth::new(proof.expose_secret()).unwrap();

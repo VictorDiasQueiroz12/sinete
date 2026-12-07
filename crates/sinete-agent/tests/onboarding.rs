@@ -522,6 +522,40 @@ async fn waiting_for_an_administrator_checks_again_until_a_portal_appears() {
 }
 
 #[tokio::test]
+async fn the_authorities_of_a_portal_reach_the_agent() {
+    let lab = Lab::start(spec()).await;
+    let portal = engine(&lab);
+    let (sink, _received) = events();
+    let session = portal
+        .start_pairing(&sink)
+        .await
+        .unwrap()
+        .complete(&sink)
+        .await
+        .unwrap();
+    let mut entry = PortalEntry::fake("a", "Portal A");
+    entry
+        .authorities
+        .extend(["login.portal.test:443".to_owned(), "captcha.third.test:443".to_owned()]);
+    let sent = entry.authorities.clone();
+    lab.console.set_portals(vec![entry]);
+    let Availability::Portals(portals) = portal.portals(&session, &sink).await.unwrap() else {
+        panic!("expected the portals");
+    };
+    assert_eq!(portals[0].authorities(), sent);
+    assert_eq!(sent.len(), 3);
+
+    // A malformed authority makes the whole list invalid.
+    let mut bad = PortalEntry::fake("a", "Portal A");
+    bad.authorities.push("login.portal.test:8443".to_owned());
+    lab.console.set_portals(vec![bad]);
+    assert!(matches!(
+        portal.portals(&session, &sink).await,
+        Err(Error::PairResponse)
+    ));
+}
+
+#[tokio::test]
 async fn the_portal_list_refuses_a_session_the_sinete_does_not_know() {
     let lab = Lab::start(spec()).await;
     let portal = engine(&lab);

@@ -342,11 +342,25 @@ pub struct PortalInfo {
     id: String,
     name: String,
     url: Url,
+    authorities: Vec<String>,
 }
 
 impl PortalInfo {
-    pub(super) fn new(id: String, name: String, url: Url) -> Self {
-        Self { id, name, url }
+    pub(super) fn new(id: String, name: String, url: Url, authorities: Vec<String>) -> Self {
+        Self {
+            id,
+            name,
+            url,
+            authorities,
+        }
+    }
+
+    /// The `host:443` authorities the browser may tunnel to for this
+    /// portal: the application's hosts and its third-party resource hosts.
+    /// The portal's own address is among them.
+    #[must_use]
+    pub fn authorities(&self) -> &[String] {
+        &self.authorities
     }
 
     /// The application's identifier in the Sinete's pack.
@@ -380,6 +394,7 @@ struct RawPortal {
     id: String,
     name: String,
     url: String,
+    authorities: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -398,10 +413,42 @@ pub(super) struct PortalList {
 
 const MAX_PORTALS: usize = 64;
 const MAX_NAME: usize = 128;
+const MAX_AUTHORITIES: usize = 32;
+/// A 253-character host and `:443`.
+const MAX_AUTHORITY: usize = 253 + 4;
+
+/// Checks one portal's authorities: a bounded list of distinct `host:443`
+/// pairs, each a lower-case DNS name and nothing else.
+fn checked_authorities(list: Vec<String>) -> Result<Vec<String>, Error> {
+    if list.len() > MAX_AUTHORITIES {
+        return Err(Error::PairResponse);
+    }
+    for (index, authority) in list.iter().enumerate() {
+        let valid = authority.len() <= MAX_AUTHORITY
+            && authority.strip_suffix(":443").is_some_and(|host| {
+                host.contains('.')
+                    && host.split('.').all(|label| {
+                        (1..=63).contains(&label.len())
+                            && !label.starts_with('-')
+                            && !label.ends_with('-')
+                            && label.bytes().all(|byte| {
+                                byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+                            })
+                    })
+                    && !host
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            });
+        if !valid || list[..index].contains(authority) {
+            return Err(Error::PairResponse);
+        }
+    }
+    Ok(list)
+}
 
 impl RawPortals {
-    /// Checks every portal: a short id, a printable name and an `https://`
-    /// address on a host name.
+    /// Checks every portal: a short id, a printable name, an `https://`
+    /// address on a host name and a valid list of authorities.
     pub(super) fn check(self) -> Result<PortalList, Error> {
         if self.portals.len() > MAX_PORTALS || (!self.released && !self.portals.is_empty()) {
             return Err(Error::PairResponse);
@@ -424,7 +471,13 @@ impl RawPortals {
                 {
                     return Err(Error::PairResponse);
                 }
-                Ok(PortalInfo::new(raw.id, name.trim().to_owned(), url))
+                let authorities = checked_authorities(raw.authorities)?;
+                Ok(PortalInfo::new(
+                    raw.id,
+                    name.trim().to_owned(),
+                    url,
+                    authorities,
+                ))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(PortalList {
@@ -648,5 +701,57 @@ mod tests {
         ] {
             assert!(matches!(bad.check(), Err(Error::PairResponse)));
         }
+    }
+
+    fn portals_json(authorities: &str) -> String {
+        format!(
+            r#"{{"released": true, "portals": [{{"id": "br.ecac", "name": "e-CAC",
+                "url": "https://cav.example.gov.br/", "authorities": {authorities}}}]}}"#
+        )
+    }
+
+    fn check(authorities: &str) -> Result<PortalList, Error> {
+        serde_json::from_str::<RawPortals>(&portals_json(authorities))
+            .unwrap()
+            .check()
+    }
+
+    #[test]
+    fn a_portal_keeps_its_valid_authorities() {
+        let list = check(r#"["cav.example.gov.br:443", "captcha.third.example:443"]"#).unwrap();
+        assert_eq!(
+            list.portals[0].authorities(),
+            ["cav.example.gov.br:443", "captcha.third.example:443"]
+        );
+        assert!(check("[]").unwrap().portals[0].authorities().is_empty());
+    }
+
+    #[test]
+    fn a_malformed_authority_makes_the_whole_list_invalid() {
+        for bad in [
+            r#"["cav.example.gov.br"]"#,
+            r#"["cav.example.gov.br:8443"]"#,
+            r#"["CAV.example.gov.br:443"]"#,
+            r#"["*.example.gov.br:443"]"#,
+            r#"["127.0.0.1:443"]"#,
+            r#"["user@cav.example.gov.br:443"]"#,
+            r#"["https://cav.example.gov.br:443"]"#,
+            r#"["cav.example.gov.br:443/x"]"#,
+            r#"["localhost:443"]"#,
+            r#"["a.example.test:443", "a.example.test:443"]"#,
+            r#"[""]"#,
+        ] {
+            assert!(matches!(check(bad), Err(Error::PairResponse)), "{bad}");
+        }
+        let many: Vec<String> = (0..=MAX_AUTHORITIES)
+            .map(|n| format!("\"h{n}.example.test:443\""))
+            .collect();
+        let many = format!("[{}]", many.join(","));
+        assert!(matches!(check(&many), Err(Error::PairResponse)));
+        let long = format!("[\"{}.example.test:443\"]", "a".repeat(250));
+        assert!(matches!(check(&long), Err(Error::PairResponse)));
+        // A portal without the field is refused too: the Vault always sends it.
+        let missing = r#"{"released": true, "portals": [{"id": "a", "name": "A", "url": "https://a.example.test/"}]}"#;
+        assert!(serde_json::from_str::<RawPortals>(missing).is_err());
     }
 }

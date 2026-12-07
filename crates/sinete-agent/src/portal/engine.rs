@@ -465,7 +465,7 @@ impl Portal {
             name: identity.settings.edge_name().clone(),
             tls: Arc::clone(&identity.edge),
             target: portal.target()?,
-            authorities: Vec::new(),
+            authorities: portal.authorities().to_vec(),
             session: session.clone(),
         })
     }
