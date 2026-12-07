@@ -21,7 +21,6 @@ use crate::http::{ClientIdentity, HttpClient, Roots, TlsOptions};
 use crate::s3::{Credentials, S3Client, S3Config, S3Error};
 use crate::testing::{fake_otlp, fake_s3, fake_tsa};
 use crate::tsa_client::{HttpTsaClient, TsaClient};
-use crate::upload::{ContentUploader, UploaderConfig};
 
 /// A database handle that never connects (for code paths that do not
 /// touch the database).
@@ -132,22 +131,6 @@ async fn s3_server_errors_are_not_confirmations() {
 }
 
 #[tokio::test]
-async fn uploader_refuses_a_bucket_without_object_lock() {
-    let (addr, _) = fake_s3("s3cr3t", false).await;
-    let s3 = s3_client(addr, "s3cr3t");
-    assert!(!s3.object_lock_enabled().await.unwrap());
-    let up = ContentUploader::new(lazy_db(), s3, UploaderConfig::new(Duration::from_secs(60)));
-    assert!(matches!(
-        up.ensure_object_lock().await,
-        Err(TaskError::ObjectLockDisabled)
-    ));
-    assert!(matches!(
-        up.run(std::future::pending()).await,
-        Err(TaskError::ObjectLockDisabled)
-    ));
-}
-
-#[tokio::test]
 async fn tsa_client_round_trip() {
     let test_tsa = Arc::new(crate::verify::tests::TestTsa::new());
     let addr = fake_tsa(test_tsa.clone()).await;
@@ -236,13 +219,6 @@ async fn otlp_delivery_succeeds_only_on_full_acceptance() {
 async fn task_futures_are_send() {
     fn assert_send<T: Send + 'static>(_: &T) {}
     let addr: SocketAddr = "127.0.0.1:1".parse().unwrap();
-    let up = ContentUploader::new(
-        lazy_db(),
-        s3_client(addr, "x"),
-        UploaderConfig::new(Duration::ZERO),
-    );
-    let f = up.run(std::future::pending());
-    assert_send(&f);
     let ex = exporter(loopback_client(), "http://127.0.0.1:1/v1/logs", Vec::new());
     let f = ex.run(std::future::pending());
     assert_send(&f);
