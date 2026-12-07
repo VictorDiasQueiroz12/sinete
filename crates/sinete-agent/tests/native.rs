@@ -29,7 +29,7 @@ use sinete_agent::portal::{
 use sinete_agent::store::Record;
 use sinete_agent_testkit::{logs, random, secrets, tempdir::TempDir, wait};
 use tokio::io::DuplexStream;
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 
 /// 2100-01-01: every certificate here is valid.
 const FAR: i64 = 4_102_444_800;
@@ -75,6 +75,8 @@ struct FakeVault {
     list: Mutex<Result<NativeList, NativeError>>,
     signature: Mutex<Result<Vec<u8>, NativeError>>,
     signs: Mutex<Vec<Signed>>,
+    /// While set, a signature waits for a permit before it answers.
+    gate: Mutex<Option<Arc<Semaphore>>>,
 }
 
 impl FakeVault {
@@ -83,7 +85,16 @@ impl FakeVault {
             list: Mutex::new(Ok(first)),
             signature: Mutex::new(Ok(bytes::<256>().to_vec())),
             signs: Mutex::new(Vec::new()),
+            gate: Mutex::new(None),
         })
+    }
+
+    /// Makes every signature wait until the returned semaphore has a
+    /// permit.
+    fn hold_signatures(&self) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        *self.gate.lock().unwrap() = Some(Arc::clone(&gate));
+        gate
     }
 
     fn answer(&self, answer: Result<NativeList, NativeError>) {
@@ -113,7 +124,13 @@ impl NativeVault for FakeVault {
             program: input.program,
         });
         let answer = self.signature.lock().unwrap().clone();
-        Box::pin(async move { answer })
+        let gate = self.gate.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some(gate) = gate {
+                gate.acquire().await.unwrap().forget();
+            }
+            answer
+        })
     }
 }
 
@@ -808,6 +825,50 @@ async fn confirmation_window_asks_once_per_window() {
     drop(client);
     serving.await.unwrap().unwrap();
     answerer.abort();
+}
+
+fn sign_request(certificate: &str) -> GatewaySign {
+    GatewaySign {
+        certificate_id: certificate.into(),
+        algorithm: Algorithm::RsaPkcs1Sha256,
+        digest: bytes::<32>().to_vec(),
+        program: None,
+        caller: Caller::Anonymous,
+    }
+}
+
+#[tokio::test]
+async fn a_signature_in_flight_is_not_delivered_after_sign_out() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    let (_asked, answerer) = harness.answer_confirmations(true);
+    let gate = harness.vault.hold_signatures();
+    let signing = tokio::spawn({
+        let native = Arc::clone(&harness.native);
+        async move { native.sign(sign_request("cert-1")).await }
+    });
+    wait::until("the Vault to receive the signature request", || {
+        harness.vault.signed() == 1
+    })
+    .await;
+    // The person signs out while the Vault is still signing.
+    assert_eq!(harness.native.end().unwrap(), 1);
+    gate.add_permits(1);
+    let result = wait::bounded("the signature request to end", signing)
+        .await
+        .unwrap();
+    assert_eq!(result, Err(GatewayError::SessionEnded));
+    // Nor does a request that was waiting for the person's answer.
+    answerer.abort();
+    let waiting = tokio::spawn({
+        let native = Arc::clone(&harness.native);
+        async move { native.sign(sign_request("cert-1")).await }
+    });
+    assert_eq!(
+        wait::bounded("the request without a session", waiting)
+            .await
+            .unwrap(),
+        Err(GatewayError::NotReady)
+    );
 }
 
 #[tokio::test]

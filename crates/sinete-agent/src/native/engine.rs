@@ -506,6 +506,26 @@ impl Native {
         callback(reason);
     }
 
+    /// Whether session `generation` is still the open one.
+    fn is_current(&self, generation: u64) -> bool {
+        self.lock()
+            .is_some_and(|state| state.generation == generation && state.active.is_some())
+    }
+
+    /// Hands out a signature the Vault made for session `generation`, if
+    /// that session is still the open one. The check and the end of a
+    /// session ([`Native::end`], a new session, the Vault's refusal) take
+    /// the same lock, so a signature is either handed out before the end
+    /// completes or dropped here: a sign-out that has answered can no
+    /// longer be followed by a delivery.
+    fn deliver(&self, generation: u64, signature: Vec<u8>) -> Result<Vec<u8>, GatewayError> {
+        if self.is_current(generation) {
+            Ok(signature)
+        } else {
+            Err(GatewayError::SessionEnded)
+        }
+    }
+
     async fn sign_one(&self, request: GatewaySign) -> Result<Vec<u8>, GatewayError> {
         let (generation, vault, label) = {
             let state = self.lock().ok_or(GatewayError::Unavailable)?;
@@ -529,6 +549,11 @@ impl Native {
         {
             return Err(GatewayError::Declined);
         }
+        // The person may have answered after the session ended: nothing of
+        // that generation goes to the Vault.
+        if !self.is_current(generation) {
+            return Err(GatewayError::SessionEnded);
+        }
         let input = SignInput {
             certificate_id: request.certificate_id,
             algorithm: request.algorithm,
@@ -536,7 +561,7 @@ impl Native {
             program: request.program,
         };
         match vault.sign(input).await {
-            Ok(signature) => Ok(signature),
+            Ok(signature) => self.deliver(generation, signature),
             Err(NativeError::Unauthorized) => {
                 self.over(generation, SessionEndReason::Invalid);
                 Err(GatewayError::SessionEnded)
