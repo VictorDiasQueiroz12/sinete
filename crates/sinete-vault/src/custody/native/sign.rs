@@ -13,7 +13,7 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use super::budget;
 use super::proof::{self, Access, Proof, Session};
-use super::shared::{self, Failure, Selected, grant_preference};
+use super::shared::{self, Failure, Selected};
 
 /// Longest program path and publisher the Vault keeps.
 const MAX_PROGRAM_PATH: usize = 512;
@@ -311,10 +311,7 @@ async fn allow(
         return Err(deny(tx, facts, None, "certificate_version", failure).await);
     };
 
-    // The grant names the certificate, not a version: the version checked above
-    // is the current one, and the ledger event records it. Lock the person's
-    // and the organization's grants, judge by the one the list prefers, and
-    // only if the revision the caller selected is that grant's own.
+    // Judge by the grant the list prefers and hold that row until commit.
     let rule = match locked_rule(&mut tx, session, selected).await? {
         Some(rule) if rule.revision == selected.revision => rule,
         _ => {
@@ -346,31 +343,18 @@ async fn allow(
     })
 }
 
-/// Locks the person's and the organization's grants for the certificate, then
-/// reads the one the list prefers (`grant_preference!`).
+/// Returns the same preferred grant as the list, locked until the decision commits.
 async fn locked_rule(
     tx: &mut Transaction<'_, Postgres>,
     session: &Session,
     selected: Selected,
 ) -> Result<Option<Rule>, Failure> {
-    sqlx::query("SELECT revision FROM custody.lock_native_use_rule($1, $2, $3)")
-        .bind(session.organization_id)
-        .bind(session.user_id)
-        .bind(selected.id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(shared::unavailable)?;
-    sqlx::query_as(concat!(
-        "SELECT (g.user_id IS NULL) AS organization, g.revision,
+    sqlx::query_as(
+        "SELECT g.organization, g.revision,
                 (g.confirmation = 'provider_session'
                  OR COALESCE($4 > pg_catalog.clock_timestamp(), FALSE)) AS authorized
-         FROM custody.native_use_grants AS g
-         WHERE g.organization_id = $1 AND g.certificate_id = $3
-           AND g.active AND g.revision > 0
-           AND (g.user_id = $2 OR g.user_id IS NULL) ",
-        grant_preference!(),
-        " LIMIT 1"
-    ))
+         FROM custody.lock_preferred_native_use_rule($1, $2, $3) AS g",
+    )
     .bind(session.organization_id)
     .bind(session.user_id)
     .bind(selected.id)

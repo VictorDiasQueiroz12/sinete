@@ -38,14 +38,6 @@ pub(super) fn now_seconds() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
-/// The person's own grant takes precedence over the organization's.
-macro_rules! grant_preference {
-    () => {
-        "ORDER BY (g.user_id IS NOT NULL) DESC"
-    };
-}
-pub(super) use grant_preference;
-
 /// Lower case hex of `bytes`.
 pub(super) fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;

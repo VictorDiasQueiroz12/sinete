@@ -760,6 +760,33 @@ async fn the_personal_grant_wins_even_when_only_the_organization_grant_is_ready(
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_sign_locks_only_the_preferred_grant(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    f.grant(f.cert, None, "provider_session").await;
+
+    let listing = f.list().await.json();
+    let id = listing["certificates"][0]["id"].as_str().unwrap();
+    let mut edit = f.h.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM custody.native_use_grants WHERE user_id IS NULL FOR UPDATE")
+        .fetch_one(&mut *edit)
+        .await
+        .unwrap();
+    let digest = sha256_of(b"only the selected grant is locked");
+    assert_eq!(f.sign(id, "rsa-pss-sha256", &digest).await.status, StatusCode::OK);
+    sqlx::query("SELECT id FROM custody.native_use_grants WHERE user_id IS NOT NULL FOR UPDATE")
+        .fetch_one(&mut *edit)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.sign(id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    edit.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_refuses_a_replayed_or_stale_proof(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

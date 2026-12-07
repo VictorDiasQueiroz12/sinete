@@ -10,7 +10,7 @@ use uuid::Uuid;
 use x509_cert::Certificate;
 
 use super::proof::{self, Access, Proof, Session};
-use super::shared::{self, Failure, Selected, grant_preference};
+use super::shared::{self, Failure, Selected};
 
 const MAX_CERTIFICATES: usize = 128;
 const MAX_RESPONSE_CERTIFICATE_BYTES: usize = 3 * 1024 * 1024;
@@ -192,7 +192,7 @@ async fn list_certificates(
     session: &Session,
 ) -> Result<Vec<Entry>, Failure> {
     let now = u64::try_from(shared::now_seconds()).map_err(shared::unavailable)?;
-    let rows: Vec<ListedRow> = sqlx::query_as(concat!(
+    let rows: Vec<ListedRow> = sqlx::query_as(
         "SELECT cert.id, cert.version_id, grant_row.revision, cert.label, cert.certificate_der,
                 CASE WHEN COALESCE(pg_catalog.array_ndims(cert.certificate_intermediates), 1) = 1
                      AND COALESCE(pg_catalog.array_lower(cert.certificate_intermediates, 1), 1) = 1
@@ -204,22 +204,14 @@ async fn list_certificates(
                 grant_row.ready
          FROM custody.vault_a1_inventory AS cert
          JOIN LATERAL (
-             -- The person's own grant takes precedence over the organization's.
              SELECT g.revision,
                     (g.confirmation = 'provider_session'
                      OR COALESCE($3 > pg_catalog.transaction_timestamp(), FALSE)) AS ready
-             FROM custody.native_use_grants AS g
-             WHERE g.organization_id = cert.organization_id AND g.certificate_id = cert.id
-               AND g.active AND g.revision > 0
-               AND (g.user_id = $2 OR g.user_id IS NULL)
-             ",
-        grant_preference!(),
-        "
-             LIMIT 1
+             FROM custody.preferred_native_use_rule(cert.organization_id, $2, cert.id) AS g
          ) AS grant_row ON TRUE
          WHERE cert.organization_id = $1
-         ORDER BY cert.id LIMIT $5"
-    ))
+         ORDER BY cert.id LIMIT $5",
+    )
     .bind(session.organization_id)
     .bind(session.user_id)
     .bind(session.use_confirmed_until)
