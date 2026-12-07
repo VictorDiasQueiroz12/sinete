@@ -99,6 +99,16 @@ database_max_connections = {{ int .Values.vault.databaseMaxConnections }}
 cert_path = "/run/secrets/sinete/server/tls.crt"
 key_path = "/run/secrets/sinete/server/tls.key"
 gateway_client_ca = "/run/secrets/sinete/clients/ca.crt"
+{{- if .Values.agent.enabled }}
+
+[vault.agent]
+edge_address = {{ printf "%s:%d" (include "sinete-custody.publicHostName" .) (int .Values.agent.edgePort) | toJson }}
+edge_ca = "/run/secrets/sinete/agent/edge-ca.crt"
+portal_ca = "/run/secrets/sinete/agent/portal-ca.crt"
+portal_url = {{ .Values.agent.portalUrl | toJson }}
+device_ca_cert = "/run/secrets/sinete/agent/device-ca.crt"
+device_ca_key = "/run/secrets/sinete/agent/device-ca.key"
+{{- end }}
 {{- end -}}
 
 {{- define "sinete-custody.edgeConfig" -}}

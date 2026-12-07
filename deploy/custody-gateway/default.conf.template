@@ -38,10 +38,19 @@ map "$request_method:$request_uri" $vault_login_route {
     ~^POST:/devices$ 1;
 }
 
-# The agent's pairing calls: no browser is involved, so a different header set.
+# The agent's calls (pairing, and the list of portals it may open): no browser
+# is involved, so a different header set.
 map "$request_method:$request_uri" $vault_machine_route {
     default 0;
     ~^POST:/agent/pair/(?:start|token)$ 1;
+    ~^POST:/agent/portals$ 1;
+}
+
+# The document an agent reads before it pairs (plan 0005, 4.1). Public, the same
+# for everyone, served by the Vault from its configuration.
+map "$request_method:$request_uri" $vault_discovery_route {
+    default 0;
+    ~^GET:/\.well-known/sinete$ 1;
 }
 
 map "$request_method:$request_uri" $console_route {
@@ -84,7 +93,7 @@ map "$request_method:$request_uri:$http_content_type:$http_content_length:$http_
     ~^POST:/account/passkeys/start::0*:$ 1;
 }
 
-# The pairing calls are JSON, as the agent sends them.
+# The agent's calls are JSON, as the agent sends them.
 map "$request_method:$http_content_type" $machine_media_allowed {
     default 0;
     "~*^POST:application/json(?:[ ]*;[^:]*)?$" 1;
@@ -149,6 +158,7 @@ server {
     # location keeps the request URI exactly as the client sent it.
     error_page 418 = @vault_login;
     error_page 419 = @vault_machine;
+    error_page 420 = @vault_discovery;
 
     if ($host_allowed = 0) { return 421; }
     if ($origin_form = 0) { return 400; }
@@ -176,6 +186,7 @@ server {
     location / {
         if ($vault_login_route = 1) { return 418; }
         if ($vault_machine_route = 1) { return 419; }
+        if ($vault_discovery_route = 1) { return 420; }
         if ($console_route = 0) { return 404; }
         if ($console_media_allowed = 0) { return 415; }
 
@@ -217,18 +228,26 @@ server {
         proxy_pass https://custody_vault;
     }
 
-    # The agent's pairing calls (POST /agent/pair/start and /token). The Vault
-    # refuses a request that carries Cookie, Origin or a cross-site
-    # Sec-Fetch-Site. The gateway never forwards Cookie and refuses a request
-    # that has one, so that rule holds without the header reaching the Vault.
-    # Set-Cookie is hidden: nothing here sets a cookie. JSON only, small bodies
-    # (the Vault accepts 1 KiB).
+    # The agent's calls (POST /agent/pair/start, /agent/pair/token and
+    # /agent/portals). The Vault refuses a request that carries Cookie, Origin
+    # or a cross-site Sec-Fetch-Site. The gateway never forwards Cookie and
+    # refuses a request that has one, so that rule holds without the header
+    # reaching the Vault. Set-Cookie is hidden: nothing here sets a cookie. JSON
+    # only, small bodies (the Vault accepts 2 KiB at most, for the pairing
+    # start, and 1 KiB for the others).
+    #
+    # X-Sinete-Client-Address is the address this gateway saw. The Vault stores
+    # it with a pairing so the page can show where the code was typed from. It
+    # is set here and nowhere is the client's own copy forwarded
+    # (proxy_pass_request_headers is off). Behind a load balancer that hides
+    # the client, it is the balancer's address: the page says "as seen by the
+    # server".
     location @vault_machine {
         if ($vault_machine_route = 0) { return 404; }
         if ($http_cookie != "") { return 403; }
         if ($machine_media_allowed = 0) { return 415; }
 
-        client_max_body_size 1k;
+        client_max_body_size 3k;
         proxy_ssl_trusted_certificate /etc/nginx/tls/vault-ca.crt;
         proxy_ssl_name ${VAULT_TLS_NAME};
         proxy_ssl_certificate /etc/nginx/tls/vault-client.crt;
@@ -239,6 +258,26 @@ server {
         proxy_set_header Content-Type $http_content_type;
         proxy_set_header Origin $http_origin;
         proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+        proxy_set_header Accept $http_accept;
+        proxy_set_header X-Sinete-Client-Address $remote_addr;
+        proxy_hide_header Set-Cookie;
+        proxy_pass https://custody_vault;
+    }
+
+    # GET /.well-known/sinete: the discovery document. No cookie, no
+    # credentials and no client headers go upstream; the Vault answers the same
+    # bytes to everyone and sets its own cache header.
+    location @vault_discovery {
+        if ($vault_discovery_route = 0) { return 404; }
+
+        client_max_body_size 0;
+        proxy_ssl_trusted_certificate /etc/nginx/tls/vault-ca.crt;
+        proxy_ssl_name ${VAULT_TLS_NAME};
+        proxy_ssl_certificate /etc/nginx/tls/vault-client.crt;
+        proxy_ssl_certificate_key /etc/nginx/tls/vault-client.key;
+
+        proxy_pass_request_headers off;
+        proxy_set_header Host "${PUBLIC_AUTHORITY}";
         proxy_set_header Accept $http_accept;
         proxy_hide_header Set-Cookie;
         proxy_pass https://custody_vault;

@@ -193,6 +193,14 @@
         },
         "resources": {
           "$ref": "#/definitions/resources"
+        },
+        "edgePort": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "portalUrl": {
+          "type": "string"
         }
       }
     },
@@ -267,6 +275,12 @@
           "type": "string"
         },
         "postgresCa": {
+          "type": "string"
+        },
+        "vaultDeviceCa": {
+          "type": "string"
+        },
+        "vaultDiscovery": {
           "type": "string"
         }
       }

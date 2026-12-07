@@ -370,6 +370,11 @@ database login only the `sinete_edge` role and database `CONNECT`.
 | `edge/listener/` | `tls.crt` and `tls.key` for the public Edge DNS name with serverAuth EKU. |
 | `edge/devices/` | `ca.crt` for managed device certificates with clientAuth EKU and URI SAN `urn:sinete:device:<id>`. |
 | `edge/proxy/` | `ca.crt`, `ca.key` for a dedicated portal proxy CA trusted by the managed client browsers. |
+| `agent/` | Only the Vault mounts it (at `/run/sinete-agent`). `device-ca.crt` and `device-ca.key`: the device CA, whose key the Vault signs 24-hour device certificates with (the certificate is the one `edge/devices/ca.crt` holds). `edge-ca.crt` and `portal-ca.crt`: public CA certificates served to agents at `/.well-known/sinete`, never a key. |
+
+Set `SINETE_CUSTODY_PORTAL_URL` to the https address of the portal an agent
+opens by default, and `SINETE_CUSTODY_EDGE_PORT` if the Edge is not on public
+port 443.
 
 Set `SINETE_CUSTODY_APPROVAL_QUORUM` to the number of other administrators
 required for publication. It defaults to two. Users pair their device at
