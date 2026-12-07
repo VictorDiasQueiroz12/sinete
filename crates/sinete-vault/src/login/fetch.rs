@@ -21,22 +21,17 @@
 //! and nothing else: link-local (the metadata address), unspecified, multicast,
 //! NAT64, 6to4 and reserved ranges stay refused.
 
-use std::{
-    error::Error as StdError,
-    fmt,
-    future::Future,
-    io,
-    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    pin::Pin,
-    sync::Arc,
-    time::Duration,
-};
+use std::error::Error as StdError;
+use std::fmt;
+use std::future::Future;
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
 
-use reqwest::{
-    Client, IntoUrl, RequestBuilder, StatusCode,
-    dns::{Addrs, Name, Resolve, Resolving},
-    header,
-};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use reqwest::{Client, IntoUrl, RequestBuilder, StatusCode, header};
 use url::Host;
 use zeroize::Zeroizing;
 

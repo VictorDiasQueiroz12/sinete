@@ -26,7 +26,7 @@
 use std::collections::VecDeque;
 use std::fmt;
 
-use sinete_core::audit::decode::decode;
+use sinete_core::audit::decode;
 use sinete_core::ledger::{self, Entry, Hash, Head, VerifyError};
 use sinete_core::merkle;
 use sinete_core::tsa::{self, TsaError, TsaTrust};
@@ -35,7 +35,7 @@ use sinete_db::ledger::LedgerStore;
 use sqlx::PgConnection;
 
 use crate::TaskError;
-use crate::checkpoint::{Checkpoint, statement, statement_digest};
+use crate::checkpoint::{self, Checkpoint};
 use crate::signer::CheckpointKeys;
 
 /// What verification trusts.
@@ -291,7 +291,7 @@ impl<'a> Verifier<'a> {
                 self.head = e.head();
             }
         }
-        if decode(e.payload()).is_err() {
+        if decode::decode(e.payload()).is_err() {
             self.report
                 .problems
                 .push(Problem::InvalidPayload { seq: e.seq });
@@ -364,7 +364,7 @@ impl<'a> Verifier<'a> {
         if !self
             .config
             .keys
-            .verify(&cp.key_id, &statement(&st), &cp.signature)
+            .verify(&cp.key_id, &checkpoint::statement(&st), &cp.signature)
         {
             self.report
                 .problems
@@ -372,7 +372,7 @@ impl<'a> Verifier<'a> {
         }
         if let Err(error) = tsa::verify_token(
             &cp.tsa_token,
-            &statement_digest(&st),
+            &checkpoint::statement_digest(&st),
             &self.config.tsa_trust,
         ) {
             self.report
@@ -503,7 +503,7 @@ pub async fn verify_db(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::checkpoint::Statement;
+    use crate::checkpoint::{Statement, statement, statement_digest};
     use crate::signer::{CheckpointSigner, LocalP256Signer};
     use sinete_core::audit::{AuditEvent, EventKind};
     use sinete_core::id::ActorId;

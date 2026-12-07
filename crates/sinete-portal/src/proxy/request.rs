@@ -1,0 +1,359 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use bytes::Bytes;
+use http::header::{CACHE_CONTROL, CONNECTION, HOST, LOCATION, ORIGIN, UPGRADE};
+use http::{
+    HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, Version,
+};
+use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use hyper::body::Incoming;
+use hyper::client::conn::http1::SendRequest;
+use hyper_util::rt::TokioIo;
+use rustls::client::ResolvesClientCert;
+use sinete_packs::apps::{Application, CertificateId};
+
+use super::block::BlockReason;
+use super::chooser;
+use super::chooser::{CHOOSE_PATH, ChooserPage, MAX_FORM, RESERVED_PREFIX};
+use super::resolve;
+use super::resolve::{ClientCertificate, Resolution};
+use super::response;
+use super::response::ProxyBody;
+use super::server::State;
+use super::tee::TeeBody;
+use super::tunnel::Tunnel;
+use super::upstream::UpstreamError;
+use crate::recorder::{self, RequestRecord, ResponseRecord};
+use crate::signer::{NoClientCert, RemoteClientCert};
+/// Hop-by-hop headers, never forwarded (RFC 9110, section 7.6.1).
+const HOP_BY_HOP: &[&str] = &[
+    "connection",
+    "keep-alive",
+    "proxy-connection",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+];
+/// True if the request's `Host` names the tunnel's application.
+fn host_matches(headers: &HeaderMap, app: &Application) -> bool {
+    let Some(host) = headers.get(HOST).and_then(|h| h.to_str().ok()) else {
+        return false;
+    };
+    let Ok(authority) = host.parse::<http::uri::Authority>() else {
+        return false;
+    };
+    authority
+        .host()
+        .trim_end_matches('.')
+        .eq_ignore_ascii_case(&app.host)
+        && authority.port_u16().is_none_or(|p| p == app.port)
+}
+
+/// Removes hop-by-hop headers, including those named in `Connection`.
+fn strip_hop_by_hop(headers: &mut HeaderMap) {
+    let named: Vec<HeaderName> = headers
+        .get_all(CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .filter_map(|name| HeaderName::from_bytes(name.trim().as_bytes()).ok())
+        .collect();
+    for name in named {
+        headers.remove(name);
+    }
+    for name in HOP_BY_HOP {
+        headers.remove(*name);
+    }
+}
+/// Requests under [`RESERVED_PREFIX`]: only the chooser's post.
+async fn handle_reserved(
+    state: &State,
+    tunnel: &Tunnel,
+    req: Request<Incoming>,
+    sequence: u64,
+) -> Response<ProxyBody> {
+    if req.uri().path() != CHOOSE_PATH || req.method() != Method::POST {
+        return response::status(StatusCode::NOT_FOUND);
+    }
+    let expected_origin = if tunnel.app.port == 443 {
+        format!("https://{}", tunnel.app.host)
+    } else {
+        format!("https://{}:{}", tunnel.app.host, tunnel.app.port)
+    };
+    if let Some(origin) = req.headers().get(ORIGIN)
+        && origin.as_bytes() != expected_origin.as_bytes()
+    {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    }
+    let body = match Limited::new(req.into_body(), MAX_FORM).collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(_) => return response::status(StatusCode::PAYLOAD_TOO_LARGE),
+    };
+    let form = chooser::parse_form(&body);
+    let (Some(token), Some(certificate)) = (form.get("token"), form.get("certificate")) else {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    };
+    let list = match resolve::allowed(state, tunnel).await {
+        Ok(list) => list,
+        Err(e) => {
+            let (reason, code) = resolve::vault_block(e);
+            return tunnel.block(reason, sequence, code);
+        }
+    };
+    let certificate = CertificateId::new(certificate.as_str());
+    if !list.iter().any(|c| c.id == certificate) {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    }
+    let Some(return_to) = state
+        .choices
+        .choose(&tunnel.choice_key(), token, certificate.clone())
+    else {
+        return tunnel.block(BlockReason::InvalidChoice, sequence, StatusCode::FORBIDDEN);
+    };
+    let mut resolved = tunnel.certificate.lock().await;
+    if resolved.is_none() {
+        *resolved = Some(ClientCertificate::With(certificate));
+    }
+    let mut res = response::status(StatusCode::SEE_OTHER);
+    if let Ok(location) = HeaderValue::from_str(&return_to) {
+        res.headers_mut().insert(LOCATION, location);
+    }
+    res.headers_mut()
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    res
+}
+
+#[allow(clippy::too_many_lines)]
+pub(super) async fn handle_request(
+    state: &State,
+    tunnel: &Tunnel,
+    req: Request<Incoming>,
+) -> Response<ProxyBody> {
+    let sequence = tunnel.next_sequence.fetch_add(1, Ordering::Relaxed);
+    let app = &tunnel.app;
+    if !host_matches(req.headers(), app) {
+        return response::status(StatusCode::MISDIRECTED_REQUEST);
+    }
+    if req.headers().contains_key(UPGRADE) {
+        // WebSocket and h2c upgrades are not proxied (yet).
+        return response::status(StatusCode::NOT_IMPLEMENTED);
+    }
+    let Some(recording) = tunnel.recording.as_ref() else {
+        // Fail closed: the session could not be recorded.
+        return response::status(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let target = req
+        .uri()
+        .path_and_query()
+        .map_or("/", http::uri::PathAndQuery::as_str)
+        .to_owned();
+    if target.starts_with(RESERVED_PREFIX) {
+        return handle_reserved(state, tunnel, req, sequence).await;
+    }
+
+    let certificate = match resolve::resolve_certificate(state, tunnel).await {
+        Resolution::Use(certificate) => certificate,
+        Resolution::Block(reason, code) => return tunnel.block(reason, sequence, code),
+        Resolution::Choose(list) => {
+            let return_to = if req.method() == Method::GET {
+                target.as_str()
+            } else {
+                "/"
+            };
+            let Some(token) = state.choices.pending(&tunnel.choice_key(), return_to) else {
+                return response::status(StatusCode::SERVICE_UNAVAILABLE);
+            };
+            return ChooserPage {
+                site: &app.host,
+                certificates: &list,
+                token: &token,
+            }
+            .response();
+        }
+    };
+
+    let (mut parts, body) = req.into_parts();
+    let body = match Limited::new(body, state.max_request_body).collect().await {
+        Ok(collected) => collected.to_bytes(),
+        Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
+            return response::status(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        Err(_) => return response::status(StatusCode::BAD_REQUEST),
+    };
+    let Ok(uri) = target.parse::<Uri>() else {
+        return response::status(StatusCode::BAD_REQUEST);
+    };
+
+    let record = RequestRecord {
+        session: tunnel.context.session,
+        sequence,
+        app: app.id.clone(),
+        host: app.host.clone(),
+        method: parts.method.as_str().to_owned(),
+        target,
+        headers: recorder::record_headers(&parts.headers),
+        body_sha256: recorder::sha256_hex(&body),
+        body_len: body.len() as u64,
+        body: body.clone(),
+        certificate: certificate.clone(),
+    };
+    // Fail closed: nothing goes upstream unless the record is durable.
+    if let Err(e) = recording.record_request(&record).await {
+        tracing::warn!(app = %app.id, error = %e, "request not recorded; not forwarded");
+        return response::status(StatusCode::SERVICE_UNAVAILABLE);
+    }
+    drop(record);
+
+    strip_hop_by_hop(&mut parts.headers);
+    let mut upstream_req = Request::new(Full::new(body));
+    *upstream_req.method_mut() = parts.method;
+    *upstream_req.uri_mut() = uri;
+    *upstream_req.version_mut() = Version::HTTP_11;
+    *upstream_req.headers_mut() = parts.headers;
+
+    let response = match send_upstream(state, tunnel, upstream_req, certificate.as_ref()).await {
+        Ok(response) => response,
+        Err(UpstreamError::Sign(e)) => {
+            let (reason, code) = resolve::vault_block(e);
+            tracing::info!(app = %app.id, %code, "request refused by the vault");
+            return tunnel.block_for(reason, sequence, code, certificate.as_ref());
+        }
+        Err(e) => {
+            tracing::warn!(app = %app.id, error = %e, "upstream request failed");
+            return response::status(StatusCode::BAD_GATEWAY);
+        }
+    };
+    let (mut parts, body) = response.into_parts();
+    let record = ResponseRecord {
+        session: tunnel.context.session,
+        sequence,
+        app: app.id.clone(),
+        status: parts.status.as_u16(),
+        headers: recorder::record_headers(&parts.headers),
+    };
+    if let Err(e) = recording.record_response(&record).await {
+        tracing::warn!(app = %app.id, error = %e, "response not recorded; not returned");
+        return response::status(StatusCode::BAD_GATEWAY);
+    }
+    strip_hop_by_hop(&mut parts.headers);
+    let body = TeeBody::new(
+        body,
+        state.max_recorded_response_body,
+        Arc::clone(recording),
+        record,
+    );
+    Response::from_parts(parts, body.boxed())
+}
+
+/// Sends on the tunnel's upstream connection, opening it first if needed.
+async fn send_upstream(
+    state: &State,
+    tunnel: &Tunnel,
+    req: Request<Full<Bytes>>,
+    certificate: Option<&CertificateId>,
+) -> Result<Response<Incoming>, UpstreamError> {
+    let mut guard = tunnel.upstream.lock().await;
+    let reusable = match guard.as_mut() {
+        Some(sender) => sender.ready().await.is_ok(),
+        None => false,
+    };
+    if !reusable {
+        *guard = None;
+        *guard = Some(connect_upstream(state, tunnel, certificate).await?);
+    }
+    let Some(sender) = guard.as_mut() else {
+        return Err(UpstreamError::Timeout);
+    };
+    Ok(sender.send_request(req).await?)
+}
+
+async fn connect_upstream(
+    state: &State,
+    tunnel: &Tunnel,
+    certificate: Option<&CertificateId>,
+) -> Result<SendRequest<Full<Bytes>>, UpstreamError> {
+    let app = &tunnel.app;
+    let connector = &state.connector;
+    let remote = match certificate {
+        Some(id) => Some(Arc::new(
+            RemoteClientCert::fetch(
+                Arc::clone(&state.deps.signer),
+                id.clone(),
+                tunnel.context.clone(),
+                state.sign_timeout,
+            )
+            .await?,
+        )),
+        None => None,
+    };
+    let resolver: Arc<dyn ResolvesClientCert> = match &remote {
+        Some(remote) => Arc::clone(remote) as Arc<dyn ResolvesClientCert>,
+        None => Arc::new(NoClientCert),
+    };
+    let io = match connector.connect(app, resolver).await {
+        Ok(io) => io,
+        Err(e) => {
+            // rustls only says "handshake failed": prefer the vault's answer.
+            if let Some(failure) = remote.as_ref().and_then(|r| r.take_failure()) {
+                return Err(UpstreamError::Sign(failure));
+            }
+            return Err(e);
+        }
+    };
+    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            tracing::debug!(error = %e, "upstream connection ended");
+        }
+    });
+    Ok(sender)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn app() -> Application {
+        Application {
+            id: sinete_packs::apps::AppId::new("br/test"),
+            host: "portal.example".into(),
+            port: 443,
+            connect_to: None,
+            certificate: None,
+            observation: false,
+            listed: true,
+        }
+    }
+
+    #[test]
+    fn host_header_must_name_the_app() {
+        let app = app();
+        let mut h = HeaderMap::new();
+        assert!(!host_matches(&h, &app));
+        for (value, ok) in [
+            ("portal.example", true),
+            ("Portal.Example:443", true),
+            ("portal.example:8443", false),
+            ("other.example", false),
+            ("portal.example.evil", false),
+        ] {
+            h.insert(HOST, HeaderValue::from_static(value));
+            assert_eq!(host_matches(&h, &app), ok, "{value}");
+        }
+    }
+
+    #[test]
+    fn strips_hop_by_hop_headers() {
+        let mut h = HeaderMap::new();
+        h.insert(CONNECTION, HeaderValue::from_static("keep-alive, x-secret"));
+        h.insert("x-secret", HeaderValue::from_static("1"));
+        h.insert("keep-alive", HeaderValue::from_static("timeout=5"));
+        h.insert("proxy-authorization", HeaderValue::from_static("Basic x"));
+        h.insert("accept", HeaderValue::from_static("*/*"));
+        strip_hop_by_hop(&mut h);
+        assert_eq!(h.len(), 1);
+        assert!(h.contains_key("accept"));
+    }
+}

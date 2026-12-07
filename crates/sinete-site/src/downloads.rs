@@ -1,17 +1,13 @@
 //! SSO authentication for desktop releases and their download page.
 
-use axum::{
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
-};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
 
-use crate::{
-    auth::AuthError,
-    http::{ConsoleState, read_session},
-    release_catalog::{open_asset, read_catalog},
-    ui,
-};
+use crate::auth::AuthError;
+use crate::http::{self, ConsoleState};
+use crate::release_catalog;
+use crate::ui;
 
 pub(crate) use crate::release_catalog::ASSET_ROUTE;
 
@@ -19,10 +15,10 @@ pub(crate) async fn index(
     State(state): ConsoleState,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
-    let session = read_session(&state, &headers)
+    let session = http::read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    let catalog = read_catalog(state.release_cache.clone()).await;
+    let catalog = release_catalog::read_catalog(state.release_cache.clone()).await;
     Ok(ui::downloads(&session, catalog.as_ref()).into_response())
 }
 
@@ -31,18 +27,20 @@ pub(crate) async fn asset(
     headers: HeaderMap,
     Path((platform, sha256)): Path<(String, String)>,
 ) -> Result<Response, AuthError> {
-    read_session(&state, &headers)
+    http::read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    Ok(open_asset(state.release_cache.clone(), &platform, sha256)
-        .await
-        .unwrap_or_else(|| {
-            (
-                StatusCode::NOT_FOUND,
-                "Arquivo de release indisponível. Atualize a página de downloads.",
-            )
-                .into_response()
-        }))
+    Ok(
+        release_catalog::open_asset(state.release_cache.clone(), &platform, sha256)
+            .await
+            .unwrap_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    "Arquivo de release indisponível. Atualize a página de downloads.",
+                )
+                    .into_response()
+            }),
+    )
 }
 
 #[cfg(test)]

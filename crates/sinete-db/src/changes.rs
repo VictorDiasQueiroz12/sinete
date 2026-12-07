@@ -28,7 +28,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::Db;
-use crate::certificates::{CertificateError, CertificateRepo, ImportRequest, ImportSealer, hex};
+use crate::certificates;
+use crate::certificates::{CertificateError, CertificateRepo, ImportRequest, ImportSealer};
 use crate::ledger::LedgerStore;
 use crate::policies::{PolicyStore, PolicyStoreError};
 
@@ -277,7 +278,7 @@ pub async fn apply_change_with_quorum(
     let event = AuditEvent::new(EventKind::RuleChanged, actor.clone())
         .with("change", change.kind.name())
         .with("org", org)
-        .with("change_sha256", hex(hash))
+        .with("change_sha256", certificates::hex(hash))
         .with("proposal", change.proposal_id.as_str())
         .with("proposed_by", change.proposed_by.as_str())
         .with("approved_by", approvers(approvals).join(","));
@@ -448,8 +449,11 @@ fn passkey_event(event: AuditEvent, passkey: &PasskeyChange, enrol: bool) -> Aud
         )
         .with("organization_id", passkey.organization_id.to_string())
         .with("user_id", passkey.user_id.to_string())
-        .with("credential_id", hex(&passkey.credential_id))
-        .with("public_key_sha256", hex(&passkey.public_key_sha256))
+        .with("credential_id", certificates::hex(&passkey.credential_id))
+        .with(
+            "public_key_sha256",
+            certificates::hex(&passkey.public_key_sha256),
+        )
 }
 
 /// Sets or clears `counts` through `custody.apply_passkey_change`, a definer

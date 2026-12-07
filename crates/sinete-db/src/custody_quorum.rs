@@ -1,10 +1,8 @@
 //! Explicit operating-system-controlled membership for Custody rule approval.
 
-use sinete_core::{
-    audit::{AuditEvent, EventKind},
-    change::hex_lower,
-    id::ActorId,
-};
+use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::change;
+use sinete_core::id::ActorId;
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -312,8 +310,8 @@ pub async fn set_membership_with_passkeys(
             .map(|p| {
                 format!(
                     "{}:{}",
-                    hex_lower(&p.credential_id),
-                    hex_lower(&p.key_sha256)
+                    change::hex_lower(&p.credential_id),
+                    change::hex_lower(&p.key_sha256)
                 )
             })
             .collect::<Vec<_>>()

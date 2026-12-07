@@ -12,11 +12,11 @@ use secrecy::{ExposeSecret, SecretString};
 use sqlx::{PgExecutor, Postgres, Transaction};
 use zeroize::Zeroizing;
 
-use super::{
-    LoginError, SESSION_SECONDS,
-    oidc::{LOGIN_TTL, OidcClient},
-    proof_hash, store,
-};
+use super::oidc::{LOGIN_TTL, OidcClient};
+use super::{LoginError, store};
+
+/// Lifetime of a browser session.
+pub(crate) const SESSION_SECONDS: i64 = 8 * 60 * 60;
 
 /// The two cookies of the login routes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +69,7 @@ pub(crate) fn cookie_token(headers: &HeaderMap, kind: CookieKind) -> Option<Secr
         return None;
     }
     let token = SecretString::from(value.to_owned());
-    proof_hash(&token).ok()?;
+    super::proof_hash(&token).ok()?;
     Some(token)
 }
 

@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use sqlx::PgPool;
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::{self, MissedTickBehavior};
 
 use super::LoginError;
 
@@ -69,7 +69,7 @@ pub(crate) async fn prune_once(pool: &PgPool) -> Result<Round, LoginError> {
 /// Prunes every `period` until the task is dropped. A failed round is logged
 /// with a fixed message and the loop goes on.
 pub(crate) async fn run(pool: PgPool, period: Duration) {
-    let mut ticks = interval(period);
+    let mut ticks = time::interval(period);
     ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         ticks.tick().await;

@@ -66,7 +66,7 @@ use x509_cert::der::oid::ObjectIdentifier;
 
 use crate::config::VaultConfig;
 use crate::identity::{SessionError, SessionQuery, SessionVerifier, VerifiedSession};
-use crate::recorder::{SessionId, sha256_hex};
+use crate::recorder::{self, SessionId};
 use crate::signer::{
     AllowedCertificate, BoxFuture, Denial, RemoteCertificate, RemoteSigner, SignError, SignRequest,
     SigningContext,
@@ -559,7 +559,7 @@ where
 /// history group a session's events without storing the token.
 #[must_use]
 pub fn session_actor(token: &SecretString) -> String {
-    let hash = sha256_hex(token.expose_secret().as_bytes());
+    let hash = recorder::sha256_hex(token.expose_secret().as_bytes());
     format!("session:{}", &hash[..16])
 }
 

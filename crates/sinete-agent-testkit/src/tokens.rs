@@ -1,13 +1,12 @@
 //! The device session tokens the fake Console issues and the fake Edge
 //! accepts.
 
-use std::{
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use aws_lc_rs::rand;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 struct Entry {
     token: String,
@@ -28,6 +27,10 @@ impl Tokens {
         Self::default()
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is; the behaviour change is a separate pull request"
+    )]
     fn lock(&self) -> MutexGuard<'_, Vec<Entry>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }

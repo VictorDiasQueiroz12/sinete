@@ -56,9 +56,11 @@ use std::path::PathBuf;
 use secrecy::SecretString;
 use serde::Deserialize;
 use sinete_core::webauthn::RelyingParty;
+use url::Url;
 use zeroize::Zeroizing;
 
-use crate::{DEFAULT_PORT, custody::CustodyConfig};
+use crate::DEFAULT_PORT;
+use crate::custody::CustodyConfig;
 
 /// Default port of the vault's gRPC (mTLS) listener.
 pub const DEFAULT_GRPC_PORT: u16 = 7411;
@@ -344,7 +346,7 @@ impl Config {
     pub fn relying_party(&self) -> RelyingParty {
         let origin = self.installation.public_origin.as_deref();
         match origin.and_then(|origin| {
-            url::Url::parse(origin)
+            Url::parse(origin)
                 .ok()
                 .and_then(|url| url.host_str().map(str::to_owned))
         }) {
@@ -677,5 +679,10 @@ mod tests {
             Config::default().database_url(),
             Err(ConfigError::Missing(_))
         ));
+    }
+
+    #[test]
+    fn listens_on_loopback_by_default() {
+        assert!(Config::default().listen.ip().is_loopback());
     }
 }

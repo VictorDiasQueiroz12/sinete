@@ -1,10 +1,9 @@
 //! Transactional custody writes and integrity verification for the shared main audit chain.
 
+use sinete_core::audit::AuditEvent;
+use sinete_core::ledger;
 pub use sinete_core::ledger::Head;
-use sinete_core::{
-    audit::AuditEvent,
-    ledger::{self, Hash, VerifyError},
-};
+use sinete_core::ledger::{Hash, VerifyError};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 

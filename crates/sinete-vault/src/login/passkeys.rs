@@ -13,11 +13,9 @@
 use sinete_core::audit::EventKind;
 use sqlx::{Postgres, Transaction};
 
-use super::{
-    LoginError,
-    store::{self, Session},
-    webauthn::{Challenge, NewCredential, b64},
-};
+use super::LoginError;
+use super::store::{self, Session};
+use super::webauthn::{self, Challenge, NewCredential};
 
 /// Passkeys one user may hold.
 pub(crate) const MAX_CREDENTIALS: usize = 40;
@@ -107,8 +105,8 @@ pub(crate) async fn start(
     .await?;
     Ok(Options {
         challenge: challenge.to_b64(),
-        user_handle: b64(&approver.user_handle),
-        exclude: credentials.iter().map(|id| b64(id)).collect(),
+        user_handle: webauthn::b64(&approver.user_handle),
+        exclude: credentials.iter().map(|id| webauthn::b64(id)).collect(),
     })
 }
 

@@ -2,24 +2,20 @@
 
 use std::collections::HashMap;
 
-use axum::{
-    extract::{RawQuery, State},
-    http::HeaderMap,
-    response::{IntoResponse, Response},
-};
+use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use maud::{Markup, html};
 use sinete_core::audit::EventKind;
 use sinete_db::history::{self, Action, Entry, Outcome, Page, UseContext};
 use uuid::Uuid;
 
-use crate::{
-    auth::AuthError,
-    http::{ConsoleState, can_step_up, read_session, required_cookie},
-    inventory::short_fingerprint,
-    store::{audit, user_event},
-    ui::{WorkspacePage, workspace},
-    usage::{Application, application_name},
-};
+use crate::auth::AuthError;
+use crate::http::{self, ConsoleState};
+use crate::inventory;
+use crate::store;
+use crate::ui::{self, WorkspacePage};
+use crate::usage::{self, Application};
 
 /// The organization's current A1 inventory record for a certificate named by an event.
 #[derive(sqlx::FromRow)]
@@ -42,12 +38,12 @@ pub(crate) async fn index(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Result<Response, AuthError> {
-    let _ = required_cookie(&state.origin, &headers)?;
-    let session = read_session(&state, &headers)
+    let _ = http::required_cookie(&state.origin, &headers)?;
+    let session = http::read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
     if !session.can_read_history() {
-        if can_step_up(&state, &headers, false).await? {
+        if http::can_step_up(&state, &headers, false).await? {
             return Err(AuthError::AssuranceRequired);
         }
         return Err(AuthError::Forbidden);
@@ -91,9 +87,9 @@ pub(crate) async fn index(
         .map(|certificate| (certificate.id, certificate))
         .collect()
     };
-    audit(
+    store::audit(
         &mut tx,
-        &user_event(
+        &store::user_event(
             EventKind::HistorySearched,
             session.user_id,
             session.organization_id,
@@ -102,7 +98,7 @@ pub(crate) async fn index(
     .await?;
     tx.commit().await?;
 
-    Ok(workspace(
+    Ok(ui::workspace(
         &session,
         WorkspacePage::History,
         &history_panel(
@@ -205,7 +201,7 @@ fn use_details(entry: &Entry, names: &Names<'_>) -> Markup {
     let certificate = certificate_id.and_then(|id| names.certificates.get(&id));
     let application = application_id
         .as_deref()
-        .map(|id| application_name(names.applications, id).unwrap_or(id));
+        .map(|id| usage::application_name(names.applications, id).unwrap_or(id));
     html! {
         @if !entry.context.is_empty() {
             dl class="history-event-details" {
@@ -227,7 +223,7 @@ fn use_details(entry: &Entry, names: &Names<'_>) -> Markup {
                         dd {
                             code title=(version) { (short_id(*version)) }
                             @if let Some(current) = certificate.filter(|certificate| certificate.version_id == *version) {
-                                " · versão atual, " (short_fingerprint(&current.fingerprint))
+                                " · versão atual, " (inventory::short_fingerprint(&current.fingerprint))
                             }
                         }
                     }

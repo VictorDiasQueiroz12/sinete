@@ -14,7 +14,7 @@ use tonic::codegen::{Body, Bytes, StdError};
 
 use crate::approvals::SignedApproval;
 use crate::primitives::BoxFuture;
-use crate::webauthn::b64;
+use crate::webauthn;
 
 /// What the vault answered to an applied change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ fn to_proto(approvals: Vec<SignedApproval>) -> Vec<WebAuthnAssertion> {
     approvals
         .into_iter()
         .map(|a| WebAuthnAssertion {
-            credential_id: b64(&a.assertion.credential_id),
+            credential_id: webauthn::b64(&a.assertion.credential_id),
             authenticator_data: a.assertion.authenticator_data,
             client_data_json: a.assertion.client_data_json,
             signature: a.assertion.signature,

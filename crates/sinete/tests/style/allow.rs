@@ -1,0 +1,24 @@
+//! The allow-lists of the style ratchets in `style.rs`.
+//!
+//! Each table records today's violations of one rule, sorted by path. The test fails
+//! when a file has more than its entry (clean the file, do not edit the list) and
+//! when it has fewer (lower the entry, or remove it at zero), so a table only
+//! ever shrinks and the diff of a cleanup pull request shows it.
+
+/// Non-test `use` statements with a `::` inside their braces, per file.
+pub(super) const NESTED_USE: &[(&str, usize)] = &[];
+
+/// Item lines defined in non-leaf modules, per file (see `item_lines`).
+pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
+    ("crates/sinete-agent/src/main.rs", 47),
+    ("crates/sinete/src/main.rs", 59),
+];
+
+/// Glob imports other than `use super::*` in test code, per file.
+pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[];
+
+/// Calls of free functions imported by name, per file (see `bare_function_calls`).
+pub(super) const BARE_CALLS: &[(&str, usize)] = &[("crates/sinete-rc2-ffi/src/lib.rs", 6)];
+
+/// Uppercase hex literals in non-test code, per file.
+pub(super) const UPPERCASE_HEX: &[(&str, usize)] = &[];

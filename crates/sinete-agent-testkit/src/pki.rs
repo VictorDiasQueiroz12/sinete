@@ -2,14 +2,17 @@
 
 use std::sync::Arc;
 
-use aws_lc_rs::digest::{SHA256, digest};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use aws_lc_rs::digest::{self, SHA256};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
     PublicKeyData, SanType,
 };
-use rustls::{ServerConfig, crypto::aws_lc_rs::default_provider};
-use rustls_pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+use rustls::ServerConfig;
+use rustls::crypto;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
 /// Device id in the device certificate's `urn:sinete:device:<id>` URI SAN.
 pub const DEVICE_ID: &str = "pc-test-1";
@@ -155,7 +158,7 @@ impl Pki {
     /// What `--ignore-certificate-errors-spki-list` takes for the portal
     /// CA: the base64 SHA-256 of its `SubjectPublicKeyInfo`.
     pub fn portal_ca_pin(&self) -> String {
-        STANDARD.encode(digest(&SHA256, &self.portal_ca_spki))
+        STANDARD.encode(digest::digest(&SHA256, &self.portal_ca_spki))
     }
 
     /// The portal's TLS configuration: its certificate followed by the
@@ -164,7 +167,7 @@ impl Pki {
     /// in the chain. HTTP/1.1 only.
     pub fn portal_server_config(&self) -> ServerConfig {
         let ca = CertificateDer::from_pem_slice(self.portal_ca_pem.as_bytes()).unwrap();
-        ServerConfig::builder_with_provider(Arc::new(default_provider()))
+        ServerConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
             .with_safe_default_protocol_versions()
             .unwrap()
             .with_no_client_auth()
@@ -178,15 +181,16 @@ impl Pki {
     /// A TLS server configuration with the server certificate, no client
     /// certificate, and the given ALPN protocols.
     pub fn server_config(&self, identity: &Identity, alpn: &[&[u8]]) -> ServerConfig {
-        let mut config = ServerConfig::builder_with_provider(Arc::new(default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![identity.cert_der.clone()],
-                identity.key_der.clone_key(),
-            )
-            .unwrap();
+        let mut config =
+            ServerConfig::builder_with_provider(Arc::new(crypto::aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .with_no_client_auth()
+                .with_single_cert(
+                    vec![identity.cert_der.clone()],
+                    identity.key_der.clone_key(),
+                )
+                .unwrap();
         config.alpn_protocols = alpn.iter().map(|protocol| protocol.to_vec()).collect();
         config
     }

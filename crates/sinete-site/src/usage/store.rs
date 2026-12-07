@@ -1,16 +1,12 @@
-use sinete_core::{
-    audit::EventKind,
-    change::{A1UsageChange, A1UsageConfirmation, challenge_of},
-};
+use sinete_core::audit::EventKind;
+use sinete_core::change::{self, A1UsageChange, A1UsageConfirmation};
 use sinete_db::console_store::{ConsoleStore, NewProposal};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{Application, Confirmation, Scope};
-use crate::{
-    auth::AuthError,
-    store::{Session, audit, user_event},
-};
+use crate::auth::AuthError;
+use crate::store::{self, Session};
 
 pub(super) struct Page {
     pub(super) target_name: String,
@@ -436,7 +432,7 @@ async fn queue(
     let change = grant
         .proposal(&proposal.to_string(), submission.author)
         .canonical_bytes();
-    let hash = challenge_of(&change);
+    let hash = change::challenge_of(&change);
     let title = if grant.active {
         "Publicar permissão de uso do A1"
     } else {
@@ -487,9 +483,9 @@ async fn queue(
     } else {
         "console.a1_usage.withdrawal_requested"
     };
-    audit(
+    store::audit(
         tx,
-        &user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
+        &store::user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
             .with("action", action)
             .with("proposal_id", proposal.to_string())
             .with("draft_id", draft.id.to_string()),
@@ -503,9 +499,9 @@ async fn record(
     action: &'static str,
     draft: &Draft,
 ) -> Result<(), AuthError> {
-    audit(
+    store::audit(
         tx,
-        &user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
+        &store::user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
             .with("action", action)
             .with("draft_id", draft.id.to_string())
             .with("certificate_id", draft.certificate_id.to_string())

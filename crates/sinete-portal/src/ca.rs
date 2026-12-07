@@ -20,7 +20,7 @@ use rcgen::{
     BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
     Issuer, KeyPair, KeyUsagePurpose, SerialNumber,
 };
-use rustls::crypto::aws_lc_rs::sign::any_supported_type;
+use rustls::crypto::aws_lc_rs::sign;
 use rustls::sign::CertifiedKey;
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
@@ -247,7 +247,7 @@ impl LeafCache {
             }
         }
         let leaf = self.issuer.issue(host, self.validity)?;
-        let signing_key = any_supported_type(&leaf.key)?;
+        let signing_key = sign::any_supported_type(&leaf.key)?;
         let key = Arc::new(CertifiedKey::new(leaf.chain, signing_key));
         let refresh_at = leaf.not_after - self.validity / 4;
         let mut entries = self.entries.lock().map_err(|_| CaError::CacheUnavailable)?;

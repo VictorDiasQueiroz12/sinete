@@ -16,21 +16,14 @@
 //! counter of 0 (`sinete_db::changes::AdminStore`), because other approvals move
 //! the stored counter between this approval and the apply.
 
-use aws_lc_rs::{
-    constant_time::verify_slices_are_equal,
-    digest::{Context, SHA256, digest},
-};
-use sinete_core::{
-    audit::EventKind,
-    webauthn::{Assertion, RelyingParty, WebAuthnError, verify_assertion},
-};
+use aws_lc_rs::constant_time;
+use aws_lc_rs::digest::{self, Context, SHA256};
+use sinete_core::audit::EventKind;
+use sinete_core::webauthn::{AdminCredential, Assertion, RelyingParty, WebAuthnError};
 use sqlx::{Postgres, Transaction};
 
-use super::{
-    passkeys,
-    store::{self, Session},
-    webauthn::b64,
-};
+use super::store::{self, Session};
+use super::{passkeys, webauthn};
 
 /// Why no approval was recorded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +56,7 @@ fn refuse(reason: &'static str) -> ApprovalError {
 /// the same challenge (another signature, usually another counter) does not.
 pub(crate) fn assertion_fingerprint(assertion: &Assertion) -> Vec<u8> {
     let mut context = Context::new(&SHA256);
-    let client_data = digest(&SHA256, &assertion.client_data_json);
+    let client_data = digest::digest(&SHA256, &assertion.client_data_json);
     for part in [
         assertion.authenticator_data.as_slice(),
         client_data.as_ref(),
@@ -123,9 +116,9 @@ pub(crate) async fn verify(
         .await
         .map_err(|error| unavailable(&error))?
         .ok_or_else(|| refuse("approver"))?;
-    if user_handle
-        .is_some_and(|handle| verify_slices_are_equal(handle, &approver.user_handle).is_err())
-    {
+    if user_handle.is_some_and(|handle| {
+        constant_time::verify_slices_are_equal(handle, &approver.user_handle).is_err()
+    }) {
         return Err(refuse("user handle"));
     }
     let fingerprint = assertion_fingerprint(assertion);
@@ -141,19 +134,19 @@ pub(crate) async fn verify(
         .await?
         .ok_or_else(|| refuse("credential"))?;
         let counter = u32::try_from(stored).map_err(|_| refuse("counter"))?;
-        let credential = sinete_core::webauthn::AdminCredential {
+        let credential = AdminCredential {
             credential_id: assertion.credential_id.clone(),
             admin_id: approver.primary_id.clone(),
             public_key,
             sign_count: counter,
         };
-        let approval = verify_assertion(rp, &credential, assertion, challenge).map_err(
-            |error: WebAuthnError| {
-                // The message is a fixed category of the verifier.
-                tracing::debug!(reason = %error, "vault approval refused");
-                ApprovalError::Refused
-            },
-        )?;
+        let approval =
+            sinete_core::webauthn::verify_assertion(rp, &credential, assertion, challenge)
+                .map_err(|error: WebAuthnError| {
+                    // The message is a fixed category of the verifier.
+                    tracing::debug!(reason = %error, "vault approval refused");
+                    ApprovalError::Refused
+                })?;
         let advanced: bool =
             sqlx::query_scalar("SELECT custody.vault_advance_passkey_counter($1, $2, $3, $4, $5)")
                 .bind(&assertion.credential_id)
@@ -191,8 +184,8 @@ pub(crate) async fn verify(
             session.organization_id,
         )
         .with("action", "console.approval.assertion_verified")
-        .with("credential_id", b64(&assertion.credential_id))
-        .with("challenge", b64(challenge))
+        .with("credential_id", webauthn::b64(&assertion.credential_id))
+        .with("challenge", webauthn::b64(challenge))
         .with("sign_count", sign_count.to_string()),
     )
     .await

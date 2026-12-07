@@ -7,16 +7,18 @@
 //! free loopback port and writes it to `DevToolsActivePort` in its profile.
 //! That is the only way a test learns it; nothing here binds a port.
 
-use std::{collections::VecDeque, fs, io, path::Path, time::Duration};
+use std::collections::VecDeque;
+use std::path::Path;
+use std::time::Duration;
+use std::{fs, io};
 
 use serde_json::{Value, json};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    time::{Instant, sleep, timeout},
-};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::{self, Instant};
 
-use crate::{wait, websocket::WebSocket};
+use crate::wait;
+use crate::websocket::WebSocket;
 
 /// How long [`Session::wait_for_text`] waits for a page to show its text.
 const PAGE_WAIT: Duration = Duration::from_secs(30);
@@ -60,7 +62,7 @@ impl Endpoint {
                     profile.display()
                 ));
             }
-            sleep(POLL).await;
+            time::sleep(POLL).await;
         }
     }
 
@@ -97,7 +99,7 @@ impl Endpoint {
             if Instant::now() >= deadline {
                 return Err(format!("no page target after {within:?}: {last}"));
             }
-            sleep(POLL).await;
+            time::sleep(POLL).await;
         }
     }
 
@@ -107,7 +109,7 @@ impl Endpoint {
         path: &str,
         credentials: Option<(String, String)>,
     ) -> Result<Session, String> {
-        let socket = timeout(STEP, WebSocket::connect(&self.address(), path))
+        let socket = time::timeout(STEP, WebSocket::connect(&self.address(), path))
             .await
             .map_err(|_| format!("no WebSocket handshake within {STEP:?}"))?
             .map_err(|error| format!("WebSocket to {}{path}: {error}", self.address()))?;
@@ -152,7 +154,7 @@ async fn http_get(address: &str, path: &str) -> io::Result<String> {
             }
         }
     };
-    timeout(STEP, exchange)
+    time::timeout(STEP, exchange)
         .await
         .map_err(|_| io::Error::other(format!("no answer within {STEP:?}")))?
 }
@@ -239,7 +241,7 @@ impl Session {
                 // The page is between documents.
                 Err(error) => last = error,
             }
-            sleep(POLL).await;
+            time::sleep(POLL).await;
         }
         Err(last)
     }

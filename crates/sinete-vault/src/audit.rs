@@ -10,6 +10,7 @@ use std::sync::Mutex;
 
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::ledger::{self, Entry, Head, VerifyError};
+use sinete_db::ledger::LedgerStore;
 
 /// The event could not be committed. The action it records must not happen.
 #[derive(Debug, thiserror::Error)]
@@ -98,7 +99,7 @@ impl AuditSink for InMemoryAuditSink {
 /// commits it before returning, using the vault's own database role.
 pub struct PostgresAuditSink {
     db: sinete_db::Db,
-    ledger: sinete_db::ledger::LedgerStore,
+    ledger: LedgerStore,
 }
 
 impl PostgresAuditSink {
@@ -107,7 +108,7 @@ impl PostgresAuditSink {
     pub fn new(db: sinete_db::Db) -> Self {
         Self {
             db,
-            ledger: sinete_db::ledger::LedgerStore::main(),
+            ledger: LedgerStore::main(),
         }
     }
 

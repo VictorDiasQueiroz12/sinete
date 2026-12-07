@@ -1,9 +1,7 @@
 //! Capture of every `tracing` line a test binary writes.
 
-use std::{
-    io,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
-};
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use tracing_subscriber::fmt::MakeWriter;
 
@@ -21,6 +19,10 @@ pub struct Capture {
 pub struct Lines(Arc<Mutex<Vec<u8>>>);
 
 impl io::Write for Lines {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is; the behaviour change is a separate pull request"
+    )]
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
         self.0
             .lock()
@@ -43,6 +45,10 @@ impl<'a> MakeWriter<'a> for Capture {
 }
 
 impl Capture {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is; the behaviour change is a separate pull request"
+    )]
     fn lock(&self) -> MutexGuard<'_, Vec<u8>> {
         self.buffer.lock().unwrap_or_else(PoisonError::into_inner)
     }

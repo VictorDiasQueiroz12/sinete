@@ -13,8 +13,9 @@
 //! and commits it together with its ledger event. The statements are the
 //! console's, kept textually close.
 
-use aws_lc_rs::{constant_time::verify_slices_are_equal, digest, rand};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use aws_lc_rs::{constant_time, digest, rand};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use secrecy::{ExposeSecret, SecretString};
 use sinete_core::audit::EventKind;
 use sqlx::{PgPool, Postgres, Transaction};
@@ -173,7 +174,7 @@ pub(crate) async fn redeem(
     let Some((expected, session)) = pairing else {
         return Ok(Redeemed::Unknown);
     };
-    if verify_slices_are_equal(&expected, challenge.as_ref()).is_err() {
+    if constant_time::verify_slices_are_equal(&expected, challenge.as_ref()).is_err() {
         return Ok(Redeemed::Unknown);
     }
     let Some(session) = session else {
