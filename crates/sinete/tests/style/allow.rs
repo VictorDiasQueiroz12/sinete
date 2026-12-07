@@ -15,7 +15,6 @@ pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
     ("crates/sinete-agent/src/main.rs", 99),
     ("crates/sinete-agent/src/portal.rs", 364),
     ("crates/sinete-agent/src/service.rs", 237),
-    ("crates/sinete-core/src/audit.rs", 153),
     ("crates/sinete-keys/src/a1.rs", 130),
     ("crates/sinete-keys/src/a1/pkcs12.rs", 173),
     ("crates/sinete-portal/src/lib.rs", 128),
