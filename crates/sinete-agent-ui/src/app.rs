@@ -1161,18 +1161,16 @@ impl App {
 
     /// What the paired computer's portal card says before any button: the
     /// state of what the Sinete offers this person.
-    pub(crate) fn availability_text(&self) -> Option<(&'static str, Option<&'static str>)> {
+    pub(crate) fn availability_text(&self) -> (&'static str, Option<&'static str>) {
         let s = self.strings();
         match &self.availability {
-            None => Some((s.availability_checking, None)),
+            None => (s.availability_checking, None),
             Some(Availability::NotReleased | Availability::NoPortals) => {
-                Some((s.waiting_title, Some(s.waiting_body)))
+                (s.waiting_title, Some(s.waiting_body))
             }
-            Some(Availability::Portals(portals)) if portals.len() == 1 => {
-                Some((s.ready_title, None))
-            }
-            Some(Availability::Portals(_)) => Some((s.portals_title, None)),
-            Some(Availability::SecurityChanged) => Some((s.ended_security, None)),
+            Some(Availability::Portals(portals)) if portals.len() == 1 => (s.ready_title, None),
+            Some(Availability::Portals(_)) => (s.portals_title, None),
+            Some(Availability::SecurityChanged) => (s.ended_security, None),
         }
     }
 
@@ -1218,10 +1216,9 @@ impl App {
             texts.push(self.strings().ended_security.to_owned());
         }
         if self.session.is_some() {
-            if let Some((title, body)) = self.availability_text() {
-                texts.push(title.to_owned());
-                texts.extend(body.map(str::to_owned));
-            }
+            let (title, body) = self.availability_text();
+            texts.push(title.to_owned());
+            texts.extend(body.map(str::to_owned));
             if let Some(Availability::Portals(portals)) = &self.availability {
                 texts.extend(portals.iter().map(|portal| portal.name().to_owned()));
             }

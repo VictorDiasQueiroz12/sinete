@@ -817,9 +817,7 @@ impl App {
                 .style(theme::primary)
                 .on_press_maybe(enabled.then_some(Message::OpenPortal))
         };
-        let Some((title, body)) = self.availability_text() else {
-            return card;
-        };
+        let (title, body) = self.availability_text();
         let mut card = card.push(label(title, 13.0, SEMIBOLD, theme::INK));
         if let Some(body) = body {
             card = card.push(label(body, 13.0, REGULAR, theme::TEXT_SOFT));
