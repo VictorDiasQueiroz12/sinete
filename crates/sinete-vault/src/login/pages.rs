@@ -278,7 +278,7 @@ pub(crate) fn device_review(
             dl {
                 dt { "Nome do computador" }
                 dd { (device.name) }
-                dt { "Sistema operacional" }
+                dt { "Sistema" }
                 dd { (device.os) }
                 dt { "Endereço (visto pelo servidor)" }
                 dd { (device.remote_addr.unwrap_or("-")) }
