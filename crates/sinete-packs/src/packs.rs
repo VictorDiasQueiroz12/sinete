@@ -804,7 +804,7 @@ mod tests {
         }
     }
 
-    fn pem_of(params: rcgen::CertificateParams) -> String {
+    fn pem_of(params: &rcgen::CertificateParams) -> String {
         let key = rcgen::KeyPair::generate().unwrap();
         params.self_signed(&key).unwrap().pem()
     }
@@ -819,23 +819,23 @@ mod tests {
     fn upstream_trust_must_be_current_ca_certificates() {
         let mut ca = rcgen::CertificateParams::new(vec!["ca.example".into()]).unwrap();
         ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Constrained(0));
-        assert!(Pack::parse(&trust_text(&pem_of(ca.clone()))).is_ok());
+        assert!(Pack::parse(&trust_text(&pem_of(&ca))).is_ok());
 
         // An end-entity certificate is not an intermediate CA.
         let leaf = rcgen::CertificateParams::new(vec!["leaf.example".into()]).unwrap();
-        let err = Pack::parse(&trust_text(&pem_of(leaf))).unwrap_err();
+        let err = Pack::parse(&trust_text(&pem_of(&leaf))).unwrap_err();
         assert!(err.to_string().contains("not a CA"), "{err}");
 
         // Expired, and not yet valid.
         let mut expired = ca.clone();
         expired.not_before = rcgen::date_time_ymd(2000, 1, 1);
         expired.not_after = rcgen::date_time_ymd(2001, 1, 1);
-        let err = Pack::parse(&trust_text(&pem_of(expired))).unwrap_err();
+        let err = Pack::parse(&trust_text(&pem_of(&expired))).unwrap_err();
         assert!(err.to_string().contains("expired"), "{err}");
         let mut future = ca;
         future.not_before = rcgen::date_time_ymd(4000, 1, 1);
         future.not_after = rcgen::date_time_ymd(4001, 1, 1);
-        let err = Pack::parse(&trust_text(&pem_of(future))).unwrap_err();
+        let err = Pack::parse(&trust_text(&pem_of(&future))).unwrap_err();
         assert!(err.to_string().contains("not valid yet"), "{err}");
     }
 }
