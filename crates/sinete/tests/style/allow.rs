@@ -174,6 +174,7 @@ pub(super) const BARE_CALLS: &[(&str, usize)] = &[
     ("crates/sinete-vault/src/custody/login_passkeys_http.rs", 17),
     ("crates/sinete-vault/src/custody/store.rs", 1),
     ("crates/sinete-vault/src/lib.rs", 2),
+    ("crates/sinete-vault/src/login/oidc.rs", 4),
     ("crates/sinete-vault/src/pg.rs", 2),
     ("crates/sinete-vault/src/server.rs", 3),
     ("crates/sinete-vault/src/service.rs", 1),
