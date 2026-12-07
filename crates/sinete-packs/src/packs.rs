@@ -436,6 +436,7 @@ impl Pack {
                     observation,
                     observe_domains: Vec::new(),
                     passthrough_for: app.hosts.first().cloned(),
+                    renegotiates: false,
                 });
             }
         }
