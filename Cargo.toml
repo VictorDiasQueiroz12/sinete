@@ -38,6 +38,7 @@ sinete-tasks = { path = "crates/sinete-tasks" }
 sinete-agent = { path = "crates/sinete-agent" }
 sinete-agent-testkit = { path = "crates/sinete-agent-testkit" }
 sinete-rc2-ffi = { path = "crates/sinete-rc2-ffi" }
+sinete-reneg-ffi = { path = "crates/sinete-reneg-ffi" }
 aws-lc-sys = { version = "0.47.0", default-features = false }
 ribergshamra-core = { version = "0.11.0", default-features = false }
 ribergshamra-pkcs12 = { version = "0.11.0", default-features = false }

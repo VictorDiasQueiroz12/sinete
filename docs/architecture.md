@@ -107,6 +107,7 @@ the Vault re-checks at the moments that matter (`custody.apply_a1_usage_grant`,
 | `sinete-packs` | Country packs and the application registry |
 | `sinete-keys` | The only server crate that loads or uses certificate private keys: KEK slot (it also derives the login pending-state key from the mounted KEK), imported A1 certificates, signing |
 | `sinete-rc2-ffi` | RC2-40 decryption for legacy PKCS#12, used by `sinete-keys` |
+| `sinete-reneg-ffi` | TLS 1.2 client over AWS-LC's libssl (renegotiation, signature delegated to the Vault), used by the Edge for portals marked `renegotiates` in the pack |
 | `sinete-db` | Migrations, per-process roles, ledger store |
 | `sinete-vault` | The `vault` process, including the `login` module (OIDC client and fetch guard, sessions, passkey registry and approval verification, pairing, policy commands) |
 | `sinete-portal` | The `edge` process |
