@@ -53,7 +53,9 @@ pub(super) struct ProbePermit {
 
 impl Drop for ProbePermit {
     fn drop(&mut self) {
-        let mut inner = self.gate.lock();
+        let Some(mut inner) = self.gate.lock() else {
+            return;
+        };
         if let Some(d) = inner.devices.get_mut(&self.device) {
             d.in_flight = d.in_flight.saturating_sub(1);
         }
@@ -84,10 +86,10 @@ impl ProbeGate {
         })
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    /// The state, or `None` if a holder panicked: nothing is read through
+    /// a poisoned mutex, so a lookup misses and a probe is refused.
+    fn lock(&self) -> Option<std::sync::MutexGuard<'_, Inner>> {
+        self.inner.lock().ok()
     }
 
     /// The cached answer for `app` at `host`, if still fresh.
@@ -96,7 +98,7 @@ impl ProbeGate {
     }
 
     fn cached_at(&self, app: &str, host: &str, now: Instant) -> Option<bool> {
-        let inner = self.lock();
+        let inner = self.lock()?;
         let (asks, at) = inner.asks.get(&(app.to_owned(), host.to_owned()))?;
         (now.saturating_duration_since(*at) < self.ttl).then_some(*asks)
     }
@@ -107,7 +109,9 @@ impl ProbeGate {
     }
 
     fn remember_at(&self, app: &str, host: &str, asks: bool, now: Instant) {
-        let mut inner = self.lock();
+        let Some(mut inner) = self.lock() else {
+            return;
+        };
         if inner.asks.len() >= SWEEP_AT {
             let ttl = self.ttl;
             inner
@@ -129,7 +133,7 @@ impl ProbeGate {
     }
 
     fn acquire_at(self: &Arc<Self>, device: &str, now: Instant) -> Option<ProbePermit> {
-        let mut inner = self.lock();
+        let mut inner = self.lock()?;
         if inner.devices.len() >= SWEEP_AT {
             inner.devices.retain(|_, d| {
                 while d
