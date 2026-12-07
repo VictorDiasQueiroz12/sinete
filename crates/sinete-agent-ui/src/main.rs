@@ -18,8 +18,16 @@
 //! for the user to type into the browser's proxy prompt. It never copies the
 //! password to the clipboard, logs it or shows it in `Debug` output, the
 //! window title or the tray, and drops it when the browser closes or the
-//! session ends. The app itself writes nothing to disk; the engine removes
-//! the isolated browser's temporary profile when the browser closes.
+//! session ends. The engine removes the isolated browser's temporary profile
+//! when the browser closes. The only file the app itself writes is its log,
+//! and only on Windows release builds, which have no console: see
+//! [`logfile`].
+
+// A release build on Windows is a GUI program: a double-click opens no
+// console window. Its log goes to a file instead (see `init_logging`).
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+use std::io::IsTerminal;
 
 mod app;
 mod browser;
@@ -27,6 +35,7 @@ mod client;
 mod clock;
 mod fonts;
 mod icons;
+mod logfile;
 mod mark;
 mod screens;
 mod setup;
@@ -35,13 +44,40 @@ mod theme;
 #[cfg(feature = "tray")]
 mod tray;
 
+/// The log file, when this process has no terminal to log to: on Windows
+/// release builds, which are GUI programs. `None` means "log to the
+/// terminal" (and also when the file cannot be opened: the app still
+/// starts).
+fn file_log() -> Option<logfile::BoundedLog<std::fs::File>> {
+    if !cfg!(all(windows, not(debug_assertions))) || std::io::stderr().is_terminal() {
+        return None;
+    }
+    let path = logfile::log_path(&|name| std::env::var_os(name))?;
+    logfile::open_log(&path).ok()
+}
+
+fn init_logging() {
+    let builder = tracing_subscriber::fmt().with_env_filter(
+        tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    );
+    match file_log() {
+        Some(log) => builder
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(log))
+            .init(),
+        None => builder.init(),
+    }
+    // Without a console a panic message would be lost: put it in the log.
+    std::panic::set_hook(Box::new(|info| tracing::error!(%info, "the app panicked")));
+}
+
 fn main() -> iced::Result {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
-        )
-        .init();
+    init_logging();
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        "sinete-agent-ui starting"
+    );
 
     let launch = match setup::parse_args(std::env::args_os().skip(1)) {
         Ok(launch) => launch,
@@ -50,6 +86,7 @@ fn main() -> iced::Result {
             std::process::exit(2);
         }
     };
+    tracing::info!(?launch, "start mode");
     let (width, height) = screens::WINDOW;
     let mut application = iced::application(
         move || app::App::boot(launch.clone()),

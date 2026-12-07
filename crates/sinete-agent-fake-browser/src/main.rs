@@ -13,7 +13,7 @@
 //!
 //! The helper writes, also there: `argv` (the arguments, one per line),
 //! `pid` (its process id, written last, so that its presence means the
-//! helper is up) and `late` (written by the late writer). It holds an
+//! helper is up) and `late` (written by the late writer: `written` or `failed`). It holds an
 //! exclusive lock on `alive` for as long as it runs, which is how a test
 //! tells that it is running on every system without `unsafe` code. It stops
 //! by itself after three minutes so that a failed test leaves nothing behind.
@@ -40,6 +40,8 @@ const LATE_SPAWNER: &str = "--sinete-late-spawner";
 const LIFETIME: Duration = Duration::from_secs(180);
 /// How often the helper looks for `quit`.
 const POLL: Duration = Duration::from_millis(20);
+/// How long the late writer keeps trying to write into the profile.
+const WRITE_ATTEMPTS: Duration = Duration::from_secs(5);
 /// Exit status when the helper itself fails.
 const FAILED: u8 = 70;
 
@@ -175,9 +177,28 @@ fn write_late(dir: &Path, profile: &Path) -> io::Result<u8> {
         }
         thread::sleep(Duration::from_millis(5));
     }
+    // The agent may be removing the profile at this very moment, and a
+    // removal in between creating the directory and writing the file makes
+    // the write fail: try again until the write lands. `late` says how it
+    // went, so that a test never waits for a file that cannot come.
     let preferences = profile.join("Default");
-    fs::create_dir_all(&preferences)?;
-    fs::write(preferences.join("Preferences"), b"{}")?;
-    fs::write(dir.join("late"), b"")?;
+    let deadline = Instant::now() + WRITE_ATTEMPTS;
+    let mut written = false;
+    while !written && Instant::now() < deadline {
+        written = fs::create_dir_all(&preferences)
+            .and_then(|()| fs::write(preferences.join("Preferences"), b"{}"))
+            .is_ok();
+        if !written {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    publish(
+        &dir.join("late"),
+        if written {
+            &b"written"[..]
+        } else {
+            &b"failed"[..]
+        },
+    )?;
     Ok(0)
 }
