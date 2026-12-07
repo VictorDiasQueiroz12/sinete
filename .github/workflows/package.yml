@@ -27,7 +27,6 @@ on:
       - "crates/sinete-agent/**"
       - "crates/sinete-agent-ui/**"
       - "crates/sinete-agent-testkit/**"
-      - "crates/sinete-agent-fake-browser/**"
       - "crates/sinete-ksp/**"
       - "deploy/macos-preview/**"
       - "deploy/windows-preview/**"
@@ -239,9 +238,6 @@ jobs:
           else {
               throw 'Cannot read the workspace version from Cargo.toml.'
           }
-
-      - name: Report the runner image and installed browsers
-        run: ./deploy/windows-preview/browsers.ps1
 
       # Runs the executables from the ZIP, unpacked into a clean folder:
       # the version, the missing-profile refusal, and the app (demo and real

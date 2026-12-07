@@ -7,8 +7,8 @@ use tokio::sync::broadcast;
 
 use super::Handler;
 use crate::ipc::protocol::{
-    AccessPath, DeviceFlowInfo, ErrorCode, ErrorInfo, Event, Notice, NoticeLevel, NoticeList,
-    Request, Response, StatusInfo, UsageEntry, UsageReport,
+    AccessPath, DeviceFlowInfo, ErrorCode, ErrorInfo, Event, NativeInfo, NativeState, Notice,
+    NoticeLevel, NoticeList, Request, Response, StatusInfo, UsageEntry, UsageReport,
 };
 
 /// Handler returning fixed data, used until the real agent exists.
@@ -81,10 +81,15 @@ impl FakeHandler {
                 ErrorCode::UnknownPickRequest,
                 "no certificate choice is pending",
             )),
-            Request::OpenPortal => Response::Error(ErrorInfo::new(
-                ErrorCode::Unsupported,
-                "the demonstration agent has no portal",
+            Request::NativeStatus => Response::Native(NativeInfo {
+                state: NativeState::Off,
+                certificates: Vec::new(),
+            }),
+            Request::ConfirmUse(_) => Response::Error(ErrorInfo::new(
+                ErrorCode::UnknownConfirmRequest,
+                "no confirmation is pending",
             )),
+            Request::SignOut => Response::Ack,
         }
     }
 }

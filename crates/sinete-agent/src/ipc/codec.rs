@@ -156,7 +156,6 @@ mod tests {
             Request::ListNotices,
             Request::MyUsage,
             Request::SetPaused { paused: true },
-            Request::OpenPortal,
         ]
     }
 
@@ -221,14 +220,10 @@ mod tests {
             ),
             ServerFrame::event(Event::PickCertificate(sample_pick())),
             ServerFrame::event(Event::PausedChanged { paused: true }),
-            ServerFrame::reply(7, Response::PortalOpened),
             ServerFrame::event(Event::LoginCompleted(SessionInfo {
                 device_id: "pc-1".into(),
                 expires_in_secs: 28_800,
             })),
-            ServerFrame::event(Event::AssuranceRequired {
-                confirmation_uri: "https://sinete.example.com/auth/reauth".into(),
-            }),
             ServerFrame::event(Event::SessionEnded {
                 reason: SessionEndReason::PairingFailed,
             }),
@@ -237,9 +232,6 @@ mod tests {
             }),
             ServerFrame::event(Event::SessionEnded {
                 reason: SessionEndReason::Invalid,
-            }),
-            ServerFrame::event(Event::SessionEnded {
-                reason: SessionEndReason::BrowserClosed,
             }),
         ]
     }
@@ -272,16 +264,6 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
             r#"{"id":1,"request":{"type":"status"}}"#
-        );
-        let body = encode(&ClientFrame::new(2, Request::OpenPortal)).unwrap();
-        assert_eq!(
-            std::str::from_utf8(&body).unwrap(),
-            r#"{"id":2,"request":{"type":"open_portal"}}"#
-        );
-        let body = encode(&ServerFrame::reply(3, Response::PortalOpened)).unwrap();
-        assert_eq!(
-            std::str::from_utf8(&body).unwrap(),
-            r#"{"message":{"type":"reply","data":{"id":3,"response":{"type":"portal_opened"}}}}"#
         );
     }
 

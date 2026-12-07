@@ -59,7 +59,7 @@ pub fn opener_command(os: OpenerOs, url: &str) -> (&'static str, Vec<String>) {
 }
 
 /// Opens `url` in the user's default browser without waiting for it: the
-/// one opener behind both the `portal` command and the desktop app.
+/// one opener behind both the `pair` command and the desktop app.
 ///
 /// # Errors
 ///
