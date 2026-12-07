@@ -124,8 +124,6 @@ fn edge_response_status(head: &[u8]) -> Result<(), Error> {
 mod tests {
     use super::*;
 
-    use super::*;
-
     #[tokio::test]
     async fn connect_reads_only_the_header_and_rejects_invalid_responses() {
         let mut response = &b"HTTP/1.1 200 OK\r\n\r\ntunnel"[..];
