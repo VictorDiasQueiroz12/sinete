@@ -25,7 +25,6 @@ pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
     ("crates/sinete-site/src/usage.rs", 268),
     ("crates/sinete-tasks/src/lib.rs", 88),
     ("crates/sinete-tasks/src/s3/mod.rs", 197),
-    ("crates/sinete-vault/src/login/oidc.rs", 928),
     ("crates/sinete/src/main.rs", 216),
 ];
 
@@ -37,7 +36,6 @@ pub(super) const BARE_CALLS: &[(&str, usize)] = &[
     ("crates/sinete-keys/src/a1/pkcs12.rs", 1),
     ("crates/sinete-portal/src/proxy/mod.rs", 1),
     ("crates/sinete-rc2-ffi/src/lib.rs", 6),
-    ("crates/sinete-vault/src/login/oidc.rs", 4),
     ("crates/sinete/src/main.rs", 1),
 ];
 
