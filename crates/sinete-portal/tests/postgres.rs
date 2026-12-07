@@ -105,12 +105,18 @@ async fn records_into_the_ledger_as_the_edge_role(pool: PgPool) -> TestResult {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn no_table_holds_recorded_content(pool: PgPool) -> TestResult {
-    // The staging table for encrypted bodies is gone: nothing can hold them.
-    let staging: Option<String> = sqlx::query_scalar("SELECT to_regclass('content_staging')::text")
-        .fetch_one(&pool)
-        .await?;
-    assert_eq!(staging, None);
+async fn recording_stages_no_content(pool: PgPool) -> TestResult {
+    // The Edge no longer writes to the staging table for bodies. The table
+    // itself is dropped in the next contract release (plan 0003), because the
+    // previous release's tests still run against these migrations.
+    let edge = edge_pool(&pool).await?;
+    let recorder = PostgresRecorder::postgres(Db::from_pool(edge));
+    let info = info();
+    let session = recorder.open_session(&info).await?;
+    session.record_request(&request(&info, 0)).await?;
+    session.record_exchange(exchange(&info, 0)).await?;
+    assert_eq!(count(&pool, "ledger_entries").await?, 3);
+    assert_eq!(count(&pool, "content_staging").await?, 0);
     Ok(())
 }
 
