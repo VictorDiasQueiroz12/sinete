@@ -316,6 +316,7 @@ impl Store {
     /// Locks the folder against other creators for as long as the guard
     /// lives. Only Unix can lock a folder; elsewhere the no-replace publish
     /// alone keeps one key.
+    #[cfg_attr(not(unix), allow(clippy::unused_self, clippy::unnecessary_wraps))]
     fn lock(&self) -> Result<FolderLock, Error> {
         #[cfg(unix)]
         {
