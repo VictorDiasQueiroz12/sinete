@@ -13,7 +13,7 @@ use super::proof::{self, Access, Proof, Session};
 use super::shared::{self, Failure, Selected};
 
 const MAX_CERTIFICATES: usize = 128;
-const LIST_BATCH_SIZE: i64 = 128;
+const LIST_BATCH_SIZE: u16 = 128;
 const MAX_RESPONSE_CERTIFICATE_BYTES: usize = 3 * 1024 * 1024;
 /// Match the maximum chain produced by the A1 importer, including the leaf.
 const MAX_LIST_CHAIN_BYTES: i64 = 256 * 1024;
@@ -111,7 +111,7 @@ fn valid_until(certificate: &Certificate, now: u64) -> Option<i64> {
     let validity = certificate.tbs_certificate().validity();
     let not_before = validity.not_before.to_unix_duration().as_secs();
     let not_after = validity.not_after.to_unix_duration().as_secs();
-    (not_before..not_after).contains(&now).then_some(())?;
+    (not_before..=not_after).contains(&now).then_some(())?;
     i64::try_from(not_after).ok()
 }
 /// The certificates the person behind a session may use natively on this
@@ -223,12 +223,12 @@ async fn list_certificates(
         .bind(session.user_id)
         .bind(session.use_confirmed_until)
         .bind(MAX_LIST_CHAIN_BYTES)
-        .bind(LIST_BATCH_SIZE)
+        .bind(i64::from(LIST_BATCH_SIZE))
         .bind(after)
         .fetch_all(&mut **tx)
         .await
         .map_err(shared::unavailable)?;
-        let last_batch = rows.len() < LIST_BATCH_SIZE as usize;
+        let last_batch = rows.len() < usize::from(LIST_BATCH_SIZE);
         for row in rows {
             after = Some(row.id);
             let Some(entry) = row.entry(now) else {
@@ -257,7 +257,28 @@ async fn list_certificates(
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_NAME_CHARS, clean_name};
+    use der::Decode as _;
+
+    use super::{Certificate, MAX_NAME_CHARS, clean_name, valid_until};
+
+    #[test]
+    #[allow(clippy::unwrap_used, reason = "test certificate")]
+    fn the_leaf_is_valid_through_its_last_second() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let generated = params.self_signed(&key).unwrap();
+        let certificate = Certificate::from_der(generated.der()).unwrap();
+        let validity = certificate.tbs_certificate().validity();
+        let first = validity.not_before.to_unix_duration().as_secs();
+        let last = validity.not_after.to_unix_duration().as_secs();
+        let end = i64::try_from(last).unwrap();
+        assert_eq!(valid_until(&certificate, first - 1), None);
+        assert_eq!(valid_until(&certificate, first), Some(end));
+        assert_eq!(valid_until(&certificate, last), Some(end));
+        assert_eq!(valid_until(&certificate, last + 1), None);
+    }
 
     #[test]
     fn a_name_is_trimmed_printable_and_at_most_128_characters() {
