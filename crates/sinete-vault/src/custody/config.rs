@@ -8,7 +8,7 @@ use serde::Deserialize;
 use url::Url;
 use uuid::Uuid;
 
-use crate::Installation;
+use crate::{AgentConfig, Installation};
 use crate::login::oidc::OidcFiles;
 
 /// Connections in the custody database pool unless configured otherwise.
@@ -63,6 +63,10 @@ pub struct CustodyConfig {
     /// the `[vault.custody]` table.
     #[serde(skip)]
     pub installation: Installation,
+    /// The `[vault.agent]` table, copied in by [`crate::run`]. Never read from
+    /// the `[vault.custody]` table.
+    #[serde(skip)]
+    pub agent: Option<AgentConfig>,
 }
 
 impl CustodyConfig {
