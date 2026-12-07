@@ -120,6 +120,7 @@ compose_config=$(
     SINETE_CUSTODY_KEK_ID=444c6932-b565-47f4-a76a-a2db1d2bee78 \
     SINETE_CUSTODY_PRIMARY_ORG=4028cea3-b801-438f-a454-92318fc4c58d \
     SINETE_CUSTODY_APPROVAL_QUORUM=2 \
+    SINETE_CUSTODY_PORTAL_URL=https://portal.custody.example.test/ \
     SINETE_CUSTODY_AGENT_APP_IDS='["br/ecac"]' \
         docker compose --env-file /dev/null -f "$compose/compose.yaml" -f "$compose/agent.compose.yaml" \
             config --format json

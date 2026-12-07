@@ -505,7 +505,6 @@ async fn token(State(state): State<Arc<Custody>>, request: Request) -> Result<Re
             token,
             expires_at,
             certificate,
-            ..
         } => login_http::json_response(
             StatusCode::OK,
             &IssuedBody {

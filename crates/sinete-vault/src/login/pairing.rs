@@ -122,8 +122,6 @@ pub(crate) enum Redeemed {
         token: Zeroizing<String>,
         /// Unix seconds at which it stops working.
         expires_at: i64,
-        /// The device id the Vault derived from the machine's key.
-        device_id: String,
         /// The certificate for the machine's key.
         certificate: IssuedCertificate,
     },
@@ -317,7 +315,6 @@ pub(crate) async fn redeem(
     Ok(Redeemed::Issued {
         token,
         expires_at,
-        device_id: device,
         certificate,
     })
 }

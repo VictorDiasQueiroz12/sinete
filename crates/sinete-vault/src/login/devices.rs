@@ -1,6 +1,6 @@
 //! The device records and their release (plan 0005, sections 4.3 and 6).
 //!
-//! A device is one public key (see [`DeviceKey`](super::device_key::DeviceKey)).
+//! A device is one public key (see `DeviceKey` in `device_key`).
 //! The Vault records it when a person confirms the pairing's code, and from then
 //! on it is *waiting for release*. An agent session works from a device only
 //! after an administrator released it and while nobody revoked it:
