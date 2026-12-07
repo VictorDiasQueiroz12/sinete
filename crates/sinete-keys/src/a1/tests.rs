@@ -142,6 +142,111 @@ fn signs_only_the_authorized_digest_and_scheme_after_reloading_kek() {
 }
 
 #[test]
+fn signs_every_rsa_scheme_and_verifies_with_the_public_key() {
+    use aws_lc_rs::signature::{
+        RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512, RSA_PSS_2048_8192_SHA384,
+        RSA_PSS_2048_8192_SHA512, VerificationAlgorithm,
+    };
+
+    let sealed = import(&vault(KEK_ID, 7));
+    let vault = vault(KEK_ID, 7);
+    let cert = Certificate::from_der(&sealed.certificate_der).unwrap();
+    let public_key = cert
+        .tbs_certificate()
+        .subject_public_key_info()
+        .subject_public_key
+        .as_bytes()
+        .unwrap();
+    let message = b"synthetic authorized operation";
+    let cases: [(
+        SignatureScheme,
+        &'static digest::Algorithm,
+        &'static dyn VerificationAlgorithm,
+    ); 6] = [
+        (
+            SignatureScheme::RsaPkcs1Sha256,
+            &digest::SHA256,
+            &RSA_PKCS1_2048_8192_SHA256,
+        ),
+        (
+            SignatureScheme::RsaPkcs1Sha384,
+            &digest::SHA384,
+            &RSA_PKCS1_2048_8192_SHA384,
+        ),
+        (
+            SignatureScheme::RsaPkcs1Sha512,
+            &digest::SHA512,
+            &RSA_PKCS1_2048_8192_SHA512,
+        ),
+        (
+            SignatureScheme::RsaPssSha256,
+            &digest::SHA256,
+            &RSA_PSS_2048_8192_SHA256,
+        ),
+        (
+            SignatureScheme::RsaPssSha384,
+            &digest::SHA384,
+            &RSA_PSS_2048_8192_SHA384,
+        ),
+        (
+            SignatureScheme::RsaPssSha512,
+            &digest::SHA512,
+            &RSA_PSS_2048_8192_SHA512,
+        ),
+    ];
+    for (scheme, hash, verify_as) in cases {
+        let digest = digest::digest(hash, message);
+        assert_eq!(digest.as_ref().len(), scheme.digest_len());
+        let signature = vault
+            .sign_authorized(
+                SignRequest {
+                    context: CONTEXT,
+                    scheme,
+                    digest: digest.as_ref(),
+                },
+                &sealed.certificate_der,
+                &sealed.envelope,
+                |_, _| true,
+            )
+            .unwrap();
+        let verifier = UnparsedPublicKey::new(verify_as, public_key);
+        verifier.verify(message, &signature).unwrap();
+        assert!(verifier.verify(b"different operation", &signature).is_err());
+    }
+}
+
+#[test]
+fn refuses_a_digest_that_does_not_have_the_length_of_the_scheme() {
+    let sealed = import(&vault(KEK_ID, 7));
+    let vault = vault(KEK_ID, 7);
+    for (scheme, length) in [
+        (SignatureScheme::RsaPkcs1Sha256, 48),
+        (SignatureScheme::RsaPssSha256, 64),
+        (SignatureScheme::RsaPkcs1Sha384, 32),
+        (SignatureScheme::RsaPssSha384, 64),
+        (SignatureScheme::RsaPkcs1Sha512, 48),
+        (SignatureScheme::RsaPssSha512, 0),
+    ] {
+        let digest = vec![9_u8; length];
+        assert_eq!(
+            vault.sign_authorized(
+                SignRequest {
+                    context: CONTEXT,
+                    scheme,
+                    digest: &digest,
+                },
+                &sealed.certificate_der,
+                // The envelope is never opened for a digest of the wrong
+                // length, so even an empty one is refused the same way.
+                &[],
+                |_, _| true,
+            ),
+            Err(A1Error::Crypto)
+        );
+    }
+}
+
+#[test]
 fn rejects_denied_signing_before_opening_the_envelope() {
     let sealed = import(&vault(KEK_ID, 7));
     let result =
