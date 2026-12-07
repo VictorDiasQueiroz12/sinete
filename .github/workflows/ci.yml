@@ -326,6 +326,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked $PC_CRATES --all-targets -- -D warnings
       - run: cargo test --locked $PC_CRATES
+      # The release ZIP ships the build without the tray: lint and test it too.
+      - run: cargo clippy --locked -p sinete-agent -p sinete-agent-ui --all-targets --no-default-features -- -D warnings
+      - run: cargo test --locked -p sinete-agent -p sinete-agent-ui --no-default-features
       # The KSP and PKCS#11 modules ship as DLLs; make sure they link.
       - run: cargo build --locked --release -p sinete-ksp -p sinete-pkcs11
 
