@@ -38,7 +38,7 @@ fn launch(_arguments: Vec<OsString>) -> ExitCode {
 
 #[cfg(windows)]
 fn launch(arguments: Vec<OsString>) -> ExitCode {
-    use std::io::{stdin, stdout};
+    use std::io;
     use std::os::windows::io::AsRawHandle;
     use std::process::{Command, Stdio};
 
@@ -48,8 +48,8 @@ fn launch(arguments: Vec<OsString>) -> ExitCode {
     };
     let number = |handle: *mut std::ffi::c_void| u32::try_from(handle as usize).ok();
     let (Some(read), Some(write)) = (
-        number(stdin().as_raw_handle()),
-        number(stdout().as_raw_handle()),
+        number(io::stdin().as_raw_handle()),
+        number(io::stdout().as_raw_handle()),
     ) else {
         return ExitCode::FAILURE;
     };

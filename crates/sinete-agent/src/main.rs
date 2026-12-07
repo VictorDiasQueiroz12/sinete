@@ -8,14 +8,16 @@ use std::process::ExitCode;
 
 use args::{Cli, Command};
 use clap::Parser;
-use sinete_agent::portal::{LAUNCHER_FLAG, run_browser_launcher};
 
 fn main() -> ExitCode {
     // The Windows browser launcher: not a command of the CLI (see
     // `sinete_agent::portal::run_browser_launcher`).
     let mut raw = std::env::args_os().skip(1);
-    if raw.next().is_some_and(|first| first == LAUNCHER_FLAG) {
-        return run_browser_launcher(raw.collect());
+    if raw
+        .next()
+        .is_some_and(|first| first == sinete_agent::portal::LAUNCHER_FLAG)
+    {
+        return sinete_agent::portal::run_browser_launcher(raw.collect());
     }
     let cli = Cli::parse();
     tracing_subscriber::fmt()
