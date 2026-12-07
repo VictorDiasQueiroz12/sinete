@@ -3,7 +3,7 @@
 //! One connection per request, no threads: connect, write one frame, read
 //! one frame, close. The pipe is `\\.\pipe\sinete-agent-<user SID>`, made
 //! by the agent with a DACL for the user and `LocalSystem` only. The client
-//! uses SECURITY_IDENTIFICATION and checks the connected server's user and
+//! uses `SECURITY_IDENTIFICATION` and checks the connected server's user and
 //! protected MSI image before sending a request.
 //!
 //! Connection, request and response share an absolute deadline. Signing
