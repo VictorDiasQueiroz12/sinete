@@ -129,7 +129,7 @@ if ([SineteStorageProviders]::Contains($provider)) { throw 'The provider is stil
 if (Test-Path -LiteralPath $dll) { throw 'The DLL is still in System32.' }
 if (Test-Path -LiteralPath $folder) { throw "$folder is still there after the uninstall." }
 if (Test-Path -LiteralPath $shortcut) { throw 'The Start menu shortcut is still there.' }
-if ($null -ne (Get-ItemPropertyValue -LiteralPath $runKey -Name Sinete -ErrorAction SilentlyContinue)) {
+if ((Test-Path -LiteralPath $runKey) -and (Get-Item -LiteralPath $runKey).GetValueNames() -contains 'Sinete') {
     throw 'The autostart entry is still there.'
 }
 Write-Output 'The MSI installs, upgrades, signs through CNG and uninstalls cleanly.'
