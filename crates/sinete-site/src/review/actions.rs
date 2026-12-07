@@ -2,26 +2,20 @@
 //! the Vault verified it and advanced the passkey's counter. The Vault
 //! independently verifies it again before applying.
 
-use axum::{
-    Json,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode},
-};
+use axum::Json;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode};
 use serde::Deserialize;
-use sinete_core::{
-    audit::EventKind,
-    change::{A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange, challenge_of},
-};
+use sinete_core::audit::EventKind;
+use sinete_core::change::{self, A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{
-    approval_keys::{Approver, approver, decode_field, scope},
-    auth::AuthError,
-    http::{ConsoleState, require_admin, required_cookie},
-    store::{Session, audit, user_event},
-    webauthn::Assertion,
-};
+use crate::approval_keys::{self, Approver};
+use crate::auth::AuthError;
+use crate::http::{self, ConsoleState};
+use crate::store::{self, Session};
+use crate::webauthn::Assertion;
 
 use super::apply;
 
@@ -41,14 +35,14 @@ pub(super) struct Response {
 impl Response {
     fn decode(self) -> Result<Assertion, AuthError> {
         Ok(Assertion {
-            credential_id: decode_field(&self.credential_id, 1023)?,
-            authenticator_data: decode_field(&self.authenticator_data, 4096)?,
-            client_data_json: decode_field(&self.client_data_json, 4096)?,
-            signature: decode_field(&self.signature, 512)?,
+            credential_id: approval_keys::decode_field(&self.credential_id, 1023)?,
+            authenticator_data: approval_keys::decode_field(&self.authenticator_data, 4096)?,
+            client_data_json: approval_keys::decode_field(&self.client_data_json, 4096)?,
+            signature: approval_keys::decode_field(&self.signature, 512)?,
             user_handle: self
                 .user_handle
                 .as_ref()
-                .map(|v| decode_field(v, 64))
+                .map(|v| approval_keys::decode_field(v, 64))
                 .transpose()?,
         })
     }
@@ -111,7 +105,7 @@ pub(super) fn reviewed(
     let approved = ApprovedChange::parse(canonical).ok()?;
     if approved.proposal_id != proposal.to_string()
         || approved.proposed_by != proposed_by
-        || challenge_of(canonical).as_slice() != digest
+        || change::challenge_of(canonical).as_slice() != digest
     {
         return None;
     }
@@ -186,9 +180,9 @@ async fn record(
             .execute(&mut **tx)
             .await?;
     }
-    audit(
+    store::audit(
         tx,
-        &user_event(
+        &store::user_event(
             EventKind::RuleChanged,
             session.user_id,
             session.organization_id,
@@ -208,7 +202,7 @@ pub(super) async fn approve(
 ) -> Result<StatusCode, AuthError> {
     let assertion = form.decode()?;
     let mut tx = state.pool.begin().await?;
-    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    let (session, actor) = approval_keys::scope(&state, &headers, &mut tx).await?;
     let candidate = open_proposal(&mut tx, &actor.org_id, id).await?;
     if candidate.proposed_by == actor.primary_id {
         return Err(AuthError::Forbidden);
@@ -224,7 +218,7 @@ pub(super) async fn approve(
     {
         return Err(AuthError::Data);
     }
-    let challenge = challenge_of(&candidate.change_plain);
+    let challenge = change::challenge_of(&candidate.change_plain);
     // The Vault verifies the assertion against the stored counter and commits
     // the counter before this transaction records the approval. If the insert
     // below fails, the counter has moved and the same assertion cannot be
@@ -235,7 +229,7 @@ pub(super) async fn approve(
     // approval must be recorded against the same bytes. The hold is bounded by
     // the Vault client's 2-second total timeout (`VAULT_TIMEOUT`, no retry); a
     // timeout answers 503 and the transaction rolls back with the lock.
-    let proof = required_cookie(&state.origin, &headers)?;
+    let proof = http::required_cookie(&state.origin, &headers)?;
     state
         .sessions
         .approve(&proof, &challenge, &assertion, &actor.primary_id)
@@ -261,9 +255,9 @@ pub(super) async fn retry(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AuthError> {
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let actor = approver(&session, &mut tx).await?;
+    let actor = approval_keys::approver(&session, &mut tx).await?;
     tx.commit().await?;
     apply::ready_proposal(&state, id, &actor.org_id, &session).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -271,7 +265,7 @@ pub(super) async fn retry(
 
 #[cfg(test)]
 mod tests {
-    use sinete_core::change::{A1UsageChange, A1UsageConfirmation};
+    use sinete_core::change::{A1UsageChange, A1UsageConfirmation, challenge_of};
 
     use super::*;
 

@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use axum::{
-    Json, Router,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use maud::{Markup, html};
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
@@ -14,12 +12,11 @@ use sinete_core::audit::EventKind;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{
-    auth::{AuthError, new_proof, proof_hash},
-    http::{Console, ConsoleState, require_admin},
-    store::{Session, audit, user_event},
-    ui::{self, WorkspacePage},
-};
+use crate::auth::{self, AuthError};
+use crate::http::{self, Console, ConsoleState};
+use crate::store::{self, Session};
+use crate::ui;
+use crate::ui::WorkspacePage;
 
 const LABEL_LIMIT: usize = 120;
 const REFERENCE_LIMIT: usize = 240;
@@ -53,7 +50,7 @@ struct A3Record {
 }
 
 async fn index(State(state): ConsoleState, headers: HeaderMap) -> Result<Response, AuthError> {
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     let a1 = sqlx::query_as::<_, A1Record>(
         "SELECT i.id, i.label, i.version_id, i.fingerprint, EXISTS (
@@ -115,7 +112,7 @@ async fn a1_grant(
     headers: HeaderMap,
     Json(request): Json<A1Grant>,
 ) -> Result<Response, AuthError> {
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     if state.vault_origin.is_none() {
         return Err(AuthError::Forbidden);
@@ -147,7 +144,7 @@ async fn a1_grant(
         }
     }
 
-    let proof = new_proof()?;
+    let proof = auth::new_proof()?;
     let inserted = sqlx::query(
         "INSERT INTO custody.vault_a1_grants
          (proof_hash, organization_id, actor_user_id, operation, certificate_id, version_id,
@@ -160,7 +157,7 @@ async fn a1_grant(
            AND oidc_registration IS NOT NULL
            AND oidc_admin_issued_at IS NOT NULL AND oidc_privileged_until > clock_timestamp()",
     )
-    .bind(proof_hash(proof.expose_secret())?)
+    .bind(auth::proof_hash(proof.expose_secret())?)
     .bind(session.organization_id)
     .bind(session.user_id)
     .bind(operation)
@@ -233,7 +230,7 @@ async fn a3_create(
     headers: HeaderMap,
     Json(request): Json<A3Metadata>,
 ) -> Result<StatusCode, AuthError> {
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     let id = Uuid::now_v7();
     sqlx::query(
@@ -255,7 +252,7 @@ async fn a3_update(
     Path(id): Path<Uuid>,
     Json(request): Json<A3Update>,
 ) -> Result<StatusCode, AuthError> {
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     let updated = sqlx::query(
         "UPDATE custody.console_a3_inventory SET label = $1, reference = $2, updated_at = clock_timestamp()
@@ -280,7 +277,7 @@ async fn a3_delete(
     Path(id): Path<Uuid>,
     Json(request): Json<A3Delete>,
 ) -> Result<StatusCode, AuthError> {
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     let deleted = sqlx::query(
         "DELETE FROM custody.console_a3_inventory
@@ -303,9 +300,9 @@ async fn finish_a3(
     id: Uuid,
     action: &'static str,
 ) -> Result<StatusCode, AuthError> {
-    audit(
+    store::audit(
         &mut tx,
-        &user_event(
+        &store::user_event(
             EventKind::RuleChanged,
             session.user_id,
             session.organization_id,

@@ -6,28 +6,24 @@
 //! (`docs/protocol/internal-policy.md`), and points at the operator commands that
 //! check and activate a policy.
 
-use axum::{
-    extract::State,
-    http::HeaderMap,
-    response::{IntoResponse, Response},
-};
+use axum::extract::State;
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
 use maud::{Markup, html};
 
-use crate::{
-    auth::AuthError,
-    http::{ConsoleState, require_admin, required_cookie},
-    session_source::PolicyFacts,
-    ui::{WorkspacePage, workspace},
-};
+use crate::auth::AuthError;
+use crate::http::{self, ConsoleState};
+use crate::session_source::PolicyFacts;
+use crate::ui::{self, WorkspacePage};
 
 pub(crate) async fn index(
     State(state): ConsoleState,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
-    let _ = required_cookie(&state.origin, &headers)?;
-    let admin = require_admin(&state, &headers).await?;
+    let _ = http::required_cookie(&state.origin, &headers)?;
+    let admin = http::require_admin(&state, &headers).await?;
     let policy = state.sessions.policy().await?;
-    Ok(workspace(&admin, WorkspacePage::SsoPolicy, &panel(&policy)).into_response())
+    Ok(ui::workspace(&admin, WorkspacePage::SsoPolicy, &panel(&policy)).into_response())
 }
 
 fn panel(policy: &PolicyFacts) -> Markup {
