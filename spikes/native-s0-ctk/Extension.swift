@@ -47,14 +47,24 @@ private func name(of algorithm: TKTokenKeyAlgorithm) -> String {
     return "unknown"
 }
 
-/// Connects to the probe socket so the probe can read LOCAL_PEERTOKEN.
+/// Connects to the probe sockets (one in /private/tmp, one in the app group
+/// container) so the probe can read LOCAL_PEERTOKEN.
 private func pingProbe(_ tag: String) {
+    var paths = [work + "/peer.sock"]
+    if let g = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group.dev.ryro.sinete.s0") {
+        paths.append(g.path + "/peer.sock")
+    } else {
+        note("no app group container URL")
+    }
+    for path in paths { ping(path, tag) }
+}
+
+private func ping(_ path: String, _ tag: String) {
     let fd = socket(AF_UNIX, SOCK_STREAM, 0)
     if fd < 0 { note("socket errno \(errno)"); return }
     defer { close(fd) }
     var addr = sockaddr_un()
     addr.sun_family = sa_family_t(AF_UNIX)
-    let path = work + "/peer.sock"
     withUnsafeMutableBytes(of: &addr.sun_path) { buf in
         for (i, b) in path.utf8.enumerated() where i < buf.count - 1 { buf[i] = b }
     }
@@ -63,11 +73,11 @@ private func pingProbe(_ tag: String) {
             connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
         }
     }
-    if rc != 0 { note("probe connect errno \(errno)"); return }
+    if rc != 0 { note("probe connect \(path) errno \(errno)"); return }
     _ = tag.withCString { write(fd, $0, strlen($0)) }
     var reply = [UInt8](repeating: 0, count: 8)
     _ = read(fd, &reply, 8)
-    note("probe socket ok (\(tag))")
+    note("probe socket ok \(path) (\(tag))")
 }
 
 final class TokenDriver: TKTokenDriver, TKTokenDriverDelegate {

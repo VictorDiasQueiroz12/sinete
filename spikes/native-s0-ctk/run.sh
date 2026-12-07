@@ -59,7 +59,8 @@ swiftc -O -module-name peer -framework Security "$HERE/PeerProbe.swift" -o "$BUI
 sec "sign ad hoc (variant $VARIANT)"
 EXC='<key>com.apple.security.temporary-exception.files.absolute-path.read-only</key><array><string>/private/tmp/sinete-s0/</string></array>
 <key>com.apple.security.temporary-exception.files.absolute-path.read-write</key><array><string>/private/tmp/sinete-s0/peer.sock</string></array>
-<key>com.apple.security.network.client</key><true/>'
+<key>com.apple.security.network.client</key><true/>
+<key>com.apple.security.temporary-exception.sbpl</key><array><string>(allow network-outbound (literal "/private/tmp/sinete-s0/peer.sock"))</string></array>'
 GROUP='<key>com.apple.security.application-groups</key><array><string>group.dev.ryro.sinete.s0</string></array>'
 KC='<key>keychain-access-groups</key><array><string>dev.ryro.sinete.s0</string><string>com.apple.token</string></array>'
 KC1='<key>keychain-access-groups</key><array><string>dev.ryro.sinete.s0</string></array>'
@@ -88,7 +89,9 @@ sec "start log capture and the peer probe"
 PRED='subsystem == "com.apple.CryptoTokenKit" OR subsystem == "dev.ryro.sinete.s0" OR process == "ctkd" OR process == "taskgated" OR process == "amfid" OR process == "SinetePOCToken" OR process == "SinetePOC" OR process == "pkd" OR process == "securityd" OR process == "syspolicyd" OR eventMessage CONTAINS "SinetePOC"'
 sudo log stream --style compact --predicate "$PRED" > "$OUT/log-stream.txt" 2>&1 &
 LOGPID=$!
-"$BUILD/peerprobe" > "$OUT/peerprobe.txt" 2>&1 &
+GC="$HOME/Library/Group Containers/group.dev.ryro.sinete.s0"
+mkdir -p "$GC"
+"$BUILD/peerprobe" "$W/peer.sock" "$GC/peer.sock" > "$OUT/peerprobe.txt" 2>&1 &
 PEERPID=$!
 sleep 3
 
@@ -156,16 +159,28 @@ if [ -x "$CHROME" ]; then
   for ver in tls1_3 tls1_2; do
     echo "--- server $ver" | tee -a "$OUT/summary.txt"
     "$OSSL" s_server -accept 8443 -"$ver" -cert "$W/srv.pem" -key "$W/srv.key" -CAfile "$W/roots.pem" \
-      -Verify 3 -verify_return_error -www -trace > "$OUT/server-$ver.txt" 2>&1 &
+      -Verify 3 -verify_return_error -www -msg > "$OUT/server-$ver.txt" 2>&1 &
     SPID=$!
     sleep 2
     UD=$(mktemp -d)
     perl -e 'alarm 60; exec @ARGV' -- "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$UD" \
-      --ignore-certificate-errors --virtual-time-budget=15000 --dump-dom https://127.0.0.1:8443/ \
+      --ignore-certificate-errors --log-net-log="$OUT/netlog-$ver.json" --net-log-capture-mode=Everything --virtual-time-budget=15000 --dump-dom https://127.0.0.1:8443/ \
       > "$OUT/chrome-$ver.txt" 2> "$OUT/chrome-$ver.err"
     echo "chrome exit=$?" | tee -a "$OUT/summary.txt"
     head -c 600 "$OUT/chrome-$ver.txt" | tee -a "$OUT/summary.txt"
     kill $SPID 2>/dev/null; wait $SPID 2>/dev/null
+    python3 - "$OUT/netlog-$ver.json" <<'PY' 2>&1 | tee -a "$OUT/summary.txt"
+import json,sys
+try:
+    d=json.load(open(sys.argv[1]))
+except Exception as e:
+    print("netlog unreadable",e); sys.exit()
+names={v:k for k,v in d["constants"]["logEventTypes"].items()}
+for e in d["events"]:
+    n=names.get(e["type"],"")
+    if n.startswith("SSL_CLIENT_CERT") or n in("SSL_HANDSHAKE_ERROR","SSL_CERTIFICATES_RECEIVED","CERT_VERIFIER_JOB") or "CLIENT_CERT" in n:
+        print("NETLOG",n,json.dumps(e.get("params",{}))[:400])
+PY
     echo "--- server log highlights ($ver)" | tee -a "$OUT/summary.txt"
     grep -nE 'Signature Algorithm|signature_algorithm|CertificateVerify|Certificate, Length|ERROR|error|verify|Client certificate|subject=|depth' "$OUT/server-$ver.txt" | head -60 | tee -a "$OUT/summary.txt"
   done

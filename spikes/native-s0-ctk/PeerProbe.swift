@@ -4,9 +4,9 @@ import Foundation
 import Security
 
 setbuf(stdout, nil)
-let path = "/private/tmp/sinete-s0/peer.sock"
-unlink(path)
+func serve(_ path: String) {
 let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+unlink(path)
 var addr = sockaddr_un()
 addr.sun_family = sa_family_t(AF_UNIX)
 withUnsafeMutableBytes(of: &addr.sun_path) { buf in
@@ -17,7 +17,7 @@ let b = withUnsafePointer(to: &addr) {
 }
 chmod(path, 0o777)
 listen(fd, 8)
-print("PEER listening bind=\(b)")
+print("PEER listening \(path) bind=\(b) errno=\(b == 0 ? 0 : errno)")
 while true {
     let c = accept(fd, nil, nil)
     if c < 0 { continue }
@@ -30,7 +30,7 @@ while true {
     var buf = [UInt8](repeating: 0, count: 64)
     let n = read(c, &buf, 64)
     let tag = String(decoding: buf.prefix(max(n, 0)), as: UTF8.self)
-    var line = "PEER tag=\(tag) token_rc=\(rc) errno=\(rc == 0 ? 0 : errno) pid(token)=\(tok[5]) pid(peerpid)=\(pid)"
+    var line = "PEER sock=\(path) tag=\(tag) token_rc=\(rc) errno=\(rc == 0 ? 0 : errno) pid(token)=\(tok[5]) pid(peerpid)=\(pid)"
     let data = Data(bytes: tok, count: 32)
     var code: SecCode?
     let g = SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributeAudit: data] as CFDictionary, [], &code)
@@ -51,3 +51,8 @@ while true {
     _ = write(c, "ok", 2)
     close(c)
 }
+}
+for p in CommandLine.arguments.dropFirst() {
+    Thread.detachNewThread { serve(p) }
+}
+while true { sleep(1000) }
