@@ -19,8 +19,9 @@ authorizes each use and records it in a tamper-evident ledger.
 `ghcr.io/ryro-hq/sinete`. The gateway routes sign-in, A1 upload, pairing and
 native signing to the Vault. It can read the PFX and password during import.
 
-**Windows x64.** Download `sinete-windows-x86_64.msi` and verify its SHA-256
-against the release's `SHA256SUMS`. Install it as an administrator, then open
+**Windows x64.** Download the alpha.9 installer,
+`sinete-windows-x86_64-unsigned.msi`, and verify its SHA-256 against the
+release's `SHA256SUMS`. Install it as an administrator, then open
 **Sinete** from Start under your own account and pair with your organization's
 Sinete. The alpha.9 MSI and its payload are unsigned, so expect a SmartScreen
 warning. Native certificate support on macOS has yet to ship. See the

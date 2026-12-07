@@ -22,7 +22,7 @@
    intended. A native grant applies wherever the computer offers that
    certificate, and each computer must be released under **Computadores**.
 4. On Windows x64, quit the ZIP preview if running and install
-   `sinete-windows-x86_64.msi` as an administrator. This alpha ships the
+   `sinete-windows-x86_64-unsigned.msi` as an administrator. This alpha ships the
    installer and its payload unsigned while SignPath Foundation is pending.
    Expect a SmartScreen warning. Verify the download against `SHA256SUMS`
    and follow your organization's Windows policy. Open **Sinete** from

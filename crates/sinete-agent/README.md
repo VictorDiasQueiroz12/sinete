@@ -89,9 +89,10 @@ node crates/sinete-agent/tests/portal-smoke.mjs target/debug/sinete target/debug
 
 ## Windows
 
-For native certificates on Windows x64, install
-`sinete-windows-x86_64.msi` as administrator and launch **Sinete** from Start.
-Alpha.9 ships the MSI and its payload unsigned, so SmartScreen warns.
+For native certificates on Windows x64, install the release MSI as an
+administrator and launch **Sinete** from Start.
+Alpha.9 ships `sinete-windows-x86_64-unsigned.msi` with an unsigned payload,
+so SmartScreen warns.
 See the [installer guide](../../deploy/windows-preview/msi/README.md).
 
 For the Windows preview, the release ZIP `sinete-windows-x86_64-preview.zip`
