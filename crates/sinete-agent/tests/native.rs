@@ -872,6 +872,40 @@ async fn a_signature_in_flight_is_not_delivered_after_sign_out() {
 }
 
 #[tokio::test]
+async fn a_new_pairing_inherits_no_window_and_no_certificate_of_the_old_one() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    let (asked, answerer) = harness.answer_confirmations(true);
+    // The first person confirms and signs.
+    assert!(harness.native.sign(sign_request("cert-1")).await.is_ok());
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    assert_eq!(harness.vault.signed(), 1);
+
+    // Another person pairs this computer; the same grant lists the same
+    // certificate.
+    let second = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    harness.native.begin(
+        Arc::clone(&second) as Arc<dyn NativeVault>,
+        Arc::new(|_| {}),
+    );
+    // The broker offers nothing until the new session's first list.
+    assert!(harness.native.certificates().is_empty());
+    assert_eq!(
+        harness.native.sign(sign_request("cert-1")).await,
+        Err(GatewayError::NotReady)
+    );
+    wait::until("the new session's list", || {
+        !harness.native.certificates().is_empty()
+    })
+    .await;
+    // The first person's minutes do not carry over: the second is asked.
+    assert!(harness.native.sign(sign_request("cert-1")).await.is_ok());
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
+    assert_eq!(second.signed(), 1);
+    assert_eq!(harness.vault.signed(), 1);
+    answerer.abort();
+}
+
+#[tokio::test]
 async fn only_a_verified_browser_shares_the_window_and_every_other_program_asks_each_time() {
     let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
     let (asked, answerer) = harness.answer_confirmations(true);

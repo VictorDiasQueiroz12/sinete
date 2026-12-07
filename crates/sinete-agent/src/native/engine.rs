@@ -225,15 +225,19 @@ impl Native {
 
     /// Opens the native side of a session: polls the Vault's list at the
     /// [`Timing`] and installs to match it. `on_end` is called if the Vault
-    /// stops accepting the session. A session already open is replaced.
+    /// stops accepting the session. A session already open is replaced, and
+    /// nothing of it carries over: its certificates are removed, its
+    /// questions and windows closed, and the broker offers nothing until the
+    /// new session's first list. Another person's confirmation is never
+    /// another person's.
     pub fn begin(self: &Arc<Self>, vault: Arc<dyn NativeVault>, on_end: EndCallback) {
         let Some(mut state) = self.lock() else {
             return;
         };
+        // What is left of a store that refuses stays in the record; the new
+        // session's first list removes what it does not want.
+        let _ = self.finish(&mut state);
         state.generation += 1;
-        if let Some(task) = state.task.take() {
-            task.abort();
-        }
         state.active = Some(Active {
             generation: state.generation,
             vault,
