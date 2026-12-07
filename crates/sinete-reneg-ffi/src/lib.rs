@@ -124,10 +124,10 @@ struct State {
     key_failure: &'static str,
 }
 
-/// The ex_data index of the connection state, registered once.
+/// The `ex_data` index of the connection state, registered once.
 static STATE_INDEX: OnceLock<c_int> = OnceLock::new();
 
-/// The registered ex_data index, registering it on first use. (Two threads
+/// The registered `ex_data` index, registering it on first use. (Two threads
 /// racing the first call may register two indices; one wins, the other
 /// stays unused.)
 fn state_index() -> io::Result<c_int> {
