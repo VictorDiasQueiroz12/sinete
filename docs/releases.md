@@ -53,11 +53,8 @@ publishes it to make the assets available to the Sinete console.
 Artifact attestations run for public repositories. For a private repository on
 a plan with GitHub artifact attestations, set the Actions variable
 `ENABLE_PRIVATE_ATTESTATIONS=true`. The same variable enables GitHub
-attestations for container images. The runtime image is published on Docker Hub
-as `docker.io/ryro/sinete` (replace `ryro` with the publishing namespace).
-Container images are signed with Cosign regardless of repository visibility.
-See the [upgrade guide](upgrade.md#container-images-move-to-docker-hub) for
-signature and attestation verification by digest.
+attestations for container images. Container images are signed with Cosign
+regardless of repository visibility.
 
 On systems with `sha256sum`, verify the downloaded archives against the release's
 `SHA256SUMS` file with `sha256sum --check SHA256SUMS`. On macOS, use

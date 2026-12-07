@@ -80,10 +80,9 @@ protection rule should require.
 
 1. `build and scan`: Buildx builds the `runtime` target, Trivy scans it and
    **fails on fixable HIGH or CRITICAL** vulnerabilities, Syft writes an SPDX
-   SBOM. On pushes to `main` or a `v*` tag, the same build is then pushed to
-   Docker Hub (`docker.io/ryro/sinete` in these examples) with tags `edge`
-   (main), `sha-<commit>` and `X.Y.Z` / `X.Y` (tags). Nothing is pushed
-   before the scan passes.
+   SBOM. Outside pull requests the same build is then pushed to
+   `ghcr.io/ryro-hq/sinete` with tags `edge` (main), `sha-<commit>` and
+   `X.Y.Z` / `X.Y` (tags). Nothing is pushed before the scan passes.
 2. `sign and attest` (not on pull requests): cosign keyless signature
    (Sigstore, GitHub OIDC), build provenance with
    `actions/attest-build-provenance` and the SBOM with `actions/attest-sbom`,
@@ -93,15 +92,14 @@ protection rule should require.
 The binary in the image is built with `cargo auditable`, so Trivy and Syft
 also see the Rust crates inside it, not only the distroless OS packages.
 
-Replace `ryro` with the publishing namespace and `<digest>` with the image's
-SHA-256 hex digest before verifying:
+Verify an image:
 
 ```sh
-cosign verify 'docker.io/ryro/sinete@sha256:<digest>' \
+cosign verify ghcr.io/ryro-hq/sinete@sha256:<digest> \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/ryro-hq/sinete/\.github/workflows/image\.yml@refs/(heads/main|tags/v.+)$'
 
-gh attestation verify 'oci://docker.io/ryro/sinete@sha256:<digest>' \
+gh attestation verify oci://ghcr.io/ryro-hq/sinete@sha256:<digest> \
   --repo ryro-hq/sinete --signer-workflow ryro-hq/sinete/.github/workflows/image.yml
 ```
 
@@ -192,13 +190,8 @@ These live in GitHub, not in the repository.
   - Workflow permissions: **read repository contents** by default; do not
     allow Actions to create or approve pull requests.
   - Require approval for workflows from all outside collaborators and forks.
-- Docker Hub: create the public `sinete` repository in the publishing
-  organization. In GitHub Actions, set the repository variable
-  `DOCKERHUB_NAMESPACE` to that namespace, the repository variable
-  `DOCKERHUB_USERNAME` to the login name (the organization name for an
-  organization access token), and the repository secret `DOCKERHUB_TOKEN` to
-  an organization access token with Image Push (includes Image Pull) for
-  `sinete` only. See [Docker's token scopes](https://docs.docker.com/security/access-tokens/reference/#repository-scopes).
+- Packages: link `ghcr.io/ryro-hq/sinete` to this repository so the workflow
+  token can push, and keep its visibility private until release.
 - Releases: enable **immutable releases**, so published assets and tags
   cannot be changed.
 - General: allow only squash or rebase merges, delete branches after merge.
