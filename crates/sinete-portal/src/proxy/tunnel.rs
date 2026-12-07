@@ -112,7 +112,7 @@ impl Tunnel {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum TunnelError {
+pub(super) enum TunnelError {
     #[error("TLS configuration: {0}")]
     Config(#[from] rustls::Error),
     #[error("browser TLS handshake: {0}")]
