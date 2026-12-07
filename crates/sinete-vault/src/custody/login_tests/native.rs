@@ -526,6 +526,58 @@ async fn native_list_pages_past_unusable_candidates(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_list_counts_chain_der_bytes_before_base64(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    let mut params = rcgen::CertificateParams::default();
+    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2099, 1, 1);
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 99999, 1],
+            vec![0; 48 * 1024],
+        ));
+    let key = rcgen::KeyPair::generate().unwrap();
+    let issuer = params.self_signed(&key).unwrap();
+
+    for (number, expected) in [(13, StatusCode::OK), (4, StatusCode::SERVICE_UNAVAILABLE)] {
+        sqlx::query(
+            "WITH added AS (
+                 INSERT INTO custody.vault_a1_inventory
+                     (id, organization_id, label, version_id, certificate_der, envelope, fingerprint,
+                      certificate_intermediates)
+                 SELECT gen_random_uuid(), $1, 'Long chain', gen_random_uuid(),
+                        source.certificate_der, source.envelope, source.fingerprint,
+                        array_fill($3::bytea, ARRAY[4])
+                 FROM generate_series(1, $4::integer)
+                 CROSS JOIN custody.vault_a1_inventory AS source WHERE source.id = $2
+                 RETURNING id
+             )
+             INSERT INTO custody.native_use_grants
+                 (organization_id, user_id, certificate_id, confirmation, active, revision)
+             SELECT $1, $5, id, 'provider_session', TRUE, 1 FROM added",
+        )
+        .bind(f.organization)
+        .bind(f.cert)
+        .bind(issuer.der().as_ref())
+        .bind(number)
+        .bind(f.user)
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+
+        let reply = f.list().await;
+        assert_eq!(reply.status, expected);
+        if expected == StatusCode::OK {
+            assert!(reply.body.len() > 3 * 1024 * 1024);
+            assert_eq!(reply.json()["certificates"].as_array().unwrap().len(), 13);
+        }
+    }
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_list_of_an_unreleased_or_revoked_device_is_empty_or_401(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

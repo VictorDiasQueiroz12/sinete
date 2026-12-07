@@ -76,14 +76,24 @@ struct ListedRow {
 }
 
 impl ListedRow {
-    fn entry(self, now: u64) -> Option<Entry> {
-        let intermediates = self.certificate_intermediates?;
-        let not_after = shared::valid_chain_until(&self.certificate_der, &intermediates, now)?;
+    fn entry(self, now: u64, chain_bytes: &mut usize) -> Result<Option<Entry>, Failure> {
+        let Some(intermediates) = self.certificate_intermediates else {
+            return Ok(None);
+        };
+        let Some(not_after) = shared::valid_chain_until(&self.certificate_der, &intermediates, now)
+        else {
+            return Ok(None);
+        };
+        *chain_bytes +=
+            self.certificate_der.len() + intermediates.iter().map(Vec::len).sum::<usize>();
+        if *chain_bytes > MAX_RESPONSE_CERTIFICATE_BYTES {
+            return Err(Failure::Unavailable);
+        }
         let chain = std::iter::once(self.certificate_der)
             .chain(intermediates)
             .map(|der| STANDARD.encode(der))
             .collect();
-        Some(Entry {
+        Ok(Some(Entry {
             id: Selected {
                 id: self.id,
                 version: self.version_id,
@@ -95,7 +105,7 @@ impl ListedRow {
             not_after,
             chain,
             ready: self.ready,
-        })
+        }))
     }
 }
 
@@ -211,16 +221,12 @@ async fn list_certificates(
         let last_batch = rows.len() < usize::from(LIST_BATCH_SIZE);
         for row in rows {
             after = Some(row.id);
-            let Some(entry) = row.entry(now) else {
+            let Some(entry) = row.entry(now, &mut chain_bytes)? else {
                 skipped = true;
                 continue;
             };
             if entries.len() == MAX_CERTIFICATES {
                 // Too many to list whole: refuse rather than hide some.
-                return Err(Failure::Unavailable);
-            }
-            chain_bytes += entry.chain.iter().map(String::len).sum::<usize>();
-            if chain_bytes > MAX_RESPONSE_CERTIFICATE_BYTES {
                 return Err(Failure::Unavailable);
             }
             entries.push(entry);

@@ -1356,7 +1356,7 @@ for a released computer, and each only when it is trimmed, not empty, at most 12
 characters and holds no control character; otherwise the field is absent (the Vault
 never cuts or repairs a name). The agent applies the same rule again to what it
 receives and shows nothing else. They are not part of `list_revision`. At most 128
-certificates and 3 MiB of chains; a larger list is `503`. The agent installs what
+certificates and 3 MiB of chain DER before base64 encoding; a larger list is `503`. The agent installs what
 is in the answer and removes what is not. Read-only: no ledger event.
 
 ### `POST /agent/native/sign`
