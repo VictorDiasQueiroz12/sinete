@@ -1,6 +1,4 @@
 use sinete_core::audit::EventKind;
-use sinete_core::change::{self, A1UsageChange, A1UsageConfirmation};
-use sinete_db::console_store::{ConsoleStore, NewProposal};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -11,7 +9,6 @@ use crate::store::{self, Session};
 pub(super) struct Page {
     pub(super) target_name: String,
     pub(super) target_disabled: bool,
-    pub(super) certificate_version: Option<Uuid>,
     pub(super) candidates: Vec<Candidate>,
     pub(super) entries: Vec<Entry>,
 }
@@ -33,16 +30,14 @@ pub(super) struct Entry {
     pub(super) confirmation: Confirmation,
     pub(super) active_confirmation: Option<String>,
     pub(super) active_revision: Option<i64>,
-    pub(super) approval_status: Option<String>,
-    pub(super) approval_active: Option<bool>,
 }
 
 #[derive(sqlx::FromRow)]
 struct Draft {
     id: Uuid,
     certificate_id: Uuid,
-    version_id: Uuid,
-    user_id: Uuid,
+    /// `None`: the rule is for everyone admitted to the organization.
+    user_id: Option<Uuid>,
     application_id: String,
     confirmation: String,
 }
@@ -52,13 +47,6 @@ struct ActiveGrant {
     confirmation: String,
     active: bool,
     revision: i64,
-}
-
-pub(super) struct Submission<'a> {
-    pub(super) issuer: &'a str,
-    pub(super) author: &'a str,
-    pub(super) quorum: u8,
-    pub(super) applications: &'a [Application],
 }
 
 fn scope_ids(scope: Scope) -> (Option<Uuid>, Option<Uuid>) {
@@ -73,10 +61,10 @@ pub(super) async fn load(
     organization: Uuid,
     scope: Scope,
 ) -> Result<Page, AuthError> {
-    let (target_name, target_disabled, certificate_version, candidates) = match scope {
+    let (target_name, target_disabled, candidates) = match scope {
         Scope::Certificate(id) => {
-            let (name, version): (String, Uuid) = sqlx::query_as(
-                "SELECT label, version_id FROM custody.vault_a1_inventory
+            let name: String = sqlx::query_scalar(
+                "SELECT label FROM custody.vault_a1_inventory
                  WHERE organization_id = $1 AND id = $2",
             )
             .bind(organization)
@@ -91,7 +79,7 @@ pub(super) async fn load(
             .bind(organization)
             .fetch_all(&mut **tx)
             .await?;
-            (name, false, Some(version), users)
+            (name, false, users)
         }
         Scope::User(id) => {
             let (name, disabled): (String, bool) = sqlx::query_as(
@@ -103,11 +91,11 @@ pub(super) async fn load(
             .fetch_optional(&mut **tx)
             .await?
             .ok_or(AuthError::Conflict)?;
-            let versions = if disabled {
+            let certificates = if disabled {
                 Vec::new()
             } else {
                 sqlx::query_as(
-                    "SELECT version_id AS id, label || ' · …' || right(fingerprint, 8) AS label
+                    "SELECT id, label || ' · …' || right(fingerprint, 8) AS label
                      FROM custody.vault_a1_inventory
                      WHERE organization_id = $1 ORDER BY label, id",
                 )
@@ -115,107 +103,118 @@ pub(super) async fn load(
                 .fetch_all(&mut **tx)
                 .await?
             };
-            (name, disabled, None, versions)
+            (name, disabled, certificates)
         }
     };
 
     let (certificate, user) = scope_ids(scope);
     let entries = sqlx::query_as(
         "SELECT d.id, c.label || ' · …' || right(c.fingerprint, 8) AS certificate_label,
-                u.display_name || ' · @' || u.username AS user_label,
-                u.disabled_at IS NOT NULL AS user_disabled, d.application_id, d.confirmation,
+                COALESCE(u.display_name || ' · @' || u.username,
+                         'Todos os usuários da organização') AS user_label,
+                COALESCE(u.disabled_at IS NOT NULL, FALSE) AS user_disabled,
+                d.application_id, d.confirmation,
                 CASE WHEN g.active THEN g.confirmation END AS active_confirmation,
-                CASE WHEN g.active THEN g.revision END AS active_revision,
-                CASE WHEN p.stale THEN 'superseded'
-                     WHEN p.last_error IS NOT NULL THEN 'failed' ELSE p.status END AS approval_status,
-                p.active AS approval_active
+                CASE WHEN g.active THEN g.revision END AS active_revision
          FROM custody.console_a1_usage_drafts d
          JOIN custody.vault_a1_inventory c
            ON c.organization_id = d.organization_id AND c.id = d.certificate_id
-          AND c.version_id = d.version_id
-         JOIN custody.console_users u ON u.organization_id = d.organization_id AND u.id = d.user_id
+         LEFT JOIN custody.console_users u
+           ON u.organization_id = d.organization_id AND u.id = d.user_id
          LEFT JOIN custody.a1_usage_grants g
-           ON g.organization_id = d.organization_id AND g.user_id = d.user_id
-          AND g.certificate_id = d.certificate_id AND g.version_id = d.version_id
-          AND g.application_id = d.application_id
-         LEFT JOIN LATERAL (
-             SELECT q.status, q.last_error, bridge.active,
-                    (q.status IN ('pending', 'quorum') AND bridge.sso_revision <> policy.revision) AS stale
-             FROM custody.a1_usage_proposals AS bridge
-             JOIN public.console_proposals q ON q.id = bridge.proposal_id
-             CROSS JOIN custody.sso_policy AS policy
-             WHERE bridge.draft_id = d.id
-             ORDER BY q.proposed_at DESC, q.id DESC LIMIT 1
-         ) AS p ON TRUE
-         WHERE d.organization_id = $1
+           ON g.organization_id = d.organization_id AND g.user_id IS NOT DISTINCT FROM d.user_id
+          AND g.certificate_id = d.certificate_id AND g.application_id = d.application_id
+          AND g.version_id IS NULL
+         WHERE d.organization_id = $1 AND d.version_id IS NULL
            AND ($2::uuid IS NULL OR d.certificate_id = $2)
            AND ($3::uuid IS NULL OR d.user_id = $3)
-           AND ($4::uuid IS NULL OR d.version_id = $4)
          ORDER BY c.label, u.display_name, d.application_id, d.id",
     )
     .bind(organization)
     .bind(certificate)
     .bind(user)
-    .bind(certificate_version)
     .fetch_all(&mut **tx)
     .await?;
 
     Ok(Page {
         target_name,
         target_disabled,
-        certificate_version,
         candidates,
         entries,
     })
 }
 
+/// Saves a draft rule for `user` (`None`: everyone admitted to the
+/// organization, decision G10) to use `certificate` on `application`. The rule
+/// names the certificate: it keeps applying when the certificate is renewed
+/// (decision G12).
 pub(super) async fn add(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
     scope: Scope,
-    version: Uuid,
-    user: Uuid,
+    certificate: Uuid,
+    user: Option<Uuid>,
     application: &str,
     confirmation: Confirmation,
 ) -> Result<(), AuthError> {
-    let (certificate, scoped_user) = scope_ids(scope);
-    if scoped_user.is_some_and(|expected| expected != user) {
+    let (scoped_certificate, scoped_user) = scope_ids(scope);
+    if scoped_certificate.is_some_and(|expected| expected != certificate)
+        || scoped_user.is_some_and(|expected| Some(expected) != user)
+    {
         return Err(AuthError::Conflict);
+    }
+
+    if let Some(user) = user {
+        // Hold the person while the draft is written, so a simultaneous
+        // disabling waits for this transaction.
+        sqlx::query_scalar::<_, i32>(
+            "SELECT 1 FROM custody.console_users
+             WHERE organization_id = $1 AND id = $2 AND disabled_at IS NULL
+             FOR SHARE NOWAIT",
+        )
+        .bind(actor.organization_id)
+        .bind(user)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(lock_conflict)?
+        .ok_or(AuthError::Conflict)?;
     }
 
     let draft: Draft = sqlx::query_as(
         "INSERT INTO custody.console_a1_usage_drafts
-            (id, organization_id, certificate_id, version_id, user_id, application_id, confirmation)
-         SELECT $1, c.organization_id, c.id, c.version_id, u.id, $6, $7
+            (id, organization_id, certificate_id, user_id, application_id, confirmation)
+         SELECT $1, c.organization_id, c.id, u.id, $5, $6
          FROM custody.vault_a1_inventory c
-         JOIN custody.console_users u ON u.organization_id = c.organization_id
-         WHERE c.organization_id = $2 AND c.version_id = $3
-           AND ($4::uuid IS NULL OR c.id = $4)
-           AND u.id = $5 AND u.disabled_at IS NULL
-         FOR SHARE OF u NOWAIT
+         LEFT JOIN custody.console_users u
+           ON u.organization_id = c.organization_id AND u.id = $4
+         WHERE c.organization_id = $2 AND c.id = $3
+           AND ($4::uuid IS NULL OR (u.id IS NOT NULL AND u.disabled_at IS NULL))
          ON CONFLICT DO NOTHING
-         RETURNING id, certificate_id, version_id, user_id, application_id, confirmation",
+         RETURNING id, certificate_id, user_id, application_id, confirmation",
     )
     .bind(Uuid::now_v7())
     .bind(actor.organization_id)
-    .bind(version)
     .bind(certificate)
     .bind(user)
     .bind(application)
     .bind(confirmation.value())
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|error| {
-        if error
-            .as_database_error()
-            .is_some_and(|db| matches!(db.code().as_deref(), Some("55P03" | "23503")))
-        {
-            return AuthError::Conflict;
-        }
-        error.into()
-    })?
+    .map_err(lock_conflict)?
     .ok_or(AuthError::Conflict)?;
     record(tx, actor, "console.certificate_usage.proposed", &draft).await
+}
+
+/// A lock held by another transaction (`55P03`) or a vanished referenced row
+/// (`23503`) is a conflict the person can retry; anything else is an error.
+fn lock_conflict(error: sqlx::Error) -> AuthError {
+    if error
+        .as_database_error()
+        .is_some_and(|db| matches!(db.code().as_deref(), Some("55P03" | "23503")))
+    {
+        return AuthError::Conflict;
+    }
+    error.into()
 }
 
 pub(super) async fn set_confirmation(
@@ -229,15 +228,17 @@ pub(super) async fn set_confirmation(
     let (certificate, user) = scope_ids(scope);
     let draft: Draft = sqlx::query_as(
         "UPDATE custody.console_a1_usage_drafts d SET confirmation = $6
-         FROM custody.vault_a1_inventory c, custody.console_users u
-         WHERE d.organization_id = $1 AND d.id = $2
+         FROM custody.vault_a1_inventory c
+         WHERE d.organization_id = $1 AND d.id = $2 AND d.version_id IS NULL
            AND ($3::uuid IS NULL OR d.certificate_id = $3)
            AND ($4::uuid IS NULL OR d.user_id = $4)
            AND c.organization_id = d.organization_id AND c.id = d.certificate_id
-           AND c.version_id = d.version_id AND d.confirmation = $5
-           AND u.organization_id = d.organization_id AND u.id = d.user_id
-           AND u.disabled_at IS NULL
-         RETURNING d.id, d.certificate_id, d.version_id, d.user_id, d.application_id, d.confirmation",
+           AND d.confirmation = $5
+           AND (d.user_id IS NULL OR EXISTS (
+                SELECT 1 FROM custody.console_users u
+                WHERE u.organization_id = d.organization_id AND u.id = d.user_id
+                  AND u.disabled_at IS NULL))
+         RETURNING d.id, d.certificate_id, d.user_id, d.application_id, d.confirmation",
     )
     .bind(actor.organization_id)
     .bind(id)
@@ -267,22 +268,20 @@ pub(super) async fn remove(
     draft: Uuid,
 ) -> Result<(), AuthError> {
     let locked = lock_draft(tx, actor, scope, draft).await?;
-    if proposal_open(tx, locked.id, true, true).await?
-        || active_grant(tx, actor, &locked)
-            .await?
-            .is_some_and(|grant| grant.active)
+    if active_grant(tx, actor, &locked)
+        .await?
+        .is_some_and(|grant| grant.active)
     {
         return Err(AuthError::Conflict);
     }
     let (certificate, user) = scope_ids(scope);
     let removed: Draft = sqlx::query_as(
         "DELETE FROM custody.console_a1_usage_drafts d USING custody.vault_a1_inventory c
-         WHERE d.organization_id = $1 AND d.id = $2
+         WHERE d.organization_id = $1 AND d.id = $2 AND d.version_id IS NULL
            AND ($3::uuid IS NULL OR d.certificate_id = $3)
            AND ($4::uuid IS NULL OR d.user_id = $4)
            AND c.organization_id = d.organization_id AND c.id = d.certificate_id
-           AND c.version_id = d.version_id
-         RETURNING d.id, d.certificate_id, d.version_id, d.user_id, d.application_id, d.confirmation",
+         RETURNING d.id, d.certificate_id, d.user_id, d.application_id, d.confirmation",
     )
     .bind(actor.organization_id)
     .bind(draft)
@@ -302,11 +301,11 @@ async fn lock_draft(
 ) -> Result<Draft, AuthError> {
     let (certificate, user) = scope_ids(scope);
     sqlx::query_as(
-        "SELECT d.id, d.certificate_id, d.version_id, d.user_id, d.application_id, d.confirmation
+        "SELECT d.id, d.certificate_id, d.user_id, d.application_id, d.confirmation
          FROM custody.console_a1_usage_drafts d
          JOIN custody.vault_a1_inventory c ON c.organization_id = d.organization_id
-          AND c.id = d.certificate_id AND c.version_id = d.version_id
-         WHERE d.organization_id = $1 AND d.id = $2
+          AND c.id = d.certificate_id
+         WHERE d.organization_id = $1 AND d.id = $2 AND d.version_id IS NULL
            AND ($3::uuid IS NULL OR d.certificate_id = $3)
            AND ($4::uuid IS NULL OR d.user_id = $4)
          FOR UPDATE OF d",
@@ -320,29 +319,6 @@ async fn lock_draft(
     .ok_or(AuthError::Conflict)
 }
 
-async fn proposal_open(
-    tx: &mut Transaction<'_, Postgres>,
-    draft: Uuid,
-    include_failed: bool,
-    include_publication: bool,
-) -> Result<bool, AuthError> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM custody.a1_usage_proposals AS bridge
-            JOIN public.console_proposals AS q ON q.id = bridge.proposal_id
-            JOIN custody.sso_policy AS policy ON policy.revision = bridge.sso_revision
-            WHERE bridge.draft_id = $1 AND q.status IN ('pending', 'quorum')
-              AND ($2 OR q.last_error IS NULL)
-              AND ($3 OR NOT bridge.active)
-         )",
-    )
-    .bind(draft)
-    .bind(include_failed)
-    .bind(include_publication)
-    .fetch_one(&mut **tx)
-    .await?)
-}
-
 async fn active_grant(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
@@ -350,147 +326,118 @@ async fn active_grant(
 ) -> Result<Option<ActiveGrant>, AuthError> {
     Ok(sqlx::query_as(
         "SELECT confirmation, active, revision FROM custody.a1_usage_grants
-         WHERE organization_id = $1 AND user_id = $2 AND certificate_id = $3
-           AND version_id = $4 AND application_id = $5",
+         WHERE organization_id = $1 AND user_id IS NOT DISTINCT FROM $2
+           AND certificate_id = $3 AND application_id = $4 AND version_id IS NULL",
     )
     .bind(actor.organization_id)
     .bind(draft.user_id)
     .bind(draft.certificate_id)
-    .bind(draft.version_id)
     .bind(&draft.application_id)
     .fetch_optional(&mut **tx)
     .await?)
 }
 
+/// The workspace id of `actor` when they are an administrator allowed to
+/// publish rules (a live administrator lease and membership of an
+/// administrator group), else `None`.
 pub(super) async fn proposer(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
-    issuer: &str,
 ) -> Result<Option<String>, AuthError> {
     Ok(
         sqlx::query_scalar("SELECT custody.a1_usage_proposer($1, $2, $3, $4)")
             .bind(actor.user_id)
             .bind(actor.organization_id)
             .bind(actor.id)
-            .bind(issuer)
+            .bind(&actor.issuer)
             .fetch_one(&mut **tx)
             .await?,
     )
 }
 
-pub(super) async fn submit(
+/// Publishes (`publish`) or withdraws the rule in draft `id` at once, by the
+/// administrator `actor`, with no second approver (decision G11). The grant
+/// and its ledger event commit in the caller's transaction.
+///
+/// `Forbidden` when `actor` is not an administrator or the portal is not
+/// available in this environment; `Conflict` when the draft, the user or the
+/// certificate changed or the rule is already in the requested state.
+pub(super) async fn publish(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
     scope: Scope,
     id: Uuid,
     publish: bool,
-    submission: Submission<'_>,
+    applications: &[Application],
 ) -> Result<(), AuthError> {
+    if proposer(tx, actor).await?.is_none() {
+        return Err(AuthError::Forbidden);
+    }
     let draft = lock_draft(tx, actor, scope, id).await?;
-    let available = submission
-        .applications
+    let available = applications
         .iter()
         .any(|app| app.available && app.id == draft.application_id);
     if publish && !available {
         return Err(AuthError::Forbidden);
     }
-    // A disabled portal's stalled publication must not strand an existing grant.
-    if proposal_open(tx, draft.id, false, available).await? {
-        return Err(AuthError::Conflict);
-    }
     let current = active_grant(tx, actor, &draft).await?;
+    // A disabled portal's rule can still be withdrawn.
     let confirmation = match (publish, current.as_ref()) {
         (true, Some(grant)) if grant.active && grant.confirmation == draft.confirmation => {
             return Err(AuthError::Conflict);
         }
-        (true, _) => &draft.confirmation,
-        (false, Some(grant)) if grant.active => &grant.confirmation,
+        (true, _) => draft.confirmation.as_str(),
+        (false, Some(grant)) if grant.active => grant.confirmation.as_str(),
         (false, _) => return Err(AuthError::Conflict),
     };
     let base_revision = current.as_ref().map_or(0, |grant| grant.revision);
-    let grant = A1UsageChange {
-        organization_id: actor.organization_id,
-        user_id: draft.user_id,
-        certificate_id: draft.certificate_id,
-        version_id: draft.version_id,
-        application_id: draft.application_id.clone(),
-        confirmation: A1UsageConfirmation::from_name(confirmation).ok_or(AuthError::Data)?,
-        active: publish,
-        base_revision: u64::try_from(base_revision).map_err(|_| AuthError::Data)?,
-    };
-    queue(tx, actor, &draft, &grant, submission).await
-}
-
-async fn queue(
-    tx: &mut Transaction<'_, Postgres>,
-    actor: &Session,
-    draft: &Draft,
-    grant: &A1UsageChange,
-    submission: Submission<'_>,
-) -> Result<(), AuthError> {
-    let proposal = Uuid::now_v7();
-    let change = grant
-        .proposal(&proposal.to_string(), submission.author)
-        .canonical_bytes();
-    let hash = change::challenge_of(&change);
-    let title = if grant.active {
-        "Publicar permissão de uso do A1"
-    } else {
-        "Retirar permissão de uso do A1"
-    };
-    let diff = format!(
-        " Organização: {}\n Usuário: {}\n Certificado: {}\n Versão: {}\n Aplicação: {}\n Ação: tls_client_auth\n Confirmação: {}\n Revisão anterior: {}\n",
-        grant.organization_id,
-        grant.user_id,
-        grant.certificate_id,
-        grant.version_id,
-        grant.application_id,
-        grant.confirmation.name(),
-        grant.base_revision,
-    );
-    let row = NewProposal {
-        id: proposal,
-        kind: "rule-change",
-        applies_in: "vault",
-        title,
-        target: Some(&grant.application_id),
-        subject: None,
-        diff: &diff,
-        impact: "[]",
-        proposed_by: submission.author,
-        required: i16::from(submission.quorum),
-        change_plain: Some(change.as_slice()),
-        change_sealed: None,
-        change_sha256: &hash,
-        grant_user: None,
-        grant_target: None,
-    };
-    ConsoleStore::insert_proposal_in(tx, &row)
-        .await
-        .map_err(|_| AuthError::Storage)?;
-    sqlx::query(
-        "INSERT INTO custody.a1_usage_proposals (proposal_id, draft_id, active, issuer, sso_revision)
-         SELECT $1, $2, $3, $4, revision FROM custody.sso_policy WHERE singleton",
+    let revision: Option<i64> = sqlx::query_scalar(
+        "SELECT custody.publish_a1_usage_rule($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
-        .bind(proposal)
-        .bind(draft.id)
-        .bind(grant.active)
-        .bind(submission.issuer)
-        .execute(&mut **tx)
-        .await?;
-    let action = if grant.active {
-        "console.a1_usage.publication_requested"
+    .bind(actor.organization_id)
+    .bind(actor.user_id)
+    .bind(actor.id)
+    .bind(&actor.issuer)
+    .bind(draft.user_id)
+    .bind(draft.certificate_id)
+    .bind(&draft.application_id)
+    .bind(confirmation)
+    .bind(publish)
+    .bind(base_revision)
+    .fetch_one(&mut **tx)
+    .await?;
+    let revision = revision.ok_or(AuthError::Conflict)?;
+    let action = if publish {
+        "console.a1_usage.published_by_administrator"
     } else {
-        "console.a1_usage.withdrawal_requested"
+        "console.a1_usage.withdrawn_by_administrator"
     };
     store::audit(
         tx,
         &store::user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
             .with("action", action)
-            .with("proposal_id", proposal.to_string())
-            .with("draft_id", draft.id.to_string()),
+            .with("approval", "administrator_without_second_approver")
+            .with("draft_id", draft.id.to_string())
+            .with("certificate_id", draft.certificate_id.to_string())
+            .with("audience", audience(draft.user_id))
+            .with(
+                "user_id",
+                draft.user_id.map_or_else(String::new, |id| id.to_string()),
+            )
+            .with("application_id", draft.application_id.as_str())
+            .with("confirmation", confirmation)
+            .with("revision", revision.to_string()),
     )
     .await
+}
+
+/// Who a rule covers, as the ledger words it.
+fn audience(user: Option<Uuid>) -> &'static str {
+    if user.is_some() {
+        "user"
+    } else {
+        "organization"
+    }
 }
 
 async fn record(
@@ -505,8 +452,11 @@ async fn record(
             .with("action", action)
             .with("draft_id", draft.id.to_string())
             .with("certificate_id", draft.certificate_id.to_string())
-            .with("version_id", draft.version_id.to_string())
-            .with("user_id", draft.user_id.to_string())
+            .with("audience", audience(draft.user_id))
+            .with(
+                "user_id",
+                draft.user_id.map_or_else(String::new, |id| id.to_string()),
+            )
             .with("application_id", draft.application_id.as_str())
             .with("confirmation", draft.confirmation.as_str()),
     )
@@ -529,7 +479,6 @@ mod tests {
         actor: Session,
         member: Uuid,
         certificate: Uuid,
-        version: Uuid,
     }
 
     async fn seed(tx: &mut Transaction<'_, Postgres>, origin: &str) -> Fixture {
@@ -584,37 +533,217 @@ mod tests {
             },
             member,
             certificate,
-            version,
         }
     }
 
-    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-    async fn a_disabled_portal_remains_withdrawable_while_its_publication_is_pending(pool: PgPool) {
-        let mut tx = pool.begin().await.unwrap();
-        let local = seed(&mut tx, "https://local.example.test").await;
-        sqlx::query("INSERT INTO public.console_organizations (id, name) VALUES ('test', 'Test')")
-            .execute(&mut *tx)
-            .await
-            .unwrap();
+    /// Gives the fixture's administrator what `custody.primary_admin_org`
+    /// checks: an SSO link, a live session with an administrator lease and
+    /// membership of an administrator group of the workspace organization.
+    async fn make_admin(tx: &mut Transaction<'_, Postgres>, local: &Fixture) {
         sqlx::query(
-            "INSERT INTO public.console_users (id, org_id, email, display_name, origin,
-                                               webauthn_user_handle)
-             VALUES ('user:admin', 'test', 'admin@example.test', 'Admin', 'sso',
-                     decode(repeat('01', 32), 'hex'))",
+            "INSERT INTO custody.console_oidc_links
+                 (issuer, subject, user_id, last_oidc_issued_at, last_oidc_admin)
+             VALUES ($1, $2, $3, 1, TRUE)",
         )
-        .execute(&mut *tx)
+        .bind(&local.actor.issuer)
+        .bind(format!("admin-{}", local.actor.user_id))
+        .bind(local.actor.user_id)
+        .execute(&mut **tx)
         .await
         .unwrap();
         sqlx::query(
+            "INSERT INTO custody.console_sessions
+                 (proof_hash, id, user_id, expires_at, oidc_registration, oidc_admin_issued_at,
+                  oidc_privileged_until)
+             VALUES (sha256(uuid_send($1)), $1, $2, clock_timestamp() + interval '1 hour',
+                     decode(repeat('01', 32), 'hex'), 1, clock_timestamp() + interval '30 minutes')",
+        )
+        .bind(local.actor.id)
+        .bind(local.actor.user_id)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+        let group = format!("admins-{}", local.actor.organization_id);
+        sqlx::query(
+            "INSERT INTO public.console_groups (id, org_id, name, admin)
+             SELECT $1, o.primary_id, 'Administrators', TRUE FROM custody.primary_organizations o
+             WHERE o.custody_id = $2",
+        )
+        .bind(&group)
+        .bind(local.actor.organization_id)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO public.console_group_members (group_id, user_id, source)
+             SELECT $1, u.primary_id, 'local' FROM custody.primary_users u WHERE u.custody_id = $2",
+        )
+        .bind(&group)
+        .bind(local.actor.user_id)
+        .execute(&mut **tx)
+        .await
+        .unwrap();
+    }
+
+    async fn rule(tx: &mut Transaction<'_, Postgres>, local: &Fixture) -> Option<(bool, i64)> {
+        sqlx::query_as(
+            "SELECT active, revision FROM custody.a1_usage_grants
+             WHERE organization_id = $1 AND user_id = $2",
+        )
+        .bind(local.actor.organization_id)
+        .bind(local.member)
+        .fetch_optional(&mut **tx)
+        .await
+        .unwrap()
+    }
+
+    async fn ledger_mentions(tx: &mut Transaction<'_, Postgres>, text: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM public.ledger_entries
+             WHERE position(convert_to($1, 'UTF8') in payload) > 0",
+        )
+        .bind(text)
+        .fetch_one(&mut **tx)
+        .await
+        .unwrap()
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn an_admin_publishes_a_rule_alone_and_the_ledger_says_so(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let local = seed(&mut tx, "https://local.example.test").await;
+        make_admin(&mut tx, &local).await;
+        sqlx::query("SET LOCAL ROLE sinete_console")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let scope = Scope::Certificate(local.certificate);
+        add(
+            &mut tx,
+            &local.actor,
+            scope,
+            local.certificate,
+            Some(local.member),
+            APPLICATION,
+            Confirmation::ProviderSession,
+        )
+        .await
+        .unwrap();
+        let draft = load(&mut tx, local.actor.organization_id, scope)
+            .await
+            .unwrap()
+            .entries[0]
+            .id;
+        assert_eq!(rule(&mut tx, &local).await, None);
+        let applications = super::super::applications(None, None).unwrap();
+        publish(&mut tx, &local.actor, scope, draft, true, &applications)
+            .await
+            .unwrap();
+        assert_eq!(rule(&mut tx, &local).await, Some((true, 1)));
+        assert_eq!(
+            ledger_mentions(&mut tx, "administrator_without_second_approver").await,
+            1
+        );
+        assert_eq!(
+            ledger_mentions(&mut tx, "console.a1_usage.published_by_administrator").await,
+            1
+        );
+        let proposals: i64 = sqlx::query_scalar("SELECT count(*) FROM public.console_proposals")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        assert_eq!(proposals, 0, "no proposal is queued for a second approver");
+
+        // Withdrawing is as immediate, and stays on the ledger.
+        publish(&mut tx, &local.actor, scope, draft, false, &applications)
+            .await
+            .unwrap();
+        assert_eq!(rule(&mut tx, &local).await, Some((false, 2)));
+        assert_eq!(
+            ledger_mentions(&mut tx, "console.a1_usage.withdrawn_by_administrator").await,
+            1
+        );
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn a_non_admin_cannot_publish_a_rule(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let local = seed(&mut tx, "https://local.example.test").await;
+        make_admin(&mut tx, &local).await;
+        // The member holds a session of their own but no administrator group.
+        let member = Session {
+            issuer: local.actor.issuer.clone(),
+            id: Uuid::now_v7(),
+            user_id: local.member,
+            organization_id: local.actor.organization_id,
+            is_admin: false,
+            is_auditor: false,
+            oidc_registration: None,
+            expires_at: i64::MAX,
+            oidc_privileged_until: None,
+            display_name: "Member".into(),
+            organization_name: "Organization".into(),
+        };
+        sqlx::query("SET LOCAL ROLE sinete_console")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let scope = Scope::Certificate(local.certificate);
+        add(
+            &mut tx,
+            &local.actor,
+            scope,
+            local.certificate,
+            Some(local.member),
+            APPLICATION,
+            Confirmation::ProviderSession,
+        )
+        .await
+        .unwrap();
+        let draft = load(&mut tx, local.actor.organization_id, scope)
+            .await
+            .unwrap()
+            .entries[0]
+            .id;
+        let applications = super::super::applications(None, None).unwrap();
+        assert!(matches!(
+            publish(&mut tx, &member, scope, draft, true, &applications).await,
+            Err(AuthError::Forbidden)
+        ));
+        // The database refuses it too, whatever the Console checked: the
+        // function runs as the Console role and finds no administrator.
+        let direct: Option<i64> = sqlx::query_scalar(
+            "SELECT custody.publish_a1_usage_rule($1, $2, $3, $4, $5, $6, $7, $8, TRUE, 0)",
+        )
+        .bind(member.organization_id)
+        .bind(member.user_id)
+        .bind(member.id)
+        .bind(&member.issuer)
+        .bind(local.member)
+        .bind(local.certificate)
+        .bind(APPLICATION)
+        .bind("provider_session")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(direct, None);
+        assert_eq!(rule(&mut tx, &local).await, None);
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn a_disabled_portal_remains_withdrawable(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let local = seed(&mut tx, "https://local.example.test").await;
+        make_admin(&mut tx, &local).await;
+        sqlx::query(
             "INSERT INTO custody.a1_usage_grants
-                (organization_id, user_id, certificate_id, version_id, application_id,
+                (organization_id, user_id, certificate_id, application_id,
                  confirmation, active, revision)
-             VALUES ($1, $2, $3, $4, $5, 'provider_session', TRUE, 1)",
+             VALUES ($1, $2, $3, $4, 'provider_session', TRUE, 1)",
         )
         .bind(local.actor.organization_id)
         .bind(local.member)
         .bind(local.certificate)
-        .bind(local.version)
         .bind(APPLICATION)
         .execute(&mut *tx)
         .await
@@ -628,8 +757,8 @@ mod tests {
             &mut tx,
             &local.actor,
             scope,
-            local.version,
-            local.member,
+            local.certificate,
+            Some(local.member),
             APPLICATION,
             Confirmation::VerifiedMfa,
         )
@@ -642,62 +771,120 @@ mod tests {
             .id;
         let enabled = super::super::applications(None, None).unwrap();
         let disabled = super::super::applications(None, Some(&[])).unwrap();
-        let request = |applications| Submission {
-            issuer: "https://sso.example.test",
-            author: "user:admin",
-            quorum: 1,
-            applications,
-        };
-        submit(&mut tx, &local.actor, scope, draft, true, request(&enabled))
+        publish(&mut tx, &local.actor, scope, draft, true, &enabled)
+            .await
+            .unwrap();
+        assert_eq!(rule(&mut tx, &local).await, Some((true, 2)));
+        assert!(matches!(
+            publish(&mut tx, &local.actor, scope, draft, true, &disabled).await,
+            Err(AuthError::Forbidden)
+        ));
+        publish(&mut tx, &local.actor, scope, draft, false, &disabled)
             .await
             .unwrap();
         assert!(matches!(
-            submit(
-                &mut tx,
-                &local.actor,
-                scope,
-                draft,
-                true,
-                request(&disabled)
-            )
-            .await,
-            Err(AuthError::Forbidden)
-        ));
-        submit(
-            &mut tx,
-            &local.actor,
-            scope,
-            draft,
-            false,
-            request(&disabled),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(
-            submit(
-                &mut tx,
-                &local.actor,
-                scope,
-                draft,
-                false,
-                request(&disabled)
-            )
-            .await,
+            publish(&mut tx, &local.actor, scope, draft, false, &disabled).await,
             Err(AuthError::Conflict)
         ));
         let page = load(&mut tx, local.actor.organization_id, scope)
             .await
             .unwrap();
-        assert_eq!(page.entries[0].approval_active, Some(false));
-        assert_eq!(page.entries[0].active_revision, Some(1));
+        assert_eq!(page.entries[0].active_revision, None);
+        assert_eq!(rule(&mut tx, &local).await, Some((false, 3)));
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn an_admin_publishes_a_rule_for_the_whole_organization(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let local = seed(&mut tx, "https://local.example.test").await;
+        make_admin(&mut tx, &local).await;
+        sqlx::query("SET LOCAL ROLE sinete_console")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        let scope = Scope::Certificate(local.certificate);
+        add(
+            &mut tx,
+            &local.actor,
+            scope,
+            local.certificate,
+            None,
+            APPLICATION,
+            Confirmation::ProviderSession,
+        )
+        .await
+        .unwrap();
+        let page = load(&mut tx, local.actor.organization_id, scope)
+            .await
+            .unwrap();
+        assert_eq!(page.entries.len(), 1);
+        assert_eq!(
+            page.entries[0].user_label,
+            "Todos os usuários da organização"
+        );
+        let draft = page.entries[0].id;
+        let applications = super::super::applications(None, None).unwrap();
+        publish(&mut tx, &local.actor, scope, draft, true, &applications)
+            .await
+            .unwrap();
+        let rule: (Option<Uuid>, bool, i64) = sqlx::query_as(
+            "SELECT user_id, active, revision FROM custody.a1_usage_grants
+             WHERE organization_id = $1",
+        )
+        .bind(local.actor.organization_id)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(rule, (None, true, 1));
+        assert_eq!(
+            ledger_mentions(&mut tx, "console.a1_usage.published_by_administrator").await,
+            1
+        );
+        // A second identical draft is refused, and a person's page cannot
+        // draft the organization's rule.
+        assert!(matches!(
+            add(
+                &mut tx,
+                &local.actor,
+                scope,
+                local.certificate,
+                None,
+                APPLICATION,
+                Confirmation::ProviderSession,
+            )
+            .await,
+            Err(AuthError::Conflict)
+        ));
+        assert!(matches!(
+            add(
+                &mut tx,
+                &local.actor,
+                Scope::User(local.member),
+                local.certificate,
+                None,
+                APPLICATION,
+                Confirmation::ProviderSession,
+            )
+            .await,
+            Err(AuthError::Conflict)
+        ));
+        publish(&mut tx, &local.actor, scope, draft, false, &applications)
+            .await
+            .unwrap();
+        let active: bool =
+            sqlx::query_scalar("SELECT active FROM custody.a1_usage_grants WHERE user_id IS NULL")
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        assert!(!active);
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     #[allow(
         clippy::too_many_lines,
-        reason = "the scenario follows one version-scoped draft across tenants and revocations"
+        reason = "the scenario follows one certificate-scoped draft across tenants and revocations"
     )]
-    async fn drafts_are_scoped_and_bound_to_the_current_a1_version(pool: PgPool) {
+    async fn drafts_are_scoped_to_the_certificate_and_follow_its_renewals(pool: PgPool) {
         let mut tx = pool.begin().await.unwrap();
         let local = seed(&mut tx, "https://local.example.test").await;
         let other = seed(&mut tx, "https://other.example.test").await;
@@ -713,15 +900,14 @@ mod tests {
             &mut tx,
             &local.actor,
             certificate,
-            local.version,
-            local.member,
+            local.certificate,
+            Some(local.member),
             APPLICATION,
             Confirmation::ProviderSession,
         )
         .await
         .unwrap();
         let page = load(&mut tx, organization, certificate).await.unwrap();
-        assert_eq!(page.certificate_version, Some(local.version));
         assert!(page.candidates.iter().any(|candidate| {
             candidate.id == local.member && candidate.label == "Member · @member"
         }));
@@ -730,22 +916,24 @@ mod tests {
         assert_eq!(page.entries[0].user_label, "Member · @member");
         assert_eq!(page.entries[0].certificate_label, "Payroll · …aaaaaaaa");
 
-        for (scope, version, user) in [
-            (member, local.version, local.member),
+        for (scope, certificate_id, user) in [
+            (member, local.certificate, Some(local.member)),
             (
                 Scope::User(local.actor.user_id),
-                local.version,
-                local.member,
+                local.certificate,
+                Some(local.member),
             ),
-            (certificate, other.version, local.member),
-            (certificate, local.version, other.member),
+            (certificate, other.certificate, Some(local.member)),
+            (certificate, local.certificate, Some(other.member)),
+            // A person's page cannot draft the organization's rule.
+            (member, local.certificate, None),
         ] {
             assert!(matches!(
                 add(
                     &mut tx,
                     &local.actor,
                     scope,
-                    version,
+                    certificate_id,
                     user,
                     APPLICATION,
                     Confirmation::ProviderSession,
@@ -785,8 +973,8 @@ mod tests {
                 &mut tx,
                 &local.actor,
                 member,
-                local.version,
-                local.member,
+                local.certificate,
+                Some(local.member),
                 "br/test",
                 Confirmation::ProviderSession,
             )
@@ -809,7 +997,7 @@ mod tests {
                 .is_empty()
         );
 
-        assert_replacement_hides_old_drafts(&mut tx, &local).await;
+        assert_drafts_follow_a_renewal(&mut tx, &local).await;
         let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM public.ledger_entries")
             .fetch_one(&mut *tx)
             .await
@@ -817,10 +1005,9 @@ mod tests {
         assert_eq!(audited, 4);
     }
 
-    async fn assert_replacement_hides_old_drafts(
-        tx: &mut Transaction<'_, Postgres>,
-        local: &Fixture,
-    ) {
+    /// A draft names the certificate, so a renewal (a new version of the same
+    /// certificate) neither hides it nor needs a new one (decision G12).
+    async fn assert_drafts_follow_a_renewal(tx: &mut Transaction<'_, Postgres>, local: &Fixture) {
         let certificate = Scope::Certificate(local.certificate);
         let member = Scope::User(local.member);
         let organization = local.actor.organization_id;
@@ -833,14 +1020,14 @@ mod tests {
             tx,
             &local.actor,
             member,
-            local.version,
-            local.member,
+            local.certificate,
+            Some(local.member),
             APPLICATION,
             Confirmation::ProviderSession,
         )
         .await
         .unwrap();
-        let stale = load(tx, organization, member).await.unwrap().entries[0].id;
+        let draft = load(tx, organization, member).await.unwrap().entries[0].id;
         let replacement = Uuid::now_v7();
         sqlx::query("SET LOCAL ROLE sinete_vault")
             .execute(&mut **tx)
@@ -858,43 +1045,38 @@ mod tests {
             .unwrap();
 
         let current = load(tx, organization, member).await.unwrap();
-        assert!(current.entries.is_empty());
+        assert_eq!(current.entries.len(), 1);
+        assert_eq!(current.entries[0].id, draft);
         assert!(current.candidates.iter().any(|candidate| {
-            candidate.id == replacement && candidate.label == "Payroll · …aaaaaaaa"
+            candidate.id == local.certificate && candidate.label == "Payroll · …aaaaaaaa"
         }));
-        assert!(matches!(
-            remove(tx, &local.actor, certificate, stale).await,
-            Err(AuthError::Conflict)
-        ));
+        // The same rule cannot be drafted twice, before or after the renewal.
         assert!(matches!(
             add(
                 tx,
                 &local.actor,
                 certificate,
-                local.version,
-                local.member,
+                local.certificate,
+                Some(local.member),
                 APPLICATION,
                 Confirmation::ProviderSession,
             )
             .await,
             Err(AuthError::Conflict)
         ));
-        add(
+        set_confirmation(
             tx,
             &local.actor,
             certificate,
-            replacement,
-            local.member,
-            APPLICATION,
+            draft,
+            Confirmation::ProviderSession,
             Confirmation::VerifiedMfa,
         )
         .await
         .unwrap();
         let current = load(tx, organization, certificate).await.unwrap();
-        assert_eq!(current.certificate_version, Some(replacement));
         assert_eq!(current.entries.len(), 1);
         assert_eq!(current.entries[0].confirmation, Confirmation::VerifiedMfa);
-        assert_ne!(current.entries[0].id, stale);
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
@@ -913,13 +1095,12 @@ mod tests {
         // An alpha.2 insert does not supply the new column.
         sqlx::query(
             "INSERT INTO custody.console_a1_usage_drafts
-                (id, organization_id, certificate_id, version_id, user_id, application_id)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+                (id, organization_id, certificate_id, user_id, application_id)
+             VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(id)
         .bind(organization)
         .bind(local.certificate)
-        .bind(local.version)
         .bind(local.member)
         .bind(APPLICATION)
         .execute(&mut *tx)

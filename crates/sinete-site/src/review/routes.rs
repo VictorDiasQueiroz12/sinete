@@ -63,8 +63,8 @@ pub(crate) async fn index(
                 session.organization_id,
             )
         });
-        if let Some(actions::Reviewed::Passkey { change, .. }) = reviewed
-            && let Some(found) = holder_facts::holder_facts(&mut tx, &change).await?
+        if let Some(reviewed) = reviewed
+            && let Some(found) = holder_facts::holder_facts(&mut tx, &reviewed.change).await?
         {
             facts.insert(proposal.id, found);
         }

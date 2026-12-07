@@ -201,11 +201,6 @@ impl ChangeStore for InMemoryChangeStore {
                 ChangeKind::ContentAccess { .. } => {
                     return Err(ChangeStoreError::Rejected("applied by the console"));
                 }
-                ChangeKind::CustodyA1Usage(_) => {
-                    return Err(ChangeStoreError::Rejected(
-                        "custody usage requires a database",
-                    ));
-                }
                 ChangeKind::PasskeyEnrol(_) | ChangeKind::PasskeyRemove(_) => {
                     return Err(ChangeStoreError::Rejected(
                         "passkey changes require a database",

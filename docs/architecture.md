@@ -94,8 +94,10 @@ and by a function only the Vault role may execute. It can still read
 non-secret session and link facts, and it still appends to the ledger. The
 Console's check of a session is a request to the Vault made before its own
 transaction, so a check and the write that follows are not atomic (decision D6);
-the Vault re-checks at the moments that matter (`custody.apply_a1_usage_grant`,
-`custody.vault_a1_authorize`, `custody.apply_passkey_change`). See the
+the Vault re-checks at the moments that matter (`custody.lock_a1_usage_rule`,
+`custody.vault_a1_authorize`, `custody.apply_passkey_change`); the Console
+publishes a usage rule only through `custody.publish_a1_usage_rule`, which checks
+the administrator lease itself. See the
 [threat model](threat-model-v2.md).
 
 ## Crates

@@ -147,7 +147,6 @@ struct Approved {
 
 /// A pairing no person approved yet, as the confirmation page shows it.
 #[derive(sqlx::FromRow)]
-#[allow(dead_code, reason = "the page shows these in slice S4")]
 pub(crate) struct Reviewed {
     /// The pairing id the confirm form posts back.
     pub(crate) pair_id: Uuid,

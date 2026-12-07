@@ -7,8 +7,9 @@ use crate::usage::confirmation::Confirmation;
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Change {
     Add {
-        version_id: Uuid,
-        user_id: Uuid,
+        certificate_id: Uuid,
+        /// A user id, or `organization` for everyone admitted to it.
+        user_id: String,
         application_id: String,
         #[serde(default)]
         confirmation: Confirmation,

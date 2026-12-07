@@ -473,6 +473,22 @@ async fn no_session_and_a_failing_vault_are_not_the_same_for_devices() {
 /// The page with the Vault source: a Vault that answers the session and
 /// the devices endpoints, and the body of `GET /devices` + `query`.
 async fn devices_page(query: &str) -> (StatusCode, String, Arc<Mutex<Vec<Value>>>) {
+    devices_page_with(
+        query,
+        json!({
+            "status": "active",
+            "devices": ["PC-1"],
+            "pending": [],
+        }),
+    )
+    .await
+}
+
+/// [`devices_page`] with the Vault's devices answer given.
+async fn devices_page_with(
+    query: &str,
+    reply: Value,
+) -> (StatusCode, String, Arc<Mutex<Vec<Value>>>) {
     let session = active(&registration(), false, false);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let record = Arc::clone(&seen);
@@ -489,13 +505,10 @@ async fn devices_page(query: &str) -> (StatusCode, String, Arc<Mutex<Vec<Value>>
                 DEVICES_PATH,
                 post(move |Json(request): Json<Value>| {
                     let record = Arc::clone(&record);
+                    let reply = reply.clone();
                     async move {
                         record.lock().unwrap().push(request);
-                        Json(json!({
-                            "status": "active",
-                            "devices": ["PC-1"],
-                            "pending": [],
-                        }))
+                        Json(reply)
                     }
                 }),
             ),
@@ -539,6 +552,62 @@ async fn a_code_in_the_address_never_renders_a_confirmation() {
     assert!(body.contains("Pareamento autorizado"));
     let (_, body, _) = devices_page("?notice=anything").await;
     assert!(!body.contains("Pareamento autorizado"));
+}
+
+/// The administrator's answer of the Vault: one computer waiting, one released.
+fn organization_devices(administrator: bool) -> Value {
+    json!({
+        "status": "active",
+        "devices": ["PC-1"],
+        "pending": [],
+        "administrator": administrator,
+        "waiting": [{ "device_id": "mfrggzdfmztwq2lknnwg23tpoa", "name": "MARIA-PC",
+                      "os": "Windows 11", "remote_addr": "203.0.113.9",
+                      "at": 1_796_601_600, "confirmed_by": "Maria" }],
+        "released": [{ "device_id": "ovzwk4tomvzxg5dsnu", "name": "<b>JOAO-PC</b>",
+                       "os": "macOS", "remote_addr": null,
+                       "at": 1_796_601_660, "confirmed_by": "Joao" }],
+    })
+}
+
+#[tokio::test]
+async fn the_administrator_page_lists_the_computers_with_release_and_revoke() {
+    let (status, body, _) = devices_page_with("", organization_devices(true)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.contains("Aguardando liberação"));
+    assert!(body.contains("MARIA-PC"));
+    assert!(body.contains("203.0.113.9"));
+    assert!(body.contains("2026-12-07 00:00 UTC"));
+    assert!(body.contains("value=\"release\""));
+    assert!(body.contains("value=\"mfrggzdfmztwq2lknnwg23tpoa\""));
+    assert!(body.contains("Computadores liberados"));
+    assert!(body.contains("value=\"ovzwk4tomvzxg5dsnu\""));
+    // Text the agent chose is escaped.
+    assert!(!body.contains("<b>JOAO-PC"));
+    assert!(body.contains("&lt;b&gt;JOAO-PC&lt;/b&gt;"));
+    // The Vault's notice for a release is worded.
+    let (_, body, _) = devices_page_with("?notice=released", organization_devices(true)).await;
+    assert!(body.contains("Computador liberado"));
+}
+
+#[tokio::test]
+async fn a_non_administrator_page_has_no_release_or_revoke_of_the_organization() {
+    // The Vault sends empty lists to a non-administrator; the page also ignores
+    // lists that arrive with `administrator` false.
+    for reply in [
+        json!({ "status": "active", "devices": ["PC-1"], "pending": [],
+                "administrator": false, "waiting": [], "released": [] }),
+        organization_devices(false),
+        json!({ "status": "active", "devices": ["PC-1"], "pending": [] }),
+    ] {
+        let (status, body, _) = devices_page_with("", reply).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(!body.contains("value=\"release\""));
+        assert!(!body.contains("Aguardando liberação"));
+        assert!(!body.contains("Computadores liberados"));
+        assert!(!body.contains("MARIA-PC"));
+        assert!(!body.contains("mfrggzdfmztwq2lknnwg23tpoa"));
+    }
 }
 
 #[tokio::test]

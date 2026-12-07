@@ -168,9 +168,6 @@ impl ChangeStore for PostgresChangeStore {
         .map_err(|e| match e {
             ChangeApplyError::AlreadyApplied => ChangeStoreError::AlreadyApplied,
             ChangeApplyError::StaleRule { .. } => ChangeStoreError::Rejected("stale rule version"),
-            ChangeApplyError::StaleA1Usage => {
-                ChangeStoreError::Rejected("custody certificate usage scope or revision changed")
-            }
             ChangeApplyError::StalePasskey => {
                 ChangeStoreError::Rejected("passkey no longer matches the approved change")
             }

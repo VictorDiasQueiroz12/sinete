@@ -23,8 +23,19 @@ deployment.
   (`POST /agent/portals`): the pack's applications with a published rule.
 - The proxy password is answered over the browser's control pipe. Nobody types it.
 - The Edge records metadata only, never a body or a query string.
-- One administrator publishes or withdraws a usage rule; a rule can name the
-  whole organization and follows certificate renewals.
+- One administrator publishes or withdraws a usage rule at once, with no second
+  approver ("Publicar agora" on the certificate's page). A rule can name every
+  person admitted to the organization ("Todos os usuarios da organizacao") and
+  follows certificate renewals: a renewed certificate keeps its rules. A rule
+  is for the certificate, not for one version of it, and the use event still
+  records the version that signed. Deleting a certificate deletes its rules and
+  drafts.
+- The **Computadores** page shows an administrator the computers waiting for
+  release (name, system, address as seen by the server, time in UTC, who
+  confirmed the code) with "Liberar", and the released ones with "Revogar". The
+  confirmation page a person sees after typing a code shows the same four
+  lines, escaped. A person without the administrator role keeps only their own
+  list and their own revoke.
 - The real e-CAC login hosts are reached through the Edge, and portals that
   renegotiate for the client certificate can be reached.
 
@@ -42,7 +53,17 @@ deployment.
 - **Old agents.** The pairing start no longer takes `device_id`; an old agent is
   refused. Update agents and server together.
 - **Usage rules of older certificate versions** are removed by the migration;
-  open usage proposals are closed as refused. Rules of the current version stay.
+  open usage proposals are closed as refused. Rules of the current version stay
+  and now follow renewals. The usage-rule quorum is gone: the `a1_usage` change
+  kind, its review-page branch and the Vault's publication check are removed.
+  The ledger records `console.a1_usage.published_by_administrator` and
+  `console.a1_usage.withdrawn_by_administrator` with
+  `approval = administrator_without_second_approver`. The quorum for passkey
+  enrolment is unchanged.
+- **The contract release** (next) drops `custody.apply_a1_usage_grant`,
+  `custody.lock_a1_usage_grant`, `custody.a1_usage_proposals` and the
+  `version_id` columns of the usage tables; they stay now, unused, so the
+  previous release's tests pass.
 - **Previously recorded content.** Rows already in `content_staging` stay
   wrapped by the old Edge audit key and nothing reads or uploads them any more;
   keep that key if you may need the old content.
