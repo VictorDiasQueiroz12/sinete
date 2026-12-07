@@ -72,6 +72,28 @@ type RemoveFn = unsafe extern "system" fn(u32, *const u16, u32, *const u16, *con
 /// One loader reference, including when symbol lookup fails.
 struct Module(*mut c_void);
 
+impl Module {
+    fn load(name: &[u16]) -> Option<Self> {
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+        if name.last() != Some(&0) {
+            return None;
+        }
+        // SAFETY: name is NUL-terminated and lives through the call.
+        let module =
+            unsafe { LoadLibraryExW(name.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        (!module.is_null()).then(|| Self(module))
+    }
+
+    fn find(&self, name: &'static [u8]) -> Option<*mut c_void> {
+        if name.last() != Some(&0) {
+            return None;
+        }
+        // SAFETY: self owns the loaded module and name is NUL-terminated.
+        let found = unsafe { GetProcAddress(self.0, name.as_ptr()) };
+        (!found.is_null()).then_some(found)
+    }
+}
+
 impl Drop for Module {
     fn drop(&mut self) {
         // SAFETY: this guard owns one reference acquired by LoadLibraryExW.
@@ -91,29 +113,11 @@ struct Bcrypt {
 
 impl Bcrypt {
     fn load() -> Option<Self> {
-        let library = ffi::wide("bcrypt.dll");
-        // SAFETY: `library` is NUL-terminated; a null result is handled.
-        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
-        let module = unsafe {
-            LoadLibraryExW(
-                library.as_ptr(),
-                ptr::null_mut(),
-                LOAD_LIBRARY_SEARCH_SYSTEM32,
-            )
-        };
-        if module.is_null() {
-            return None;
-        }
-        let module = Module(module);
-        let find = |name: &'static [u8]| -> Option<*mut c_void> {
-            // SAFETY: `module` is a loaded module and `name` is NUL-terminated.
-            let found = unsafe { GetProcAddress(module.0, name.as_ptr()) };
-            (!found.is_null()).then_some(found)
-        };
-        let register = find(b"BCryptRegisterProvider\0")?;
-        let unregister = find(b"BCryptUnregisterProvider\0")?;
-        let add = find(b"BCryptAddContextFunctionProvider\0")?;
-        let remove = find(b"BCryptRemoveContextFunctionProvider\0")?;
+        let module = Module::load(&ffi::wide("bcrypt.dll"))?;
+        let register = module.find(b"BCryptRegisterProvider\0")?;
+        let unregister = module.find(b"BCryptUnregisterProvider\0")?;
+        let add = module.find(b"BCryptAddContextFunctionProvider\0")?;
+        let remove = module.find(b"BCryptRemoveContextFunctionProvider\0")?;
         // SAFETY: each address is the exported function of that name, whose
         // signature in `bcrypt.h` is the one of the type it is cast to.
         unsafe {
@@ -306,6 +310,34 @@ mod tests {
     use super::*;
 
     const ACCESS_DENIED: u32 = 0xc000_0022;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+    }
+
+    #[test]
+    fn a_missing_symbol_does_not_leak_the_loaded_module() {
+        let mut nonce = [0_u8; 8];
+        aws_lc_rs::rand::fill(&mut nonce).unwrap();
+        let name = format!("sinete-registration-test-{}.dll", u64::from_ne_bytes(nonce));
+        let copy = std::env::temp_dir().join(name);
+        let root = std::env::var_os("SystemRoot").unwrap();
+        let original = std::path::Path::new(&root)
+            .join("System32")
+            .join("version.dll");
+        std::fs::copy(original, &copy).unwrap();
+        let path = ffi::wide(copy.to_str().unwrap());
+        {
+            let module = Module::load(&path).unwrap();
+            // SAFETY: path is a live, NUL-terminated module path.
+            assert!(!unsafe { GetModuleHandleW(path.as_ptr()) }.is_null());
+            assert!(module.find(b"SineteMissingExport\0").is_none());
+        }
+        // SAFETY: path is still a live, NUL-terminated module path.
+        assert!(unsafe { GetModuleHandleW(path.as_ptr()) }.is_null());
+        std::fs::remove_file(copy).unwrap();
+    }
 
     #[test]
     fn add_failure_rolls_back_only_a_new_registration() {
