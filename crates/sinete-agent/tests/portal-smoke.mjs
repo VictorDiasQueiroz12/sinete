@@ -137,8 +137,9 @@ function sql(statement, target = databaseUrl) {
   const url = new URL(target);
   const password = decodeURIComponent(url.password);
   url.password = '';
-  return run(psql, ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', url.href, '-c', statement],
-    { env: { ...pgEnv, PGPASSWORD: password } }).trim();
+  return run(psql, ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', url.href, '-f', '-'], {
+    env: { ...pgEnv, PGPASSWORD: password }, stdio: ['pipe', 'pipe', 'pipe'], input: statement + ';\n',
+  }).trim();
 }
 function shellFile(name, contents) {
   const path = certificate(name);
