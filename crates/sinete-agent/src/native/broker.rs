@@ -22,7 +22,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::peer::{PeerError, PeerIdentity, PeerPolicy};
+use super::peer::{Caller, PeerError, PeerIdentity, PeerPolicy};
 use super::vault::BoxFuture;
 use crate::ipc::codec;
 use crate::portal::{Algorithm, DenyReason, ProgramClaim};
@@ -191,6 +191,9 @@ pub struct GatewaySign {
     pub digest: Vec<u8>,
     /// The caller, from what the operating system said about it.
     pub program: Option<ProgramClaim>,
+    /// Who is asking, for the confirmation window: from the policy and what
+    /// the system said, never from what the caller said.
+    pub caller: Caller,
 }
 
 impl fmt::Debug for GatewaySign {
@@ -285,12 +288,13 @@ impl Broker {
         S: AsyncRead + AsyncWrite + Unpin,
     {
         let program = self.policy.check(identity)?;
+        let caller = self.policy.caller(identity);
         loop {
             let Ok(Some(body)) = codec::read_frame(&mut stream).await else {
                 return Ok(());
             };
             let (response, keep_going) = match serde_json::from_slice::<BrokerRequest>(&body) {
-                Ok(request) => (self.handle(request, program.as_ref()).await, true),
+                Ok(request) => (self.handle(request, program.as_ref(), &caller).await, true),
                 // A peer that sends garbage gets one error and is
                 // disconnected: resynchronizing is not worth the risk.
                 Err(_) => (failure(BrokerErrorCode::BadRequest), false),
@@ -305,6 +309,7 @@ impl Broker {
         &self,
         request: BrokerRequest,
         program: Option<&ProgramClaim>,
+        caller: &Caller,
     ) -> BrokerResponse {
         match request {
             BrokerRequest::List => BrokerResponse::Certificates {
@@ -333,6 +338,7 @@ impl Broker {
                     algorithm,
                     digest,
                     program: program.cloned(),
+                    caller: caller.clone(),
                 };
                 match self.gateway.sign(request).await {
                     Ok(signature) => BrokerResponse::Signature {

@@ -34,7 +34,9 @@ pub struct CodeIdentity {
     pub path: Option<String>,
     /// SHA-256 of the executable, 64 lower case hex digits.
     pub sha256: Option<String>,
-    /// The code-signing publisher.
+    /// The code-signing publisher. Set only when the system verified the
+    /// signature (on Windows, an Authenticode signature that chains to a
+    /// trusted root); an unsigned or unverifiable program has `None`.
     pub publisher: Option<String>,
 }
 
@@ -59,6 +61,36 @@ pub struct CodeRequirement {
     pub bundle_id: Option<String>,
 }
 
+/// A browser the Windows policy lets share a confirmation window: a
+/// publisher the system verified and the executable's file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowserRule {
+    /// The verified code-signing publisher, as the system reports it.
+    pub publisher: String,
+    /// The executable's file name, compared without regard to case.
+    pub executable: String,
+}
+
+/// Who is asking, for the confirmation window (decision H6): the window
+/// is per certificate and per caller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Caller {
+    /// The system does not name the program (macOS: the peer is the
+    /// extension). The window is per certificate.
+    Anonymous,
+    /// A browser with a verified publisher (Windows). Its processes share
+    /// one window per certificate; another browser has its own.
+    Browser {
+        /// The verified publisher.
+        publisher: String,
+        /// The executable's file name, lower case.
+        executable: String,
+    },
+    /// Any other program on Windows, signed or not, identified or not. It
+    /// shares no window and no question: it confirms every time.
+    Program,
+}
+
 /// Why a policy was not built.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -71,6 +103,13 @@ pub enum PolicyError {
     #[error("the extension's bundle identifier is empty")]
     NoBundleId,
 }
+
+/// The browsers of [`PeerPolicy::windows`]: publisher and executable.
+const BROWSERS: [(&str, &str); 3] = [
+    ("Google LLC", "chrome.exe"),
+    ("Microsoft Corporation", "msedge.exe"),
+    ("Mozilla Corporation", "firefox.exe"),
+];
 
 /// Why a peer was refused.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
@@ -124,14 +163,34 @@ pub enum PeerPolicy {
     /// Windows: the peer is the program that loaded the provider (a
     /// browser, any program) and must run as `user`. Its executable,
     /// hash and publisher become the program claim and the text of the
-    /// confirmation.
+    /// confirmation. Only a program that matches one of `browsers` shares
+    /// a confirmation window; every other program, and a peer the system
+    /// could not describe, confirms each time ([`Caller::Program`]).
     Caller {
         /// The session user.
         user: PeerUser,
+        /// The browsers that share a window.
+        browsers: Vec<BrowserRule>,
     },
 }
 
 impl PeerPolicy {
+    /// The Windows policy for `user` with the browsers of H6 (Chrome, Edge
+    /// and Firefox, by verified publisher).
+    #[must_use]
+    pub fn windows(user: PeerUser) -> Self {
+        Self::Caller {
+            user,
+            browsers: BROWSERS
+                .iter()
+                .map(|(publisher, executable)| BrowserRule {
+                    publisher: (*publisher).to_owned(),
+                    executable: (*executable).to_owned(),
+                })
+                .collect(),
+        }
+    }
+
     /// The ad hoc development policy for the extension `bundle_id`. `app`
     /// is the identity of the running app itself: an app signed with a
     /// Developer ID carries a Team ID and never gets this mode.
@@ -155,6 +214,20 @@ impl PeerPolicy {
             user,
             bundle_id: bundle_id.to_owned(),
         })
+    }
+
+    /// Who is asking, for the confirmation window. Only what the system
+    /// reported counts.
+    #[must_use]
+    pub fn caller(&self, identity: &PeerIdentity) -> Caller {
+        match self {
+            Self::Extension { .. } | Self::AdHocExtension { .. } => Caller::Anonymous,
+            Self::Caller { browsers, .. } => identity
+                .code
+                .as_ref()
+                .and_then(|code| browser_of(code, browsers))
+                .unwrap_or(Caller::Program),
+        }
     }
 
     /// Decides about `identity`. Returns the program claim to send to the
@@ -189,7 +262,7 @@ impl PeerPolicy {
                     Err(PeerError::UnknownCode)
                 }
             }
-            Self::Caller { user } => {
+            Self::Caller { user, .. } => {
                 if &identity.user != user {
                     return Err(PeerError::UserMismatch);
                 }
@@ -213,6 +286,30 @@ fn meets(code: &CodeIdentity, required: &CodeRequirement) -> bool {
         }
         _ => false,
     }
+}
+
+/// The file name of a Windows or Unix path, lower case.
+fn executable_name(path: &str) -> String {
+    path.rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(path)
+        .to_ascii_lowercase()
+}
+
+/// `code` as a browser of `browsers`: its verified publisher and its
+/// executable's name must both match one rule.
+fn browser_of(code: &CodeIdentity, browsers: &[BrowserRule]) -> Option<Caller> {
+    let publisher = code.publisher.as_deref().filter(|name| !name.is_empty())?;
+    let executable = executable_name(code.path.as_deref()?);
+    browsers
+        .iter()
+        .any(|rule| {
+            rule.publisher == publisher && rule.executable.eq_ignore_ascii_case(&executable)
+        })
+        .then(|| Caller::Browser {
+            publisher: publisher.to_owned(),
+            executable,
+        })
 }
 
 /// What the confirmation shows about a claim: the executable's file name,
@@ -322,6 +419,7 @@ mod tests {
     fn the_windows_caller_becomes_the_program_claim() {
         let policy = PeerPolicy::Caller {
             user: PeerUser::Sid("S-1-5-21-1".into()),
+            browsers: Vec::new(),
         };
         let browser = PeerIdentity {
             user: PeerUser::Sid("S-1-5-21-1".into()),
@@ -420,5 +518,60 @@ mod tests {
             assert!(policy.check(&bad).is_err(), "{bad:?}");
         }
         assert_eq!(policy.caller(&identity(501, None, None)), Caller::Anonymous);
+    }
+
+    fn windows_peer(path: Option<&str>, publisher: Option<&str>) -> PeerIdentity {
+        PeerIdentity {
+            user: PeerUser::Sid("S-1-5-21-1".into()),
+            code: Some(CodeIdentity {
+                path: path.map(str::to_owned),
+                publisher: publisher.map(str::to_owned),
+                ..CodeIdentity::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn only_a_browser_with_a_verified_publisher_is_a_shared_caller() {
+        let policy = PeerPolicy::windows(PeerUser::Sid("S-1-5-21-1".into()));
+        let chrome = windows_peer(
+            Some(r"C:\Program Files\Google\Chrome\Application\Chrome.exe"),
+            Some("Google LLC"),
+        );
+        assert_eq!(
+            policy.caller(&chrome),
+            Caller::Browser {
+                publisher: "Google LLC".into(),
+                executable: "chrome.exe".into(),
+            }
+        );
+        // Another program of the same user, a browser's name without its
+        // publisher, a publisher without a browser's name, no publisher
+        // (unsigned or unverified) and no identity at all: each confirms
+        // every time.
+        for other in [
+            windows_peer(Some(r"C:\Users\a\tool.exe"), Some("Example Publisher")),
+            windows_peer(Some(r"C:\Users\a\chrome.exe"), None),
+            windows_peer(Some(r"C:\Users\a\chrome.exe"), Some("Example Publisher")),
+            windows_peer(
+                Some(r"C:\Program Files\Microsoft Office\word.exe"),
+                Some("Microsoft Corporation"),
+            ),
+            windows_peer(None, Some("Google LLC")),
+            PeerIdentity {
+                user: PeerUser::Sid("S-1-5-21-1".into()),
+                code: None,
+            },
+        ] {
+            assert_eq!(policy.caller(&other), Caller::Program, "{other:?}");
+            // They are still served: the confirmation is what protects.
+            assert!(policy.check(&other).is_ok());
+        }
+        // Two browsers do not share a caller.
+        let edge = windows_peer(
+            Some(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            Some("Microsoft Corporation"),
+        );
+        assert_ne!(policy.caller(&edge), policy.caller(&chrome));
     }
 }

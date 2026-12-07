@@ -9,6 +9,7 @@ use std::time::Duration;
 use tokio::sync::{broadcast, oneshot};
 use tokio::time::{self, Instant};
 
+use super::peer::Caller;
 use crate::ipc::protocol::{
     ConfirmRequest, ConfirmRequestId, ConfirmUseAnswer, Event, ProgramInfo,
 };
@@ -18,24 +19,42 @@ pub const CONFIRM_WINDOW: Duration = Duration::from_mins(10);
 /// How long the agent waits for the person's answer before it refuses.
 pub const CONFIRM_ASK_TIMEOUT: Duration = Duration::from_mins(1);
 
+/// What a window or a question belongs to: one certificate and one caller.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Slot {
+    certificate_id: String,
+    caller: Caller,
+}
+
+impl Slot {
+    /// Whether callers of this slot share windows and questions. A program
+    /// that is not a verified browser ([`Caller::Program`]) shares nothing.
+    fn shared(&self) -> bool {
+        self.caller != Caller::Program
+    }
+}
+
 #[derive(Default)]
 struct State {
     next_id: u64,
-    /// Certificate id to the end of its open window.
-    open: HashMap<String, Instant>,
-    /// Certificate id to the question the person has not answered.
-    pending: HashMap<String, Pending>,
+    /// The end of each open window.
+    open: HashMap<Slot, Instant>,
+    /// The questions the person has not answered, by id.
+    pending: HashMap<u64, Pending>,
 }
 
 struct Pending {
-    id: u64,
+    slot: Slot,
     waiters: Vec<oneshot::Sender<bool>>,
 }
 
-/// The confirmation windows, one per certificate. The question reaches the
-/// app as [`Event::ConfirmUse`]; the answer comes back through
-/// [`Confirm::answer`]. Callers that ask while a question is open share its
-/// answer.
+/// The confirmation windows, one per certificate and caller (decision H6):
+/// the person's "yes" opens a window for that certificate and that caller
+/// only. Browsers with a verified publisher share the window of their own
+/// browser; every other program asks each time. The question reaches the app
+/// as [`Event::ConfirmUse`]; the answer comes back through
+/// [`Confirm::answer`]. Callers of one slot that ask while a question is
+/// open share its answer.
 pub struct Confirm {
     window: Duration,
     ask_timeout: Duration,
@@ -83,38 +102,63 @@ impl Confirm {
         let _ = self.events.send(event);
     }
 
-    /// Whether the use of the certificate `certificate_id` (shown as
-    /// `label`) is allowed now: at once inside an open window, otherwise
-    /// after the person answers. A "no", a timeout and a failure are all
-    /// `false`.
+    /// As [`Confirm::ask_as`] for a caller the system does not name
+    /// ([`Caller::Anonymous`]): the window is per certificate.
     pub async fn ask(
         &self,
         certificate_id: &str,
         label: &str,
         program: Option<ProgramInfo>,
     ) -> bool {
+        self.ask_as(certificate_id, label, program, Caller::Anonymous)
+            .await
+    }
+
+    /// Whether the use of the certificate `certificate_id` (shown as
+    /// `label`) by `caller` is allowed now: at once inside the open window
+    /// of that certificate and caller, otherwise after the person answers.
+    /// A "no", a timeout and a failure are all `false`.
+    pub async fn ask_as(
+        &self,
+        certificate_id: &str,
+        label: &str,
+        program: Option<ProgramInfo>,
+        caller: Caller,
+    ) -> bool {
+        let slot = Slot {
+            certificate_id: certificate_id.to_owned(),
+            caller,
+        };
         let (answer, request) = {
             let Some(mut state) = self.state() else {
                 return false;
             };
-            if state
-                .open
-                .get(certificate_id)
-                .is_some_and(|until| *until > Instant::now())
-            {
+            let now = Instant::now();
+            if slot.shared() && state.open.get(&slot).is_some_and(|until| *until > now) {
                 return true;
             }
             let (sender, receiver) = oneshot::channel();
-            if let Some(pending) = state.pending.get_mut(certificate_id) {
-                pending.waiters.push(sender);
-                (receiver, pending.id)
+            let joined = if slot.shared() {
+                state
+                    .pending
+                    .iter()
+                    .find(|(_, pending)| pending.slot == slot)
+                    .map(|(id, _)| *id)
+            } else {
+                None
+            };
+            if let Some(id) = joined {
+                if let Some(pending) = state.pending.get_mut(&id) {
+                    pending.waiters.push(sender);
+                }
+                (receiver, id)
             } else {
                 state.next_id += 1;
                 let id = state.next_id;
                 state.pending.insert(
-                    certificate_id.to_owned(),
+                    id,
                     Pending {
-                        id,
+                        slot,
                         waiters: vec![sender],
                     },
                 );
@@ -130,7 +174,7 @@ impl Confirm {
         if let Ok(Ok(allowed)) = time::timeout(self.ask_timeout, answer).await {
             return allowed;
         }
-        self.close(certificate_id, request);
+        self.close(request);
         false
     }
 
@@ -140,19 +184,13 @@ impl Confirm {
         let Some(mut state) = self.state() else {
             return false;
         };
-        let Some(key) = state
-            .pending
-            .iter()
-            .find(|(_, pending)| pending.id == answer.request.0)
-            .map(|(key, _)| key.clone())
-        else {
+        let Some(pending) = state.pending.remove(&answer.request.0) else {
             return false;
         };
-        let Some(pending) = state.pending.remove(&key) else {
-            return false;
-        };
-        if answer.allow {
-            state.open.insert(key, Instant::now() + self.window);
+        if answer.allow && pending.slot.shared() {
+            let now = Instant::now();
+            state.open.retain(|_, until| *until > now);
+            state.open.insert(pending.slot, now + self.window);
         }
         drop(state);
         for waiter in pending.waiters {
@@ -172,26 +210,21 @@ impl Confirm {
         state.open.clear();
         let pending = std::mem::take(&mut state.pending);
         drop(state);
-        for (_, pending) in pending {
+        for id in pending.into_keys() {
             // The waiters' senders drop, which they read as a refusal.
             self.emit(Event::ConfirmUseClosed {
-                request: ConfirmRequestId(pending.id),
+                request: ConfirmRequestId(id),
             });
         }
     }
 
-    /// Drops the question `request` of the certificate if it is still the
-    /// open one (a timeout), and tells the app.
-    fn close(&self, certificate_id: &str, request: u64) {
+    /// Drops the question `request` if it is still open (a timeout), and
+    /// tells the app.
+    fn close(&self, request: u64) {
         let Some(mut state) = self.state() else {
             return;
         };
-        if state
-            .pending
-            .get(certificate_id)
-            .is_some_and(|pending| pending.id == request)
-        {
-            state.pending.remove(certificate_id);
+        if state.pending.remove(&request).is_some() {
             drop(state);
             self.emit(Event::ConfirmUseClosed {
                 request: ConfirmRequestId(request),
@@ -313,5 +346,101 @@ mod tests {
             request: question.id,
             allow: true,
         }));
+    }
+
+    fn chrome() -> Caller {
+        Caller::Browser {
+            publisher: "Google LLC".into(),
+            executable: "chrome.exe".into(),
+        }
+    }
+
+    fn spawn_ask(
+        confirm: &Arc<Confirm>,
+        label: &'static str,
+        caller: Caller,
+    ) -> tokio::task::JoinHandle<bool> {
+        let confirm = Arc::clone(confirm);
+        tokio::spawn(async move { confirm.ask_as("cert-1", label, None, caller).await })
+    }
+
+    #[tokio::test]
+    async fn a_browsers_window_is_not_shared_with_another_program_or_browser() {
+        let (confirm, mut received) = confirm(Duration::from_mins(10), Duration::from_secs(5));
+        let first = spawn_ask(&confirm, "ACME", chrome());
+        let question = the_question(&mut received).await;
+        assert!(confirm.answer(ConfirmUseAnswer {
+            request: question.id,
+            allow: true,
+        }));
+        assert!(first.await.unwrap());
+        // The browser goes through inside its window.
+        assert!(confirm.ask_as("cert-1", "ACME", None, chrome()).await);
+        // Another program with the same certificate is asked, and so is
+        // another browser; neither is let through by the window.
+        for caller in [
+            Caller::Program,
+            Caller::Browser {
+                publisher: "Microsoft Corporation".into(),
+                executable: "msedge.exe".into(),
+            },
+        ] {
+            let asking = spawn_ask(&confirm, "ACME", caller);
+            let other = the_question(&mut received).await;
+            assert_ne!(other.id, question.id);
+            assert!(!asking.is_finished());
+            assert!(confirm.answer(ConfirmUseAnswer {
+                request: other.id,
+                allow: false,
+            }));
+            assert!(!asking.await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_program_that_asks_while_a_browser_is_asked_gets_its_own_question() {
+        let (confirm, mut received) = confirm(Duration::from_mins(10), Duration::from_secs(5));
+        let browser = spawn_ask(&confirm, "ACME", chrome());
+        let browser_question = the_question(&mut received).await;
+        let program = spawn_ask(&confirm, "ACME", Caller::Program);
+        let program_question = the_question(&mut received).await;
+        assert_ne!(program_question.id, browser_question.id);
+        // The browser's "yes" does not release the program.
+        assert!(confirm.answer(ConfirmUseAnswer {
+            request: browser_question.id,
+            allow: true,
+        }));
+        assert!(browser.await.unwrap());
+        assert!(!program.is_finished());
+        assert!(confirm.answer(ConfirmUseAnswer {
+            request: program_question.id,
+            allow: true,
+        }));
+        assert!(program.await.unwrap());
+        // An allowed program opens no window: it is asked again.
+        let again = spawn_ask(&confirm, "ACME", Caller::Program);
+        let third = the_question(&mut received).await;
+        assert_ne!(third.id, program_question.id);
+        assert!(confirm.answer(ConfirmUseAnswer {
+            request: third.id,
+            allow: false,
+        }));
+        assert!(!again.await.unwrap());
+        // Two programs asking at once are two questions, not one shared.
+        let one = spawn_ask(&confirm, "ACME", Caller::Program);
+        let two = spawn_ask(&confirm, "ACME", Caller::Program);
+        let a = the_question(&mut received).await;
+        let b = the_question(&mut received).await;
+        assert_ne!(a.id, b.id);
+        assert!(confirm.answer(ConfirmUseAnswer {
+            request: a.id,
+            allow: true,
+        }));
+        assert!(confirm.answer(ConfirmUseAnswer {
+            request: b.id,
+            allow: false,
+        }));
+        let results = [one.await.unwrap(), two.await.unwrap()];
+        assert_eq!(results.iter().filter(|allowed| **allowed).count(), 1);
     }
 }

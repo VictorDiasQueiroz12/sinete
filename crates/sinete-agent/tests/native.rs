@@ -18,10 +18,10 @@ use sinete_agent::ipc::protocol::{
 };
 use sinete_agent::native::BoxFuture;
 use sinete_agent::native::{
-    Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse, Certificate,
-    CodeIdentity, CodeRequirement, Confirm, EndCallback, Gateway, GatewayError, GatewaySign,
-    InstallError, Installer, MemoryInstaller, Native, NativeVault, PeerError, PeerIdentity,
-    PeerPolicy, PeerUser, SyncError, SyncReport, Timing,
+    Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse, BrowserRule, Caller,
+    Certificate, CodeIdentity, CodeRequirement, Confirm, EndCallback, Gateway, GatewayError,
+    GatewaySign, InstallError, Installer, MemoryInstaller, Native, NativeVault, PeerError,
+    PeerIdentity, PeerPolicy, PeerUser, SyncError, SyncReport, Timing,
 };
 use sinete_agent::portal::{
     Algorithm, DenyReason, NativeCertificate, NativeError, NativeList, ProgramClaim, SignInput,
@@ -567,7 +567,13 @@ fn browser() -> (PeerIdentity, PeerPolicy) {
             ..CodeIdentity::default()
         }),
     };
-    (identity, PeerPolicy::Caller { user })
+    // The fake publisher is a browser for these tests; the real policy
+    // names Chrome, Edge and Firefox.
+    let browsers = vec![BrowserRule {
+        publisher: "Example Publisher".into(),
+        executable: "browser.exe".into(),
+    }];
+    (identity, PeerPolicy::Caller { user, browsers })
 }
 
 #[tokio::test]
@@ -805,6 +811,86 @@ async fn confirmation_window_asks_once_per_window() {
 }
 
 #[tokio::test]
+async fn only_a_verified_browser_shares_the_window_and_every_other_program_asks_each_time() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    let (asked, answerer) = harness.answer_confirmations(true);
+    let (browser_peer, policy) = browser();
+    let broker = Arc::new(Broker::new(
+        Arc::clone(&harness.native) as Arc<dyn Gateway>,
+        policy,
+    ));
+    let sid = browser_peer.user.clone();
+    let program = |path: Option<&str>, publisher: Option<&str>| PeerIdentity {
+        user: sid.clone(),
+        code: Some(CodeIdentity {
+            path: path.map(str::to_owned),
+            sha256: Some(random::hex(32)),
+            publisher: publisher.map(str::to_owned),
+            ..CodeIdentity::default()
+        }),
+    };
+    let sign = BrokerRequest::Sign {
+        certificate_id: "cert-1".into(),
+        algorithm: Algorithm::RsaPkcs1Sha256,
+        digest: URL_SAFE_NO_PAD.encode(bytes::<32>()),
+    };
+    let serve = |peer: PeerIdentity| {
+        let (client, server) = tokio::io::duplex(64 * 1024);
+        let broker = Arc::clone(&broker);
+        let serving = tokio::spawn(async move { broker.serve(&peer, server).await });
+        (client, serving)
+    };
+
+    // The browser is asked once and then goes through.
+    let (mut client, serving) = serve(browser_peer);
+    for _ in 0..3 {
+        let answer = call(&mut client, &sign).await;
+        assert!(
+            matches!(answer, BrokerResponse::Signature { .. }),
+            "{answer:?}"
+        );
+    }
+    assert_eq!(asked.load(Ordering::SeqCst), 1);
+    // Another program of the same user, signed by a publisher the policy
+    // does not know as a browser, is asked every time even while the
+    // browser's window is open; so is one the system could not describe
+    // and one without a verified publisher under a browser's file name.
+    let strangers = [
+        program(Some(r"C:\Users\a\tool.exe"), Some("Example Publisher")),
+        program(Some(r"C:\Users\a\browser.exe"), None),
+        PeerIdentity {
+            user: sid.clone(),
+            code: None,
+        },
+    ];
+    let mut expected = 1;
+    for stranger in strangers {
+        let (mut other, other_serving) = serve(stranger.clone());
+        for _ in 0..2 {
+            let answer = call(&mut other, &sign).await;
+            assert!(
+                matches!(answer, BrokerResponse::Signature { .. }),
+                "{stranger:?} {answer:?}"
+            );
+            expected += 1;
+            assert_eq!(asked.load(Ordering::SeqCst), expected, "{stranger:?}");
+        }
+        drop(other);
+        other_serving.await.unwrap().unwrap();
+    }
+    // And the browser's own window was not touched by any of that.
+    let answer = call(&mut client, &sign).await;
+    assert!(
+        matches!(answer, BrokerResponse::Signature { .. }),
+        "{answer:?}"
+    );
+    assert_eq!(asked.load(Ordering::SeqCst), expected);
+    drop(client);
+    serving.await.unwrap().unwrap();
+    answerer.abort();
+}
+
+#[tokio::test]
 async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
     let logs = logs::capture();
     let mut harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
@@ -838,6 +924,7 @@ async fn agent_debug_and_logs_hold_no_key_token_digest_or_signature() {
                 algorithm: Algorithm::RsaPssSha256,
                 digest: digest.clone(),
                 program: None,
+                caller: Caller::Anonymous,
             }
         ),
         format!("{:?}", harness.installer.get("cert-1")),

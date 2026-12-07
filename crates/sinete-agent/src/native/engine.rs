@@ -524,7 +524,7 @@ impl Native {
         let program = peer::program_info(request.program.as_ref());
         if !self
             .confirm
-            .ask(&request.certificate_id, &label, program)
+            .ask_as(&request.certificate_id, &label, program, request.caller)
             .await
         {
             return Err(GatewayError::Declined);
