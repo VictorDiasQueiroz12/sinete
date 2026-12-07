@@ -415,7 +415,7 @@ impl App {
         let lang = Lang::detect();
         let app = match launch {
             Launch::Demo => Self::with_client(Mode::Demo, demo_client(), lang),
-            Launch::Live { config } => match setup::profile_path(config) {
+            Launch::Live { data_dir } => match setup::profile_path(data_dir) {
                 Ok(profile) => {
                     let engine = setup::start(&profile);
                     Self::live(Some(profile), engine, lang)
@@ -1104,7 +1104,7 @@ mod tests {
         CertificateKind, CertificateSummary, ErrorInfo, NoticeLevel, PickRequestId, ProgramInfo,
         UserInfo,
     };
-    use sinete_agent::portal::{EDGE_ALPN, PROXY_USER, TOKEN_PREFIX};
+    use sinete_agent::portal::{EDGE_ALPN, PROXY_USER, Portal, TOKEN_PREFIX};
     use sinete_agent_testkit::{
         browser_client,
         console::USER_CODE,
@@ -2104,12 +2104,17 @@ mod tests {
         );
     }
 
-    /// A lab whose `agent.toml` has relative paths, as an operator would
-    /// ship it.
+    /// The usual lab: the agent's own ALPN and token prefix.
     fn lab_spec() -> LabSpec {
-        let mut spec = LabSpec::new(EDGE_ALPN, TOKEN_PREFIX);
-        spec.relative_paths = true;
-        spec
+        LabSpec::new(EDGE_ALPN, TOKEN_PREFIX)
+    }
+
+    /// The in-process engine for the lab's Sinete: its address, a data
+    /// folder and the lab's CA (which only the lab's engine takes, never
+    /// the app), with the lab's fake browser.
+    fn lab_engine(lab: &Lab) -> Result<setup::Engine, SetupError> {
+        let portal = Portal::open(lab.address(), lab.data_dir(), Some(lab.extra_ca())).unwrap();
+        setup::start_portal(portal, lab.data_dir(), &[lab.browser.path().to_path_buf()])
     }
 
     #[tokio::test]
@@ -2117,8 +2122,8 @@ mod tests {
         let mut spec = lab_spec();
         spec.console_origin = Some(lab::closed_origin().await);
         let lab = Lab::start(spec).await;
-        let engine = setup::start_with(&lab.config, &[]);
-        let mut app = App::live(Some(lab.config.clone()), engine, Lang::PtBr);
+        let engine = lab_engine(&lab);
+        let mut app = App::live(Some(lab.data_dir().to_path_buf()), engine, Lang::PtBr);
         assert!(app.setup.is_none(), "{:?}", app.setup);
         let _ = app.update(Message::Navigate(Screen::Login));
         let _ = app.update(Message::StartLogin);
@@ -2127,10 +2132,7 @@ mod tests {
         assert!(matches!(&answer, Ok(Response::Error(_))), "{answer:?}");
         let _ = app.update(Message::Replied(Call::StartLogin, answer));
         let error = app.error.clone().unwrap();
-        assert!(
-            error.contains("cannot reach the Sinete pairing service"),
-            "{error}"
-        );
+        assert!(error.contains("no connection to Sinete"), "{error}");
         assert_eq!(app.login, Login::Idle);
         assert!(app.session.is_none());
         assert_no_demo_data(&app);
@@ -2143,10 +2145,10 @@ mod tests {
 
         let lab = Lab::start(lab_spec()).await;
         let origin = lab.console.origin().to_owned();
-        let engine = setup::start_with(&lab.config, &[]).unwrap();
+        let engine = lab_engine(&lab).unwrap();
         // What the app's subscription runs.
         let mut events = Box::pin(client::events(&engine.feed));
-        let mut app = App::live(Some(lab.config.clone()), Ok(engine), Lang::PtBr);
+        let mut app = App::live(Some(lab.data_dir().to_path_buf()), Ok(engine), Lang::PtBr);
         let _ = app.update(Message::Navigate(Screen::Login));
         let _ = app.update(Message::StartLogin);
 
@@ -2188,9 +2190,9 @@ mod tests {
 
         let logs = logs::capture();
         let lab = Lab::start(lab_spec()).await;
-        let engine = setup::start_with(&lab.config, &[]).unwrap();
+        let engine = lab_engine(&lab).unwrap();
         let mut events = Box::pin(client::events(&engine.feed));
-        let mut app = App::live(Some(lab.config.clone()), Ok(engine), Lang::PtBr);
+        let mut app = App::live(Some(lab.data_dir().to_path_buf()), Ok(engine), Lang::PtBr);
         let client = app.client.clone().unwrap();
 
         // Pair.

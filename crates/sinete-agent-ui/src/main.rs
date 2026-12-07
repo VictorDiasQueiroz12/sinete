@@ -2,11 +2,11 @@
 //!
 //! Two explicit modes:
 //!
-//! - `sinete-agent-ui [--config <agent.toml>]` (the default) runs the
+//! - `sinete-agent-ui [--data-dir <folder>]` (the default) runs the
 //!   agent's portal engine in this process: pairing with the Console, the
 //!   session, and the portal in an isolated browser behind a loopback proxy.
-//!   Without `--config` the profile is read from the per-user default
-//!   location (see [`setup::default_profile`]).
+//!   Without `--data-dir` the agent's data is read from the per-user default
+//!   location (see [`setup::default_data_dir`]).
 //! - `sinete-agent-ui --demo` shows simulated data from the demo service
 //!   (macOS, Linux) or an in-memory fake (Windows), with sign-in and the
 //!   portal disabled.
@@ -84,7 +84,7 @@ fn main() -> iced::Result {
     let launch = match setup::parse_args(std::env::args_os().skip(1)) {
         Ok(launch) => launch,
         Err(error) => {
-            tracing::error!(%error, "usage: sinete-agent-ui [--demo | --config <agent.toml>]");
+            tracing::error!(%error, "usage: sinete-agent-ui [--demo | --data-dir <folder>]");
             std::process::exit(2);
         }
     };
