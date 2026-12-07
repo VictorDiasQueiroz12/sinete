@@ -200,7 +200,7 @@ const MAX_RECORDED_PATH: usize = 2048;
 
 /// The part of a request target that may be recorded: the path, without the
 /// query string and without path parameters (`;name=value` on a segment,
-/// where some servers carry the session id), cut at [`MAX_RECORDED_PATH`]
+/// where some servers carry the session id), cut at `MAX_RECORDED_PATH`
 /// bytes.
 #[must_use]
 pub fn recorded_path(target: &str) -> String {
