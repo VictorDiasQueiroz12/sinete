@@ -82,13 +82,35 @@ impl LocalAgent {
             }
             None => PortalHandler::new(portal, events.clone()),
         };
-        (
-            Self {
-                handler: Arc::new(handler),
-            },
-            EventFeed::new(events),
-        )
+        let handler = Arc::new(handler);
+        #[cfg(windows)]
+        watch_uninstall(&handler);
+        (Self { handler }, EventFeed::new(events))
     }
+}
+
+/// Each running Windows agent handles the installer's notice in its own
+/// account, where it can safely remove its CurrentUser certificates.
+#[cfg(windows)]
+fn watch_uninstall(handler: &Arc<PortalHandler>) {
+    use sinete_agent::native::WindowsInstaller;
+
+    let Some(marker) = WindowsInstaller::installation_marker() else {
+        return;
+    };
+    let handler = Arc::downgrade(handler);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let Some(agent) = handler.upgrade() else {
+                return;
+            };
+            if !marker.is_dir() {
+                let _ = agent.handle(Request::SignOut).await;
+                return;
+            }
+        }
+    });
 }
 
 /// Windows: opens the named pipe that the key storage provider's DLL
