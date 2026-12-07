@@ -21,4 +21,4 @@ executable and attested device, not by site.
 - Site filtering cannot be bypassed from the PC, and the history records
   every request.
 - PCs need the company CA and a PAC file.
-- Portals that renegotiate TLS 1.2 need BoringSSL in the edge (to validate).
+- Portals that renegotiate TLS 1.2 need a client that renegotiates: the edge uses AWS-LC's libssl (BoringSSL lineage, the same libcrypto as rustls) for the applications the pack marks `renegotiates`, in `sinete-reneg-ffi` (decision record G14).

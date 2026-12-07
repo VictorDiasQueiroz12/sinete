@@ -151,6 +151,7 @@ Integration branch `feat/agent-onboarding`, merged to `main` as a whole as `v2` 
 | S5 | App first-run screens, strings in three languages, real mode by default, launcher | 3 | after S2's event names are fixed (day 2) |
 | S6 | End to end: `portal-smoke.mjs` and the lab use the new flow, `docs/upgrade.md`, README of the agent, threat model rows | 2 | after S1 to S3 |
 | W | Windows real mode (spike first) | 3 | at once as a spike; the work after S3 |
+| S10 | Edge: connector for portals that ask for the client certificate in a TLS 1.2 renegotiation (São Paulo NFS-e), FFI crate over AWS-LC's libssl, pack field `renegotiates` (G14) | 4 | at once (touches `proxy/upstream`, a new `proxy/renegotiate.rs`, the pack, CI) |
 
 Files, by slice:
 
@@ -161,6 +162,8 @@ Files, by slice:
 - S5: `crates/sinete-agent-ui/src/{app,screens,setup,strings}.rs`, `deploy/macos-preview/launch.sh` (real is the default), `deploy/windows-preview/launch.cmd`.
 - S6: `crates/sinete-agent/tests/portal-smoke.mjs` (it starts `sinete-agent portal --sinete <address> --data-dir <tmp> --extra-ca <lab CA>` in place of `--config`; the test kit's `Lab` builds those arguments in place of writing an `agent.toml`, `crates/sinete-agent-testkit/src/lab.rs`, `tests/common/mod.rs:36`) (run by CI, job at `.github/workflows/ci.yml:364-403`; B24 says it is not run by hand), `deploy/local-sso`, `docs/upgrade.md`.
 
+- S10: `crates/sinete-reneg-ffi` (new, the only `unsafe` of the Edge, each block with a `// SAFETY:` comment); `crates/sinete-portal/src/proxy/{renegotiate,builder,request,tunnel,mod}.rs` (the connector, routing by application, a refused signature after the connection opened); `crates/sinete-packs/src/{config,apps,packs}.rs` and `packs/br-icp/pack.toml` (`renegotiates`, entry `br/sp-nfse`, draft); `crates/sinete-portal/tests/renegotiation.rs` and its fixture (Apache httpd, started by the test); `crates/sinete/tests/boundaries.rs` (the edge `sinete-portal -> sinete-reneg-ffi`); `Dockerfile`, `.github/workflows/{ci,package,release,image}.yml` (libclang), `Cargo.lock` (bindgen and three small crates, all build-time).
+
 Existing tests that must change, and why: tests that build an `agent.toml` and a device certificate (`crates/sinete-agent/tests/{cli,tunnel,portal_handler,browser_mode,service}.rs`, `portal-smoke.mjs`) change their setup to the new flow; tests that assert the proxy credentials event or a typed password (`crates/sinete-agent/tests/browser_mode.rs`, `real_browser.rs`) assert the opposite. `crates/sinete-vault` tests of `agent_session` gain a released device in their fixtures. Each pull request body names the tests it edited.
 
 Acceptance, per slice (test names are proposed; the pull request maps each):
@@ -170,9 +173,10 @@ Acceptance, per slice (test names are proposed; the pull request maps each):
 - S3: `proxy_credential_is_not_in_arguments_events_or_ui_text`; `proxy_without_credentials_gets_407`; `real_chrome_reaches_the_portal_without_a_typed_password` (the `real_browser` job, on macOS and Linux); `closing_the_browser_removes_the_profile` (existing assertion kept).
 - S4: `confirmation_page_shows_name_system_address_and_time_escaped`; `release_list_shows_only_unreleased_devices`; `no_pairing_in_any_link` (extends E13's test).
 - S5: `first_run_screen_has_one_field`; every message in section 2 has a string in the three languages (`strings` completeness test); `launcher_starts_real_mode_by_default`.
+- S10: `renegotiating_portal_is_reached_with_one_vault_signature` (the page of the protected location answers 200 after the second handshake; exactly one signature in the signer fixture; the Edge process holds no key); `renegotiating_portal_without_a_rule_gets_the_sinete_page` (no signature); `a_portal_that_renegotiates_twice_is_cut`; `a_portal_that_offers_only_tls13_is_refused`; `a_portal_that_never_asks_gets_no_signature`; `an_untrusted_portal_certificate_is_refused`; `renegotiation_is_used_only_for_marked_applications` (pack test `renegotiation_is_a_pack_field_and_only_the_sao_paulo_entry_has_it`, and routing); the boundaries test with the new edge.
 - S6: `portal-smoke.mjs` runs steps 1 to 6 with the real agent and Vault and no pre-made file; the upgrade test of E27 still passes on the new migration.
 
-Slices that need the independent security review: S1 (certificate issue, device CA key use, release authorization, the `agent_session` change) and S3 (the control channel and the credential's handling). S2 only for the key file.
+Slices that need the independent security review: S1 (certificate issue, device CA key use, release authorization, the `agent_session` change), S3 (the control channel and the credential's handling) and S10 (C code through FFI and `unsafe` on the signing path of the Edge). S2 only for the key file.
 
 Parallelism: S1, S2, S3 and the Windows spike touch different files and start at once. S4 and S5 start when their dependency is on the branch. S6 is last. Merge conflicts are expected in `docs/protocol/protocol.md` (S1, S4) and `crates/sinete-agent-testkit` (S2, S3).
 
