@@ -50,11 +50,14 @@ unsafe extern "system" {
         parameter: *const c_void,
     ) -> *mut c_void;
     fn CertCloseStore(store: *mut c_void, flags: u32) -> Bool;
-    fn CertAddEncodedCertificateToStore(
-        store: *mut c_void,
+    fn CertCreateCertificateContext(
         encoding: u32,
         encoded: *const u8,
         len: u32,
+    ) -> *const CERT_CONTEXT;
+    fn CertAddCertificateContextToStore(
+        store: *mut c_void,
+        certificate: *const CERT_CONTEXT,
         disposition: u32,
         context: *mut *const CERT_CONTEXT,
     ) -> Bool;
@@ -89,6 +92,9 @@ pub enum StoreError {
     /// The store refused a change, or the certificate is not valid.
     #[error("the certificate store refused the change")]
     Change,
+    /// A failed installation could not be fully rolled back.
+    #[error("cannot roll back the certificate store changes")]
+    Rollback,
 }
 
 /// A certificate of ours that is in `CurrentUser\My` now.
@@ -169,35 +175,43 @@ impl Drop for Store {
     }
 }
 
-/// A certificate context this module added, freed on drop.
-struct Added(*const CERT_CONTEXT);
+/// One reference to a certificate context, freed on drop.
+struct Context(*const CERT_CONTEXT);
 
-impl Drop for Added {
-    fn drop(&mut self) {
-        // SAFETY: the context came from `CertAddEncodedCertificateToStore`.
-        unsafe { CertFreeCertificateContext(self.0) };
+impl Context {
+    fn from_der(der: &[u8]) -> Result<Self, StoreError> {
+        let len = u32::try_from(der.len()).map_err(|_| StoreError::Change)?;
+        // SAFETY: DER is readable for len bytes and the API copies it.
+        let context = unsafe { CertCreateCertificateContext(X509_ASN_ENCODING, der.as_ptr(), len) };
+        Self::owned(context)
+    }
+
+    fn owned(context: *const CERT_CONTEXT) -> Result<Self, StoreError> {
+        if context.is_null() {
+            Err(StoreError::Change)
+        } else {
+            Ok(Self(context))
+        }
+    }
+
+    fn add_to(&self, store: &Store) -> Result<Self, StoreError> {
+        let mut added = ptr::null();
+        // SAFETY: both handles are live and added is a valid out pointer.
+        let ok = unsafe {
+            CertAddCertificateContextToStore(store.0, self.0, CERT_STORE_ADD_NEW, &raw mut added)
+        };
+        if ok == 0 {
+            return Err(StoreError::Change);
+        }
+        Self::owned(added)
     }
 }
 
-fn add(store: &Store, der: &[u8], disposition: u32) -> Result<Added, StoreError> {
-    let len = u32::try_from(der.len()).map_err(|_| StoreError::Change)?;
-    let mut context: *const CERT_CONTEXT = ptr::null();
-    // SAFETY: `der` is readable for `len` bytes; `context` is a valid out
-    // pointer; `store.0` is an open store.
-    let ok = unsafe {
-        CertAddEncodedCertificateToStore(
-            store.0,
-            X509_ASN_ENCODING,
-            der.as_ptr(),
-            len,
-            disposition,
-            &raw mut context,
-        )
-    };
-    if ok == 0 || context.is_null() {
-        return Err(StoreError::Change);
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: this value owns one reference, which it releases once.
+        unsafe { CertFreeCertificateContext(self.0) };
     }
-    Ok(Added(context))
 }
 
 /// Sets a property whose value is a blob of bytes.
@@ -354,6 +368,126 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID && !id.contains(char::is_control)
 }
 
+/// Changes to CA made by this install. Store contexts keep precise references
+/// to entries we added or updated so rollback touches only those entries.
+enum IntermediateChange {
+    Added(Context),
+    Owners(Context, Vec<String>),
+}
+
+impl IntermediateChange {
+    fn undo(self) -> Result<(), StoreError> {
+        match self {
+            Self::Added(context) => delete(context.0),
+            Self::Owners(context, previous) => set_owners(context.0, &previous),
+        }
+    }
+}
+
+fn install_intermediate(
+    store: &Store,
+    der: &[u8],
+    id: &str,
+    changes: &mut Vec<IntermediateChange>,
+) -> Result<(), StoreError> {
+    let mut present = false;
+    store.walk(|existing| {
+        if encoded(existing) != der {
+            return Ok(true);
+        }
+        present = true;
+        if let Some(previous) = owners(existing)
+            && !previous.iter().any(|owner| owner == id)
+        {
+            // SAFETY: existing is live and the duplicate adds one owned reference.
+            let context = Context::owned(unsafe { CertDuplicateCertificateContext(existing) })?;
+            let mut updated = previous.clone();
+            updated.push(id.to_owned());
+            set_owners(context.0, &updated)?;
+            changes.push(IntermediateChange::Owners(context, previous));
+        }
+        Ok(false)
+    })?;
+    if !present {
+        let prepared = Context::from_der(der)?;
+        set_owners(prepared.0, &[id.to_owned()])?;
+        changes.push(IntermediateChange::Added(prepared.add_to(store)?));
+    }
+    Ok(())
+}
+
+enum LeafChange {
+    Added(Context),
+    Updated(Context, String, Option<Vec<u8>>),
+}
+
+impl LeafChange {
+    fn undo(self) -> Result<(), StoreError> {
+        match self {
+            Self::Added(context) => delete(context.0),
+            Self::Updated(context, id, friendly) => {
+                let key = set_key_provider(context.0, PROVIDER_NAME, &id);
+                let name = if let Some(friendly) = friendly {
+                    set_blob(context.0, CERT_FRIENDLY_NAME_PROP_ID, &friendly)
+                } else {
+                    // SAFETY: the context is live and null removes this property.
+                    let ok = unsafe {
+                        CertSetCertificateContextProperty(
+                            context.0,
+                            CERT_FRIENDLY_NAME_PROP_ID,
+                            0,
+                            ptr::null(),
+                        )
+                    };
+                    if ok == 0 {
+                        Err(StoreError::Change)
+                    } else {
+                        Ok(())
+                    }
+                };
+                key.and(name)
+            }
+        }
+    }
+}
+
+fn install_leaf(
+    my: &Store,
+    prepared: &Context,
+    id: &str,
+    friendly: &[u8],
+) -> Result<LeafChange, StoreError> {
+    let mut updated = None;
+    my.walk(|existing| {
+        if encoded(existing) != encoded(prepared.0) {
+            return Ok(true);
+        }
+        let Some((_, previous_id)) = key_provider(existing).filter(|(p, _)| is_ours(p)) else {
+            return Err(StoreError::Change);
+        };
+        let previous_name = get_bytes(existing, CERT_FRIENDLY_NAME_PROP_ID);
+        // SAFETY: existing is live and the duplicate adds one owned reference.
+        let context = Context::owned(unsafe { CertDuplicateCertificateContext(existing) })?;
+        if id != previous_id {
+            set_key_provider(existing, PROVIDER_NAME, id)?;
+        }
+        if let Err(error) = set_blob(existing, CERT_FRIENDLY_NAME_PROP_ID, friendly) {
+            if id != previous_id && set_key_provider(existing, PROVIDER_NAME, &previous_id).is_err()
+            {
+                return Err(StoreError::Rollback);
+            }
+            return Err(error);
+        }
+        updated = Some(LeafChange::Updated(context, previous_id, previous_name));
+        Ok(false)
+    })?;
+    if let Some(change) = updated {
+        Ok(change)
+    } else {
+        prepared.add_to(my).map(LeafChange::Added)
+    }
+}
+
 impl CertificateStore {
     /// The store of the current user.
     #[must_use]
@@ -397,62 +531,44 @@ impl CertificateStore {
     /// # Errors
     ///
     /// [`StoreError::Change`] if the id or the chain is not valid or a
-    /// store refuses.
+    /// store refuses. [\`StoreError::Rollback\`] if a partial install cannot
+    /// be fully undone.
     pub fn install(&self, id: &str, label: &str, chain: &[Vec<u8>]) -> Result<(), StoreError> {
         let (leaf, intermediates) = chain.split_first().ok_or(StoreError::Change)?;
         if !valid_id(id) || chain.iter().any(Vec::is_empty) {
             return Err(StoreError::Change);
         }
         let my = Store::open("MY").map_err(|_| StoreError::Change)?;
+        let prepared = Context::from_der(leaf)?;
+        set_key_provider(prepared.0, PROVIDER_NAME, id)?;
         let friendly: Vec<u8> = ffi::wide(label)
             .into_iter()
             .flat_map(u16::to_le_bytes)
             .collect();
-        let mut updated = false;
-        my.walk(|existing| {
-            if encoded(existing) != leaf {
-                return Ok(true);
-            }
-            if !key_provider(existing).is_some_and(|(provider, _)| is_ours(&provider)) {
-                return Err(StoreError::Change);
-            }
-            set_key_provider(existing, PROVIDER_NAME, id)?;
-            set_blob(existing, CERT_FRIENDLY_NAME_PROP_ID, &friendly)?;
-            updated = true;
-            Ok(false)
-        })?;
-        if !updated {
-            let context = add(&my, leaf, CERT_STORE_ADD_NEW)?;
-            set_key_provider(context.0, PROVIDER_NAME, id)?;
-            set_blob(context.0, CERT_FRIENDLY_NAME_PROP_ID, &friendly)?;
+        set_blob(prepared.0, CERT_FRIENDLY_NAME_PROP_ID, &friendly)?;
+        if intermediates.is_empty() {
+            return install_leaf(&my, &prepared, id, &friendly).map(drop);
         }
 
-        if intermediates.is_empty() {
-            return Ok(());
-        }
         let ca = Store::open("CA").map_err(|_| StoreError::Change)?;
-        for der in intermediates {
-            let mut present = false;
-            ca.walk(|existing| {
-                if encoded(existing) != der.as_slice() {
-                    return Ok(true);
-                }
-                present = true;
-                // Only an intermediate we added has an owner list.
-                if let Some(mut list) = owners(existing)
-                    && !list.iter().any(|owner| owner == id)
-                {
-                    list.push(id.to_owned());
-                    set_owners(existing, &list)?;
-                }
-                Ok(false)
-            })?;
-            if !present {
-                let added = add(&ca, der, CERT_STORE_ADD_NEW)?;
-                set_owners(added.0, &[id.to_owned()])?;
+        // Add the tagged leaf first so the restart cleanup can discover its
+        // id even if the process exits during an intermediate insertion.
+        let leaf = install_leaf(&my, &prepared, id, &friendly)?;
+        let mut changes = Vec::new();
+        let result = intermediates
+            .iter()
+            .try_for_each(|der| install_intermediate(&ca, der, id, &mut changes));
+        if result.is_err() {
+            let mut rolled_back = true;
+            for change in changes.into_iter().rev() {
+                rolled_back &= change.undo().is_ok();
+            }
+            // Keep the leaf discoverable if any intermediate could not be undone.
+            if !rolled_back || leaf.undo().is_err() {
+                return Err(StoreError::Rollback);
             }
         }
-        Ok(())
+        result
     }
 
     /// Removes the certificate with key name `id` from `CurrentUser\My`,
@@ -497,7 +613,12 @@ impl CertificateStore {
 fn delete(context: *const CERT_CONTEXT) -> Result<(), StoreError> {
     // SAFETY: `context` is a live context from an enumeration. The delete
     // call frees the reference it is given, so it gets a duplicate.
-    let ok = unsafe { CertDeleteCertificateFromStore(CertDuplicateCertificateContext(context)) };
+    let duplicate = unsafe { CertDuplicateCertificateContext(context) };
+    if duplicate.is_null() {
+        return Err(StoreError::Change);
+    }
+    // SAFETY: the non-null reference was just duplicated and deletion consumes it.
+    let ok = unsafe { CertDeleteCertificateFromStore(duplicate) };
     if ok == 0 {
         Err(StoreError::Change)
     } else {
@@ -522,10 +643,11 @@ pub(crate) fn intermediate_present(der: &[u8]) -> bool {
 #[cfg(test)]
 pub(crate) fn with_foreign_leaf(der: &[u8], check: impl FnOnce()) {
     let my = Store::open("MY").unwrap();
-    let foreign = add(&my, der, CERT_STORE_ADD_NEW).unwrap();
+    let foreign = Context::from_der(der).unwrap();
     let provider = "Microsoft Software Key Storage Provider";
     let container = "Existing local key";
     set_key_provider(foreign.0, provider, container).unwrap();
+    let _added = foreign.add_to(&my).unwrap();
     check();
     let mut found = false;
     my.walk(|context| {

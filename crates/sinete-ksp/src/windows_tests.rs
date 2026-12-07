@@ -445,6 +445,37 @@ fn a_leaf_with_a_foreign_key_binding_survives_install_and_remove() {
 }
 
 #[test]
+fn a_partial_chain_install_removes_its_additions_and_keeps_existing_entries() {
+    let pki = pki();
+    let other = self::pki();
+    let id = random_id();
+    let second = random_id();
+    let store = CertificateStore::new();
+    store
+        .install(&id, "Existing", &[pki.leaf_der.clone(), pki.ca_der.clone()])
+        .unwrap();
+
+    let chain = [
+        other.leaf_der,
+        pki.ca_der.clone(),
+        other.ca_der.clone(),
+        b"invalid DER".to_vec(),
+    ];
+    assert!(store.install(&second, "Partial", &chain).is_err());
+    assert!(!store::intermediate_present(&other.ca_der));
+    assert!(
+        store
+            .installed()
+            .unwrap()
+            .iter()
+            .all(|item| item.id != second)
+    );
+    assert!(store::intermediate_present(&pki.ca_der));
+    store.remove(&id).unwrap();
+    assert!(!store::intermediate_present(&pki.ca_der));
+}
+
+#[test]
 fn the_store_installs_replaces_and_removes_with_their_intermediates() {
     let pki = pki();
     let (second_der, _) = leaf(&pki.issuer, "Sinete KSP test second leaf");
