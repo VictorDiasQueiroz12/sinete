@@ -16,6 +16,8 @@ use crate::usage::{store, view};
 
 pub(crate) const CERTIFICATE_PATH: &str = "/certificates/{id}/usage";
 pub(crate) const USER_PATH: &str = "/admin/users/{id}/certificate-usage";
+/// The `user_id` of a rule for everyone admitted to the organization.
+pub(super) const ORGANIZATION: &str = "organization";
 
 pub(crate) fn routes() -> Router<Arc<Console>> {
     Router::new()
@@ -94,6 +96,10 @@ async fn save(
             {
                 return Err(AuthError::Input);
             }
+            let user_id = match user_id.as_str() {
+                ORGANIZATION => None,
+                id => Some(Uuid::parse_str(id).map_err(|_| AuthError::Input)?),
+            };
             store::add(
                 &mut tx,
                 &admin,

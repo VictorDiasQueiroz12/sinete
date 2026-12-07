@@ -22,6 +22,7 @@ pub(super) fn panel(
                 h2 id="usage-target" { (page.target_name) }
                 p class="usage-notice" {
                     "Uma regra publicada por um administrador passa a valer na hora, sem segunda aprovação, e continua valendo quando o certificado for renovado. "
+                    "Escolha \"Todos os usuários da organização\" para que qualquer pessoa admitida pelo SSO use este certificado no portal. "
                     "Um cadastro A3 serve apenas como referência e fica fora deste editor."
                 }
                 @if !can_submit {
@@ -156,7 +157,8 @@ fn add_form(scope: Scope, page: &Page, applications: &[Application]) -> Markup {
         };
         return html! { p class="usage-unavailable" { (reason) } };
     }
-    if page.candidates.is_empty() || applications.is_empty() {
+    let everyone = matches!(scope, Scope::Certificate(_));
+    if (page.candidates.is_empty() && !everyone) || applications.is_empty() {
         let reason = if applications.is_empty() {
             "Nenhum portal disponível para proposta."
         } else {
@@ -173,6 +175,9 @@ fn add_form(scope: Scope, page: &Page, applications: &[Application]) -> Markup {
                 (candidate_label)
                 select name=(candidate_field) required {
                     option value="" disabled selected { "Selecione uma opção" }
+                    @if matches!(scope, Scope::Certificate(_)) {
+                        option value=(super::routes::ORGANIZATION) { "Todos os usuários da organização" }
+                    }
                     @for candidate in &page.candidates {
                         option value=(candidate.id) { (candidate.label) }
                     }

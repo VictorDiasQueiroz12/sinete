@@ -248,7 +248,8 @@ impl CustodySigner {
         let authorized: Option<bool> = sqlx::query_scalar(
             "SELECT confirmation = 'provider_session' OR
                     (confirmation = 'verified_mfa' AND COALESCE($5 > pg_catalog.clock_timestamp(), FALSE))
-             FROM custody.lock_a1_usage_rule($1,$2,$3,$4) WHERE revision = $6",
+             FROM custody.lock_a1_usage_rule($1,$2,$3,$4) WHERE revision = $6
+             ORDER BY 1 DESC LIMIT 1",
         )
         .bind(session.organization_id)
         .bind(session.user_id)
@@ -368,15 +369,24 @@ async fn list_certificate_page(
                      THEN cert.certificate_intermediates END AS certificate_intermediates,
                 (grant_row.confirmation = 'provider_session'
                  OR COALESCE($5 > pg_catalog.transaction_timestamp(), FALSE)) AS eligible
-         FROM custody.a1_usage_grants AS grant_row
-         JOIN custody.vault_a1_inventory AS cert
-           ON cert.organization_id = grant_row.organization_id
-          AND cert.id = grant_row.certificate_id
-         WHERE grant_row.organization_id = $1 AND grant_row.user_id = $2
-           AND grant_row.application_id = $3 AND grant_row.version_id IS NULL
-           AND grant_row.active AND grant_row.revision > 0
-           AND ($4::uuid IS NULL OR grant_row.certificate_id > $4)
-         ORDER BY grant_row.certificate_id LIMIT $7",
+         FROM custody.vault_a1_inventory AS cert
+         JOIN LATERAL (
+             -- The person's own rule or the organization's (user_id NULL):
+             -- the one that authorizes now, the person's own first.
+             SELECT g.revision, g.confirmation
+             FROM custody.a1_usage_grants AS g
+             WHERE g.organization_id = cert.organization_id AND g.certificate_id = cert.id
+               AND g.application_id = $3 AND g.version_id IS NULL
+               AND g.active AND g.revision > 0
+               AND (g.user_id = $2 OR g.user_id IS NULL)
+             ORDER BY (g.confirmation = 'provider_session'
+                       OR COALESCE($5 > pg_catalog.transaction_timestamp(), FALSE)) DESC,
+                      (g.user_id IS NOT NULL) DESC, g.revision DESC
+             LIMIT 1
+         ) AS grant_row ON TRUE
+         WHERE cert.organization_id = $1
+           AND ($4::uuid IS NULL OR cert.id > $4)
+         ORDER BY cert.id LIMIT $7",
     )
     .bind(session.organization_id)
     .bind(session.user_id)

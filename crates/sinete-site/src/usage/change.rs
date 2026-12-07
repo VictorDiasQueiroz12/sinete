@@ -8,7 +8,8 @@ use crate::usage::confirmation::Confirmation;
 pub(super) enum Change {
     Add {
         certificate_id: Uuid,
-        user_id: Uuid,
+        /// A user id, or `organization` for everyone admitted to it.
+        user_id: String,
         application_id: String,
         #[serde(default)]
         confirmation: Confirmation,
