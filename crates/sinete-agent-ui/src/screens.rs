@@ -22,8 +22,8 @@ use sinete_agent::ipc::protocol::{
 use crate::app::{App, Connection, Login, Message, OpenPortal, PortalView, Screen};
 use crate::clock;
 use crate::fonts::{BOLD, MONO, REGULAR, SEMIBOLD};
-use crate::mark::{Glyph, Surface, icon, mark};
-use crate::strings::{Lang, Strings, fill};
+use crate::mark::{self, Glyph, Surface};
+use crate::strings::{self, Lang, Strings};
 use crate::theme;
 
 type El<'a> = Element<'a, Message>;
@@ -238,7 +238,7 @@ impl App {
         .padding([5, 10])
         .style(theme::pill_on_ink(colors));
         let top = row![
-            mark(22.0, Surface::Dark),
+            mark::mark(22.0, Surface::Dark),
             label("sinete", 16.0, BOLD, Color::WHITE),
             space::horizontal(),
             pill,
@@ -349,7 +349,7 @@ impl App {
         let (token_value, token_color) = running(status.edge_connected);
         let check_row = |glyph: Glyph, color: Color, name: &'static str, value: &'static str| {
             row![
-                icon(glyph, 18.0, color),
+                mark::icon(glyph, 18.0, color),
                 text(name).size(13).width(Length::Fill),
                 label(value, 13.0, REGULAR, theme::MUTED),
             ]
@@ -463,7 +463,7 @@ impl App {
                     format!(
                         "{} · {}",
                         s.resume,
-                        fill(s.resume_in, "minutes", &minutes.to_string())
+                        strings::fill(s.resume_in, "minutes", &minutes.to_string())
                     )
                 }
                 None => s.resume.to_owned(),
@@ -503,7 +503,7 @@ impl App {
             return label(s.connecting, 13.0, REGULAR, theme::MUTED);
         };
         let mut content = column![label(
-            fill(s.usage_period, "days", &report.period_days.to_string()),
+            strings::fill(s.usage_period, "days", &report.period_days.to_string()),
             13.0,
             REGULAR,
             theme::MUTED
@@ -540,7 +540,7 @@ impl App {
                         label(
                             format!(
                                 "{} · {} {last}",
-                                fill(s.usage_count, "count", &entry.count.to_string()),
+                                strings::fill(s.usage_count, "count", &entry.count.to_string()),
                                 s.usage_last,
                             ),
                             12.0,
@@ -621,7 +621,7 @@ impl App {
                             format!(
                                 "{} · {}",
                                 s.session_label,
-                                fill(
+                                strings::fill(
                                     s.session_expires,
                                     "time",
                                     &self.session_left(Instant::now()).unwrap_or_default()
@@ -750,7 +750,8 @@ impl App {
             .style(theme::outlined_on_ink)
             .on_press(Message::Navigate(Screen::Status));
         let mut main = column![
-            row![mark(44.0, Surface::Dark), space::horizontal(), back].align_y(Alignment::Center),
+            row![mark::mark(44.0, Surface::Dark), space::horizontal(), back]
+                .align_y(Alignment::Center),
         ]
         .spacing(28)
         .padding(pad(40.0, 28.0, 24.0, 28.0));
@@ -760,7 +761,7 @@ impl App {
 
         if let Some(user) = self.status.as_ref().and_then(|st| st.user.as_ref()) {
             main = main.push(label(
-                fill(s.logged_in_as, "name", &user.display_name),
+                strings::fill(s.logged_in_as, "name", &user.display_name),
                 22.0,
                 BOLD,
                 Color::WHITE,
@@ -812,7 +813,7 @@ impl App {
                 let secs = remaining.unwrap_or(0);
                 Some(
                     row![
-                        icon(Glyph::Clock, 16.0, theme::ON_INK_MUTED),
+                        mark::icon(Glyph::Clock, 16.0, theme::ON_INK_MUTED),
                         label(s.login_waiting, 13.0, REGULAR, theme::ON_INK_MUTED),
                         label(
                             format!("{:02}:{:02}", secs / 60, secs % 60),
@@ -862,7 +863,7 @@ impl App {
             container(
                 row![
                     text(s.login_open_browser).size(15).font(SEMIBOLD),
-                    icon(Glyph::External, 16.0, Color::WHITE),
+                    mark::icon(Glyph::External, 16.0, Color::WHITE),
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
@@ -895,7 +896,7 @@ impl App {
     fn view_picker(&self, s: &'static Strings) -> El<'_> {
         let Some(pick) = &self.pick else {
             return column![
-                container(mark(40.0, Surface::Light)).padding(pad(32.0, 20.0, 0.0, 20.0)),
+                container(mark::mark(40.0, Surface::Light)).padding(pad(32.0, 20.0, 0.0, 20.0)),
                 container(label(s.picker_none, 14.0, REGULAR, theme::MUTED)).padding(20),
                 container(
                     button(text(s.back).size(14).font(SEMIBOLD))
@@ -920,7 +921,11 @@ impl App {
             body = body.push(
                 container(
                     checkbox(self.remember)
-                        .label(fill(s.picker_remember, "program", &pick.program.name))
+                        .label(strings::fill(
+                            s.picker_remember,
+                            "program",
+                            &pick.program.name,
+                        ))
                         .size(18)
                         .spacing(10)
                         .text_size(13)
@@ -934,7 +939,7 @@ impl App {
         body = body.push(
             container(
                 row![
-                    icon(Glyph::Lock, 16.0, theme::TEXT_SOFT),
+                    mark::icon(Glyph::Lock, 16.0, theme::TEXT_SOFT),
                     label(s.picker_note, 12.0, REGULAR, theme::TEXT_SOFT),
                 ]
                 .spacing(10),
@@ -1007,7 +1012,7 @@ impl App {
                         format!(
                             "{kind} · {} · {}",
                             candidate.document,
-                            fill(
+                            strings::fill(
                                 s.picker_expires,
                                 "date",
                                 &clock::short_date(self.lang, &candidate.not_after)
@@ -1051,7 +1056,7 @@ fn view_credentials<'a>(s: &'static Strings, open: &'a OpenPortal) -> El<'a> {
         field(s.portal_password, groups.into()),
         label(s.portal_password_hint, 12.0, REGULAR, theme::MUTED),
         label(
-            fill(s.portal_proxy, "address", &open.proxy_address),
+            strings::fill(s.portal_proxy, "address", &open.proxy_address),
             12.0,
             MONO,
             theme::MUTED
@@ -1072,7 +1077,7 @@ fn view_assurance(s: &'static Strings) -> El<'static> {
                 container(
                     row![
                         text(s.assurance_open).size(14).font(SEMIBOLD),
-                        icon(Glyph::External, 16.0, Color::WHITE),
+                        mark::icon(Glyph::External, 16.0, Color::WHITE),
                     ]
                     .spacing(8)
                     .align_y(Alignment::Center),
@@ -1095,9 +1100,9 @@ fn view_assurance(s: &'static Strings) -> El<'static> {
 fn view_picker_header<'a>(s: &'static Strings, pick: &'a PickRequest) -> El<'a> {
     let publisher: El<'a> = match &pick.program.publisher {
         Some(publisher) => row![
-            icon(Glyph::Check, 14.0, theme::OK.0),
+            mark::icon(Glyph::Check, 14.0, theme::OK.0),
             label(
-                fill(s.picker_signed_by, "publisher", publisher),
+                strings::fill(s.picker_signed_by, "publisher", publisher),
                 13.0,
                 REGULAR,
                 theme::OK.0
@@ -1107,7 +1112,7 @@ fn view_picker_header<'a>(s: &'static Strings, pick: &'a PickRequest) -> El<'a> 
         .align_y(Alignment::Center)
         .into(),
         None => row![
-            icon(Glyph::Cross, 14.0, theme::BLOCKED.0),
+            mark::icon(Glyph::Cross, 14.0, theme::BLOCKED.0),
             label(s.picker_unsigned, 13.0, SEMIBOLD, theme::BLOCKED.0),
         ]
         .spacing(6)
@@ -1118,12 +1123,12 @@ fn view_picker_header<'a>(s: &'static Strings, pick: &'a PickRequest) -> El<'a> 
         column![
             label(s.picker_eyebrow.to_uppercase(), 11.0, MONO, theme::LINK),
             row![
-                container(icon(Glyph::Document, 24.0, theme::INK))
+                container(mark::icon(Glyph::Document, 24.0, theme::INK))
                     .center(48)
                     .style(theme::tile),
                 column![
                     label(
-                        fill(s.picker_wants, "program", &pick.program.name),
+                        strings::fill(s.picker_wants, "program", &pick.program.name),
                         17.0,
                         BOLD,
                         theme::INK

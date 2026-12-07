@@ -20,7 +20,8 @@
 //! 3. Glob imports (see [`glob_imports`]): none, except `use super::*` in test
 //!    code, `use Enum::*`, and `pub use child::*` next to `mod child;`.
 //! 4. Free functions imported by name and called bare (see
-//!    [`bare_function_calls`]): call them through their module.
+//!    [`bare_function_calls`]): call them through their module, except the
+//!    framework constructors on [`FUNCTION_EXEMPT`].
 //! 5. Uppercase hex literals (see [`uppercase_hex_literals`]): `0xff`, not
 //!    `0xFF`.
 //!
@@ -378,46 +379,87 @@ fn glob_imports(path: &str, contents: &str) -> usize {
 /// Words that are not names in a `use` statement.
 const USE_KEYWORDS: &[&str] = &["use", "pub", "crate", "self", "super", "as", "in"];
 
-/// The identifiers of `text`, each with whether `::` follows it.
-fn identifiers(text: &str) -> Vec<(&str, bool)> {
-    let mut found = Vec::new();
-    let mut start: Option<usize> = None;
-    for (at, c) in text
-        .char_indices()
-        .chain(std::iter::once((text.len(), ' ')))
-    {
-        let is_ident = c.is_alphanumeric() || c == '_';
-        match (start, is_ident) {
-            (None, true) => start = Some(at),
-            (Some(from), false) => {
-                found.push((&text[from..at], text[at..].trim_start().starts_with("::")));
-                start = None;
+/// Module prefixes whose functions are written bare by universal convention
+/// and are not counted by the bare-call rule, with the reason. A function
+/// imported from one of these modules, or from a submodule of it, is exempt;
+/// the same name imported from any other module is counted.
+const FUNCTION_EXEMPT: &[(&str, &str)] = &[
+    (
+        "axum::routing",
+        "route constructors (`get`, `post`, `put`, `delete`, `patch`, `any`, `on`) are written \
+         bare in every axum router",
+    ),
+    (
+        "iced::widget",
+        "widget constructors (`button`, `column`, `text`, ...) are written bare in every iced \
+         view",
+    ),
+];
+
+/// The full path and the name in scope of each leaf of the use tree `tree`,
+/// whose leaves hang under `prefix` (empty or ending in `::`). The name is the
+/// last path segment, or the alias after `as`.
+fn flatten_use_tree(tree: &str, prefix: &str, out: &mut Vec<(String, String)>) {
+    let mut depth: usize = 0;
+    let mut start = 0;
+    let mut items = Vec::new();
+    for (at, c) in tree.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                items.push(&tree[start..at]);
+                start = at + 1;
             }
             _ => {}
         }
     }
-    found
+    items.push(&tree[start..]);
+    for item in items.into_iter().map(str::trim).filter(|i| !i.is_empty()) {
+        if let (Some(open), Some(close)) = (item.find('{'), item.rfind('}'))
+            && open < close
+        {
+            let head = item[..open].trim().trim_end_matches("::");
+            flatten_use_tree(&item[open + 1..close], &format!("{prefix}{head}::"), out);
+            continue;
+        }
+        let (path, alias) = match item.split_once(" as ") {
+            Some((path, alias)) => (path.trim(), Some(alias.trim())),
+            None => (item, None),
+        };
+        let name = alias.unwrap_or_else(|| path.rsplit("::").next().unwrap_or(path));
+        out.push((format!("{prefix}{path}"), name.to_string()));
+    }
+}
+
+/// Whether the function imported from `path` is on [`FUNCTION_EXEMPT`].
+fn is_exempt_function(path: &str) -> bool {
+    FUNCTION_EXEMPT.iter().any(|(module, _)| {
+        path.strip_prefix(module)
+            .is_some_and(|rest| rest.starts_with("::"))
+    })
 }
 
 /// The lowercase names a `use` statement brings into scope: its last path
-/// segments, or the alias after `as`. Modules are in the list too, as a
-/// module and a function look alike in a `use`; the call check tells them
-/// apart, since nothing calls a module.
-fn imported_names(statement: &str) -> Vec<&str> {
-    let tokens = identifiers(statement);
-    let mut names = Vec::new();
-    for (at, (name, before_separator)) in tokens.iter().enumerate() {
-        if *before_separator || USE_KEYWORDS.contains(name) {
-            continue;
-        }
-        if tokens.get(at + 1).is_some_and(|(next, _)| *next == "as") {
-            continue;
-        }
-        if name.starts_with(|c: char| c.is_ascii_lowercase()) {
-            names.push(*name);
-        }
-    }
-    names
+/// segments, or the alias after `as`, except the ones imported from a
+/// [`FUNCTION_EXEMPT`] module. Modules are in the list too, as a module and a
+/// function look alike in a `use`; the call check tells them apart, since
+/// nothing calls a module.
+fn imported_names(statement: &str) -> Vec<String> {
+    let rest = strip_visibility(statement.trim());
+    let rest = rest.strip_prefix("use ").unwrap_or(rest);
+    let rest = rest.trim().trim_end_matches(';').trim();
+    let mut leaves = Vec::new();
+    flatten_use_tree(rest, "", &mut leaves);
+    leaves
+        .into_iter()
+        .filter(|(_, name)| {
+            !USE_KEYWORDS.contains(&name.as_str())
+                && name.starts_with(|c: char| c.is_ascii_lowercase())
+        })
+        .filter(|(path, _)| !is_exempt_function(path))
+        .map(|(_, name)| name)
+        .collect()
 }
 
 /// The number of calls of the bare function `name` in `line`: not a path
@@ -445,15 +487,16 @@ fn bare_calls(line: &str, name: &str) -> usize {
 /// after other tokens on its line. Known misses: functions called with a
 /// turbofish (`name::<T>(..)`), functions passed as values (`map(name)`),
 /// functions brought in by a glob, an import in test code called from non-test
-/// code (impossible) and macro-generated calls. Widget constructors of a
-/// framework (`text(..)`, `button(..)`) count like any function.
+/// code (impossible) and macro-generated calls. Functions imported from a
+/// module on [`FUNCTION_EXEMPT`] (iced widget and axum route constructors) are
+/// not counted.
 fn bare_function_calls(path: &str, contents: &str) -> usize {
     if !is_source(path) {
         return 0;
     }
     let lines = non_test_lines(contents);
     let (statements, in_use) = scan_uses(&lines);
-    let names: BTreeSet<&str> = statements
+    let names: BTreeSet<String> = statements
         .iter()
         .flat_map(|statement| imported_names(&statement.text))
         .collect();
@@ -820,8 +863,18 @@ fn bare_calls_of_imported_functions_are_counted() {
             2,
         ),
         (
-            "use axum::routing::{get, post};\nfn f() { r.route(P, get(a)).route(Q, post(b)); }\n",
+            "use other::routing::{get, post};\nfn f() { r.route(P, get(a)).route(Q, post(b)); }\n",
             2,
+        ),
+        ("use a::widget::text;\nfn f() { text(1); }\n", 1),
+        (
+            "use iced::widget::{button, text};\nuse crate::view::{text as label};\n\
+             fn f() { button(1); label(2); }\n",
+            1,
+        ),
+        (
+            "use iced::{widget::{column, text}, Element};\nuse crate::text;\nfn f() { column(1); text(2); }\n",
+            1,
         ),
         (
             "use std::mem::swap as exchange;\nfn f() { exchange(a, b); swap(c, d); }\n",
@@ -835,6 +888,40 @@ fn bare_calls_of_imported_functions_are_counted() {
     ] {
         assert_eq!(bare_function_calls(SRC, src), expected, "{src}");
     }
+}
+
+#[test]
+fn framework_constructors_are_not_counted() {
+    for src in [
+        "use axum::routing::get;\nfn f() { r.route(P, get(a)); }\n",
+        "use axum::routing::{get, post};\nfn f() { r.route(P, get(a)).route(Q, post(b)); }\n",
+        "use axum::{Router, routing::{get, on}};\nfn f() { get(a); on(b, c); }\n",
+        "use axum::routing::{any, delete, patch, put};\nfn f() { any(a); delete(b); patch(c); put(d); }\n",
+        "use iced::widget::{button, column, text};\nfn f() { column([text(1), button(2)]); }\n",
+        "use iced::widget::{self, scrollable};\nfn f() { scrollable(widget::text(1)); }\n",
+        "use iced::widget::canvas::stroke;\nfn f() { stroke(1); }\n",
+        "use iced::widget::text as label;\nfn f() { label(1); }\n",
+    ] {
+        assert_eq!(bare_function_calls(SRC, src), 0, "{src}");
+    }
+    for module in ["axum::routing", "iced::widget"] {
+        assert!(is_exempt_function(&format!("{module}::name")));
+        assert!(is_exempt_function(&format!("{module}::sub::name")));
+        assert!(!is_exempt_function(module));
+        assert!(!is_exempt_function(&format!("{module}_x::name")));
+    }
+    assert!(!is_exempt_function("axum::extract::get"));
+    assert!(!is_exempt_function("iced::window::open"));
+}
+
+#[test]
+fn exempt_functions_have_reasons_and_are_sorted() {
+    assert!(
+        FUNCTION_EXEMPT
+            .iter()
+            .all(|(module, reason)| { module.contains("::") && !reason.is_empty() })
+    );
+    assert!(FUNCTION_EXEMPT.windows(2).all(|pair| pair[0].0 < pair[1].0));
 }
 
 #[test]

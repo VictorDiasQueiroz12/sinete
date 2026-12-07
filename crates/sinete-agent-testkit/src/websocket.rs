@@ -8,15 +8,12 @@
 
 use std::io;
 
-use aws_lc_rs::{
-    digest::{SHA1_FOR_LEGACY_USE_ONLY, digest},
-    rand,
-};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::TcpStream,
-};
+use aws_lc_rs::digest::{self, SHA1_FOR_LEGACY_USE_ONLY};
+use aws_lc_rs::rand;
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpStream;
 
 /// Appended to the key before hashing, by RFC 6455 section 1.3.
 const GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -44,7 +41,7 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 /// The `Sec-WebSocket-Accept` value a server answers to `key`.
 pub fn accept_value(key: &str) -> String {
-    STANDARD.encode(digest(
+    STANDARD.encode(digest::digest(
         &SHA1_FOR_LEGACY_USE_ONLY,
         format!("{key}{GUID}").as_bytes(),
     ))

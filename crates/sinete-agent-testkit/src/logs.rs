@@ -1,9 +1,7 @@
 //! Capture of every `tracing` line a test binary writes.
 
-use std::{
-    io,
-    sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError},
-};
+use std::io;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use tracing_subscriber::fmt::MakeWriter;
 
