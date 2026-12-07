@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 
 use sinete_keys::a1::LocalA1Vault;
 
-use super::{CustodyConfig, MAX_DATABASE_MAX_CONNECTIONS, pool_options, store};
+use super::{CustodyConfig, MAX_DATABASE_MAX_CONNECTIONS, store};
 
 pub(crate) struct Storage {
     pub(super) db: PgPool,
@@ -28,7 +28,7 @@ impl Storage {
                 "invalid custody database_max_connections",
             ));
         }
-        let pool = pool_options(config);
+        let pool = super::pool_options(config);
         let config = config.clone();
         let (options, vault) = tokio::task::spawn_blocking(move || {
             let url = Zeroizing::new(
