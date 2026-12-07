@@ -8,8 +8,8 @@ use serde::Deserialize;
 use url::Url;
 use uuid::Uuid;
 
-use crate::Installation;
 use crate::login::oidc::OidcFiles;
+use crate::{AgentConfig, Installation};
 
 /// Connections in the custody database pool unless configured otherwise.
 const DEFAULT_DATABASE_MAX_CONNECTIONS: u32 = 10;
@@ -63,6 +63,10 @@ pub struct CustodyConfig {
     /// the `[vault.custody]` table.
     #[serde(skip)]
     pub installation: Installation,
+    /// The `[vault.agent]` table, copied in by [`crate::run`]. Never read from
+    /// the `[vault.custody]` table.
+    #[serde(skip)]
+    pub agent: Option<AgentConfig>,
 }
 
 impl CustodyConfig {

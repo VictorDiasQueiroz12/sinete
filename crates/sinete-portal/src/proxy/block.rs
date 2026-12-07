@@ -97,6 +97,8 @@ pub enum BlockReason {
     SessionInvalid,
     /// The certificate use needs a recent identity confirmation.
     AssuranceRequired,
+    /// The device is paired but an administrator has not released it.
+    DeviceNotReleased,
     /// The vault allows no certificate for this user and portal.
     NoCertificate,
     /// The vault (or the session verifier) could not be reached.
@@ -129,6 +131,7 @@ impl BlockPage {
             BlockReason::SessionMissing => "Entre no Sinete",
             BlockReason::SessionInvalid => "Sessão expirada",
             BlockReason::AssuranceRequired => "Confirme sua identidade",
+            BlockReason::DeviceNotReleased => "Computador aguardando liberação",
             BlockReason::NoCertificate => "Nenhum certificado liberado",
             BlockReason::VaultUnavailable => "Sinete indisponível",
             BlockReason::InvalidChoice => "Escolha inválida",
@@ -162,6 +165,10 @@ impl BlockPage {
             BlockReason::AssuranceRequired => {
                 "O certificado liberado para este portal exige uma confirmação recente. \
                  Confirme sua identidade pelo SSO conforme a orientação do agente e recarregue o portal."
+            }
+            BlockReason::DeviceNotReleased => {
+                "Este computador está pareado, mas um administrador ainda não o liberou. \
+                 Peça a liberação na página Computadores do Sinete."
             }
             BlockReason::NoCertificate => {
                 "Nenhum certificado da empresa está liberado para você neste portal agora. Se \

@@ -18,6 +18,8 @@ struct Pack {
 #[derive(Deserialize)]
 struct Application {
     id: String,
+    #[serde(default)]
+    name: String,
     hosts: Vec<String>,
     status: ReleaseStatus,
 }
@@ -30,8 +32,24 @@ enum ReleaseStatus {
     Draft,
 }
 
-/// Portal host to application id, for the hosts a pack exposes.
-pub struct PortalHosts(HashMap<String, String>);
+/// An application a pack exposes: its id, the name a person sees and the first
+/// of its hosts, which is where "open portal" goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExposedApplication {
+    /// The application id, such as `br/ecac`.
+    pub id: String,
+    /// The display name. The id when the pack gives none.
+    pub name: String,
+    /// The first host of the application, lower case, with no trailing dot.
+    pub host: String,
+}
+
+/// Portal host to application id, for the hosts a pack exposes, and the
+/// exposed applications in the pack's order.
+pub struct PortalHosts {
+    hosts: HashMap<String, String>,
+    applications: Vec<ExposedApplication>,
+}
 
 impl PortalHosts {
     /// Parses a pack, optionally limited to the selected application ids.
@@ -64,6 +82,7 @@ impl PortalHosts {
             ));
         }
         let mut hosts = HashMap::new();
+        let mut applications = Vec::new();
         let mut known_hosts = HashSet::new();
         let mut ids = HashSet::new();
         for app in pack.applications {
@@ -89,6 +108,7 @@ impl PortalHosts {
                 && selected
                     .as_mut()
                     .is_none_or(|selected| selected.remove(app.id.as_str()));
+            let mut first_host = None;
             for host in app.hosts {
                 let host = host.strip_suffix('.').unwrap_or(&host).to_ascii_lowercase();
                 if !host.contains('.')
@@ -105,8 +125,20 @@ impl PortalHosts {
                     return Err(invalid());
                 }
                 if exposed {
+                    first_host.get_or_insert_with(|| host.clone());
                     hosts.insert(host, app.id.clone());
                 }
+            }
+            if let Some(host) = first_host {
+                applications.push(ExposedApplication {
+                    name: if app.name.is_empty() {
+                        app.id.clone()
+                    } else {
+                        app.name
+                    },
+                    id: app.id,
+                    host,
+                });
             }
         }
         if selected.is_some_and(|remaining| !remaining.is_empty()) {
@@ -115,19 +147,28 @@ impl PortalHosts {
                 "application_ids names an application that the pack does not have",
             ));
         }
-        Ok(Self(hosts))
+        Ok(Self {
+            hosts,
+            applications,
+        })
+    }
+
+    /// The exposed applications, in the order the pack lists them.
+    #[must_use]
+    pub fn applications(&self) -> &[ExposedApplication] {
+        &self.applications
     }
 
     /// Whether any exposed host belongs to `app`.
     #[must_use]
     pub fn exposes_application(&self, app: &str) -> bool {
-        self.0.values().any(|id| id == app)
+        self.hosts.values().any(|id| id == app)
     }
 
     /// Whether `host` is exposed for exactly `app`.
     #[must_use]
     pub fn allows(&self, app: &str, host: &str) -> bool {
-        self.0.get(host).is_some_and(|id| id == app)
+        self.hosts.get(host).is_some_and(|id| id == app)
     }
 }
 
@@ -151,6 +192,43 @@ mod tests {
 
     fn ids(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| (*value).to_owned()).collect()
+    }
+
+    #[test]
+    fn exposed_applications_keep_the_pack_order_name_and_first_host() {
+        let pack = r#"
+            [[application]]
+            id = "br/second"
+            name = "Second"
+            hosts = ["B.example.gov.br.", "c.example.gov.br"]
+            status = "confirmed"
+
+            [[application]]
+            id = "br/draft"
+            name = "Draft"
+            hosts = ["d.example.gov.br"]
+            status = "draft"
+
+            [[application]]
+            id = "br/nameless"
+            hosts = ["e.example.gov.br"]
+            status = "active"
+        "#;
+        let all = PortalHosts::parse(pack, None).unwrap();
+        let listed: Vec<_> = all
+            .applications()
+            .iter()
+            .map(|app| (app.id.as_str(), app.name.as_str(), app.host.as_str()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("br/second", "Second", "b.example.gov.br"),
+                ("br/nameless", "br/nameless", "e.example.gov.br"),
+            ]
+        );
+        let selected = PortalHosts::parse(pack, Some(&ids(&["br/nameless"]))).unwrap();
+        assert_eq!(selected.applications().len(), 1);
     }
 
     #[test]

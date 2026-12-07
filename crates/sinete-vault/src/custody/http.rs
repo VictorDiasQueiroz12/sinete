@@ -112,6 +112,12 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
                     .route_layer(middleware::from_fn_with_state(Some(Peer::Gateway), authorize_peer))
                     .layer(middleware::from_fn(login_http::harden)),
             )
+            // The discovery document is public and cacheable, so it has its own
+            // headers and does not pass through `harden`.
+            .merge(
+                login_pairing_http::discovery_routes()
+                    .route_layer(middleware::from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
+            )
             // Device pairing (plan 0003, L9): the agent's machine endpoints and
             // the page's form, for the same peer and with the same headers.
             .merge(

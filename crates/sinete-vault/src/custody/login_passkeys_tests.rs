@@ -66,6 +66,7 @@ fn router_with_permits(mount: &TestMount, with_login: bool, approval_permits: us
         login: with_login.then(|| Arc::new(LoginSlot::default())),
         login_permits: Arc::new(Semaphore::new(2)),
         approval_permits: Arc::new(Semaphore::new(approval_permits)),
+        agent: None,
     });
     http::router(state)
 }

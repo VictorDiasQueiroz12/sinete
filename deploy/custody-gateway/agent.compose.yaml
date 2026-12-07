@@ -18,6 +18,11 @@ services:
         target: /etc/sinete/vault.toml
     volumes:
       - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/applications.toml:/etc/sinete/packs/pack.toml:ro
+      # device-ca.crt and device-ca.key (the Vault signs device certificates with
+      # the key; the certificate is the one edge/devices/ca.crt holds), and the
+      # public edge-ca.crt and portal-ca.crt the discovery document serves. Only
+      # the Vault mounts this directory.
+      - ${SINETE_CUSTODY_STATE:?Set the absolute directory of provisioned files}/agent:/run/sinete-agent:ro
 
   edge:
     image: ${SINETE_CUSTODY_IMAGE:?Set the Sinete release image}
@@ -105,6 +110,14 @@ configs:
       gateway_client_ca = "/run/sinete/client-ca.crt"
       application_pack = "/etc/sinete/packs/pack.toml"
       application_ids = ${SINETE_CUSTODY_AGENT_APP_IDS:?Set a TOML array of exact application IDs}
+
+      [vault.agent]
+      edge_address = "${SINETE_CUSTODY_HOST}:${SINETE_CUSTODY_EDGE_PORT:-443}"
+      edge_ca = "/run/sinete-agent/edge-ca.crt"
+      portal_ca = "/run/sinete-agent/portal-ca.crt"
+      portal_url = "${SINETE_CUSTODY_PORTAL_URL:?Set the https URL of the portal an agent opens by default}"
+      device_ca_cert = "/run/sinete-agent/device-ca.crt"
+      device_ca_key = "/run/sinete-agent/device-ca.key"
 
   agent_edge:
     content: |

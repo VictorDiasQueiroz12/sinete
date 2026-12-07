@@ -3,6 +3,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use url::Url;
 
+use super::PortalInfo;
+
 /// Where the engine reports [`PortalEvent`]s. Unbounded so that the engine
 /// never waits for, nor drops an event because of, a slow consumer; a
 /// dropped receiver only discards the events. Every operation reports a
@@ -40,6 +42,20 @@ pub enum PortalEvent {
         /// The Console's confirmation page.
         confirmation_uri: Url,
     },
+    /// The Edge knows this computer, but an administrator has not released
+    /// it: nothing can be opened on it yet. The person asks an
+    /// administrator; the agent checks again by itself.
+    DeviceNotReleased,
+    /// This computer is released, but no portal is available for this
+    /// person yet.
+    NoPortals,
+    /// The portals this person may open on this computer. One means the
+    /// app opens it at once; several mean the person picks.
+    Portals(Vec<PortalInfo>),
+    /// The Sinete's certificates no longer match what this computer stored
+    /// when it was paired. The stored settings were dropped; the person
+    /// pairs again, which fetches them anew.
+    SecurityChanged,
     /// The Edge refused a tunnel with this HTTP status.
     Denied {
         /// HTTP status of the refusal.
@@ -57,16 +73,17 @@ pub enum PortalEvent {
 /// user and is not a credential on its own.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingCode {
-    pub(super) device_id: String,
+    pub(super) device_name: String,
     pub(super) user_code: String,
     pub(super) verification_uri: Url,
 }
 
 impl PairingCode {
-    /// Device identifier shown next to the code.
+    /// The computer's name shown next to the code, as the approval page
+    /// shows it.
     #[must_use]
-    pub fn device_id(&self) -> &str {
-        &self.device_id
+    pub fn device_name(&self) -> &str {
+        &self.device_name
     }
 
     /// Code to compare on the verification page (`XXXXX-XXXXX`).
@@ -100,11 +117,12 @@ mod tests {
         let session = Session {
             token: Arc::new(String::from(token).into()),
             until: tokio::time::Instant::now() + Duration::from_secs(60),
+            device_id: "pc-1".into(),
         };
         let uri = Url::parse("https://console.example.test/devices").unwrap();
         let events = [
             PortalEvent::PairingCode(PairingCode {
-                device_id: "pc-1".into(),
+                device_name: "Ana's Mac".into(),
                 user_code: "ABCDE-FGHJK".into(),
                 verification_uri: uri.clone(),
             }),
@@ -117,6 +135,10 @@ mod tests {
             PortalEvent::AssuranceRequired {
                 confirmation_uri: uri,
             },
+            PortalEvent::DeviceNotReleased,
+            PortalEvent::NoPortals,
+            PortalEvent::Portals(Vec::new()),
+            PortalEvent::SecurityChanged,
             PortalEvent::Denied { status: 403 },
             PortalEvent::BrowserStarted,
             PortalEvent::BrowserClosed,
