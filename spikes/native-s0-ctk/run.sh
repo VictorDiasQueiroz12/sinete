@@ -154,7 +154,7 @@ sec "Chrome against a TLS server that requires a client certificate"
 CHROME="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 if [ -x "$CHROME" ]; then
   "$CHROME" --version | tee -a "$OUT/summary.txt"
-  POL='{"pattern":"https://127.0.0.1:8443","filter":{"ISSUER":{"CN":"Sinete S0 Intermediate"}}}'
+  POL='{"pattern":"https://127.0.0.1:8443","filter":{}}'
   sudo mkdir -p "/Library/Managed Preferences"
   python3 - "$POL" "$W/com.google.Chrome.plist" <<'PY'
 import plistlib,sys
@@ -169,9 +169,11 @@ PY
     --virtual-time-budget=5000 --dump-dom chrome://policy > "$OUT/chrome-policy.html" 2>/dev/null
   grep -o -i 'AutoSelectCertificateForUrls[^<]*' "$OUT/chrome-policy.html" | head -3 | tee -a "$OUT/summary.txt"
   ls -la "/Library/Managed Preferences/" 2>&1 | tee -a "$OUT/summary.txt"
-  for ver in tls1_3 tls1_2; do
+  for ver in tls1_3-none tls1_3-root tls1_2-none tls1_2-root; do
+    v=${ver%%-*}; cas=${ver##*-}
+    if [ "$cas" = root ]; then CAFLAG="-CAfile $W/roots.pem"; else CAFLAG="-verifyCAfile $W/roots.pem"; fi
     echo "--- server $ver" | tee -a "$OUT/summary.txt"
-    "$OSSL" s_server -accept 8443 -"$ver" -cert "$W/srv.pem" -key "$W/srv.key" -CAfile "$W/roots.pem" \
+    "$OSSL" s_server -accept 8443 -"$v" -cert "$W/srv.pem" -key "$W/srv.key" $CAFLAG \
       -Verify 3 -verify_return_error -www -msg > "$OUT/server-$ver.txt" 2>&1 &
     SPID=$!
     sleep 2
