@@ -895,6 +895,11 @@ impl App {
                 false,
             ),
             Some(NativeState::Ready) => ((s.native_state_ready, Tone::Ok), None, true),
+            Some(NativeState::ComponentMissing) => (
+                (s.native_state_component, Tone::Bad),
+                Some(s.native_component_hint),
+                false,
+            ),
             Some(NativeState::Unreachable) => (
                 (s.native_state_unreachable, Tone::Bad),
                 Some(s.native_unreachable_hint),

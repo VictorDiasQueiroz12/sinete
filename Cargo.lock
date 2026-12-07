@@ -5293,6 +5293,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sinete-agent-testkit",
+ "sinete-ksp",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -5402,6 +5403,15 @@ dependencies = [
 [[package]]
 name = "sinete-ksp"
 version = "0.1.0-alpha.8"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "rcgen",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
 
 [[package]]
 name = "sinete-packs"

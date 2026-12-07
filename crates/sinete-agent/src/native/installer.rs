@@ -61,6 +61,15 @@ pub enum InstallError {
 /// exactly those from [`Installer::installed`], and never touches a trust
 /// setting or a root.
 pub trait Installer: Send + Sync + 'static {
+    /// Whether the operating system's component that serves the
+    /// certificates is there (the Windows provider is registered).
+    /// When it is not, the engine installs nothing
+    /// and reports [`NativeState::ComponentMissing`](crate::ipc::protocol::NativeState).
+    /// The default is `true`.
+    fn component_ready(&self) -> bool {
+        true
+    }
+
     /// The certificates this installer holds now.
     ///
     /// # Errors
@@ -93,6 +102,7 @@ pub trait Installer: Send + Sync + 'static {
 pub struct MemoryInstaller {
     items: Mutex<Vec<Certificate>>,
     refuse: Mutex<bool>,
+    component_missing: Mutex<bool>,
 }
 
 impl fmt::Debug for MemoryInstaller {
@@ -116,6 +126,7 @@ impl MemoryInstaller {
         Self {
             items: Mutex::new(certificates),
             refuse: Mutex::new(false),
+            component_missing: Mutex::new(false),
         }
     }
 
@@ -140,6 +151,13 @@ impl MemoryInstaller {
             .cloned()
     }
 
+    /// Makes the system's component "missing" (or there again).
+    pub fn set_component_missing(&self, missing: bool) {
+        if let Ok(mut flag) = self.component_missing.lock() {
+            *flag = missing;
+        }
+    }
+
     /// Makes every later change fail (or work again): the store "refuses".
     pub fn refuse_changes(&self, refuse: bool) {
         if let Ok(mut flag) = self.refuse.lock() {
@@ -157,6 +175,10 @@ impl MemoryInstaller {
 }
 
 impl Installer for MemoryInstaller {
+    fn component_ready(&self) -> bool {
+        self.component_missing.lock().is_ok_and(|missing| !*missing)
+    }
+
     fn installed(&self) -> Result<Vec<InstalledCertificate>, InstallError> {
         Ok(self
             .items()?

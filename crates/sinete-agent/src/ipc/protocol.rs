@@ -304,6 +304,9 @@ pub enum NativeState {
     Unreachable,
     /// The macOS token extension needs to be enabled in System Settings.
     MacOsExtensionDisabled,
+    /// The Windows key storage provider is not installed or registered.
+    /// The person has to install Sinete again.
+    ComponentMissing,
 }
 
 /// One certificate of the native list, for the app's screen.
