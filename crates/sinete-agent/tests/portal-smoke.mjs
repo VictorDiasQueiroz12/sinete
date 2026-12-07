@@ -171,6 +171,7 @@ function fetchLocal(url, ca, { method = 'GET', headers = {}, body, servername } 
     else if (method === 'POST') sent['Content-Length'] = '0';
     const options = { method, headers: sent, ca, lookup: pinLocal, agent: false, timeout: 20000 };
     if (servername) options.servername = servername;
+    lastRequest = method + ' ' + new URL(url).pathname;
     const req = httpsRequest(url, options, response => {
       const chunks = [];
       response.on('data', chunk => chunks.push(chunk));
@@ -184,6 +185,7 @@ function fetchLocal(url, ca, { method = 'GET', headers = {}, body, servername } 
     req.end(body);
   });
 }
+let lastRequest = 'none';
 const sessionCookie = '__Host-sinete-session';
 const challengeCookie = '__Host-sinete-oidc';
 function decodeEntities(text) {
@@ -939,7 +941,8 @@ try {
     ['POST', '/auth/oidc/login?x=1'], ['GET', '/auth/oidc/callback/']]) {
     status(await member.send(path, { method, json: method === 'POST' ? {} : undefined }), 404, method + ' ' + path + ' reaches no upstream');
   }
-  status(await fetchLocal(new URL('/login', origin), material.ca, { headers: { Host: 'evil.example.test' } }), 421,
+  // The TLS name stays the public one (the Host header would otherwise set it).
+  status(await fetchLocal(new URL('/login', origin), material.ca, { headers: { Host: 'evil.example.test' }, servername: publicHost }), 421,
     'a Host that is not the public authority is refused');
   status(await member.send('/auth/oidc/login', { method: 'POST', headers: { 'Content-Type': 'text/plain' } }), 415,
     'a sign-in with a media type no browser form sends is refused');
@@ -1190,8 +1193,9 @@ try {
   out('PASS administrator history names the portal host, A1 version and computer of the latest use');
   out('smoke: ' + assertions + ' assertions passed');
 } catch (error) {
-  const message = error instanceof assert.AssertionError ? error.message.split('\n')[0] : (error.code ?? error.message.split('\n')[0]);
-  console.error('Smoke failed at ' + phase + ': ' + redact(message));
+  const message = error instanceof assert.AssertionError ? error.message.split('\n')[0]
+    : [error.code, error.message.split('\n')[0]].filter(Boolean).join(' ');
+  console.error('Smoke failed at ' + phase + ': ' + redact(message) + ' (last request: ' + lastRequest + ')');
   console.error(redact(scriptLog.join(', ')));
   for (const [name, text] of diagnosticStreams) {
     const lines = text().split('\n').filter(line => /warn|error|fail|denied|refus|unavailable|invalid/i.test(line)).slice(-12);
