@@ -129,28 +129,36 @@ impl Fixture {
 
     /// A native grant for `certificate`, for the person or, with `None`, the
     /// whole organization.
-    async fn grant(&self, certificate: Uuid, person: Option<Uuid>, confirmation: &str) {
-        sqlx::query(
+    async fn grant(&self, certificate: Uuid, person: Option<Uuid>, confirmation: &str) -> Uuid {
+        sqlx::query_scalar(
             "INSERT INTO custody.native_use_grants
                (organization_id, user_id, certificate_id, confirmation, active, revision)
-             VALUES ($1, $2, $3, $4, TRUE, 1)",
+             VALUES ($1, $2, $3, $4, TRUE, 1) RETURNING id",
         )
         .bind(self.organization)
         .bind(person)
         .bind(certificate)
         .bind(confirmation)
-        .execute(&self.h.pool)
+        .fetch_one(&self.h.pool)
         .await
-        .unwrap();
+        .unwrap()
     }
 
-    /// The id `list` gives for this certificate at grant revision `revision`.
-    fn id_at(&self, revision: i64) -> String {
-        format!(
-            "nat.{}.{}.{revision}",
-            self.cert.simple(),
-            self.version.simple()
+    /// A selection for this certificate at the requested revision, including
+    /// when there is no grant and the Vault must reject it.
+    async fn id_at(&self, revision: i64) -> String {
+        let grant = sqlx::query_scalar(
+            "SELECT id FROM custody.native_use_grants
+             WHERE certificate_id = $1 AND (user_id = $2 OR user_id IS NULL)
+             ORDER BY active DESC, (user_id IS NOT NULL) DESC LIMIT 1",
         )
+        .bind(self.cert)
+        .bind(self.user)
+        .fetch_optional(&self.h.pool)
+        .await
+        .unwrap()
+        .unwrap_or_else(Uuid::now_v7);
+        native_id(self.cert, self.version, grant, revision)
     }
 
     /// The person's confirmation of their identity, valid for five minutes.
@@ -186,6 +194,15 @@ impl Fixture {
         let body = Signing::new(&self.token, "PC-1", certificate_id, algorithm, digest).body();
         machine(&self.h, &self.app, SIGN, &body).await
     }
+}
+
+fn native_id(cert: Uuid, version: Uuid, grant: Uuid, revision: i64) -> String {
+    format!(
+        "nat.{}.{}.{}.{revision}",
+        cert.simple(),
+        version.simple(),
+        grant.simple()
+    )
 }
 
 fn unix_now() -> i64 {
@@ -405,11 +422,12 @@ async fn native_list_returns_only_certificates_with_a_native_grant(pool: PgPool)
         .await
         .unwrap();
     let (second, second_version) = add_certificate(&f.h, f.organization, "Second A1").await;
-    f.grant(second, None, "verified_mfa").await;
+    let second_grant = f.grant(second, None, "verified_mfa").await;
     let first_list = f.list().await.json();
     let certificates = first_list["certificates"].as_array().unwrap();
     assert_eq!(certificates.len(), 2);
-    let first = certificates.iter().find(|c| c["id"] == f.id_at(1)).unwrap();
+    let expected = f.id_at(1).await;
+    let first = certificates.iter().find(|c| c["id"] == expected).unwrap();
     assert_eq!(first["label"], "Fixture A1");
     assert_eq!(first["ready"], true);
     assert!(first["not_after"].as_i64().unwrap() > unix_now());
@@ -423,7 +441,7 @@ async fn native_list_returns_only_certificates_with_a_native_grant(pool: PgPool)
     );
     let org_wide = certificates
         .iter()
-        .find(|c| c["id"] == format!("nat.{}.{}.1", second.simple(), second_version.simple()))
+        .find(|c| c["id"] == native_id(second, second_version, second_grant, 1))
         .unwrap();
     // `verified_mfa` is not met until the person confirmed their identity.
     assert_eq!(org_wide["ready"], false);
@@ -581,7 +599,7 @@ async fn native_sign_signs_all_six_schemes_and_verifies_with_the_public_key(pool
     ];
     for (algorithm, hash, verify_as) in cases {
         let to_sign = aws_lc_rs::digest::digest(hash, message);
-        let reply = f.sign(&f.id_at(1), algorithm, to_sign.as_ref()).await;
+        let reply = f.sign(&f.id_at(1).await, algorithm, to_sign.as_ref()).await;
         assert_eq!(reply.status, StatusCode::OK, "{algorithm}");
         let signature = URL_SAFE_NO_PAD
             .decode(reply.json()["signature"].as_str().unwrap())
@@ -601,7 +619,7 @@ async fn native_sign_refuses_wrong_digest_length_and_unknown_scheme(pool: PgPool
     let f = fixture(pool).await;
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "provider_session").await;
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
     for (algorithm, length) in [
         ("rsa-pss-sha384", 32),
         ("rsa-pkcs1-sha256", 48),
@@ -640,7 +658,7 @@ async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;
     let digest = sha256_of(b"no grant");
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
     assert!(!reply.body.contains("signature"));
 
@@ -656,18 +674,18 @@ async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
     .execute(&f.h.pool)
     .await
     .unwrap();
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
 
     // A grant of the wrong revision, and a withdrawn one, are refused too.
     f.grant(f.cert, Some(f.user), "provider_session").await;
-    let reply = f.sign(&f.id_at(2), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(2).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
     sqlx::query("UPDATE custody.native_use_grants SET active = FALSE")
         .execute(&f.h.pool)
         .await
         .unwrap();
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
 
     // Each denial is a ledger event with its reason and no host.
@@ -685,7 +703,7 @@ async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
             .is_empty()
     );
     // A certificate version that is not the current one is its own reason.
-    let stale = format!("nat.{}.{}.1", f.cert.simple(), Uuid::now_v7().simple());
+    let stale = native_id(f.cert, Uuid::now_v7(), Uuid::now_v7(), 1);
     let reply = f.sign(&stale, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "certificate_version");
 }
@@ -700,7 +718,7 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "verified_mfa").await;
     let digest = sha256_of(b"needs confirmation");
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "confirmation_required");
     let denials = f.events_of(EventKind::PolicyDenied).await;
     let denial = &denials[0];
@@ -709,7 +727,7 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
     assert_eq!(denial.get("usage_audience"), Some("person"));
 
     f.confirm_identity().await;
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(reply.status, StatusCode::OK);
 
     // The confirmation lapses, and the grant is refused again.
@@ -722,7 +740,7 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
     .execute(&f.h.pool)
     .await
     .unwrap();
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "confirmation_required");
 
     // A session that has ended is not a session at all.
@@ -731,7 +749,9 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::OK
     );
     sqlx::query("UPDATE custody.agent_sessions SET revoked_at = clock_timestamp()")
@@ -739,7 +759,9 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::UNAUTHORIZED
     );
 }
@@ -755,7 +777,9 @@ async fn the_personal_grant_wins_even_when_only_the_organization_grant_is_ready(
     let certificate = &listing["certificates"][0];
     assert_eq!(certificate["ready"], false);
     let id = certificate["id"].as_str().unwrap();
-    let reply = f.sign(id, "rsa-pss-sha256", &sha256_of(b"personal grant")).await;
+    let reply = f
+        .sign(id, "rsa-pss-sha256", &sha256_of(b"personal grant"))
+        .await;
     assert_eq!(denied_reason(&reply), "confirmation_required");
 }
 
@@ -774,7 +798,10 @@ async fn native_sign_locks_only_the_preferred_grant(pool: PgPool) {
         .await
         .unwrap();
     let digest = sha256_of(b"only the selected grant is locked");
-    assert_eq!(f.sign(id, "rsa-pss-sha256", &digest).await.status, StatusCode::OK);
+    assert_eq!(
+        f.sign(id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::OK
+    );
     sqlx::query("SELECT id FROM custody.native_use_grants WHERE user_id IS NOT NULL FOR UPDATE")
         .fetch_one(&mut *edit)
         .await
@@ -787,12 +814,41 @@ async fn native_sign_locks_only_the_preferred_grant(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn withdrawing_a_grant_invalidates_its_id_even_at_the_same_effective_revision(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    f.grant(f.cert, None, "provider_session").await;
+
+    let before = f.list().await.json();
+    let id = before["certificates"][0]["id"].as_str().unwrap();
+    sqlx::query("UPDATE custody.native_use_grants SET active = FALSE WHERE user_id = $1")
+        .bind(f.user)
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+    let after = f.list().await.json();
+    assert_ne!(before["list_revision"], after["list_revision"]);
+    let new_id = after["certificates"][0]["id"].as_str().unwrap();
+    assert_ne!(id, new_id);
+    let digest = sha256_of(b"grant identity");
+    assert_eq!(
+        denied_reason(&f.sign(id, "rsa-pss-sha256", &digest).await),
+        "native_grant"
+    );
+    assert_eq!(
+        f.sign(new_id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_refuses_a_replayed_or_stale_proof(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "provider_session").await;
     let digest = sha256_of(b"replay");
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
 
     // The same request twice: the second is a replay.
     let signing = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
@@ -819,7 +875,7 @@ async fn native_sign_refuses_a_replayed_or_stale_proof(pool: PgPool) {
         match tamper {
             0 => body["digest"] = json!(URL_SAFE_NO_PAD.encode(&other_digest)),
             1 => body["algorithm"] = json!("rsa-pkcs1-sha256"),
-            2 => body["certificate_id"] = json!(f.id_at(2)),
+            2 => body["certificate_id"] = json!(f.id_at(2).await),
             _ => body["program"] = json!({"path": "/bin/other", "sha256": "", "publisher": ""}),
         }
         let reply = machine(&f.h, &f.app, SIGN, &body).await;
@@ -864,7 +920,7 @@ async fn native_sign_refuses_a_proof_by_another_devices_key(pool: PgPool) {
     f.grant(f.cert, Some(f.user), "provider_session").await;
     let second_token = pair(&f.h, &f.app, &f.person, "PC-2").await;
     let digest = sha256_of(b"another key");
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
 
     // PC-1's session and name, PC-2's key.
     let mut signing = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
@@ -907,11 +963,11 @@ async fn native_sign_is_refused_when_the_organization_has_native_off(pool: PgPoo
     f.grant(f.cert, Some(f.user), "provider_session").await;
     let digest = sha256_of(b"off");
     // No setting at all.
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_off");
     // Explicitly off.
     f.set_native_use(false).await;
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_off");
     assert!(
         f.list().await.json()["certificates"]
@@ -930,7 +986,9 @@ async fn native_sign_is_refused_when_the_organization_has_native_off(pool: PgPoo
     // On: the same grant signs.
     f.set_native_use(true).await;
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::OK
     );
 }
@@ -944,7 +1002,7 @@ async fn ledger_event_has_person_device_certificate_scheme_digest_hash_time_and_
     f.grant(f.cert, None, "provider_session").await;
     let digest = sha256_of(b"audited");
     let before = unix_now();
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
     let mut signing = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
     let program_hash = "b".repeat(64);
     signing.program = Some([
@@ -1017,7 +1075,7 @@ async fn signature_is_released_only_after_commit(pool: PgPool) {
     .await
     .unwrap();
     let digest = sha256_of(b"no event, no signature");
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     // The ledger refused the event: no signature left, and nothing of the
     // signature's transaction stayed behind (not the budget, not the nonce).
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1075,7 +1133,7 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
         }
     };
     let digest = sha256_of(b"budget");
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
 
     // Sixty a minute: the sixtieth is the last.
     fill(59, 0).await;
@@ -1122,10 +1180,12 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
 async fn rule_follows_the_certificate_across_renewal(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;
-    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let grant = f.grant(f.cert, Some(f.user), "provider_session").await;
     let digest = sha256_of(b"renewal");
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::OK
     );
 
@@ -1145,7 +1205,7 @@ async fn rule_follows_the_certificate_across_renewal(pool: PgPool) {
     .unwrap();
 
     // The old selection names a version that is gone.
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "certificate_version");
     // The list names the new version under the same grant, with no new grant,
     // and the new selection signs.
@@ -1153,10 +1213,7 @@ async fn rule_follows_the_certificate_across_renewal(pool: PgPool) {
     let certificates = listed["certificates"].as_array().unwrap();
     assert_eq!(certificates.len(), 1);
     let new_id = certificates[0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        new_id,
-        format!("nat.{}.{}.1", f.cert.simple(), renewed.simple())
-    );
+    assert_eq!(new_id, native_id(f.cert, renewed, grant, 1));
     assert_eq!(
         f.sign(&new_id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
@@ -1206,7 +1263,7 @@ async fn migration_converts_or_marks_portal_rules_as_decided(pool: PgPool) {
             .is_empty()
     );
     let reply = f
-        .sign(&f.id_at(1), "rsa-pss-sha256", &sha256_of(b"inert"))
+        .sign(&f.id_at(1).await, "rsa-pss-sha256", &sha256_of(b"inert"))
         .await;
     assert_eq!(denied_reason(&reply), "native_grant");
     let rules: Vec<(String, i64, bool)> = sqlx::query_as(
@@ -1330,7 +1387,7 @@ async fn pruning_removes_spent_nonces_and_old_counters_only(pool: PgPool) {
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "provider_session").await;
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &sha256_of(b"prune"))
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &sha256_of(b"prune"))
             .await
             .status,
         StatusCode::OK

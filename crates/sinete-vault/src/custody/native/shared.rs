@@ -48,24 +48,27 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 }
 
 /// The certificate a signature names: its id, the version the caller saw and
-/// the revision of the grant the caller saw.
+/// the identity and revision of the grant the caller saw.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Selected {
     pub(super) id: Uuid,
     pub(super) version: Uuid,
+    pub(super) grant: Uuid,
     pub(super) revision: i64,
 }
 
 impl Selected {
     pub(super) fn parse(value: &str) -> Option<Self> {
         let (id, rest) = value.strip_prefix(CERTIFICATE_PREFIX)?.split_once('.')?;
-        let (version, revision) = rest.split_once('.')?;
-        if id.len() != 32 || version.len() != 32 {
+        let (version, rest) = rest.split_once('.')?;
+        let (grant, revision) = rest.split_once('.')?;
+        if id.len() != 32 || version.len() != 32 || grant.len() != 32 {
             return None;
         }
         let selection = Self {
             id: Uuid::parse_str(id).ok()?,
             version: Uuid::parse_str(version).ok()?,
+            grant: Uuid::parse_str(grant).ok()?,
             revision: revision.parse().ok()?,
         };
         (selection.revision > 0 && selection.reference() == value).then_some(selection)
@@ -73,9 +76,10 @@ impl Selected {
 
     pub(super) fn reference(self) -> String {
         format!(
-            "{CERTIFICATE_PREFIX}{}.{}.{}",
+            "{CERTIFICATE_PREFIX}{}.{}.{}.{}",
             self.id.simple(),
             self.version.simple(),
+            self.grant.simple(),
             self.revision
         )
     }
@@ -92,6 +96,7 @@ mod tests {
         let selected = Selected {
             id: Uuid::now_v7(),
             version: Uuid::now_v7(),
+            grant: Uuid::now_v7(),
             revision: 3,
         };
         let reference = selected.reference();

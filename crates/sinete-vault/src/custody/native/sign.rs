@@ -10,6 +10,7 @@ use sinete_keys::a1::{
     CertificateContext, LocalA1Vault, SignRequest as LocalSignRequest, SignatureScheme,
 };
 use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
 
 use super::budget;
 use super::proof::{self, Access, Proof, Session};
@@ -91,6 +92,8 @@ struct StoredKey {
 /// The grant the signature is judged by, read from the locked row.
 #[derive(sqlx::FromRow)]
 struct Rule {
+    /// The identity of the grant, independent of its revision.
+    id: Uuid,
     /// Whether the grant names the whole organization rather than the person.
     organization: bool,
     /// The grant's current revision.
@@ -313,7 +316,7 @@ async fn allow(
 
     // Judge by the grant the list prefers and hold that row until commit.
     let rule = match locked_rule(&mut tx, session, selected).await? {
-        Some(rule) if rule.revision == selected.revision => rule,
+        Some(rule) if rule.id == selected.grant && rule.revision == selected.revision => rule,
         _ => {
             let failure = Failure::Denied("native_grant");
             return Err(deny(tx, facts, None, "native_grant", failure).await);
@@ -350,7 +353,7 @@ async fn locked_rule(
     selected: Selected,
 ) -> Result<Option<Rule>, Failure> {
     sqlx::query_as(
-        "SELECT g.organization, g.revision,
+        "SELECT g.id, g.organization, g.revision,
                 (g.confirmation = 'provider_session'
                  OR COALESCE($4 > pg_catalog.clock_timestamp(), FALSE)) AS authorized
          FROM custody.lock_preferred_native_use_rule($1, $2, $3) AS g",

@@ -21,7 +21,7 @@ const MAX_LIST_CHAIN_BYTES: i64 = 256 * 1024;
 #[derive(Serialize)]
 pub(in crate::custody) struct Entry {
     /// Opaque: binds the certificate, its current version and the grant's
-    /// revision. What `sign` takes back.
+    /// identity and revision. What `sign` takes back.
     id: String,
     /// The name the person sees.
     label: String,
@@ -70,6 +70,7 @@ pub(in crate::custody) struct Listing {
 struct ListedRow {
     id: Uuid,
     version_id: Uuid,
+    grant_id: Uuid,
     revision: i64,
     label: String,
     certificate_der: Vec<u8>,
@@ -93,6 +94,7 @@ impl ListedRow {
             id: Selected {
                 id: self.id,
                 version: self.version_id,
+                grant: self.grant_id,
                 revision: self.revision,
             }
             .reference(),
@@ -193,7 +195,7 @@ async fn list_certificates(
 ) -> Result<Vec<Entry>, Failure> {
     let now = u64::try_from(shared::now_seconds()).map_err(shared::unavailable)?;
     let rows: Vec<ListedRow> = sqlx::query_as(
-        "SELECT cert.id, cert.version_id, grant_row.revision, cert.label, cert.certificate_der,
+        "SELECT cert.id, cert.version_id, grant_row.id AS grant_id, grant_row.revision, cert.label, cert.certificate_der,
                 CASE WHEN COALESCE(pg_catalog.array_ndims(cert.certificate_intermediates), 1) = 1
                      AND COALESCE(pg_catalog.array_lower(cert.certificate_intermediates, 1), 1) = 1
                      AND (SELECT pg_catalog.octet_length(cert.certificate_der)
@@ -204,7 +206,7 @@ async fn list_certificates(
                 grant_row.ready
          FROM custody.vault_a1_inventory AS cert
          JOIN LATERAL (
-             SELECT g.revision,
+             SELECT g.id, g.revision,
                     (g.confirmation = 'provider_session'
                      OR COALESCE($3 > pg_catalog.transaction_timestamp(), FALSE)) AS ready
              FROM custody.preferred_native_use_rule(cert.organization_id, $2, cert.id) AS g

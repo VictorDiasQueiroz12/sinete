@@ -1344,7 +1344,7 @@ those with an active native grant for the person or for the whole organization,
 while the organization has native use on (an organization that never turned it on
 has it off, and the list is empty). A portal rule is not a native grant.
 `id` is opaque and binds the certificate, its current version and the grant's
-revision; `label` is the name the person sees; `not_after` is seconds since the
+identity and revision; `label` is the name the person sees; `not_after` is seconds since the
 epoch; `chain` is the DER of the leaf then the intermediates, each in standard
 base64, and a certificate outside its validity is left out; `ready` is `false`
 for a grant that needs a recent confirmation of the person's identity
@@ -1385,7 +1385,7 @@ every refusal after the first:
 2. the organization has native use on;
 3. the certificate exists at the version named by the id;
 4. an active native grant covers the person (their own first, then the
-   organization's) at the revision named by the id;
+   organization's). Both its identity and revision must match the id;
 5. the grant's confirmation: `provider_session` needs the live session,
    `verified_mfa` a recent confirmation of the person's identity;
 6. the budget: 60 signatures a minute and 2,000 a day (UTC) for the person on this
