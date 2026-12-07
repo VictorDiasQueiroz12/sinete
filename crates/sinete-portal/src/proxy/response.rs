@@ -26,6 +26,7 @@ pub(super) fn refuse(reason: BlockReason, site: String, code: StatusCode) -> Res
         site,
         certificate: None,
         reference,
+        request_reached_portal: false,
     }
     .response(code)
 }

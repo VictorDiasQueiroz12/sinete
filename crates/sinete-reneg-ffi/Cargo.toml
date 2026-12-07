@@ -31,7 +31,7 @@ todo = "warn"
 # generate the SSL_* bindings. It is the same crate and the same libcrypto
 # that aws-lc-rs and rustls use, so no second crypto library is linked.
 aws-lc-sys = { workspace = true, features = ["all-bindings", "ssl"] }
-tokio.workspace = true
+tokio = { workspace = true, features = ["time"] }
 
 [dev-dependencies]
 rcgen.workspace = true

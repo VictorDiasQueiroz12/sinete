@@ -23,6 +23,9 @@
 //!   blocking-pool thread and awaited through libssl's
 //!   `ssl_private_key_retry`; it is bounded by the signing timeout of
 //!   [`RemoteClientCert`](crate::signer::RemoteClientCert).
+//! - A signature in flight is not cancelled when the connection drops (the
+//!   blocking-pool call is already running and the Vault may already have
+//!   used the certificate and recorded it); the abandoned result is logged.
 //! - The private key is never in this process: libssl gets the public
 //!   chain and a callback.
 
@@ -44,6 +47,10 @@ use tokio::net::TcpStream;
 use super::upstream::{Probe, UpstreamConnector, UpstreamError, UpstreamIo};
 use crate::signer::{BoxFuture, SCHEME_PREFERENCE};
 use sinete_packs::apps::Application;
+
+/// How long a request to a renegotiating portal may wait for the response
+/// head, renegotiation included (the handshake itself has its own limit).
+pub const RESPONSE_HEADER_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// What the connector needs, built once.
 struct Setup {
@@ -80,7 +87,7 @@ impl RenegotiatingConnector {
             .build()
             .map_err(|e| format!("server certificate verifier: {e}"))
             .and_then(|verifier| {
-                Config::new()
+                Config::new(timeout)
                     .map(|config| Setup { config, verifier })
                     .map_err(|e| format!("TLS 1.2 client: {e}"))
             });
@@ -120,6 +127,15 @@ impl Handshake for PortalHandshake {
         let chain = key.cert.iter().map(|der| der.as_ref().to_vec()).collect();
         self.key = Some(key);
         Some(ClientCertificate { chain, schemes })
+    }
+
+    fn abandoned(&mut self) {
+        // The blocking-pool call cannot be cancelled: the Vault may still
+        // answer, and it records the use itself when it signs.
+        tracing::warn!(
+            host = %self.name.to_str(),
+            "connection dropped while a signature was in flight; the result is discarded"
+        );
     }
 
     fn sign(&mut self, scheme: u16, message: &[u8]) -> SignFuture {
