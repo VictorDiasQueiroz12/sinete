@@ -9,6 +9,9 @@
 //!   ALPN and the bearer token, then tunnels to a [`portal::FakePortal`];
 //! - [`browser::FakeBrowser`]: a stand-in for the isolated browser that
 //!   works on Windows and Unix;
+//! - [`real_browser`], [`devtools`] and [`websocket`]: a real Chrome or Edge
+//!   run headless through the agent's own launch code, and what it takes to
+//!   drive it;
 //! - [`browser_client`]: what the browser does with the loopback proxy;
 //! - [`lab::Lab`]: all of the above wired together with an `agent.toml`;
 //! - [`logs`] and [`secrets`]: log capture and the "no secret leaked" check.
@@ -28,13 +31,16 @@
 pub mod browser;
 pub mod browser_client;
 pub mod console;
+pub mod devtools;
 pub mod edge;
 pub mod lab;
 pub mod logs;
 pub mod pki;
 pub mod portal;
 pub mod random;
+pub mod real_browser;
 pub mod secrets;
 pub mod tempdir;
 pub mod tokens;
 pub mod wait;
+pub mod websocket;

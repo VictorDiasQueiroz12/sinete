@@ -50,7 +50,7 @@ impl FakePortal {
         let body = random::hex(12);
         Self {
             state: Arc::new(State {
-                acceptor: TlsAcceptor::from(Arc::new(pki.server_config(pki.portal(), &[]))),
+                acceptor: TlsAcceptor::from(Arc::new(pki.portal_server_config())),
                 body: format!("portal page {body}"),
                 status: AtomicU16::new(200),
                 connections: AtomicUsize::new(0),
