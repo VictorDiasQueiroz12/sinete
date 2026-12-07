@@ -3,50 +3,39 @@
 
 use std::fmt;
 use std::future::Future;
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
-use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::sync::{broadcast, mpsc};
 use tokio::task::AbortHandle;
 use tokio::time::{self, Instant};
 
 use super::Handler;
 use crate::ipc::protocol::{
-    DeviceFlowInfo, ErrorCode, ErrorInfo, Event, Request, Response, SessionEndReason, SessionInfo,
-    StatusInfo,
+    DeviceFlowInfo, ErrorCode, ErrorInfo, Event, NativeInfo, NativeState, Request, Response,
+    SessionEndReason, SessionInfo, StatusInfo,
 };
-use crate::portal::{
-    self, Availability, EventSender, Pairing, PairingCode, Portal, PortalEvent, PortalInfo, Session,
-};
-
-/// Longest wait for the isolated browser's proxy to come up.
-const BROWSER_START: Duration = Duration::from_secs(15);
+use crate::native::{EndCallback, Native};
+use crate::portal::{self, EventSender, Pairing, PairingCode, Portal, Session};
 
 /// Handler backed by the live device flow for one Sinete.
 ///
-/// - [`Request::Status`] reports the paired session and whether the
-///   isolated browser's proxy is relaying to the Edge.
+/// - [`Request::Status`] reports the paired session.
 /// - [`Request::StartLogin`] asks the Console for a pairing code and answers
 ///   with it; a task then waits for the user's approval and emits
 ///   [`Event::LoginCompleted`], or [`Event::SessionEnded`] with
 ///   [`SessionEndReason::PairingFailed`].
-/// - After the pairing, a task asks the Vault which portals this person may
-///   open ([`PortalHandler::availability`]), again every 15 s while there is
-///   none. [`Request::OpenPortal`] opens the only portal, or the one chosen
-///   with [`PortalHandler::select_portal`].
-/// - [`Request::OpenPortal`] starts the configured browser behind the
-///   loopback proxy and answers once it runs. When the Edge
-///   marks a refused tunnel as an invalid device session, the browser is
-///   closed, its profile removed and the session dropped, then the handler
-///   emits [`Event::SessionEnded`] with [`SessionEndReason::Invalid`] once;
-///   an ordinary refusal keeps both open. When the session expires, the
-///   browser is closed too and [`SessionEndReason::Expired`] is reported.
+/// - When the session expires, the handler drops it and emits
+///   [`Event::SessionEnded`] with [`SessionEndReason::Expired`].
+///
+/// With a [`Native`] engine ([`PortalHandler::with_native`]) an open session
+/// also keeps the operating system's certificate store equal to the Vault's
+/// list; the end of the session, its revocation and [`Request::SignOut`]
+/// remove every certificate. Without one the handler does nothing native.
 ///
 /// Long-running work runs in Tokio tasks on the runtime that awaits
-/// [`Handler::handle`]; dropping the handler stops them (the browser is
-/// killed and its temporary profile removed). Pausing, notices, usage and
-/// certificate choices are not part of this flow yet and answer
+/// [`Handler::handle`]; dropping the handler stops them. Pausing, notices,
+/// usage and certificate choices are not part of this flow yet and answer
 /// [`ErrorCode::Unsupported`] or [`ErrorCode::UnknownPickRequest`].
 pub struct PortalHandler {
     shared: Arc<Shared>,
@@ -54,9 +43,8 @@ pub struct PortalHandler {
 
 struct Shared {
     portal: Portal,
-    browser: Option<PathBuf>,
     events: broadcast::Sender<Event>,
-    availability: watch::Sender<Option<Availability>>,
+    native: Option<Arc<Native>>,
     state: Mutex<State>,
 }
 
@@ -65,9 +53,6 @@ struct State {
     next_id: u64,
     pairing: Option<PendingPairing>,
     session: Option<OpenSession>,
-    browser: Option<RunningBrowser>,
-    /// The portal the person chose among several.
-    selected: Option<String>,
 }
 
 struct PendingPairing {
@@ -81,64 +66,40 @@ struct OpenSession {
     id: u64,
     session: Session,
     expiry: AbortHandle,
-    portals: AbortHandle,
-}
-
-struct RunningBrowser {
-    id: u64,
-    task: AbortHandle,
-}
-
-type Ready = oneshot::Sender<Result<(), portal::Error>>;
-
-/// What one browser run needs.
-struct RunBrowser {
-    session: Session,
-    portal: PortalInfo,
-    executable: PathBuf,
 }
 
 impl PortalHandler {
-    /// Creates the handler for `portal`. `browser` is the Chromium-compatible
-    /// executable for [`Request::OpenPortal`]; without it that request
-    /// answers [`ErrorCode::Unsupported`]. Events go to `events`.
+    /// Creates the handler for `portal`. Events go to `events`.
     #[must_use]
-    pub fn new(portal: Portal, browser: Option<PathBuf>, events: broadcast::Sender<Event>) -> Self {
+    pub fn new(portal: Portal, events: broadcast::Sender<Event>) -> Self {
+        Self::build(portal, events, None)
+    }
+
+    /// Creates the handler for `portal` with the native engine `native`:
+    /// the session also drives the operating system's certificate store.
+    /// `native` should report to the same `events`.
+    #[must_use]
+    pub fn with_native(
+        portal: Portal,
+        events: broadcast::Sender<Event>,
+        native: Arc<Native>,
+    ) -> Self {
+        Self::build(portal, events, Some(native))
+    }
+
+    fn build(
+        portal: Portal,
+        events: broadcast::Sender<Event>,
+        native: Option<Arc<Native>>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
                 portal,
-                browser,
                 events,
-                availability: watch::channel(None).0,
+                native,
                 state: Mutex::new(State::default()),
             }),
         }
-    }
-}
-
-impl PortalHandler {
-    /// What the Sinete offers this person on this computer: `None` until
-    /// the Vault has answered for the current session, then the latest
-    /// answer. It is the "waiting for your administrator" state, the list
-    /// to pick from, or [`Availability::SecurityChanged`].
-    #[must_use]
-    pub fn availability(&self) -> watch::Receiver<Option<Availability>> {
-        self.shared.availability.subscribe()
-    }
-
-    /// Chooses which of the available portals [`Request::OpenPortal`]
-    /// opens. `false` if no portal with this id is available now.
-    #[must_use]
-    pub fn select_portal(&self, id: &str) -> bool {
-        let available = self
-            .shared
-            .current_portals()
-            .iter()
-            .any(|portal| portal.id() == id);
-        if available {
-            self.shared.lock().selected = Some(id.to_owned());
-        }
-        available
     }
 }
 
@@ -146,7 +107,6 @@ impl fmt::Debug for PortalHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PortalHandler")
             .field("portal", &self.shared.portal)
-            .field("browser", &self.shared.browser)
             .finish_non_exhaustive()
     }
 }
@@ -159,10 +119,11 @@ impl Drop for PortalHandler {
         }
         if let Some(session) = state.session.take() {
             session.expiry.abort();
-            session.portals.abort();
         }
-        if let Some(browser) = state.browser.take() {
-            browser.task.abort();
+        drop(state);
+        // The agent ends: nothing of the organization stays in the system.
+        if let Some(native) = &self.shared.native {
+            let _ = native.end();
         }
     }
 }
@@ -174,29 +135,25 @@ impl Handler for PortalHandler {
             match request {
                 Request::Status => shared.status(),
                 Request::StartLogin => Shared::start_login(&shared).await,
-                Request::OpenPortal => Shared::open_portal(&shared).await,
                 Request::PickCertificate(_) => error(
                     ErrorCode::UnknownPickRequest,
                     "no certificate choice is pending",
                 ),
-                Request::ListNotices | Request::MyUsage | Request::SetPaused { .. } => error(
-                    ErrorCode::Unsupported,
-                    "not available in the portal agent yet",
-                ),
+                Request::NativeStatus => Response::Native(shared.native_info()),
+                Request::ConfirmUse(answer) => match &shared.native {
+                    Some(native) if native.confirm().answer(answer) => Response::Ack,
+                    _ => error(
+                        ErrorCode::UnknownConfirmRequest,
+                        "no such confirmation is pending",
+                    ),
+                },
+                Request::SignOut => shared.sign_out(),
+                Request::ListNotices | Request::MyUsage | Request::SetPaused { .. } => {
+                    error(ErrorCode::Unsupported, "not available in the agent yet")
+                }
             }
         }
     }
-}
-
-fn no_portal() -> Box<Response> {
-    Box::new(error(
-        ErrorCode::BadRequest,
-        "no portal is available for this person on this computer yet",
-    ))
-}
-
-fn choose_first() -> Box<Response> {
-    Box::new(error(ErrorCode::BadRequest, "choose a portal first"))
 }
 
 impl Shared {
@@ -220,6 +177,81 @@ impl Shared {
         }
     }
 
+    fn native_info(&self) -> NativeInfo {
+        self.native.as_ref().map_or_else(
+            || NativeInfo {
+                state: NativeState::Off,
+                certificates: Vec::new(),
+                organization: None,
+                person: None,
+            },
+            |native| native.info(),
+        )
+    }
+
+    /// Ends the pairing and the session on the person's request and removes
+    /// every certificate from the operating system before answering.
+    fn sign_out(&self) -> Response {
+        let (pairing, session, issued) = {
+            let mut state = self.lock();
+            (state.pairing.take(), state.session.take(), state.next_id)
+        };
+        if let Some(pairing) = pairing {
+            pairing.task.abort();
+        }
+        if let Some(session) = session {
+            session.expiry.abort();
+        }
+        // Every pairing issued so far is over, including one that finishes
+        // after this point: the engine refuses to begin it.
+        let removed = self
+            .native
+            .as_ref()
+            .map(|native| native.end_session(issued));
+        self.emit(Event::SessionEnded {
+            reason: SessionEndReason::SignedOut,
+        });
+        match removed {
+            Some(Err(_)) => error(
+                ErrorCode::Internal,
+                "some certificates could not be removed; they are removed at the next start",
+            ),
+            _ => Response::Ack,
+        }
+    }
+
+    /// The Vault stopped accepting session `id`: it is over.
+    fn native_ended(&self, id: u64, reason: SessionEndReason) {
+        let mut state = self.lock();
+        if state.session.as_ref().map(|open| open.id) != Some(id) {
+            return;
+        }
+        if let Some(open) = state.session.take() {
+            open.expiry.abort();
+        }
+        drop(state);
+        self.emit(Event::SessionEnded { reason });
+    }
+
+    /// Starts the native side for the session just opened, if there is an
+    /// engine and the device key can be read.
+    fn begin_native(shared: &Arc<Self>, id: u64, session: &Session) {
+        let Some(native) = &shared.native else {
+            return;
+        };
+        let Ok(client) = shared.portal.native(session) else {
+            tracing::warn!("cannot start the native certificate sync");
+            return;
+        };
+        let weak: Weak<Self> = Arc::downgrade(shared);
+        let on_end: EndCallback = Arc::new(move |reason| {
+            if let Some(shared) = weak.upgrade() {
+                shared.native_ended(id, reason);
+            }
+        });
+        native.begin_session(id, Arc::new(client), on_end);
+    }
+
     fn status(&self) -> Response {
         let state = self.lock();
         let session = state
@@ -231,7 +263,7 @@ impl Shared {
             agent_version: env!("CARGO_PKG_VERSION").to_owned(),
             user: None,
             device_attested: false,
-            edge_connected: session.is_some() && state.browser.is_some(),
+            edge_connected: false,
             paused: false,
             pending_pick: None,
             session: session.map(Self::session_info),
@@ -248,7 +280,6 @@ impl Shared {
         if let Some(info) = pending {
             return Response::LoginStarted(info);
         }
-        shared.availability.send_replace(None);
         // The answer carries the code; the engine's events would repeat it.
         let (sink, _) = mpsc::unbounded_channel();
         let pairing = match shared.portal.start_pairing(&sink).await {
@@ -282,26 +313,20 @@ impl Shared {
             return;
         }
         state.pairing = None;
+        let mut opened = None;
         let event = match result {
             Ok(session) => {
                 let info = Self::session_info(&session);
+                opened = Some(session.clone());
                 let expiry =
                     tokio::spawn(Self::expire(Arc::clone(&shared), id, session.expires_at()));
-                let portals = tokio::spawn(Self::watch_portals(
-                    Arc::clone(&shared),
-                    id,
-                    session.clone(),
-                ));
-                state.selected = None;
                 let previous = state.session.replace(OpenSession {
                     id,
                     session,
                     expiry: expiry.abort_handle(),
-                    portals: portals.abort_handle(),
                 });
                 if let Some(previous) = previous {
                     previous.expiry.abort();
-                    previous.portals.abort();
                 }
                 Event::LoginCompleted(info)
             }
@@ -309,74 +334,13 @@ impl Shared {
                 reason: SessionEndReason::PairingFailed,
             },
         };
+        // Begun under the handler's lock, bound to this pairing's id: a
+        // sign-out cannot slip in between the session and its engine.
+        if let Some(session) = &opened {
+            Self::begin_native(&shared, id, session);
+        }
         drop(state);
         shared.emit(event);
-    }
-
-    /// Asks which portals the person may open, again and again while there
-    /// is none, and publishes each answer. A refused session ends it like
-    /// the Edge's marker does; other failures (no network) are retried.
-    async fn watch_portals(shared: Arc<Self>, id: u64, session: Session) {
-        loop {
-            let (sink, mut received) = mpsc::unbounded_channel();
-            let result = {
-                let wait = shared.portal.wait_for_portals(&session, &sink);
-                tokio::pin!(wait);
-                loop {
-                    tokio::select! {
-                        biased;
-                        Some(event) = received.recv() => shared.publish(&event),
-                        result = &mut wait => break result,
-                    }
-                }
-            };
-            while let Ok(event) = received.try_recv() {
-                shared.publish(&event);
-            }
-            match result {
-                Ok(_) | Err(portal::Error::Expired) => return,
-                Err(portal::Error::SessionInvalid) => {
-                    shared.invalidate(Some(id));
-                    return;
-                }
-                Err(_) => time::sleep(shared.portal.recheck_interval()).await,
-            }
-        }
-    }
-
-    fn publish(&self, event: &PortalEvent) {
-        let availability = match event {
-            PortalEvent::DeviceNotReleased => Availability::NotReleased,
-            PortalEvent::NoPortals => Availability::NoPortals,
-            PortalEvent::Portals(portals) => Availability::Portals(portals.clone()),
-            PortalEvent::SecurityChanged => Availability::SecurityChanged,
-            _ => return,
-        };
-        self.availability.send_replace(Some(availability));
-    }
-
-    fn current_portals(&self) -> Vec<PortalInfo> {
-        match &*self.availability.borrow() {
-            Some(Availability::Portals(portals)) => portals.clone(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// The portal [`Request::OpenPortal`] opens: the chosen one, or the
-    /// only one.
-    fn portal_to_open(&self) -> Result<PortalInfo, Box<Response>> {
-        let portals = self.current_portals();
-        let selected = self.lock().selected.clone();
-        match (portals.as_slice(), selected) {
-            ([], _) => Err(no_portal()),
-            ([only], _) => Ok(only.clone()),
-            (many, Some(id)) => many
-                .iter()
-                .find(|portal| portal.id() == id)
-                .cloned()
-                .ok_or_else(choose_first),
-            (_, None) => Err(choose_first()),
-        }
     }
 
     async fn expire(shared: Arc<Self>, id: u64, at: Instant) {
@@ -385,184 +349,14 @@ impl Shared {
         if state.session.as_ref().map(|open| open.id) != Some(id) {
             return;
         }
-        if let Some(open) = state.session.take() {
-            open.portals.abort();
+        state.session = None;
+        // Ends this session's engine and no later one.
+        if let Some(native) = &shared.native {
+            let _ = native.end_session(id);
         }
         drop(state);
-        shared.availability.send_replace(None);
         shared.emit(Event::SessionEnded {
             reason: SessionEndReason::Expired,
-        });
-    }
-
-    async fn open_portal(shared: &Arc<Self>) -> Response {
-        let Some(executable) = shared.browser.clone() else {
-            return error(
-                ErrorCode::Unsupported,
-                "no isolated browser is configured for the portal",
-            );
-        };
-        let paired = shared
-            .lock()
-            .session
-            .as_ref()
-            .is_some_and(|open| !open.session.is_expired());
-        if !paired {
-            return error(ErrorCode::NotLoggedIn, "pair this device first");
-        }
-        // The list is asked for right after the pairing; if the person is
-        // quicker than that, ask now.
-        if shared.availability.borrow().is_none() {
-            let session = shared
-                .lock()
-                .session
-                .as_ref()
-                .map(|open| open.session.clone());
-            if let Some(session) = session {
-                let (sink, mut received) = mpsc::unbounded_channel();
-                let _ = shared.portal.portals(&session, &sink).await;
-                while let Ok(event) = received.try_recv() {
-                    shared.publish(&event);
-                }
-            }
-        }
-        let portal = match shared.portal_to_open() {
-            Ok(portal) => portal,
-            Err(response) => return *response,
-        };
-        let (ready, started) = oneshot::channel();
-        {
-            let mut state = shared.lock();
-            let Some(session) = state
-                .session
-                .as_ref()
-                .map(|open| open.session.clone())
-                .filter(|session| !session.is_expired())
-            else {
-                return error(ErrorCode::NotLoggedIn, "pair this device first");
-            };
-            if state.browser.is_some() {
-                return error(ErrorCode::Internal, "the isolated browser is already open");
-            }
-            state.next_id += 1;
-            let id = state.next_id;
-            let task = tokio::spawn(Self::run_browser(
-                Arc::clone(shared),
-                id,
-                RunBrowser {
-                    session,
-                    portal,
-                    executable,
-                },
-                ready,
-            ));
-            state.browser = Some(RunningBrowser {
-                id,
-                task: task.abort_handle(),
-            });
-        }
-        match time::timeout(BROWSER_START, started).await {
-            Ok(Ok(Ok(()))) => Response::PortalOpened,
-            Ok(Ok(Err(cause))) => failure(&cause),
-            Ok(Err(_)) | Err(_) => error(ErrorCode::Internal, "the isolated browser did not start"),
-        }
-    }
-
-    async fn run_browser(shared: Arc<Self>, id: u64, run: RunBrowser, ready: Ready) {
-        let RunBrowser {
-            session,
-            portal,
-            executable,
-        } = run;
-        let (events, mut received) = mpsc::unbounded_channel();
-        let mut ready = Some(ready);
-        let result = {
-            let browse = shared.portal.browse(
-                &session,
-                &portal,
-                &executable,
-                &events,
-                std::future::pending(),
-            );
-            tokio::pin!(browse);
-            loop {
-                tokio::select! {
-                    biased;
-                    Some(event) = received.recv() => shared.forward(event, &mut ready),
-                    result = &mut browse => break result,
-                }
-            }
-        };
-        while let Ok(event) = received.try_recv() {
-            shared.forward(event, &mut ready);
-        }
-        // `browse` has closed the browser and removed its profile.
-        {
-            let mut state = shared.lock();
-            if state.browser.as_ref().map(|browser| browser.id) == Some(id) {
-                state.browser = None;
-            }
-        }
-        let started = ready.is_none();
-        match result {
-            // Reported once, after the browser is gone.
-            Err(portal::Error::SessionInvalid) => shared.invalidate(None),
-            // The expiry task reports an expired session.
-            Err(portal::Error::Expired) => {}
-            _ if started => shared.emit(Event::SessionEnded {
-                reason: SessionEndReason::BrowserClosed,
-            }),
-            _ => {}
-        }
-        if let Some(ready) = ready {
-            let _ = ready.send(Err(result.err().unwrap_or(portal::Error::Browser)));
-        }
-    }
-
-    fn forward(&self, event: PortalEvent, ready: &mut Option<Ready>) {
-        match event {
-            PortalEvent::BrowserStarted => {
-                if let Some(ready) = ready.take() {
-                    let _ = ready.send(Ok(()));
-                }
-            }
-            PortalEvent::AssuranceRequired { confirmation_uri } => {
-                self.emit(Event::AssuranceRequired {
-                    confirmation_uri: confirmation_uri.into(),
-                });
-            }
-            // The Edge knows this computer but an administrator has not
-            // released it: the app shows the waiting screen.
-            PortalEvent::DeviceNotReleased => self.publish(&PortalEvent::DeviceNotReleased),
-            // The stored settings no longer match: drop them so that the
-            // next pairing fetches them again, and tell the app.
-            PortalEvent::SecurityChanged => {
-                self.portal.forget_settings();
-                self.publish(&PortalEvent::SecurityChanged);
-            }
-            // Only the Edge's explicit marker ends the session, and `browse`
-            // returns it once the browser is closed (see `run_browser`); an
-            // ordinary refusal (`PortalEvent::Denied`) leaves it open.
-            _ => {}
-        }
-    }
-
-    /// Drops the session and reports it ended. With `only`, only if that is
-    /// still the session in force.
-    fn invalidate(&self, only: Option<u64>) {
-        let mut state = self.lock();
-        if only.is_some_and(|id| state.session.as_ref().map(|open| open.id) != Some(id)) {
-            return;
-        }
-        let Some(open) = state.session.take() else {
-            return;
-        };
-        drop(state);
-        open.expiry.abort();
-        open.portals.abort();
-        self.availability.send_replace(None);
-        self.emit(Event::SessionEnded {
-            reason: SessionEndReason::Invalid,
         });
     }
 }

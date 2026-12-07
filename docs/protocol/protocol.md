@@ -1280,31 +1280,149 @@ One administrator is enough. Each is one ledger event
 written in the transaction that changes the row. The answer is a `303` to
 `/devices?notice=released`, `revoked`, `revoked_own` or `invalid`.
 
-`POST /agent/portals` (JSON, at most 1 KiB): `{device_id, token}`. Answer
-`{released, portals: [{id, name, url, authorities}]}`: `released` is `false`, with no
-portals, until the device is released; then the pack's applications for which
-the person has an active usage rule, in the pack's order, at most 64 and under
-16 KiB. `id` is the application id with `/` written as `.`, `[A-Za-z0-9._-]{1,64}`;
-`name` is printable and at most 128 characters; `url` is `https://<host>/`.
-`authorities` is required: at most 32 distinct `host:port` pairs, each a
-lower-case DNS name with no wildcard, address, user information or path, and
-a port from 1 to 65535 in plain digits (no sign, no leading zero), at most 259
-characters. It lists the `host:port` of every listed host of the
-application, with the application's own port (443 when the pack names none),
-in the pack's order, then of its `passthrough_hosts` (third-party
-hosts the portal loads resources from, such as a captcha), read from the pack
-the Edge reads, so the two agree. The agent's browser proxy allows `CONNECT`
-only to the portal's own address and to these authorities, and the Edge still
-refuses any host the pack does not list. A portal whose list does not fit the
-limits is left out of the answer; an agent that gets a malformed `authorities`
-refuses the whole list. The Vault never lists or signs for a pass-through host.
-An unknown, expired or revoked token, another device's token and a revoked device
-are all `401` with no reason. Read-only: no ledger event.
+`POST /agent/portals` is gone (plan 0006): the agent opens no portal, so the
+Vault no longer lists portals. The path is not mounted and answers `404`.
 
 At the Edge, a session of an unreleased device is refused with `403` and
 `X-Sinete-Auth-Result: device-not-released`, as one exact value, next to the
 existing `assurance-required` and `session-invalid`. A revoked device is
 `session-invalid`.
+
+## 12b. Native signing (plan 0006)
+
+Two machine routes for the agent, served by the Vault on the public origin
+behind the gateway's `@vault_machine` location, with the same rules as the
+pairing routes: JSON only, at most 3 KiB, a request that carries `Origin`,
+`Cookie` or a cross-site `Sec-Fetch-Site` is `403`, 120 requests a minute per
+client address and per authenticated device, shared by both routes and all Vault
+replicas. They replace the portal list of plan 0005. The Vault is never told a host: the operating system hands over a
+digest, so no portal rule applies.
+
+### The proof
+
+Every request carries the bearer session and a proof by the device key, and has
+these fields besides the route's own:
+
+| Field | Value |
+|---|---|
+| `device_id` | the id the Vault derived at pairing (26 characters) |
+| `token` | the `sat.` session token of the pairing |
+| `timestamp` | integer seconds since the epoch on the agent's clock |
+| `nonce` | 16 to 32 random bytes, unpadded base64url, never reused |
+| `proof` | 64 bytes, unpadded base64url: ECDSA P-256 with SHA-256, fixed `r` then `s`, big endian |
+
+The proof signs this message: the label `sinete.native.proof`, then each of the
+following in order, every one (the label too) preceded by its length as four
+bytes, big endian. The label is a fixed constant, not a version.
+
+1. the route's path, `/agent/native/certificates` or `/agent/native/sign`;
+2. the device id, ASCII;
+3. the SHA-256 of the token's bytes (32 bytes);
+4. the timestamp in decimal ASCII;
+5. the nonce, decoded (the raw bytes);
+6. the route's own fields, below.
+
+The Vault accepts a proof only if the timestamp is within 60 seconds of its
+clock, the key is the one stored for the device at pairing (the device id is
+derived from it), the signature verifies and the nonce was not used by that
+device in the last five minutes. The nonce is recorded only for a proof that
+verified. A session that is not live, a revoked device, another device's token
+or key, a stale, future or replayed proof and a field changed after signing all
+answer the same `401` with no reason. Unknown fields are `400`.
+
+### `POST /agent/native/certificates`
+
+Request: the five fields above; the route has no fields of its own. Answer:
+
+```
+{released, list_revision, certificates: [{id, label, not_after, chain, ready}],
+ organization?, person?}
+```
+
+`released` is `false`, with no certificates, until an administrator releases the
+computer. `certificates` holds the certificates the person may use natively:
+those with an active native grant for the person or for the whole organization,
+while the organization has native use on (an organization that never turned it on
+has it off, and the list is empty). A portal rule is not a native grant.
+`id` is opaque and binds the certificate, its current version and the grant's
+identity and revision; `label` is the name the person sees; `not_after` is seconds since the
+epoch; `chain` is the DER of the leaf then the intermediates, each in standard
+base64, and a certificate outside its validity is left out; `ready` is `false`
+for a grant that needs a recent confirmation of the person's identity
+(`verified_mfa`) that was not given. `list_revision` is the SHA-256 in hex of the
+ids and `ready` flags, and changes when the list changes.
+`organization` and `person` are the organization's display name and the display
+name of the person behind the session, for the agent's screen. They are sent only
+for a released computer, and each only when it is trimmed, not empty, at most 128
+characters and holds no control character; otherwise the field is absent (the Vault
+never cuts or repairs a name). The agent applies the same rule again to what it
+receives and shows nothing else. They are not part of `list_revision`. At most 128
+certificates and 3 MiB of chain DER before base64 encoding; a larger list is `503`. The agent installs what
+is in the answer and removes what is not. Read-only: no ledger event.
+
+### `POST /agent/native/sign`
+
+Request, besides the common fields: `certificate_id` (an `id` of the list),
+`algorithm`, `digest` (unpadded base64url) and optionally `program`:
+`{path, sha256, publisher}`, each text optional, a claim by the agent that is
+recorded and never trusted for a decision (`path` at most 512 bytes, `publisher`
+at most 256, `sha256` 64 lower case hex digits, no control character). The route's
+own fields signed in step 6 are, in order: `certificate_id`, `algorithm`, the
+decoded digest, then the program's `path`, `sha256` and `publisher` (an absent
+part is the empty string).
+
+`algorithm` is one of `rsa-pkcs1-sha256`, `rsa-pkcs1-sha384`, `rsa-pkcs1-sha512`,
+`rsa-pss-sha256`, `rsa-pss-sha384`, `rsa-pss-sha512`. PKCS#1 v1.5 signs the
+digest as a `DigestInfo` of that hash; PSS uses MGF1 with the same hash and a salt
+as long as the hash. The digest must be 32, 48 or 64 bytes for the SHA-256, 384 or
+512 schemes. The certificates are RSA, so ECDSA is not offered. An unknown
+algorithm, a digest of another length, a malformed `certificate_id` or `program`
+is `400`, and nothing is recorded.
+
+The Vault decides in one transaction, in this order, and writes a ledger event for
+every refusal after the first:
+
+1. session, release of the device and proof (`401`, no event);
+2. the organization has native use on;
+3. the certificate exists at the version named by the id and the leaf and
+   intermediates are within their validity periods;
+4. an active native grant covers the person (their own first, then the
+   organization's). Both its identity and revision must match the id;
+5. the grant's confirmation: `provider_session` needs the live session,
+   `verified_mfa` a recent confirmation of the person's identity;
+6. the signing budgets: 60 signatures a minute and 2,000 a day (UTC) per person
+   and certificate across devices, and the same limits per person and device
+   across certificates. A refused signature spends neither budget.
+
+A refusal of 2 to 5 is `403` with `{"denied": reason}`, `reason` being
+`native_off`, `certificate_version`, `native_grant` or `confirmation_required`; a
+spent signing budget is `429` with `Retry-After` in seconds until the exhausted
+UTC minute or day resets (the later reset if both are exhausted). A storage,
+ledger or key failure is `503`.
+Otherwise the key signs, the event is written, the transaction commits, and only
+then the answer `{signature, ledger_seq}` is sent, the signature in unpadded
+base64url.
+
+The event is `sinete.certificate.used_native` (a refusal is
+`sinete.policy.denied` with `reason`). Its attributes are the person (the actor),
+the organization, the session, the `device`, the `certificate_id` and `version_id`,
+the grant's `usage_revision` and `usage_audience` (`person` or `organization`;
+`requested_revision` when no grant matched), the `scheme`, `digest_sha256` (the
+SHA-256 of the digest, never the digest), `used_at` (seconds since the epoch) and
+the agent's claim as `program_claim_path`, `program_claim_sha256` and
+`program_claim_publisher`. It has no host, no portal and no address.
+
+### The local broker's frames
+
+The macOS extension and the Windows provider talk to the agent's local broker
+in length-prefixed JSON frames (a 4-byte big-endian length, then the body).
+A request frame is at most 64 KiB. A response frame is at most 512 KiB:
+only the answer to `chain` can be large, because the DER of the leaf and
+the intermediates travels in standard Base64, and the Vault accepts chains
+of up to 256 KiB of DER (about 342 KiB of Base64). A client reads the
+announced length and refuses a frame above 512 KiB before allocating. The
+broker gives a peer 30 seconds to send a frame or take an answer and lets
+it go after that; at most 16 connections are served at once.
 
 ## Open questions
 

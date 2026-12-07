@@ -28,4 +28,28 @@ pub(super) enum Change {
     Withdraw {
         draft_id: Uuid,
     },
+    /// Turns native use on (`on`) or off (`off`) for the organization.
+    SetNativeUse {
+        enabled: String,
+        /// The setting's revision the page showed, 0 when it never was set.
+        base_revision: String,
+    },
+    /// Gives native use of the certificate, or changes the confirmation of a
+    /// live grant.
+    GrantNative {
+        certificate_id: Uuid,
+        /// A user id, or `organization` for everyone admitted to it.
+        user_id: String,
+        #[serde(default)]
+        confirmation: Confirmation,
+    },
+    WithdrawNative {
+        certificate_id: Uuid,
+        /// A user id, or `organization` for everyone admitted to it.
+        user_id: String,
+    },
+    /// Converts the published portal rule behind a draft into a native grant.
+    ConvertToNative {
+        draft_id: Uuid,
+    },
 }

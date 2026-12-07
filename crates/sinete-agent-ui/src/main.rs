@@ -3,22 +3,17 @@
 //! Two explicit modes:
 //!
 //! - `sinete-agent-ui [--data-dir <folder>]` (the default) runs the
-//!   agent's portal engine in this process: pairing with the Console, the
-//!   session, and the portal in an isolated browser behind a loopback proxy.
-//!   Without `--data-dir` the agent's data is read from the per-user default
-//!   location (see [`setup::default_data_dir`]).
+//!   agent's device engine in this process: discovery, pairing with the
+//!   Console and the session. Without `--data-dir` the agent's data is read
+//!   from the per-user default location (see [`setup::default_data_dir`]).
 //! - `sinete-agent-ui --demo` shows simulated data from the demo service
-//!   (macOS, Linux) or an in-memory fake (Windows), with sign-in and the
-//!   portal disabled.
+//!   (macOS, Linux) or an in-memory fake (Windows), with sign-in disabled.
 //!
-//! The device private key and the device session token stay inside the
-//! engine and are never shown. In the real mode the app holds in memory the
-//! paired session's device id and expiry. The ephemeral proxy password
-//! stays inside the engine, which answers the browser's proxy challenge
-//! over a private pipe: nobody types or sees it. The engine removes the isolated browser's temporary profile
-//! when the browser closes. The only file the app itself writes is its log,
-//! and only on Windows release builds, which have no console: see
-//! [`logfile`].
+//! The app opens no portal. The device private key and the device session
+//! token stay inside the engine and are never shown. In the real mode the
+//! app holds in memory the paired session's device id and expiry. The only
+//! file the app itself writes is its log, and only on Windows release
+//! builds, which have no console: see [`logfile`].
 
 // A release build on Windows is a GUI program: a double-click opens no
 // console window. Its log goes to a file instead (see `init_logging`).
@@ -86,6 +81,18 @@ fn main() -> iced::Result {
         }
     };
     tracing::info!(?launch, "start mode");
+    // Login and a Start menu launch can race. Hold the per-user lock for
+    // the app's lifetime so only one agent reconciles CurrentUser.
+    #[cfg(windows)]
+    let _installed_instance = match setup::lock_installed_instance(&launch) {
+        Ok(setup::InstalledInstance::Running) => return Ok(()),
+        Ok(setup::InstalledInstance::Locked(file)) => Some(file),
+        Ok(setup::InstalledInstance::Unmanaged) => None,
+        Err(error) => {
+            tracing::error!(%error, "cannot lock the installed app");
+            std::process::exit(1);
+        }
+    };
     let (width, height) = screens::WINDOW;
     let mut application = iced::application(
         move || app::App::boot(launch.clone()),

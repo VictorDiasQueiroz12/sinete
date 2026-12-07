@@ -1,6 +1,6 @@
 //! A Sinete on loopback that answers what the agent asks of it: the
 //! discovery document, the two pairing endpoints (key-based, with the
-//! certificate returned at redeem) and the portal list.
+//! certificate returned at redeem).
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -21,7 +21,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tokio_rustls::TlsAcceptor;
 
-use crate::pki::{DEVICE_ID, DeviceIssuer, PORTAL_HOST, Pki};
+use crate::pki::{DeviceIssuer, PORTAL_HOST, Pki};
 use crate::random;
 use crate::tokens::Tokens;
 
@@ -34,11 +34,6 @@ pub struct ConsoleSpec {
     pub token_prefix: String,
     /// Lifetime it reports for a token, in whole seconds.
     pub ttl: Duration,
-    /// Whether the Edge learns the tokens it issues. When false they are
-    /// wrong tokens as far as the Edge can tell.
-    pub register_tokens: bool,
-    /// The Edge's `host:port`, which the discovery document names.
-    pub edge_address: String,
     /// The PEM the discovery document names as the Edge's CA.
     pub edge_ca_pem: String,
     /// The PEM the discovery document names as the portal CA.
@@ -60,31 +55,6 @@ pub enum Discovery {
     Status(u16),
 }
 
-/// One portal in the list `POST /agent/portals` returns.
-#[derive(Debug, Clone)]
-pub struct PortalEntry {
-    /// The application's id.
-    pub id: String,
-    /// The name shown to the person.
-    pub name: String,
-    /// The portal's address.
-    pub url: String,
-    /// The `host:443` authorities the browser may tunnel to for this portal.
-    pub authorities: Vec<String>,
-}
-
-impl PortalEntry {
-    /// The fake portal's entry, under `id` and `name`.
-    pub fn fake(id: &str, name: &str) -> Self {
-        Self {
-            id: id.to_owned(),
-            name: name.to_owned(),
-            url: format!("https://{PORTAL_HOST}/"),
-            authorities: vec![format!("{PORTAL_HOST}:443")],
-        }
-    }
-}
-
 struct Pair {
     challenge: String,
     public_key: Vec<u8>,
@@ -97,9 +67,6 @@ struct State {
     pairs: HashMap<String, Pair>,
     certificates: Vec<String>,
     discovery: Discovery,
-    released: bool,
-    portals: Vec<PortalEntry>,
-    portals_refused: bool,
 }
 
 struct Shared {
@@ -107,7 +74,6 @@ struct Shared {
     spec: ConsoleSpec,
     tokens: Tokens,
     discovery_requests: AtomicUsize,
-    portals_requests: AtomicUsize,
     state: Mutex<State>,
 }
 
@@ -135,16 +101,12 @@ impl Console {
             spec,
             tokens: tokens.clone(),
             discovery_requests: AtomicUsize::new(0),
-            portals_requests: AtomicUsize::new(0),
             state: Mutex::new(State {
                 starts: Vec::new(),
                 verifiers: Vec::new(),
                 pairs: HashMap::new(),
                 certificates: Vec::new(),
                 discovery: Discovery::Normal,
-                released: true,
-                portals: vec![PortalEntry::fake("portal-1", "Portal")],
-                portals_refused: false,
             }),
         });
         let served = Arc::clone(&shared);
@@ -196,27 +158,6 @@ impl Console {
         self.shared.discovery_requests.load(Ordering::SeqCst)
     }
 
-    /// Whether an administrator has released the device (the portal list
-    /// says so). Released by default.
-    pub fn set_released(&self, released: bool) {
-        self.shared.lock().released = released;
-    }
-
-    /// The portals the list returns for a released device. One by default.
-    pub fn set_portals(&self, portals: Vec<PortalEntry>) {
-        self.shared.lock().portals = portals;
-    }
-
-    /// Makes the portal list answer 403, as for a session it does not know.
-    pub fn set_portals_refused(&self, refused: bool) {
-        self.shared.lock().portals_refused = refused;
-    }
-
-    /// How many portal list requests arrived.
-    pub fn portals_requests(&self) -> usize {
-        self.shared.portals_requests.load(Ordering::SeqCst)
-    }
-
     /// The device certificates (PEM) issued at redeem.
     pub fn certificates(&self) -> Vec<String> {
         self.shared.lock().certificates.clone()
@@ -259,7 +200,9 @@ fn reply(status: StatusCode, body: &serde_json::Value) -> Response<Full<Bytes>> 
 
 fn document(shared: &Shared) -> serde_json::Value {
     serde_json::json!({
-        "edge_address": shared.spec.edge_address,
+        // No Edge runs in the lab: the document still names one on the typed
+        // host, as the agent requires, and nothing listens there.
+        "edge_address": shared.origin.strip_prefix("https://"),
         "edge_ca": shared.pem_of_server_ca(),
         "portal_ca": shared.spec.portal_ca_pem,
         "portal_url": format!("https://{PORTAL_HOST}/"),
@@ -289,38 +232,6 @@ fn discovery(shared: &Shared) -> Response<Full<Bytes>> {
     }
 }
 
-fn portals(shared: &Shared, body: &serde_json::Value) -> Response<Full<Bytes>> {
-    shared.portals_requests.fetch_add(1, Ordering::SeqCst);
-    let token = body["token"].as_str().unwrap_or_default();
-    if shared.lock().portals_refused
-        || body["device_id"] != DEVICE_ID
-        || !shared.tokens.issued().iter().any(|t| t == token)
-    {
-        return reply(StatusCode::FORBIDDEN, &serde_json::json!({}));
-    }
-    let state = shared.lock();
-    let portals = if state.released {
-        state
-            .portals
-            .iter()
-            .map(|portal| {
-                serde_json::json!({
-                    "id": portal.id,
-                    "name": portal.name,
-                    "url": portal.url,
-                    "authorities": portal.authorities,
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    reply(
-        StatusCode::OK,
-        &serde_json::json!({"released": state.released, "portals": portals}),
-    )
-}
-
 async fn answer(
     request: Request<Incoming>,
     shared: Arc<Shared>,
@@ -333,7 +244,6 @@ async fn answer(
         (true, "/.well-known/sinete") => discovery(&shared),
         (false, "/agent/pair/start") => start(&shared, body),
         (false, "/agent/pair/token") => redeem(&shared, &body),
-        (false, "/agent/portals") => portals(&shared, &body),
         _ => reply(StatusCode::NOT_FOUND, &serde_json::json!({})),
     })
 }
@@ -388,11 +298,7 @@ fn redeem(shared: &Shared, body: &serde_json::Value) -> Response<Full<Bytes>> {
     }
     let token = pair
         .token
-        .get_or_insert_with(|| {
-            shared
-                .tokens
-                .issue(&shared.spec.token_prefix, shared.spec.register_tokens)
-        })
+        .get_or_insert_with(|| shared.tokens.issue(&shared.spec.token_prefix))
         .clone();
     let certificate = shared.spec.issuer.issue(&pair.public_key);
     state.certificates.push(certificate.clone());

@@ -143,7 +143,6 @@ fn load_agent(config: &CustodyConfig) -> io::Result<Option<AgentState>> {
         )
         .map_err(|error| invalid(&error))?,
         discovery: Discovery::load(agent).map_err(|error| invalid(&error))?,
-        portals: super::agent::load_portals(config)?,
     }))
 }
 

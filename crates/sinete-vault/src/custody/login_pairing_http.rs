@@ -40,7 +40,7 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::login_http::{self, InternalError, KeyedBudget};
-use super::{Custody, http as custody_http};
+use super::{Custody, http as custody_http, native};
 use crate::login;
 use crate::login::LoginError;
 use crate::login::admin::{self, AdminError};
@@ -49,7 +49,6 @@ use crate::login::devices;
 use crate::login::oidc::{OidcClient, Origin};
 use crate::login::pages;
 use crate::login::pairing::{self, Binding, Browser, NewPairing, PairingError, Redeemed};
-use crate::login::portals::{self, Access};
 use crate::login::session::{self, CookieKind};
 
 /// The signed-in browser's page and the path its forms post to.
@@ -58,12 +57,14 @@ pub(super) const DEVICES_PATH: &str = "/devices";
 pub(super) const START_PATH: &str = "/agent/pair/start";
 /// Machine endpoint for one-time challenge redemption.
 pub(super) const TOKEN_PATH: &str = "/agent/pair/token";
-/// Machine endpoint for the portals a device may open.
-pub(super) const PORTALS_PATH: &str = "/agent/portals";
+/// Machine endpoint for the certificates a person may use natively on a device.
+pub(super) const NATIVE_CERTIFICATES_PATH: &str = "/agent/native/certificates";
+/// Machine endpoint for one native signature.
+pub(super) const NATIVE_SIGN_PATH: &str = "/agent/native/sign";
 /// The discovery document an agent reads before it pairs.
 pub(super) const DISCOVERY_PATH: &str = "/.well-known/sinete";
 /// Header the gateway sets with the address it saw. Clients cannot set it: the
-/// gateway replaces it on the pairing start location.
+/// gateway replaces it on the machine routes.
 const CLIENT_ADDRESS: &str = "x-sinete-client-address";
 /// Internal endpoint of the console's `/devices` page.
 pub(super) const DEVICES_INTERNAL_PATH: &str = "/internal/login/devices";
@@ -75,8 +76,9 @@ const MAX_START_BODY: usize = 2048;
 /// Longest computer name or system string, in characters. The database holds
 /// 256 bytes, which a name of this many characters may not exceed.
 const MAX_TEXT_CHARS: usize = 128;
-/// Largest portal list the Vault answers with, the agent's limit.
-const MAX_PORTALS_BODY: usize = 16 * 1024;
+/// Largest body of a native request: the gateway's limit for machine routes.
+/// A signature request is a token, a proof, a digest and the program claim.
+const MAX_NATIVE_BODY: usize = 3 * 1024;
 /// How long an agent may keep the discovery document.
 const DISCOVERY_CACHE: &str = "max-age=300";
 /// Largest body of the internal devices endpoint.
@@ -98,20 +100,16 @@ const FORM_CONTENT_POLICY: &str = concat!(
 /// - the page's form is keyed by the session once the session resolves, so an
 ///   administrator's release and revoke have a budget that anonymous traffic
 ///   cannot spend; a request with no live session spends the budget of its
-///   address instead;
-/// - the portal list also has a budget per device, spent after the token check.
+///   address instead.
 ///
 /// Every map tracks a bounded number of keys (see [`KeyedBudget`]).
 pub(super) struct Budgets {
     start: Mutex<KeyedBudget>,
     token: Mutex<KeyedBudget>,
-    portals: Mutex<KeyedBudget>,
     /// The form, for a request with no live session.
     browser: Mutex<KeyedBudget>,
     /// The form, per live session.
     session: Mutex<KeyedBudget>,
-    /// The portal list, per device.
-    device: Mutex<KeyedBudget>,
 }
 
 fn take(budget: &Mutex<KeyedBudget>, key: &[u8]) -> bool {
@@ -125,10 +123,8 @@ impl Budgets {
         Self {
             start: Mutex::new(KeyedBudget::new()),
             token: Mutex::new(KeyedBudget::new()),
-            portals: Mutex::new(KeyedBudget::new()),
             browser: Mutex::new(KeyedBudget::new()),
             session: Mutex::new(KeyedBudget::new()),
-            device: Mutex::new(KeyedBudget::new()),
         }
     }
 
@@ -138,7 +134,6 @@ impl Budgets {
         let budget = match path {
             START_PATH => &self.start,
             TOKEN_PATH => &self.token,
-            PORTALS_PATH => &self.portals,
             DEVICES_PATH => &self.browser,
             _ => return true,
         };
@@ -149,12 +144,6 @@ impl Budgets {
     /// cookie hashes to `hash`.
     pub(super) fn allows_session(&self, hash: &[u8]) -> bool {
         take(&self.session, hash)
-    }
-
-    /// Takes one request from the portal list's budget of `device`, a device
-    /// whose token was just checked.
-    pub(super) fn allows_device(&self, device: &str) -> bool {
-        take(&self.device, device.as_bytes())
     }
 }
 
@@ -167,7 +156,8 @@ pub(super) fn routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
     let machine = Router::new()
         .route(START_PATH, post(start))
         .route(TOKEN_PATH, post(token))
-        .route(PORTALS_PATH, post(portal_list))
+        .route(NATIVE_CERTIFICATES_PATH, post(native_certificates))
+        .route(NATIVE_SIGN_PATH, post(native_sign))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(state),
             budget_guard,
@@ -221,6 +211,8 @@ enum Refusal {
     Timeout,
     /// The budget of this route is spent. `429` with `Retry-After`.
     TooManyRequests,
+    /// A native signing budget is spent, with seconds until it resets.
+    NativeBudget(u32),
     /// No permit for a database transaction is free. `429` with a short
     /// `Retry-After`: the shipped agent retries a `429` and treats any other
     /// status as an expired pairing, so a burst of logins must not abort one.
@@ -241,7 +233,9 @@ impl IntoResponse for Refusal {
             Self::Conflict | Self::WaitingFull => StatusCode::CONFLICT,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
-            Self::TooManyRequests | Self::Busy => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooManyRequests | Self::NativeBudget(_) | Self::Busy => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -258,6 +252,11 @@ impl IntoResponse for Refusal {
                 response
                     .headers_mut()
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+            }
+            Self::NativeBudget(seconds) => {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
             }
             Self::Busy => {
                 response
@@ -368,14 +367,21 @@ async fn machine_guard(
 /// Spends one request of the route's budget for the client the gateway saw.
 async fn budget_guard(State(state): State<Arc<Custody>>, request: Request, next: Next) -> Response {
     if request.method() == Method::POST
-        && login_http::login_state(&state).is_some_and(|login| {
-            !login.pairing().allows(
-                request.uri().path(),
-                client_address(request.headers()).as_deref(),
-            )
-        })
+        && let Some(login) = login_http::login_state(&state)
     {
-        return Refusal::TooManyRequests.into_response();
+        let path = request.uri().path();
+        let address = client_address(request.headers());
+        let within_budget = if matches!(path, NATIVE_CERTIFICATES_PATH | NATIVE_SIGN_PATH) {
+            match native::spend_address(&state.db, address.as_deref().unwrap_or_default()).await {
+                Ok(allowed) => allowed,
+                Err(failure) => return Refusal::from(failure).into_response(),
+            }
+        } else {
+            login.pairing().allows(path, address.as_deref())
+        };
+        if !within_budget {
+            return Refusal::TooManyRequests.into_response();
+        }
     }
     next.run(request).await
 }
@@ -424,7 +430,15 @@ async fn read_limited(mut body: Body, limit: usize) -> Result<Zeroizing<Vec<u8>>
 }
 
 async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Body) -> Result<T, Refusal> {
-    let bytes = read_body(headers, body, "application/json", MAX_BODY).await?;
+    read_json_up_to(headers, body, MAX_BODY).await
+}
+
+async fn read_json_up_to<T: DeserializeOwned>(
+    headers: &HeaderMap,
+    body: Body,
+    limit: usize,
+) -> Result<T, Refusal> {
+    let bytes = read_body(headers, body, "application/json", limit).await?;
     serde_json::from_slice(&bytes).map_err(|_| Refusal::Input)
 }
 
@@ -588,87 +602,135 @@ async fn token(State(state): State<Arc<Custody>>, request: Request) -> Result<Re
     })
 }
 
+/// What the agent sends to prove a native request: the bearer session, the
+/// device, and a signature by the device key over the request (see
+/// `native::Proof`). The token and the proof are secrets and never printed.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct PortalsRequest {
+struct NativeListRequest {
     device_id: String,
     token: SecretString,
+    timestamp: i64,
+    nonce: String,
+    proof: SecretString,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeProgramClaim {
+    path: Option<String>,
+    sha256: Option<String>,
+    publisher: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NativeSignRequest {
+    device_id: String,
+    token: SecretString,
+    timestamp: i64,
+    nonce: String,
+    proof: SecretString,
+    certificate_id: String,
+    algorithm: String,
+    digest: String,
+    program: Option<NativeProgramClaim>,
 }
 
 #[derive(Serialize)]
-struct PortalEntry {
-    id: String,
-    name: String,
-    url: String,
-    authorities: Vec<String>,
+struct DeniedBody {
+    denied: &'static str,
 }
 
-#[derive(Serialize)]
-struct PortalsBody {
-    released: bool,
-    portals: Vec<PortalEntry>,
+impl From<native::Failure> for Refusal {
+    fn from(failure: native::Failure) -> Self {
+        match failure {
+            native::Failure::Unauthorized => Self::Unauthorized,
+            native::Failure::Input => Self::Input,
+            native::Failure::TooManyRequests => Self::TooManyRequests,
+            native::Failure::Budget(seconds) => Self::NativeBudget(seconds),
+            native::Failure::Unavailable => Self::Unavailable,
+            // Answered by the route with its reason; reaching here is a bug.
+            native::Failure::Denied(_) => Self::Internal,
+        }
+    }
 }
 
-/// `POST /agent/portals`: the portals the person behind a session may open from
-/// this device. Read-only: nothing is written and no event is recorded.
-/// `released` is `false`, with no portals, until an administrator releases the
-/// device. An unknown, expired or revoked token, another device's token and a
-/// revoked device all answer `401`, with no reason.
-async fn portal_list(
+/// `POST /agent/native/certificates`: the certificates the person behind a
+/// session may use natively on this computer. The answer is the whole truth:
+/// the agent installs what is in it and removes what is not. `released` is
+/// `false`, with none, until an administrator releases the device; the list is
+/// empty while the organization has native use off. An unknown, expired or
+/// revoked token, another device's token, a revoked device and any bad,
+/// stale or replayed proof all answer `401`, with no reason.
+async fn native_certificates(
     State(state): State<Arc<Custody>>,
     request: Request,
 ) -> Result<Response, Refusal> {
     use secrecy::ExposeSecret as _;
     let (parts, body) = request.into_parts();
     provider(&state)?;
-    let agent = state.agent.as_ref().ok_or(Refusal::Unavailable)?;
-    let request: PortalsRequest = read_json(&parts.headers, body).await?;
-    let mut tx = state.db.begin().await?;
-    let access =
-        portals::access(&mut tx, request.token.expose_secret(), &request.device_id).await?;
-    let answer = match access {
-        Access::Invalid => {
-            tx.commit().await?;
-            return Err(Refusal::Unauthorized);
-        }
-        // A token that checks out spends its device's own budget, so one
-        // device's polling does not use up what other devices of the address
-        // have; the address budget was spent before the check.
-        Access::NotReleased | Access::Released { .. }
-            if !login_http::login_state(&state)
-                .is_some_and(|login| login.pairing().allows_device(&request.device_id)) =>
-        {
-            tx.commit().await?;
-            return Err(Refusal::TooManyRequests);
-        }
-        Access::NotReleased => PortalsBody {
-            released: false,
-            portals: Vec::new(),
-        },
-        Access::Released { user, organization } => {
-            let mut listed = portals::allowed(&mut tx, organization, user, &agent.portals).await?;
-            let mut body = PortalsBody {
-                released: true,
-                portals: Vec::new(),
-            };
-            for portal in listed.drain(..) {
-                body.portals.push(PortalEntry {
-                    id: portal.id,
-                    name: portal.name,
-                    url: portal.url,
-                    authorities: portal.authorities,
-                });
-                // The agent refuses a larger answer: leave the rest out.
-                if !serde_json::to_vec(&body).is_ok_and(|bytes| bytes.len() <= MAX_PORTALS_BODY) {
-                    body.portals.pop();
-                    break;
-                }
-            }
-            body
-        }
+    state.agent.as_ref().ok_or(Refusal::Unavailable)?;
+    let request: NativeListRequest = read_json_up_to(&parts.headers, body, MAX_NATIVE_BODY).await?;
+    let proof = native::Proof {
+        path: NATIVE_CERTIFICATES_PATH,
+        device_id: &request.device_id,
+        token: request.token.expose_secret(),
+        timestamp: request.timestamp,
+        nonce: &request.nonce,
+        signature: request.proof.expose_secret(),
     };
-    tx.commit().await?;
-    Ok(login_http::json_response(StatusCode::OK, &answer))
+    let listing = native::list(&state.db, &proof).await?;
+    Ok(login_http::json_response(StatusCode::OK, &listing))
+}
+
+/// `POST /agent/native/sign`: one RSA signature over a digest, with a
+/// certificate the person may use natively. `403` with `{"denied": reason}`
+/// when the decision is no (recorded in the ledger), `429` when the person's
+/// budget on this computer is spent (also recorded), `400` for an unknown
+/// scheme or a digest of the wrong length, and the plain `401` of the list for
+/// every session or proof failure. The signature is in the answer only after
+/// the ledger event committed.
+async fn native_sign(
+    State(state): State<Arc<Custody>>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    use secrecy::ExposeSecret as _;
+    let (parts, body) = request.into_parts();
+    provider(&state)?;
+    state.agent.as_ref().ok_or(Refusal::Unavailable)?;
+    let request: NativeSignRequest = read_json_up_to(&parts.headers, body, MAX_NATIVE_BODY).await?;
+    let claim = request.program.as_ref();
+    let input = native::SignInput {
+        certificate_id: &request.certificate_id,
+        algorithm: &request.algorithm,
+        digest: &request.digest,
+        program: native::Program {
+            path: claim
+                .and_then(|claim| claim.path.as_deref())
+                .unwrap_or_default(),
+            sha256: claim.and_then(|claim| claim.sha256.as_deref()),
+            publisher: claim
+                .and_then(|claim| claim.publisher.as_deref())
+                .unwrap_or_default(),
+        },
+    };
+    let proof = native::Proof {
+        path: NATIVE_SIGN_PATH,
+        device_id: &request.device_id,
+        token: request.token.expose_secret(),
+        timestamp: request.timestamp,
+        nonce: &request.nonce,
+        signature: request.proof.expose_secret(),
+    };
+    match native::sign(&state.db, &state.vault, &proof, &input).await {
+        Ok(signed) => Ok(login_http::json_response(StatusCode::OK, &signed)),
+        Err(native::Failure::Denied(reason)) => Ok(login_http::json_response(
+            StatusCode::FORBIDDEN,
+            &DeniedBody { denied: reason },
+        )),
+        Err(failure) => Err(failure.into()),
+    }
 }
 
 /// `GET /.well-known/sinete`: the discovery document. The same for every
@@ -1168,22 +1230,18 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_is_per_client_session_and_device() {
+    fn a_budget_is_per_client_and_session() {
         let budgets = Budgets::new();
         for _ in 0..120 {
             assert!(budgets.allows(START_PATH, Some("203.0.113.1")));
             assert!(budgets.allows_session(b"session one"));
-            assert!(budgets.allows_device("device-one"));
         }
         assert!(!budgets.allows(START_PATH, Some("203.0.113.1")));
         assert!(!budgets.allows_session(b"session one"));
-        assert!(!budgets.allows_device("device-one"));
-        // Another address, session and device are untouched, and so is the
-        // budget of requests that name no address.
+        // Another address and session are untouched, and so is the budget of
+        // requests that name no address.
         assert!(budgets.allows(START_PATH, Some("203.0.113.2")));
         assert!(budgets.allows(START_PATH, None));
         assert!(budgets.allows_session(b"session two"));
-        assert!(budgets.allows_device("device-two"));
-        assert!(budgets.allows(PORTALS_PATH, Some("203.0.113.1")));
     }
 }

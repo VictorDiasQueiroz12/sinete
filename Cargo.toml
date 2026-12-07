@@ -18,7 +18,7 @@ default-members = [
 ]
 
 [workspace.package]
-version = "0.1.0-alpha.8"
+version = "0.1.0-alpha.9"
 edition = "2024"
 rust-version = "1.98"
 repository = "https://github.com/ryro-hq/sinete"
@@ -38,6 +38,7 @@ sinete-site = { path = "crates/sinete-site" }
 sinete-tasks = { path = "crates/sinete-tasks" }
 sinete-agent = { path = "crates/sinete-agent" }
 sinete-agent-testkit = { path = "crates/sinete-agent-testkit" }
+sinete-ksp = { path = "crates/sinete-ksp" }
 sinete-rc2-ffi = { path = "crates/sinete-rc2-ffi" }
 sinete-reneg-ffi = { path = "crates/sinete-reneg-ffi" }
 aws-lc-sys = { version = "0.47.0", default-features = false }

@@ -8,8 +8,6 @@ use tokio::sync::Semaphore;
 
 use sinete_keys::a1::LocalA1Vault;
 
-use sinete_packs::vault_hosts::PortalHosts;
-
 use super::login_http::LoginSlot;
 use crate::login::device_ca::DeviceCa;
 use crate::login::discovery::Discovery;
@@ -20,8 +18,6 @@ pub(super) struct AgentState {
     pub(super) ca: DeviceCa,
     /// The document served at `/.well-known/sinete`.
     pub(super) discovery: Discovery,
-    /// The application pack, for the portal list.
-    pub(super) portals: PortalHosts,
 }
 
 pub(super) struct Custody {

@@ -1,32 +1,36 @@
 # Sinete
 
-Central vault for digital certificates. The private key is imported once,
-stays encrypted on the server and never reaches the user's computer. Every
-use is decided by policy (who, which certificate, on which site, when) and
-recorded in a tamper-evident history.
+Sinete keeps digital certificate private keys in a central Vault. The Vault
+authorizes each use and records it in a tamper-evident ledger.
 
-Sinete starts with ICP-Brasil A1 certificates on e-CAC, gov.br, SEFAZ and
-eSocial. The core knows nothing about any country: each country is a data
-pack in `packs/`.
+- Import and manage ICP-Brasil A1 certificates in the Custody Console.
+- Sign in with the organization's identity provider, pair a computer, and
+  release it from the Console.
+- On Windows x64, use authorized A1 certificates from the system certificate
+  picker in compatible applications. Each signature is made in the Vault.
+  Administrators control native use by organization and grant access per
+  certificate.
 
-**Try the local lab.** The Docker Compose lab includes Keycloak SSO, a
-certificate inventory with direct A1 upload to the vault, scoped history
-and a client download page. See the [local setup](deploy/local-sso/README.md).
-The desktop release pipeline packages previews for macOS Apple Silicon and
-Windows x64. Starting with alpha.3, the archives also include the
-`sinete-agent portal` command. An admitted SSO user pairs a provisioned
-computer and uses the published grant for a specific A1 version and portal.
-The desktop preview UI uses simulated data. Each government portal still
-needs interoperability testing with its own certificate and account.
-See [binary releases](docs/releases.md).
+## Install
 
-**Install Custody with one public hostname.** A single HTTPS gateway serves the
-console, sends sign-in (SSO) and A1 uploads to the Vault, and the console reads
-who is signed in from the Vault over private mTLS. The
-gateway can read the PFX and its password during import. Use the
+**Server.** Deploy Custody with one HTTPS hostname using the
 [Compose deployment](deploy/custody-gateway/) or the
-[Kubernetes chart](deploy/helm/sinete-custody/). This profile requires a build
-from this source tree. The alpha.1 binaries support the separate-origin flow.
+[Kubernetes chart](deploy/helm/sinete-custody/). The runtime image is
+`ghcr.io/ryro-hq/sinete`. The gateway routes sign-in, A1 upload, pairing and
+native signing to the Vault. It can read the PFX and password during import.
+
+**Windows x64.** Download the alpha.9 installer,
+`sinete-windows-x86_64-unsigned.msi`, and verify its SHA-256 against the
+release's `SHA256SUMS`. Install it as an administrator, then open
+**Sinete** from Start under your own account and pair with your organization's
+Sinete. The alpha.9 MSI and its payload are unsigned, so expect a SmartScreen
+warning. Native certificate support on macOS has yet to ship. See the
+[installer guide](deploy/windows-preview/msi/README.md) and
+[binary releases](docs/releases.md).
+
+**Local lab.** The [Compose lab](deploy/local-sso/README.md) includes Keycloak
+SSO, certificate inventory and direct A1 upload, scoped history and a client
+download page.
 
 ## How it works
 
@@ -35,16 +39,14 @@ Three processes from one binary:
 | Process | Role | Holds keys |
 |---|---|---|
 | `sinete vault` | Keys, Cedar policies, signing; SSO sign-in, sessions and the SSO policy; records its own events | yes, only one |
-| `sinete edge` | TLS proxy to portals, token relay, signing API; the only process exposed to PCs | no |
+| `sinete edge` | Optional TLS proxy to portals, dormant for native use and off by default in the Custody chart | no |
 | `sinete console` | Custody console: admin UI and client downloads. It holds no login code and learns who is signed in by asking the Vault. Starts only when `[console]` is configured | no |
 
 All state lives in **Postgres** (including the insert-only, hash-chained
 ledger) and **S3** with Object Lock (session content, checkpoints, backups).
 The same image runs as a single container or replicated on Kubernetes.
 
-For the paired desktop command, see the [agent setup](crates/sinete-agent/README.md).
-An operator supplies the device mTLS identity, trusted CAs and an allowed
-portal. The optional browser mode uses an isolated Chromium profile.
+For desktop pairing and device sessions, see the [agent setup](crates/sinete-agent/README.md).
 
 See [docs/architecture.md](docs/architecture.md) and the decisions in
 [docs/adr](docs/adr).
@@ -74,12 +76,8 @@ reference.
 
 ## Upgrading
 
-[docs/upgrade.md](docs/upgrade.md) is the operator guide for the upgrade that
-moves login into the Vault: the order of operations, what to check before and
-after, what stops working, the rollback limits, and the one table of every key,
-variable and chart value that was removed or renamed. An old key is refused as an
-unknown key. The upgrade tables of the chart, gateway, Vault and lab READMEs list
-only their own entries.
+The [upgrade guide](docs/upgrade.md) covers the alpha.9 migrations, gateway
+routes, native grants and Windows MSI. It also lists changes from earlier releases.
 
 ## Development
 
@@ -117,11 +115,11 @@ crates/
   sinete-tasks     background tasks (not run by a process yet) AGPL-3.0-only
   sinete-rc2-ffi   legacy PKCS#12 decryption                  AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
-  sinete-agent     device agent and paired portal CLI         Apache-2.0
-  sinete-agent-ui  agent app, iced (phase 4)                  Apache-2.0
-  sinete-agent-testkit, sinete-agent-fake-browser
+  sinete-agent     device agent and pairing CLI               Apache-2.0
+  sinete-agent-ui  agent app, iced                  Apache-2.0
+  sinete-agent-testkit
                    test support for the agent                 Apache-2.0
-  sinete-ksp       Windows KSP (phase 4)                      Apache-2.0
+  sinete-ksp       Windows native certificate provider                      Apache-2.0
   sinete-pkcs11    PKCS#11 module (phase 4)                   Apache-2.0
 proto/             internal gRPC contracts between processes
 packs/             country data packs

@@ -1,3 +1,45 @@
+# Upgrading to v0.1.0-alpha.9
+
+## 0.1.0-alpha.8 to 0.1.0-alpha.9
+
+1. Apply migrations `20261207300001` through `20261207300005` with the
+   database owner before rolling the servers. They add native grants and the
+   organization switch, grant selection, signature budgets, conversion
+   provenance, and HTTP request limits. The existing A1 inventory is retained.
+2. Roll the Vault, Console and gateway together. The runtime image is
+   `ghcr.io/ryro-hq/sinete`. Custom gateways must forward the exact
+   `POST /agent/native/certificates` and `POST /agent/native/sign` routes to
+   the Vault's custody listener over mTLS using the gateway identity. Keep
+   the machine-route policy from the [Custody gateway](../deploy/custody-gateway/):
+   JSON up to 3 KiB, reject browser cookies, and set `X-Sinete-Client-Address`
+   from the connection. The request body carries the device session and proof.
+3. In **Certificados**, open an A1 certificate's usage page. An administrator
+   with a current privileged session selects **Ativar uso nativo** under
+   **Uso nativo na organização**. The switch starts off for every organization.
+   Under **Dar uso nativo**, select a person or the whole organization, choose
+   the confirmation requirement, and publish. Existing portal rules confer
+   no native access. Convert them explicitly if their broader scope is
+   intended. A native grant applies wherever the computer offers that
+   certificate, and each computer must be released under **Computadores**.
+4. On Windows x64, quit the ZIP preview if running and install
+   `sinete-windows-x86_64-unsigned.msi` as an administrator. This alpha ships the
+   installer and its payload unsigned while SignPath Foundation is pending.
+   Expect a SmartScreen warning. Verify the download against `SHA256SUMS`
+   and follow your organization's Windows policy. Open **Sinete** from
+   Start under the user's account and complete pairing and release.
+   macOS native certificates do not ship in alpha.9.
+
+Check the certificate appears in Sinete and in a compatible Windows
+browser's client certificate picker. After a test signature, verify a
+`sinete.certificate.used_native` ledger event. Revoking the test computer
+or withdrawing its grant should refuse further signatures.
+
+| Removed in alpha.9 | Replacement |
+|---|---|
+| Agent's **Open portal** flow, `sinete-agent portal`, isolated browser and local proxy | Use a Windows application's client certificate picker after pairing, release and a native grant. The agent app shows the organization's certificates and the computer's state. |
+| `POST /agent/portals` | The native certificate list and sign routes above. |
+| Portal rules as grants for the agent | Published native grants. The Edge is dormant and disabled by default in the Custody chart. |
+
 # Upgrading to v0.1.0-alpha.8: the agent's first run
 
 This part is for an operator who runs a Custody installation and upgrades from
@@ -5,10 +47,8 @@ v0.1.0-alpha.7. It lists every removed or added setting and what every computer
 has to do again. The guide for alpha.7 (login moves into the Vault) follows it
 unchanged; read it too if you come from an older release.
 
-Nothing here was run on a real installation: CI runs the whole flow on loopback
-(the `smoke` job) and the parts on fixtures. Sections for rules and portals that
-renegotiate describe the release as built; confirm them against your own
-deployment.
+The alpha.8 flow was checked in CI using loopback and test fixtures.
+Sections for rules and portals that renegotiate describe that release.
 
 ## What changes
 
@@ -19,9 +59,8 @@ deployment.
 - A paired computer is useless until one administrator releases it
   (`POST /devices`, `action=release`). Release alone lets nobody use a
   certificate: a published usage rule still names the person.
-- The Vault tells the agent which portals the person may open
-  (`POST /agent/portals`): the pack's applications with a published rule.
-- The proxy password is answered over the browser's control pipe. Nobody types it.
+- The Vault no longer tells the agent which portals the person may open
+  (`POST /agent/portals` is removed, plan 0006): the agent opens no portal.
 - The Edge records metadata only, never a body or a query string.
 - One administrator publishes or withdraws a usage rule at once, with no second
   approver ("Publicar agora" on the certificate's page). A rule can name every
@@ -128,9 +167,9 @@ deployment.
 
 - `curl https://<host>/.well-known/sinete` answers 200 with six fields, no
   private key, `Cache-Control: max-age=300`.
-- Pair a test computer with the new agent, see it wait ("Waiting for an
-  administrator"), release it on **Computadores**, and open a portal with a
-  synthetic A1. `console.device.released` is in the ledger.
+- Pair a test computer with the alpha.8 agent, see it wait ("Waiting for an
+  administrator"), and release it on **Computadores**.
+  `console.device.released` is in the ledger.
 - Revoke the computer: the next connection is refused as an invalid session.
 
 ## Portals with several hosts (portal CA reissue)

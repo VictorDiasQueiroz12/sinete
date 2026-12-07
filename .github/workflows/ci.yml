@@ -27,7 +27,7 @@ env:
   SQLX_OFFLINE: "true"
   # The server crates are the workspace `default-members`; the PC-side crates
   # are built by the `pc-*` jobs below.
-  PC_CRATES: -p sinete-agent -p sinete-agent-ui -p sinete-agent-testkit -p sinete-agent-fake-browser -p sinete-ksp -p sinete-pkcs11
+  PC_CRATES: -p sinete-agent -p sinete-agent-ui -p sinete-agent-testkit -p sinete-ksp -p sinete-pkcs11
 
 jobs:
   fmt:
@@ -68,7 +68,7 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 45
     permissions:
       contents: read
     services:
@@ -95,6 +95,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Test release asset selection without a tag
+        run: python3 .github/scripts/test-release-assets.py
       - name: Install toolchain (rust-toolchain.toml)
         run: rustup toolchain install
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -127,6 +129,15 @@ jobs:
         run: cargo nextest run --locked --no-fail-fast --no-tests=warn
       - name: Doctests
         run: cargo test --locked --doc
+      - name: Build the Custody smoke binaries
+        run: cargo build --locked -p sinete -p sinete-agent
+      - name: Prepare the Custody smoke fixtures
+        # The agent and the Vault resolve these with the system resolver.
+        run: |
+          echo '127.0.0.1 console.localhost idp.localhost' | sudo tee -a /etc/hosts
+          command -v psql >/dev/null || sudo apt-get install -y --no-install-recommends postgresql-client
+      - name: Custody gateway and native signing end to end
+        run: node crates/sinete-agent/tests/portal-smoke.mjs target/debug/sinete target/debug/sinete-agent
 
   # Upgrade harness (plan 0003, section 4.4): the previous release's own site
   # and database tests, run against the migrations of this checkout. This shows
@@ -356,18 +367,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # PC_CRATES is a fixed list of `-p` flags and is split on purpose.
       - run: cargo clippy --locked $PC_CRATES --all-targets -- -D warnings
-      - name: Installed browsers
-        run: |
-          ls -l /usr/bin/google-chrome* /usr/bin/chromium* /usr/bin/microsoft-edge* || true
-          google-chrome --version || true
-      # The real-browser tests have their own step, with their output shown.
-      - run: cargo test --locked $PC_CRATES -- --skip real_chrome_ --skip real_edge_
-      - name: Real Chrome through the agent's proxy
-        run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
+      - run: cargo test --locked $PC_CRATES
       - run: cargo doc --locked --no-deps $PC_CRATES
 
-  # The browser's control pipe (descriptors 3 and 4 behind /bin/sh) on the
-  # first target system, with the fake browser and a real Chrome. The
+  # The agent engine and its local protocol on the first target system. The
   # system libraries of the desktop app are not needed for these tests.
   pc-macos:
     name: pc (macos)
@@ -384,14 +387,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Installed Chrome
-        run: |
-          ls -l "/Applications/Google Chrome.app/Contents/MacOS/" || true
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version || true
-      - name: Browser mode with the fake browser
-        run: cargo test --locked -p sinete-agent --test browser_mode --test portal_handler
-      - name: Real Chrome through the agent's proxy
-        run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
+      - run: cargo test --locked -p sinete-agent --test cli --test onboarding
 
   pc-windows:
     name: pc (windows)
@@ -412,88 +408,60 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked $PC_CRATES --all-targets -- -D warnings
-      - name: Installed Chrome and Edge
-        shell: pwsh
-        run: |
-          $places = @(
-            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
-            "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
-            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-          )
-          foreach ($place in $places) {
-            if (Test-Path -LiteralPath $place) {
-              "{0}  {1}" -f $place, (Get-Item -LiteralPath $place).VersionInfo.ProductVersion
-            } else {
-              "{0}  not installed" -f $place
-            }
-          }
-      # The real-browser tests have their own step, with their output shown.
-      - run: cargo test --locked $PC_CRATES -- --skip real_chrome_ --skip real_edge_
-      - name: Real Chrome and Edge through the agent's proxy
-        run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
+      - run: cargo test --locked $PC_CRATES
       # The release ZIP ships the build without the tray: lint and test it too.
       - run: cargo clippy --locked -p sinete-agent -p sinete-agent-ui --all-targets --no-default-features -- -D warnings
-      - run: cargo test --locked -p sinete-agent -p sinete-agent-ui --no-default-features -- --skip real_chrome_ --skip real_edge_
+      - run: cargo test --locked -p sinete-agent -p sinete-agent-ui --no-default-features
       # The KSP and PKCS#11 modules ship as DLLs; make sure they link.
       - run: cargo build --locked --release -p sinete-ksp -p sinete-pkcs11
-
-  # End to end through the real gateway (docs/ci.md): Postgres, the Vault with
-  # the login in it, the Console, the Edge, NGINX from deploy/custody-gateway
-  # and the real agent, on loopback. The script is the only check that the
-  # processes work together on one public origin.
-  smoke:
-    name: smoke (end to end)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install toolchain (rust-toolchain.toml)
-        run: rustup toolchain install
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install libclang (bindgen generates the AWS-LC libssl bindings)
+      # The key storage provider through the real CNG router, as a browser
+      # reaches it (plan 0006, slice W). The runner is an administrator in a
+      # throwaway VM; the fake agent and the fake Vault live in the test.
+      - name: Register the key storage provider
+        run: target/release/sinete-ksp-setup.exe install --dll target/release/sinete_ksp.dll
+      - name: Provider is listed
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libclang-dev
-      - name: Build the binaries
-        run: cargo build --locked -p sinete -p sinete-agent
-      - name: Name the smoke hosts on loopback
-        # The agent and the Vault resolve these with the system resolver.
-        run: echo '127.0.0.1 console.localhost idp.localhost' | sudo tee -a /etc/hosts
-      - name: Start a disposable PostgreSQL on loopback
+          $list = certutil -csplist | Out-String
+          if ($list -notmatch 'Sinete Key Storage Provider') { $list; throw 'the provider is not listed' }
+          # certutil leaves a non-zero exit code even when it lists.
+          exit 0
+      - name: Sign through the provider (PKCS#1 and PSS) and the agent's pipe
+        shell: pwsh
         run: |
-          command -v psql >/dev/null || {
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends postgresql-client
+          $artifacts = cargo test --locked -p sinete-ksp --lib --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $test = $artifacts | ConvertFrom-Json | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable
           }
-          docker run --rm --detach --name sinete-smoke-db --tmpfs /var/lib/postgresql \
-            -e POSTGRES_DB=a3_agent_fixture -e POSTGRES_HOST_AUTH_METHOD=trust \
-            -p 127.0.0.1:35432:5432 \
-            postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
-          for _ in $(seq 1 60); do
-            pg_isready -h 127.0.0.1 -p 35432 -U postgres -d a3_agent_fixture && exit 0
-            sleep 1
-          done
-          echo "PostgreSQL did not start" >&2
-          exit 1
-      - name: Run the end-to-end smoke test
-        run: node crates/sinete-agent/tests/portal-smoke.mjs target/debug/sinete target/debug/sinete-agent 35432
-      - name: Stop the disposable PostgreSQL
-        if: always()
-        run: docker rm --force sinete-smoke-db || true
+          if (@($test).Count -ne 1) { throw 'expected one KSP test executable' }
+          # The release DLL accepts the pipe only from the MSI's protected image path.
+          $folder = Join-Path $env:ProgramFiles 'Sinete'
+          $agent = Join-Path $folder 'sinete-agent-ui.exe'
+          if (Test-Path $agent) { throw 'the test agent path is already in use' }
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          try {
+            Copy-Item -LiteralPath $test.executable -Destination $agent
+            & $agent --ignored --nocapture --test-threads=1 ksp_signs_
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $agent -ErrorAction SilentlyContinue
+          }
+      - name: Unregister the key storage provider
+        if: ${{ always() }}
+        run: target/release/sinete-ksp-setup.exe uninstall
+      - name: Provider is gone
+        shell: pwsh
+        run: |
+          $list = certutil -csplist | Out-String
+          if ($list -match 'Sinete Key Storage Provider') { throw 'the provider is still listed' }
+          exit 0
 
   # Single required check for branch protection: add jobs above, not here.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, musl, typos, pc-linux, pc-macos, pc-windows, smoke]
+    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, musl, typos, pc-linux, pc-macos, pc-windows]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

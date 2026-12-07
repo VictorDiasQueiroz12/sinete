@@ -9,7 +9,7 @@
 
 use std::future::Future;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,12 +17,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use iced::futures::Stream;
 use sinete_agent::ipc::protocol::{
     AccessPath, CertificateId, CertificateKind, CertificateSummary, DeviceFlowInfo, ErrorCode,
-    ErrorInfo, Event, Notice, NoticeLevel, NoticeList, PickRequest, PickRequestId, ProgramInfo,
-    Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
+    ErrorInfo, Event, NativeInfo, NativeState, Notice, NoticeLevel, NoticeList, PickRequest,
+    PickRequestId, ProgramInfo, Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
 };
-use sinete_agent::portal::{Availability, Portal};
+use sinete_agent::native::{Installer, Native};
+use sinete_agent::portal::Portal;
 use sinete_agent::service::{Handler, PortalHandler};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::broadcast;
 
 /// Future returned by [`AgentClient::call`].
 pub(crate) type CallFuture = Pin<Box<dyn Future<Output = Result<Response, ClientError>> + Send>>;
@@ -46,13 +47,6 @@ pub(crate) enum ClientError {
 pub(crate) trait AgentClient: Send + Sync + 'static {
     /// Sends `request` and resolves to the service's response.
     fn call(&self, request: Request) -> CallFuture;
-
-    /// Chooses which of the available portals the next
-    /// [`Request::OpenPortal`] opens. `false` if the agent has no such
-    /// portal now (the demonstration has none).
-    fn select_portal(&self, _id: &str) -> bool {
-        false
-    }
 }
 
 /// Events kept for a slow app before the oldest are skipped.
@@ -60,36 +54,88 @@ const EVENT_BUFFER: usize = 32;
 
 /// The agent in this process: a [`PortalHandler`] answered by direct calls,
 /// without a socket or peer check. The handler's background work (the
-/// pairing poll, the isolated browser and its proxy, the session expiry)
-/// runs on the app's Tokio runtime and stops when the last clone is dropped.
+/// pairing poll and the session expiry) runs on the app's Tokio runtime and stops when the last clone is dropped.
 #[derive(Debug, Clone)]
 pub(crate) struct LocalAgent {
     handler: Arc<PortalHandler>,
 }
 
 impl LocalAgent {
-    /// Runs `portal` with `browser` as the isolated browser. Returns the
-    /// client and the feed of the handler's events.
-    pub(crate) fn start(portal: Portal, browser: PathBuf) -> (Self, EventFeed) {
+    /// Runs `portal`, with the native store of `native` (an installer and
+    /// the folder of its record) when given. Returns the client and the feed
+    /// of the handler's events.
+    pub(crate) fn start(
+        portal: Portal,
+        native: Option<(Arc<dyn Installer>, &Path)>,
+    ) -> (Self, EventFeed) {
         let (events, _) = broadcast::channel(EVENT_BUFFER);
-        let handler = PortalHandler::new(portal, Some(browser), events.clone());
-        (
-            Self {
-                handler: Arc::new(handler),
-            },
-            EventFeed::new(events),
-        )
+        let handler = match native {
+            Some((installer, folder)) => {
+                let engine = Native::new(installer, folder, events.clone());
+                // What a crash left in the system's store goes first.
+                if engine.recover().is_err() {
+                    tracing::warn!("leftover certificates could not be removed");
+                }
+                #[cfg(windows)]
+                serve_broker(&engine);
+                PortalHandler::with_native(portal, events.clone(), engine)
+            }
+            None => PortalHandler::new(portal, events.clone()),
+        };
+        let handler = Arc::new(handler);
+        #[cfg(windows)]
+        watch_uninstall(&handler);
+        (Self { handler }, EventFeed::new(events))
     }
 }
 
-impl LocalAgent {
-    /// What the Sinete offers this person, for an iced subscription
-    /// ([`availability`]).
-    pub(crate) fn availability_feed(&self) -> AvailabilityFeed {
-        AvailabilityFeed {
-            id: next_feed_id(),
-            receiver: self.handler.availability(),
+/// Each running Windows agent handles the installer's notice in its own
+/// account, where it can safely remove its `CurrentUser` certificates.
+#[cfg(windows)]
+fn watch_uninstall(handler: &Arc<PortalHandler>) {
+    use sinete_agent::native::WindowsInstaller;
+
+    let Some(marker) = WindowsInstaller::installation_marker() else {
+        return;
+    };
+    let handler = Arc::downgrade(handler);
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let Some(agent) = handler.upgrade() else {
+                return;
+            };
+            if !marker.is_dir() {
+                let _ = agent.handle(Request::SignOut).await;
+                return;
+            }
         }
+    });
+}
+
+/// Windows: opens the named pipe that the key storage provider's DLL
+/// calls, served by `engine`. Any program of the user may connect (the DLL
+/// is loaded into browsers and others); the broker describes the caller from
+/// what the system reports and the engine asks the person.
+#[cfg(windows)]
+fn serve_broker(engine: &Arc<Native>) {
+    use sinete_agent::native::{Broker, Gateway, PeerPolicy, WindowsBroker};
+
+    let Some(user) = WindowsBroker::session_user() else {
+        tracing::warn!("cannot read the user's identifier: the certificate pipe stays closed");
+        return;
+    };
+    let gateway: Arc<dyn Gateway> = engine.clone();
+    let broker = Broker::new(gateway, PeerPolicy::windows(user));
+    match WindowsBroker::bind(broker) {
+        Ok(pipe) => {
+            tokio::spawn(async move {
+                if let Err(error) = pipe.serve(std::future::pending()).await {
+                    tracing::warn!(%error, "the certificate pipe stopped");
+                }
+            });
+        }
+        Err(error) => tracing::warn!(%error, "cannot open the certificate pipe"),
     }
 }
 
@@ -97,10 +143,6 @@ impl AgentClient for LocalAgent {
     fn call(&self, request: Request) -> CallFuture {
         let handler = Arc::clone(&self.handler);
         Box::pin(async move { Ok(handler.handle(request).await) })
-    }
-
-    fn select_portal(&self, id: &str) -> bool {
-        self.handler.select_portal(id)
     }
 }
 
@@ -146,37 +188,6 @@ pub(crate) fn events(feed: &EventFeed) -> impl Stream<Item = Event> + Send + use
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
-    })
-}
-
-/// What the Sinete offers this person on this computer, as one
-/// [`LocalAgent`] learns it. Like [`EventFeed`], two feeds are the same
-/// subscription only if they come from the same agent.
-#[derive(Debug, Clone)]
-pub(crate) struct AvailabilityFeed {
-    id: u64,
-    receiver: watch::Receiver<Option<Availability>>,
-}
-
-impl Hash for AvailabilityFeed {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.id.hash(state);
-    }
-}
-
-/// The current answer first, then each change, in order. `None` means the
-/// agent has no answer for the current session (a new pairing, or the
-/// session ended). The stream ends with the agent.
-pub(crate) fn availability(
-    feed: &AvailabilityFeed,
-) -> impl Stream<Item = Option<Availability>> + Send + use<> {
-    let mut receiver = feed.receiver.clone();
-    // Report the value already there as the first change.
-    receiver.mark_changed();
-    iced::futures::stream::unfold(receiver, |mut receiver| async move {
-        receiver.changed().await.ok()?;
-        let value = receiver.borrow_and_update().clone();
-        Some((value, receiver))
     })
 }
 
@@ -392,10 +403,20 @@ impl FakeAgent {
                 state.paused = paused;
                 Response::Ack
             }
-            Request::OpenPortal => Response::Error(ErrorInfo::new(
-                ErrorCode::Unsupported,
-                "the demonstration has no portal",
+            Request::NativeStatus => Response::Native(NativeInfo {
+                state: NativeState::Off,
+                certificates: Vec::new(),
+                organization: None,
+                person: None,
+            }),
+            Request::ConfirmUse(_) => Response::Error(ErrorInfo::new(
+                ErrorCode::UnknownConfirmRequest,
+                "no confirmation is pending",
             )),
+            Request::SignOut => {
+                state.logged_in = false;
+                Response::Ack
+            }
         }
     }
 }

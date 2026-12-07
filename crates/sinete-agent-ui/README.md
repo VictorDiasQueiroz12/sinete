@@ -4,17 +4,13 @@ Desktop app for the Sinete agent, built with [iced](https://iced.rs) 0.14.
 It runs as the user in one of two explicit modes:
 
 - **Real** (the default, `sinete-agent-ui [--data-dir <folder>]`): the
-  app runs the agent's portal engine (`sinete_agent::portal` behind
+  app runs the agent's device engine (`sinete_agent::portal` behind
   `sinete_agent::service::PortalHandler`) in its own process and calls it
   directly, with no socket. The person types only the address of their
-  Sinete; the app discovers the rest, pairs the computer with a code the
-  person confirms in the Sinete, waits for an administrator to release the
-  computer, and opens the portal the person picks in an isolated browser
-  behind a loopback proxy. It never shows simulated data: if the data
-  folder, the device identity, the browser or the Sinete fail, the screen
-  says so, with the folder path.
-- **Demo** (`--demo`): simulated data, with pairing and the portal
-  disabled. On macOS and Linux it talks to the demo service
+  Sinete; the app discovers the rest and pairs the computer with a code the
+  person confirms in the Sinete. On Windows, the installed app syncs native
+  certificates. Setup failures appear in the status screen.
+- **Demo** (`--demo`): simulated data, with pairing disabled. On macOS and Linux it talks to the demo service
   (`sinete-agent --demo`) over its OS-authenticated socket
   (`$TMPDIR/sinete-demo/agent.sock` on macOS,
   `$XDG_RUNTIME_DIR/sinete/agent.sock` on Linux); on Windows it uses an
@@ -23,17 +19,13 @@ It runs as the user in one of two explicit modes:
 
 ### What the real mode holds
 
-The device private key, the device session token and the ephemeral proxy
-password stay inside the engine; the app never sees them. The engine answers
-the isolated browser's proxy challenge itself over the browser's private
-control pipe, so nobody types the password. The app holds in memory only the
-paired session's device id and expiry. The app itself writes nothing to disk (on Windows, only its log, see below);
-the engine keeps the Sinete's settings, the device key and the device
-certificate in the data folder, and removes the browser's temporary profile
-when the browser closes. Quitting the app ends the session and
-closes the isolated browser.
+The device private key and the device session token stay inside the engine;
+the app never sees them. The app holds in memory only the paired session's
+device id and expiry. The app itself writes nothing to disk (on Windows, only
+its log, see below); the engine keeps the Sinete's settings, the device key
+and the device certificate in the data folder.
 
-### Data folder and browser
+### Data folder
 
 There is no configuration file. The real mode keeps what it learns about the
 Sinete (its settings, the device key and the device certificate, one folder
@@ -46,15 +38,9 @@ data folder from `--data-dir <folder>` or, without it, the per-user default:
 | Linux | `$XDG_DATA_HOME/sinete`, or `~/.local/share/sinete` |
 | Windows | `%APPDATA%\Sinete` |
 
-The app never reads an extra CA (that is for the agent's `portal` command in
-labs). The isolated browser is the first of these that exists; the `PATH` is
-not searched:
-
-| System | Browsers tried, in order |
-| --- | --- |
-| macOS | Google Chrome in `/Applications`, then in `~/Applications` |
-| Windows | Chrome in `%ProgramFiles%`, `%ProgramFiles(x86)%`, `%LOCALAPPDATA%`; then Edge in the same three; then the `App Paths` registry keys of Chrome and Edge (read with `reg.exe query`) |
-| Linux | `/usr/bin/chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable` |
+The app never reads an extra CA (that is for the agent's `pair` command in
+labs). The only browser the app starts is the person's own, to show the
+Sinete's pairing page.
 
 ### Screens
 
@@ -66,8 +52,7 @@ list, "remember until the end of the day" for signed programs,
 Recusar/Assinar).
 
 The real mode keeps the header and replaces the tabs with one status page,
-because its agent has no usage, notices or pause yet. The six steps of a
-first run, and what the person sees at each:
+because its agent has no usage, notices or pause yet. What the person sees:
 
 - *Welcome* (first run): one field for the address of the Sinete and
   *Continuar*. Nothing else is typed anywhere in the app. A typed
@@ -75,30 +60,16 @@ first run, and what the person sees at each:
   discovery document that fails are all "this address does not answer as a
   Sinete, check the spelling" and the field stays for editing. With no
   network the message is "no connection" and the button reads *Tentar de
-  novo*. Setup problems of this computer (no browser, an unreadable data
-  folder, an invalid device identity) name the folder.
+  novo*. Setup problems of this computer (an unreadable data folder, an
+  invalid device identity) name the folder.
 - *Pairing* (dark screen, starts by itself after the address): the code, its
   countdown, and the Sinete's *Computadores* page, which opens in the
   default browser by itself (and with *Abrir Sinete*; *Copiar código* copies
   the code). A refused or expired code returns here with a message.
-- *Paired, waiting for an administrator*: device id, time left in the
-  session, and the same words whether the computer is not released or no
-  rule names the person ("Aguardando o administrador"). *Abrir portal* is
-  disabled. The engine asks again every 15 seconds and the screen changes by
-  itself.
-- *Ready*: with one portal, "Este computador está pronto" and *Abrir portal*
-  (it opens that portal). With several, "Qual portal?" and one button per
-  portal name.
-- *Portal open*: nothing to type; the isolated browser's proxy challenge is
-  answered by the engine. When a certificate rule asks for recent MFA, a
-  card opens the Sinete's confirmation page in the default browser. Closing
-  the isolated browser keeps the session and the portal can be opened again.
-- *Ended*: an expired or invalidated session (for example, an administrator
-  removed the computer) closes the browser and returns to pairing, and so
-  does a Sinete that changed its security settings ("este Sinete mudou as
-  configurações de segurança"); the button reads *Parear de novo* and asks
-  for a new code at once. A refused portal ("sua empresa ainda não liberou
-  o acesso a este portal") is a banner and keeps the session.
+- *Paired*: organization and person, whether the computer is released, and
+  the authorized certificates by name and expiry.
+- *Ended*: an expired or revoked session returns to pairing. Signing out
+  removes the installed certificates from the user's store.
 
 The theme is the brand's "Tinta e lacre" (`src/theme.rs`, see
 `assets/brand/README.md`). The mark and the line icons are drawn with the
@@ -132,8 +103,7 @@ target/debug/sinete-agent-ui --demo
 ```
 
 The preview uses a private socket at `$TMPDIR/sinete-demo/agent.sock` and
-simulated agent state. It leaves login, portal access and the system proxy
-disabled. Stop the service with Ctrl-C.
+simulated agent state. It leaves login disabled. Stop the service with Ctrl-C.
 
 The real mode needs no service and no file: run `target/debug/sinete-agent-ui`
 (optionally with `--data-dir <folder>`) and type the Sinete's address.
@@ -183,10 +153,9 @@ cargo build --locked -p sinete-agent-ui --no-default-features
 
 The demo uses an in-process agent with simulated usage, notices and
 certificate selection. It requires no Windows service and performs no
-sign-in, portal access, certificate signing or system proxy changes.
+sign-in or certificate signing.
 `sinete-agent-ui.exe` without `--demo` runs the real mode with the data folder
-`%APPDATA%\Sinete` (or `--data-dir <folder>`); browser discovery, SmartScreen,
-what is not supported and the download check are in the
+`%APPDATA%\Sinete` (or `--data-dir <folder>`); SmartScreen, what is not supported and the download check are in the
 [Windows section of the agent README](../sinete-agent/README.md#windows).
 
 A release build on Windows is a window program: a double-click opens no
@@ -225,5 +194,4 @@ at startup (`dlopen`), plus fonts and D-Bus.
 
 No GTK, `libappindicator`, `libayatana-appindicator` or `libxdo` is needed.
 The "open browser" button runs `xdg-open` (`xdg-utils` on both
-distributions). The real mode also needs Chromium or Google Chrome for the
-isolated browser.
+distributions).

@@ -3,7 +3,7 @@ name: sinete-custody
 description: Single-origin Sinete Custody
 type: application
 version: 0.3.0
-appVersion: "0.1.0-alpha.8"
+appVersion: "0.1.0-alpha.9"
 kubeVersion: ">=1.29.0-0"
 annotations:
   sinete.io/creates-secrets: "false"

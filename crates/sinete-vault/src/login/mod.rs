@@ -21,7 +21,7 @@
 //!   derived from it, the CA that signs its certificate, and the release and
 //!   revocation of a device (plan 0005).
 //! - `discovery` and `portals`: the document at `/.well-known/sinete` and the
-//!   list of portals a released device may open.
+//!   check of an agent's session token.
 //! - `passkeys`, `approval` and `webauthn`: passkey registration, approval
 //!   assertions with the passkey counter, and the registration verifier.
 

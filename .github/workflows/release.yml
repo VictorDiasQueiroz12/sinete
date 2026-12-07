@@ -24,6 +24,7 @@ jobs:
     name: package
     permissions:
       contents: read
+      actions: read # SignPath artifact origin verification in package.yml
     uses: $/.github/workflows/package.yml
     with:
       release_tag: ${{ github.ref_name }}
@@ -33,6 +34,8 @@ jobs:
     needs: package
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    outputs:
+      release_warning: ${{ steps.checksums.outputs.release_warning }}
     permissions:
       contents: read
       id-token: write # Sigstore (OIDC)
@@ -48,20 +51,17 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Checksums
-        working-directory: dist
-        run: |
-          shopt -s nullglob
-          archives=(*.tar.gz *.zip)
-          expected=2
-          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
-            expected=4
-            test -f sinete-macos-arm64-preview.zip
-            test -f sinete-windows-x86_64-preview.zip
-          fi
-          test "${#archives[@]}" -eq "$expected"
-          sha256sum -- "${archives[@]}" > SHA256SUMS
-          sha256sum --check SHA256SUMS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.package.outputs.windows_signing_configured == 'false'
+        with:
+          name: unsigned-windows-msi
+          path: unsigned-msi
+
+      - name: Select and checksum release assets
+        id: checksums
+        env:
+          WINDOWS_SIGNING_CONFIGURED: ${{ needs.package.outputs.windows_signing_configured }}
+        run: bash .github/scripts/select-release-assets.sh "$GITHUB_REF_NAME" "$WINDOWS_SIGNING_CONFIGURED"
 
       # SBOM of the source dependency graph (Cargo.lock) for this tag.
       - name: SBOM (SPDX)
@@ -100,9 +100,26 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  windows_client_validation:
+    name: approve Windows 10 and 11 validation
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment: windows-client-validation
+    permissions: {}
+    steps:
+      - name: Require configured client validation
+        env:
+          CLIENT_VALIDATION_ENABLED: ${{ vars.WINDOWS_CLIENT_VALIDATION_ENABLED }}
+        run: |
+          if [[ "$CLIENT_VALIDATION_ENABLED" != true ]]; then
+            echo "::error::Configure required reviewers for windows-client-validation before enabling the client gate."
+            exit 1
+          fi
+
   publish:
     name: draft release
-    needs: attest
+    needs: [attest, windows_client_validation]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -116,6 +133,7 @@ jobs:
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_WARNING: ${{ needs.attest.outputs.release_warning }}
         run: |
           release_flags=(--draft)
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then
@@ -126,4 +144,5 @@ jobs:
             "${release_flags[@]}" \
             --verify-tag \
             --title "Sinete $GITHUB_REF_NAME" \
+            --notes "$RELEASE_WARNING" \
             --generate-notes

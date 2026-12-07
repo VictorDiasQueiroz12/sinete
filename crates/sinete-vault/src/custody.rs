@@ -7,6 +7,7 @@ mod login_admin_http;
 mod login_http;
 mod login_pairing_http;
 mod login_passkeys_http;
+mod native;
 mod pools;
 mod state;
 mod storage;

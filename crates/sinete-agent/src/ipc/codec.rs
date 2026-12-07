@@ -64,6 +64,19 @@ pub fn decode_server(body: &[u8]) -> Result<ServerFrame, IpcError> {
 /// (the body is not read), [`IpcError::Io`] on I/O errors or a stream that
 /// ends inside a frame.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>, IpcError> {
+    read_frame_within(reader, MAX_FRAME_LEN).await
+}
+
+/// As [`read_frame`] with a limit of `limit` bytes instead of
+/// [`MAX_FRAME_LEN`].
+///
+/// # Errors
+///
+/// See [`read_frame`].
+pub async fn read_frame_within<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, IpcError> {
     let mut prefix = [0_u8; 4];
     match reader.read_exact(&mut prefix).await {
         Ok(_) => {}
@@ -72,7 +85,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<V
     }
     let len = usize::try_from(u32::from_be_bytes(prefix))
         .map_err(|_| IpcError::FrameTooLarge(usize::MAX))?;
-    if len > MAX_FRAME_LEN {
+    if len > limit {
         return Err(IpcError::FrameTooLarge(len));
     }
     let mut body = vec![0_u8; len];
@@ -90,7 +103,21 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     body: &[u8],
 ) -> Result<(), IpcError> {
-    if body.len() > MAX_FRAME_LEN {
+    write_frame_within(writer, body, MAX_FRAME_LEN).await
+}
+
+/// As [`write_frame`] with a limit of `limit` bytes instead of
+/// [`MAX_FRAME_LEN`].
+///
+/// # Errors
+///
+/// See [`write_frame`].
+pub async fn write_frame_within<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    body: &[u8],
+    limit: usize,
+) -> Result<(), IpcError> {
+    if body.len() > limit {
         return Err(IpcError::FrameTooLarge(body.len()));
     }
     let len = u32::try_from(body.len()).map_err(|_| IpcError::FrameTooLarge(body.len()))?;
@@ -156,7 +183,6 @@ mod tests {
             Request::ListNotices,
             Request::MyUsage,
             Request::SetPaused { paused: true },
-            Request::OpenPortal,
         ]
     }
 
@@ -221,14 +247,10 @@ mod tests {
             ),
             ServerFrame::event(Event::PickCertificate(sample_pick())),
             ServerFrame::event(Event::PausedChanged { paused: true }),
-            ServerFrame::reply(7, Response::PortalOpened),
             ServerFrame::event(Event::LoginCompleted(SessionInfo {
                 device_id: "pc-1".into(),
                 expires_in_secs: 28_800,
             })),
-            ServerFrame::event(Event::AssuranceRequired {
-                confirmation_uri: "https://sinete.example.com/auth/reauth".into(),
-            }),
             ServerFrame::event(Event::SessionEnded {
                 reason: SessionEndReason::PairingFailed,
             }),
@@ -237,9 +259,6 @@ mod tests {
             }),
             ServerFrame::event(Event::SessionEnded {
                 reason: SessionEndReason::Invalid,
-            }),
-            ServerFrame::event(Event::SessionEnded {
-                reason: SessionEndReason::BrowserClosed,
             }),
         ]
     }
@@ -272,16 +291,6 @@ mod tests {
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
             r#"{"id":1,"request":{"type":"status"}}"#
-        );
-        let body = encode(&ClientFrame::new(2, Request::OpenPortal)).unwrap();
-        assert_eq!(
-            std::str::from_utf8(&body).unwrap(),
-            r#"{"id":2,"request":{"type":"open_portal"}}"#
-        );
-        let body = encode(&ServerFrame::reply(3, Response::PortalOpened)).unwrap();
-        assert_eq!(
-            std::str::from_utf8(&body).unwrap(),
-            r#"{"message":{"type":"reply","data":{"id":3,"response":{"type":"portal_opened"}}}}"#
         );
     }
 

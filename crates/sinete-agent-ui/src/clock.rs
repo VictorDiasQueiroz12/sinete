@@ -126,6 +126,16 @@ pub(crate) fn short_date(lang: Lang, iso: &str) -> String {
     }
 }
 
+/// The date of `secs` seconds since the epoch (UTC), as the language writes
+/// it: `DD/MM/YYYY` in Portuguese and Spanish, `YYYY-MM-DD` in English.
+pub(crate) fn unix_date(lang: Lang, secs: i64) -> String {
+    let (y, m, d) = civil_from_days(secs.div_euclid(DAY));
+    match lang {
+        Lang::PtBr | Lang::Es => format!("{d:02}/{m:02}/{y:04}"),
+        Lang::En => format!("{y:04}-{m:02}-{d:02}"),
+    }
+}
+
 /// `DD/MM` (or `MM-DD` in English) of a parsed stamp.
 pub(crate) fn day_month(lang: Lang, stamp: &Stamp) -> String {
     let (_, m, d) = stamp.date;
@@ -148,6 +158,17 @@ pub(crate) fn duration_label(left: Duration) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unix_date_follows_the_language() {
+        use super::unix_date;
+        use crate::strings::Lang;
+        // 2026-12-31 12:00 UTC.
+        let secs = 1_798_718_400;
+        assert_eq!(unix_date(Lang::PtBr, secs), "31/12/2026");
+        assert_eq!(unix_date(Lang::Es, secs), "31/12/2026");
+        assert_eq!(unix_date(Lang::En, secs), "2026-12-31");
+    }
+
     #[test]
     fn duration_label_rounds_down_to_the_minute() {
         use super::duration_label;
