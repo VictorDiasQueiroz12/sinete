@@ -10,6 +10,41 @@ Nothing here was run on a real installation: CI runs the whole flow on loopback
 renegotiate describe the release as built; confirm them against your own
 deployment.
 
+## Container images move to Docker Hub
+
+The Sinete runtime image moved to Docker Hub. Update Helm's
+`image.reference`, `SINETE_CUSTODY_IMAGE` in Compose deployments, and any
+registry mirrors or allowlists to use `docker.io/ryro/sinete`. Use the
+published digest for the release that matches your deployment. Replace the
+namespace and the hex digest in these verification commands:
+
+```sh
+cosign verify 'docker.io/<namespace>/sinete@sha256:<digest>' \
+  --certificate-identity-regexp '^https://github.com/ryro-hq/sinete/\.github/workflows/image\.yml@refs/(heads/main|tags/v.+)$' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+
+gh attestation verify 'oci://docker.io/<namespace>/sinete@sha256:<digest>' \
+  --repo ryro-hq/sinete --signer-workflow ryro-hq/sinete/.github/workflows/image.yml
+```
+
+Anonymous Docker Hub pulls share a rate limit by source IP or IPv6 subnet.
+For Kubernetes, create a registry Secret of type
+`kubernetes.io/dockerconfigjson` with Docker Hub pull credentials in the
+same namespace as the release. In the chart values, reference that Secret with
+`imagePullSecrets`. Authenticated pulls are subject to the account's plan.
+See [Kubernetes registry credentials](https://kubernetes.io/docs/tasks/configure-pod-container/pull-image-private-registry/)
+and [Docker Hub pull limits](https://docs.docker.com/docker-hub/usage/pulls/).
+
+```yaml
+imagePullSecrets:
+  - name: dockerhub-pull
+```
+
+The project can also apply to the
+[Docker-Sponsored Open Source Program](https://docs.docker.com/docker-hub/repos/manage/trusted-content/dsos-program/).
+If accepted, public images under the sponsored namespace qualify for unlimited
+pulls under the program.
+
 ## What changes
 
 - A person types only the address of the company's Sinete. The agent reads
