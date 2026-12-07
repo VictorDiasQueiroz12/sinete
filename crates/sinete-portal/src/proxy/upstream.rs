@@ -386,7 +386,9 @@ mod tests {
 
     /// A portal that sends only its leaf: root -> intermediate -> leaf. Returns
     /// its address, the root and the intermediate.
-    async fn portal(tls12_only: bool) -> (
+    async fn portal(
+        tls12_only: bool,
+    ) -> (
         std::net::SocketAddr,
         CertificateDer<'static>,
         CertificateDer<'static>,
