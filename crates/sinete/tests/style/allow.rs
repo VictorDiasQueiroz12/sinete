@@ -10,7 +10,6 @@ pub(super) const NESTED_USE: &[(&str, usize)] = &[];
 
 /// Item lines defined in non-leaf modules, per file (see `item_lines`).
 pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
-    ("crates/sinete-agent-testkit/src/lib.rs", 8),
     ("crates/sinete-agent/src/ipc/mod.rs", 12),
     ("crates/sinete-agent/src/main.rs", 99),
     ("crates/sinete-agent/src/portal.rs", 364),
