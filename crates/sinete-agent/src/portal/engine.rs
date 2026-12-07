@@ -1,114 +1,204 @@
-//! [`Portal`]: the device flow for one configured portal.
+//! [`Portal`]: the device flow for one Sinete.
 
 use std::fmt;
 use std::future::Future;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use http::StatusCode;
 use rustls::ClientConfig;
-use rustls::pki_types::ServerName;
+use secrecy::ExposeSecret;
+use serde::Serialize;
 use tokio::time;
 use url::Url;
 
 use super::browser;
 use super::config;
 use super::event;
-use super::pair;
+use super::key::Store;
+use super::pair::{self, Begin};
 use super::request;
-use super::{Config, Edge, Error, EventSender, Pairing, PortalEvent, Session};
+use super::site::{self, Address, RawPortals, Settings};
+use super::{Edge, Error, EventSender, Pairing, PortalEvent, PortalInfo, Session};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long to wait before asking again while no portal is available.
+const RECHECK: Duration = Duration::from_secs(15);
+const MAX_PORTALS_RESPONSE: usize = 16 * 1024;
 
-/// The device flow for one configured portal.
+/// What the Sinete offers this person on this computer right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Availability {
+    /// An administrator has not released this computer yet.
+    NotReleased,
+    /// The computer is released, but no portal is available for this
+    /// person yet.
+    NoPortals,
+    /// The portals this person may open. One opens at once, several are
+    /// offered to pick from.
+    Portals(Vec<PortalInfo>),
+    /// The Sinete's certificates no longer match what this computer stored
+    /// when it was paired: pair again. [`Portal::portals`] never answers
+    /// this; a front end that sees [`PortalEvent::SecurityChanged`] reports
+    /// it in the same place.
+    SecurityChanged,
+}
+
+/// What the pairing and the portal share: the address, the folder and the
+/// settings in force.
+pub(super) struct Shared {
+    address: Address,
+    store: Store,
+    settings: Mutex<Option<Arc<Settings>>>,
+}
+
+impl Shared {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is, as in the rest of the agent"
+    )]
+    fn lock(&self) -> MutexGuard<'_, Option<Arc<Settings>>> {
+        self.settings.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn settings(&self) -> Option<Arc<Settings>> {
+        self.lock().clone()
+    }
+
+    /// Stores `settings` as the ones in force: first in the Sinete's
+    /// folder, then in memory.
+    pub(super) fn adopt(&self, settings: Arc<Settings>) -> Result<(), Error> {
+        self.store.write_site(&settings.to_json()?)?;
+        *self.lock() = Some(settings);
+        Ok(())
+    }
+
+    /// Keeps the device certificate the Vault issued.
+    pub(super) fn keep_certificate(&self, pem: &str) -> Result<(), Error> {
+        self.store.write_certificate(pem)
+    }
+
+    fn forget(&self) {
+        self.store.remove_site();
+        *self.lock() = None;
+    }
+}
+
+/// The device flow for one Sinete.
 ///
-/// Holds the verified endpoints, the device identity's TLS configurations
-/// and an HTTPS client for the Console. Share it behind an [`Arc`].
+/// Built from the address the person typed and the agent's data folder; no
+/// file is written by the person. It fetches the Sinete's settings at the
+/// first pairing and keeps them, the device key and the device certificate
+/// in the Sinete's folder ([`Portal::open`]). Share it behind an [`Arc`].
 pub struct Portal {
-    device_id: String,
-    console: Url,
+    shared: Arc<Shared>,
     client: reqwest::Client,
-    edge_address: String,
-    edge_name: ServerName<'static>,
-    edge_tls: Arc<ClientConfig>,
-    site: Url,
-    site_tls: Arc<ClientConfig>,
-    target: String,
+    verify: Url,
     reauth: Url,
-    browser_pins: Option<String>,
+    portals: Url,
+    recheck: Duration,
 }
 
 impl fmt::Debug for Portal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Portal")
-            .field("device_id", &self.device_id)
-            .field("console", &self.console.as_str())
-            .field("edge_address", &self.edge_address)
-            .field("portal", &self.site.as_str())
+            .field("address", &self.shared.address.shown())
+            .field("folder", &self.shared.store)
             .finish_non_exhaustive()
     }
 }
 
+/// What a request through the Edge needs from the stored identity.
+struct Identity {
+    settings: Arc<Settings>,
+    edge: Arc<ClientConfig>,
+    portal: Arc<ClientConfig>,
+    pins: String,
+}
+
+#[derive(Serialize)]
+struct PortalsRequest<'a> {
+    device_id: &'a str,
+    token: &'a str,
+}
+
 impl Portal {
-    /// Validates `config` and loads the device identity and CAs it names.
+    /// Opens the state of the Sinete at `address` (what the person typed,
+    /// such as `sinete.company.com`) inside `data_dir`, in the folder
+    /// `<data_dir>/<address>/`. Nothing is fetched; a stored copy of the
+    /// Sinete's settings is read if there is one.
+    ///
+    /// `extra_ca` is for labs and tests only: when given, it is the only
+    /// CA file trusted for the Sinete's HTTPS, in place of the system's
+    /// roots. The desktop app never passes it.
     ///
     /// # Errors
     ///
-    /// [`Error::Config`], [`Error::Certificate`], [`Error::BrowserPortalCa`]
-    /// or [`Error::DeviceIdentity`] when the configuration or a file it names
-    /// is not acceptable, [`Error::PairService`] if the Console client cannot
-    /// be built.
-    pub fn new(config: &Config) -> Result<Self, Error> {
-        let endpoints = config.endpoints()?;
-        let device = config.identity()?;
-        let browser_pins = config::browser_spki_pins(config.browser_portal_ca.as_deref())?;
-        let client = pair::client(config.console_ca.as_deref())?;
-        let hostname = endpoints.portal.host_str().ok_or(Error::Config)?;
-        let port = endpoints
-            .portal
-            .port_or_known_default()
-            .ok_or(Error::Config)?;
-        let target = format!("{hostname}:{port}");
-        let reauth = endpoints
-            .console
-            .join("/auth/reauth")
-            .map_err(|_| Error::Config)?;
+    /// [`Error::Address`] if the address is not acceptable,
+    /// [`Error::Store`] if the folder cannot be read, [`Error::Certificate`]
+    /// or [`Error::PairService`] if the HTTPS client cannot be built.
+    pub fn open(address: &str, data_dir: &Path, extra_ca: Option<&Path>) -> Result<Self, Error> {
+        let address = Address::parse(address)?;
+        let store = Store::new(data_dir, address.folder());
+        // A stored copy that is not valid is dropped: the next pairing
+        // fetches the settings again over verified HTTPS.
+        let settings = match store.read_site()? {
+            Some(text) => match Settings::from_stored(&address, &text) {
+                Ok(settings) => Some(Arc::new(settings)),
+                Err(_) => {
+                    store.remove_site();
+                    None
+                }
+            },
+            None => None,
+        };
         Ok(Self {
-            device_id: device.id,
-            console: endpoints.console,
-            client,
-            edge_address: config.edge_address.clone(),
-            edge_name: endpoints.edge_name,
-            edge_tls: device.edge,
-            site: endpoints.portal,
-            site_tls: device.portal,
-            target,
-            reauth,
-            browser_pins,
+            client: pair::client(extra_ca)?,
+            verify: address.devices()?,
+            reauth: address.reauth()?,
+            portals: address.portals()?,
+            shared: Arc::new(Shared {
+                address,
+                store,
+                settings: Mutex::new(settings),
+            }),
+            recheck: RECHECK,
         })
     }
 
-    /// Reads the configuration at `path` and builds the portal from it.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::ConfigRead`] if the file cannot be read, otherwise as
-    /// [`Portal::new`].
-    pub fn load(path: &Path) -> Result<Self, Error> {
-        Self::new(&Config::load(path)?)
+    /// How long to wait between two checks while no portal is available
+    /// (15 s by default). Labs and tests shorten it.
+    #[must_use]
+    pub fn with_recheck_interval(mut self, interval: Duration) -> Self {
+        self.recheck = interval;
+        self
     }
 
-    /// Device identifier from the device certificate's URI SAN.
+    /// How long to wait between two checks while no portal is available.
     #[must_use]
-    pub fn device_id(&self) -> &str {
-        &self.device_id
+    pub fn recheck_interval(&self) -> Duration {
+        self.recheck
     }
 
-    /// The configured portal address.
+    /// The Sinete's address as the person typed it, normalised (`host` or
+    /// `host:port`).
     #[must_use]
-    pub fn portal_url(&self) -> &Url {
-        &self.site
+    pub fn address(&self) -> &str {
+        self.shared.address.shown()
+    }
+
+    /// Whether this computer holds the Sinete's settings and a device
+    /// certificate from an earlier pairing. The session itself lives in
+    /// memory only: each run pairs again to get one.
+    #[must_use]
+    pub fn is_paired(&self) -> bool {
+        self.shared.settings().is_some()
+            && self
+                .shared
+                .store
+                .read_certificate()
+                .is_ok_and(|certificate| certificate.is_some())
     }
 
     /// Console page where the user confirms their identity when a
@@ -118,42 +208,158 @@ impl Portal {
         &self.reauth
     }
 
-    /// Asks the Console for a pairing code. Emits
-    /// [`PortalEvent::PairingCode`]; the caller shows the code and the
-    /// address, then calls [`Pairing::complete`].
+    /// Asks the Sinete for a pairing code. Fetches the Sinete's settings
+    /// first when none are stored, and makes the device key on the first
+    /// pairing. Sends the public key, the computer's name and system, and
+    /// nothing else about the computer. Emits [`PortalEvent::PairingCode`];
+    /// the caller shows the code and the address, then calls
+    /// [`Pairing::complete`].
     ///
     /// # Errors
     ///
-    /// [`Error::Random`], [`Error::PairService`] or [`Error::PairResponse`].
+    /// [`Error::NoNetwork`] or [`Error::NotASinete`] while fetching the
+    /// settings, [`Error::Store`] or [`Error::DeviceIdentity`] for the key
+    /// file, [`Error::Random`], [`Error::PairService`] or
+    /// [`Error::PairResponse`].
     pub async fn start_pairing(&self, events: &EventSender) -> Result<Pairing, Error> {
-        pair::start(&self.client, &self.console, &self.device_id, events).await
+        let (settings, fresh) = match self.shared.settings() {
+            Some(settings) => (settings, false),
+            None => (
+                Arc::new(site::discover(&self.client, &self.shared.address).await?),
+                true,
+            ),
+        };
+        let key = self.shared.store.key()?;
+        pair::start(
+            &self.client,
+            Begin {
+                settings,
+                fresh,
+                verify: self.verify.clone(),
+                key: &key,
+                shared: Arc::clone(&self.shared),
+            },
+            events,
+        )
+        .await
     }
 
-    /// Sends one GET for the portal address through the Edge and returns the
-    /// portal's HTTP status. With `output`, a successful body is written to
-    /// that new file (mode `0600` on Unix).
+    /// Asks the Vault which portals this person may open on this computer
+    /// and emits [`PortalEvent::DeviceNotReleased`],
+    /// [`PortalEvent::NoPortals`] or [`PortalEvent::Portals`].
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Expired`] if the session is over, [`Error::SessionInvalid`]
+    /// if the Vault refuses the session, [`Error::PairService`] or
+    /// [`Error::PairResponse`] otherwise.
+    pub async fn portals(
+        &self,
+        session: &Session,
+        events: &EventSender,
+    ) -> Result<Availability, Error> {
+        if session.is_expired() {
+            return Err(Error::Expired);
+        }
+        let response = self
+            .client
+            .post(self.portals.clone())
+            .json(&PortalsRequest {
+                device_id: &session.device_id,
+                token: session.token.expose_secret(),
+            })
+            .send()
+            .await
+            .map_err(|_| Error::PairService)?;
+        match response.status() {
+            StatusCode::OK => {}
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => {
+                event::emit(events, PortalEvent::SessionInvalid);
+                return Err(Error::SessionInvalid);
+            }
+            _ => return Err(Error::PairService),
+        }
+        let bytes = pair::read_limited(response, MAX_PORTALS_RESPONSE).await?;
+        let list = serde_json::from_slice::<RawPortals>(&bytes)
+            .map_err(|_| Error::PairResponse)?
+            .check()?;
+        let availability = if !list.released {
+            event::emit(events, PortalEvent::DeviceNotReleased);
+            Availability::NotReleased
+        } else if list.portals.is_empty() {
+            event::emit(events, PortalEvent::NoPortals);
+            Availability::NoPortals
+        } else {
+            event::emit(events, PortalEvent::Portals(list.portals.clone()));
+            Availability::Portals(list.portals)
+        };
+        Ok(availability)
+    }
+
+    /// Asks for the portals ([`Portal::portals`]) until at least one is
+    /// available, waiting the recheck interval (15 s) between two asks, and
+    /// returns them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Portal::portals`]; [`Error::Expired`] (with
+    /// [`PortalEvent::SessionExpired`]) when the session ends first.
+    pub async fn wait_for_portals(
+        &self,
+        session: &Session,
+        events: &EventSender,
+    ) -> Result<Vec<PortalInfo>, Error> {
+        loop {
+            if let Availability::Portals(portals) = self.portals(session, events).await? {
+                return Ok(portals);
+            }
+            if time::timeout_at(session.until, time::sleep(self.recheck))
+                .await
+                .is_err()
+            {
+                event::emit(events, PortalEvent::SessionExpired);
+                return Err(Error::Expired);
+            }
+        }
+    }
+
+    /// Drops the Sinete's stored settings, so that the next pairing fetches
+    /// them again. [`Portal::get`] does it by itself when it reports
+    /// [`PortalEvent::SecurityChanged`]; whoever sees that event from the
+    /// browser does it here. The device key and certificate stay.
+    pub fn forget_settings(&self) {
+        self.shared.forget();
+    }
+
+    /// Sends one GET for `portal` through the Edge and returns the portal's
+    /// HTTP status. With `output`, a successful body is written to that new
+    /// file (mode `0600` on Unix).
     ///
     /// Emits [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`],
+    /// [`PortalEvent::DeviceNotReleased`], [`PortalEvent::SecurityChanged`],
     /// [`PortalEvent::SessionInvalid`] or [`PortalEvent::SessionExpired`]
     /// when the request ends for that reason.
     ///
     /// # Errors
     ///
-    /// [`Error::Expired`], [`Error::SessionInvalid`],
-    /// [`Error::PortalTimeout`], an Edge or portal error, or
-    /// [`Error::Output`] if the file cannot be created.
+    /// [`Error::NotPaired`] before the first pairing, [`Error::Expired`],
+    /// [`Error::SessionInvalid`], [`Error::DeviceNotReleased`],
+    /// [`Error::SecurityChanged`], [`Error::PortalTimeout`], an Edge or
+    /// portal error, or [`Error::Output`] if the file cannot be created.
     pub async fn get(
         &self,
         session: &Session,
+        portal: &PortalInfo,
         output: Option<&Path>,
         events: &EventSender,
     ) -> Result<StatusCode, Error> {
-        let edge = self.edge(session);
+        let identity = self.identity()?;
+        let edge = Self::edge(&identity, session, portal)?;
         let result = time::timeout_at(
             session.until,
             time::timeout(
                 REQUEST_TIMEOUT,
-                request::get(&edge, &self.site, Arc::clone(&self.site_tls), output),
+                request::get(&edge, portal.url(), Arc::clone(&identity.portal), output),
             ),
         )
         .await
@@ -170,6 +376,11 @@ impl Portal {
             Err(Error::EdgeDenied(status)) => {
                 event::emit(events, PortalEvent::Denied { status: *status });
             }
+            Err(Error::DeviceNotReleased) => event::emit(events, PortalEvent::DeviceNotReleased),
+            Err(Error::SecurityChanged) => {
+                self.shared.forget();
+                event::emit(events, PortalEvent::SecurityChanged);
+            }
             Err(Error::SessionInvalid) => event::emit(events, PortalEvent::SessionInvalid),
             Err(Error::Expired) => event::emit(events, PortalEvent::SessionExpired),
             _ => {}
@@ -177,13 +388,15 @@ impl Portal {
         result
     }
 
-    /// Starts the Chromium-compatible `browser` with a temporary profile and
-    /// a loopback proxy that only tunnels to the portal through the Edge.
-    /// With `browser_portal_ca` configured, the browser is told to accept
-    /// chains that contain that CA's key; only that browser process is.
+    /// Starts the Chromium-compatible `browser` on `portal` with a
+    /// temporary profile and a loopback proxy that only tunnels to that
+    /// portal through the Edge. The browser is told to accept chains that
+    /// contain the portal CA's key the Sinete published; only that browser
+    /// process is.
     ///
     /// Emits [`PortalEvent::ProxyCredentials`] before the browser starts,
-    /// then [`PortalEvent::AssuranceRequired`] or [`PortalEvent::Denied`]
+    /// then [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`],
+    /// [`PortalEvent::DeviceNotReleased`] or [`PortalEvent::SecurityChanged`]
     /// for refused tunnels, which leave the browser open. It ends, closing
     /// the browser and removing its profile, when the browser exits
     /// ([`PortalEvent::BrowserClosed`]), the session expires
@@ -194,24 +407,28 @@ impl Portal {
     ///
     /// # Errors
     ///
-    /// [`Error::Browser`] if the browser or the proxy cannot start or the
-    /// browser exits with a failure, [`Error::Expired`] when the session
-    /// ends first, [`Error::SessionInvalid`] when the Edge no longer accepts
-    /// it, or the error `shutdown` returns.
+    /// [`Error::NotPaired`] before the first pairing, [`Error::Browser`] if
+    /// the browser or the proxy cannot start or the browser exits with a
+    /// failure, [`Error::Expired`] when the session ends first,
+    /// [`Error::SessionInvalid`] when the Edge no longer accepts it, or the
+    /// error `shutdown` returns.
     pub async fn browse(
         &self,
         session: &Session,
+        portal: &PortalInfo,
         browser: &Path,
         events: &EventSender,
         shutdown: impl Future<Output = Result<(), Error>>,
     ) -> Result<(), Error> {
+        let identity = self.identity()?;
+        let edge = Self::edge(&identity, session, portal)?;
         browser::serve(
-            self.edge(session),
+            edge,
             browser::Launch {
-                url: &self.site,
+                url: portal.url(),
                 reauth: &self.reauth,
                 executable: browser,
-                spki_pins: self.browser_pins.as_deref(),
+                spki_pins: Some(identity.pins.as_str()),
             },
             events,
             shutdown,
@@ -219,13 +436,32 @@ impl Portal {
         .await
     }
 
-    fn edge(&self, session: &Session) -> Edge {
-        Edge {
-            address: self.edge_address.clone(),
-            name: self.edge_name.clone(),
-            tls: Arc::clone(&self.edge_tls),
-            target: self.target.clone(),
+    /// The Sinete's settings, the device certificate and key from the
+    /// folder, as the TLS configurations a tunnel needs.
+    fn identity(&self) -> Result<Identity, Error> {
+        let settings = self.shared.settings().ok_or(Error::NotPaired)?;
+        let certificate = self
+            .shared
+            .store
+            .read_certificate()?
+            .ok_or(Error::NotPaired)?;
+        let chain = config::certificates(&certificate).map_err(|_| Error::DeviceIdentity)?;
+        let key = self.shared.store.read_key()?.ok_or(Error::NotPaired)?;
+        Ok(Identity {
+            edge: config::edge_tls(settings.edge_ca(), chain, key.private_key())?,
+            portal: config::portal_tls(settings.portal_ca())?,
+            pins: config::browser_spki_pins(settings.portal_ca())?,
+            settings,
+        })
+    }
+
+    fn edge(identity: &Identity, session: &Session, portal: &PortalInfo) -> Result<Edge, Error> {
+        Ok(Edge {
+            address: identity.settings.edge_address().to_owned(),
+            name: identity.settings.edge_name().clone(),
+            tls: Arc::clone(&identity.edge),
+            target: portal.target()?,
             session: session.clone(),
-        }
+        })
     }
 }

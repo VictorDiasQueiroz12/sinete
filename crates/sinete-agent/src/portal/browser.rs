@@ -431,6 +431,14 @@ async fn handle(
             notify.invalid.send_replace(true);
             return Ok(response(StatusCode::FORBIDDEN));
         }
+        Err(Error::DeviceNotReleased) => {
+            event::emit(&notify.events, PortalEvent::DeviceNotReleased);
+            return Ok(response(StatusCode::FORBIDDEN));
+        }
+        Err(Error::SecurityChanged) => {
+            event::emit(&notify.events, PortalEvent::SecurityChanged);
+            return Ok(response(StatusCode::BAD_GATEWAY));
+        }
         Err(Error::EdgeDenied(code)) => {
             event::emit(&notify.events, PortalEvent::Denied { status: code });
             return Ok(response(
