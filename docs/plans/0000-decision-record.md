@@ -1,10 +1,10 @@
 # Decision record for the Vault-centric rewrite
 
-Status: parts A to D proposed; part E (as built) added on 2026-12-06; part F (the front door, plan 0004) added on 2026-12-07
+Status: parts A to D proposed; part E (as built) added on 2026-12-06; parts F (the front door, plan 0004) and G (the agent's first run, plan 0005) added on 2026-12-07
 
 This record lists the decisions that ADRs 0011 to 0014, the protocol draft
 (`docs/protocol/protocol.md`), the plans in this directory and
-`docs/threat-model-v2.md` refer to as P<n>, A<n>, B<n>, C<n>, D<n>, E<n> and F<n>. Later parts
+`docs/threat-model-v2.md` refer to as P<n>, A<n>, B<n>, C<n>, D<n>, E<n>, F<n> and G<n>. Later parts
 override earlier ones where they differ. Parts A to D are decisions; nothing
 in them is implemented or measured by this record. Part E records what the code
 on `v2` does for the login step (plan 0003) and where it departs from the plan
@@ -290,6 +290,13 @@ F19. Sequencing (the owner, 2026-12-07, through the lead): the front door makes 
 F20. The tunnel keep-alive leaves plan 0004. Decision A3 already replaces ALPN `sinete-edge` and device mTLS with a tunnel on the protocol's own routes, and a framing change now would force every agent to be replaced for a tunnel that is going away. Until that step the tunnel behaves as today: an idle tunnel is closed by the front door's splice idle limit (10 minutes, as NGINX does today) and the agent opens a new one. The agent is not changed by plan 0004, and an alpha.7 agent keeps working against the front door. The heartbeat belongs to the protocol and agent step.
 
 F21. One coordinated sequence for the entry path: NGINX today; plan 0004 (the front door for browsers by HTTPS, the tunnel spliced by ALPN); the protocol and agent step (the tunnel moves to the origin's own routes, ALPN and device mTLS go, the heartbeat lands); B1 and B17 (exposed part and key part); tenancy by host (C4). Plan 0004 section 3.4 lists, for each step, what is added, what is deleted and what an operator changes. Whether a platform may end TLS again is reconsidered at the protocol and agent step, because its main technical reason for passthrough (routing by ALPN) is gone then. Plan 0002 is not edited by plan 0004; section 3.4 lists the amendments for its own revision.
+
+Notes of 2026-12-07 on part F, from re-reading plan 0004 at v0.1.0-alpha.8 (part G, plan 0005). They are proposals for the lead and the owner, not decisions:
+
+- On F20: "the alpha.7 agent" becomes "the alpha.8 agent". Agents older than alpha.8 are refused by the alpha.8 server already (G5), with or without the front door. The front door still changes no agent source file.
+- On F7 and F8: the table also needs the discovery document, `POST /agent/portals` and two more `/devices` notices, and the front door sets `X-Sinete-Client-Address` on the Vault's login and machine routes, because the Vault limits requests by it.
+- On F11: the drain delay runs in the process only, without `preStop`. Both together count the delay twice and use up the whole grace period (plan 0004, 4.10).
+- On F19: the assignee of issue #90 decided to start S1, which adds a table and tests only, before the second gate is shown to have passed; plan 0005 says the owner has not tried pairing yet. This needs the owner's confirmation (plan 0004, open question 17). The pilot's findings still go into the plan before S3.
 
 ## Part G: the agent's first run (plan 0005)
 
