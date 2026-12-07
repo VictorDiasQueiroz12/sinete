@@ -217,13 +217,13 @@ pub(in crate::custody) async fn sign(
         input.program.sha256.as_bytes(),
         input.program.publisher.as_bytes(),
     ];
-    let session = match proof::authenticate(&mut tx, proof, &fields).await? {
-        Access::Released(session) => session,
-        // The list says `released: false`; a signature just fails like any
-        // other bad session.
-        Access::NotReleased => return Err(Failure::Unauthorized),
+    let access = proof::authenticate(&mut tx, proof, &fields).await?;
+    let within_budget = spend_device(proof.device_id);
+    let Access::Released(session) = access else {
+        tx.commit().await.map_err(shared::unavailable)?;
+        return Err(Failure::Unauthorized);
     };
-    if !spend_device(proof.device_id) {
+    if !within_budget {
         tx.commit().await.map_err(shared::unavailable)?;
         return Err(Failure::TooManyRequests);
     }

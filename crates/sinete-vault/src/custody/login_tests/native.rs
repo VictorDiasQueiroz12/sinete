@@ -522,6 +522,21 @@ async fn native_list_of_an_unreleased_or_revoked_device_is_empty_or_401(pool: Pg
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_valid_proof_from_an_unreleased_device_consumes_its_nonce(pool: PgPool) {
+    let f = fixture(pool).await;
+    let waiting = pair_unreleased(&f.h, &f.app, &f.person, "PC-2").await;
+    let id = f.id_at(1).await;
+    let digest = sha256_of(b"unreleased computer");
+    let signing = Signing::new(&waiting, "PC-2", &id, "rsa-pss-sha256", &digest);
+    assert_eq!(
+        machine(&f.h, &f.app, SIGN, &signing.body()).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(f.h.count("custody.native_proof_nonces").await, 1);
+    assert!(f.events_of(EventKind::PolicyDenied).await.is_empty());
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_routes_refuse_a_browser_and_other_methods(pool: PgPool) {
     let f = fixture(pool).await;
     let body = list_body(&f.token, "PC-1", "PC-1", unix_now(), &new_nonce()).to_string();
