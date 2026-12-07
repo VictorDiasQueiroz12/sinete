@@ -163,7 +163,7 @@ jobs:
         run: |
           cargo build --release --locked -p sinete-agent -p sinete-agent-ui --no-default-features
           mkdir -p dist
-          deploy/macos-preview/package.sh target/release dist
+          deploy/macos-preview/package.sh --ad-hoc-development target/release dist
           deploy/macos-preview/verify.sh dist/sinete-macos-arm64-preview.zip
 
       - name: Register the ad hoc token and verify signatures through the agent
@@ -207,8 +207,11 @@ jobs:
           APPLE_KEYCHAIN_PASSWORD: ${{ secrets.APPLE_KEYCHAIN_PASSWORD }}
         run: |
           mkdir -p dist
-          deploy/macos-preview/package.sh target/release dist
+          deploy/macos-preview/package.sh --developer-id target/release dist
           deploy/macos-preview/verify.sh dist/sinete-macos-arm64-preview.zip
+
+      - name: Register the Developer ID token and verify signatures through the agent
+        run: crates/sinete-agent-ui/macos/tests/run.sh dist/sinete-macos-arm64-preview.zip
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

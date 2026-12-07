@@ -118,7 +118,7 @@ Package the binaries from the build above on a Mac with Apple Silicon:
 
 ```sh
 mkdir -p target/macos-preview
-deploy/macos-preview/package.sh target/debug target/macos-preview
+deploy/macos-preview/package.sh --ad-hoc-development target/debug target/macos-preview
 ```
 
 The output is `sinete-macos-arm64-preview.zip`. Extract it and open

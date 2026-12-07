@@ -12,5 +12,6 @@
   <key>CFBundleIconFile</key><string>Sinete.icns</string>
   <key>LSMinimumSystemVersion</key><string>13.0</string>
   <key>SineteAppGroup</key><string>group.ryro.sinete</string>
+  <key>SineteAdHocDevelopment</key><false/>
 </dict>
 </plist>

@@ -12,7 +12,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use sinete_agent::ipc::protocol::{ConfirmUseAnswer, Event, NativeState};
-use sinete_agent::native::{BoxFuture, InstallError, Installer, MacOsToken, Native};
+use sinete_agent::native::{BoxFuture, InstallError, Installer, MacOsToken, Native, NativeVault};
 use sinete_agent::portal::{NativeCertificate, NativeError, NativeList, SignInput};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::UnixStream;

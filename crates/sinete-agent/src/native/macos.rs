@@ -28,6 +28,7 @@ struct Location {
     container: PathBuf,
     user: u32,
     team: Option<String>,
+    ad_hoc_development: bool,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +50,7 @@ struct Peer {
 pub struct MacOsToken {
     host: PathBuf,
     location: Location,
+    policy: PeerPolicy,
     _lock: File,
 }
 
@@ -82,6 +84,30 @@ impl MacOsToken {
     /// already holds the lock.
     pub fn open(host: &Path) -> io::Result<Self> {
         let location: Location = parse(&command(host, "location").output()?)?;
+        let user = PeerUser::Uid(location.user);
+        let policy = if location.ad_hoc_development {
+            PeerPolicy::ad_hoc_extension(
+                user,
+                EXTENSION_ID,
+                &CodeIdentity {
+                    team_id: location.team.clone(),
+                    ..CodeIdentity::default()
+                },
+            )
+            .map_err(io::Error::other)?
+        } else {
+            let team = location
+                .team
+                .clone()
+                .ok_or_else(|| io::Error::other("the macOS token host has no Developer ID team"))?;
+            PeerPolicy::Extension {
+                user,
+                allowed: vec![CodeRequirement {
+                    bundle_id: Some(EXTENSION_ID.to_owned()),
+                    team_id: Some(team),
+                }],
+            }
+        };
         let file = OpenOptions::new()
             .write(true)
             .create(true)
@@ -92,6 +118,7 @@ impl MacOsToken {
         Ok(Self {
             host: host.to_path_buf(),
             location,
+            policy,
             _lock: file,
         })
     }
@@ -102,16 +129,9 @@ impl MacOsToken {
     ///
     /// If the socket cannot be bound.
     pub fn bind(self: &Arc<Self>, gateway: Arc<dyn Gateway>) -> Result<UnixBroker, IpcError> {
-        let policy = PeerPolicy::Extension {
-            user: PeerUser::Uid(self.location.user),
-            allowed: vec![CodeRequirement {
-                bundle_id: Some(EXTENSION_ID.to_owned()),
-                team_id: self.location.team.clone(),
-            }],
-        };
         UnixBroker::bind(
             &self.location.container,
-            Broker::new(gateway, policy),
+            Broker::new(gateway, self.policy.clone()),
             self.clone(),
         )
     }

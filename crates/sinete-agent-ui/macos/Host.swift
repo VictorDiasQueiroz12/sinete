@@ -28,6 +28,7 @@ private struct Location: Encodable {
     let container: String
     let user: uid_t
     let team: String?
+    let ad_hoc_development: Bool
 }
 
 private struct Peer: Encodable {
@@ -53,11 +54,23 @@ private func staticCode(_ code: SecCode) throws -> SecStaticCode {
     return result
 }
 
-private func hostTeam() throws -> String? {
+private func hostSigningMode() throws -> (team: String?, adHocDevelopment: Bool) {
     var code: SecCode?
     guard SecCodeCopySelf([], &code) == 0, let code, SecCodeCheckValidity(code, [], nil) == 0
     else { throw HostError.invalid }
-    return try signingInfo(staticCode(code))[kSecCodeInfoTeamIdentifier as String] as? String
+    let info = try signingInfo(staticCode(code))
+    let team = info[kSecCodeInfoTeamIdentifier as String] as? String
+    guard let flags = info[kSecCodeInfoFlags as String] as? NSNumber,
+          let development = Bundle.main.object(forInfoDictionaryKey: "SineteAdHocDevelopment") as? Bool
+    else { throw HostError.invalid }
+    let adHoc = flags.uint32Value & UInt32(kSecCodeSignatureAdhoc) != 0
+    if development {
+        guard adHoc && team == nil else { throw HostError.invalid }
+    } else {
+        guard !adHoc, let team, team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil
+        else { throw HostError.invalid }
+    }
+    return (team, development)
 }
 
 private func identifyPeer() throws -> Peer {
@@ -74,12 +87,11 @@ private func identifyPeer() throws -> Peer {
     guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == 0, let guest
     else { throw HostError.invalid }
 
-    let team = try hostTeam()
-    var expression = "identifier \"(extensionID)\""
+    let (team, _) = try hostSigningMode()
+    var expression = "identifier \"\(extensionID)\""
     if let team {
-        guard team.range(of: "^[A-Z0-9]{10}$", options: .regularExpression) != nil
-        else { throw HostError.invalid }
-        expression += " and anchor apple generic and certificate leaf[subject.OU] = \"(team)\""
+        expression += " and anchor apple generic and certificate leaf[subject.OU] = \"\(team)\""
+        expression += " and certificate leaf[field.1.2.840.113635.100.6.1.13] exists"
     } else {
         // An ad hoc signature can claim any identifier. Pin the signed
         // code directory of the extension this host actually ships.
@@ -89,7 +101,8 @@ private func identifyPeer() throws -> Peer {
               SecStaticCodeCheckValidity(bundled, [], nil) == 0,
               let hash = try signingInfo(bundled)[kSecCodeInfoUnique as String] as? Data
         else { throw HostError.invalid }
-        expression += " and cdhash H\"(hash.map { String(format: "%02x", $0) }.joined())\""
+        let hex = hash.map { String(format: "%02x", $0) }.joined()
+        expression += " and cdhash H\"\(hex)\""
     }
     var requirement: SecRequirement?
     guard SecRequirementCreateWithString(expression as CFString, [], &requirement) == 0,
@@ -197,7 +210,9 @@ private func hostCommand(_ args: [String]) throws {
         guard let group = Bundle.main.object(forInfoDictionaryKey: "SineteAppGroup") as? String,
               let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group)
         else { throw HostError.invalid }
-        try emit(Location(container: container.path, user: geteuid(), team: try hostTeam()))
+        let (team, development) = try hostSigningMode()
+        try emit(Location(container: container.path, user: geteuid(), team: team,
+                          ad_hoc_development: development))
     case "peer":
         try emit(identifyPeer())
     case "installed":
@@ -232,7 +247,7 @@ struct Host {
             } catch HostError.extensionDisabled {
                 exit(notEnabled)
             } catch HostError.keychain(let status) {
-                FileHandle.standardError.write(Data("Login keychain operation failed ((status)).\n".utf8))
+                FileHandle.standardError.write(Data("Login keychain operation failed (\(status)).\n".utf8))
                 exit(1)
             } catch {
                 exit(1)

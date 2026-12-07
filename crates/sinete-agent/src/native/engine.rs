@@ -15,7 +15,7 @@ use tokio::time;
 
 use super::broker::{BrokerCertificate, Gateway, GatewayError, GatewaySign};
 use super::confirm::Confirm;
-use super::installer::{Certificate, InstallError, Installer};
+use super::installer::{Certificate, InstallError, InstalledCertificate, Installer};
 use super::peer;
 use super::vault::{BoxFuture, NativeVault};
 use crate::ipc::protocol::{
@@ -332,23 +332,7 @@ impl Native {
                 })
                 .map_err(|_| SyncError::Store);
         }
-        let installed = match self.installer.installed() {
-            Ok(items) => items,
-            Err(InstallError::MacOsExtensionDisabled) => {
-                state.ready.clear();
-                self.set_info(
-                    &mut state,
-                    NativeInfo {
-                        state: NativeState::MacOsExtensionDisabled,
-                        certificates: Vec::new(),
-                        organization: list.organization.as_deref().and_then(clean_name),
-                        person: list.person.as_deref().and_then(clean_name),
-                    },
-                );
-                return Err(SyncError::MacOsExtensionDisabled);
-            }
-            Err(_) => return Err(SyncError::Store),
-        };
+        let installed = self.installed(&mut state, list)?;
         let today = now();
         let wanted: Vec<(&NativeCertificate, Certificate)> = list
             .certificates
@@ -426,6 +410,30 @@ impl Native {
         };
         self.set_info(&mut state, info);
         Ok(report)
+    }
+
+    fn installed(
+        &self,
+        state: &mut State,
+        list: &NativeList,
+    ) -> Result<Vec<InstalledCertificate>, SyncError> {
+        match self.installer.installed() {
+            Ok(items) => Ok(items),
+            Err(InstallError::MacOsExtensionDisabled) => {
+                state.ready.clear();
+                self.set_info(
+                    state,
+                    NativeInfo {
+                        state: NativeState::MacOsExtensionDisabled,
+                        certificates: Vec::new(),
+                        organization: list.organization.as_deref().and_then(clean_name),
+                        person: list.person.as_deref().and_then(clean_name),
+                    },
+                );
+                Err(SyncError::MacOsExtensionDisabled)
+            }
+            Err(_) => Err(SyncError::Store),
+        }
     }
 
     fn write_record(&self, ids: &BTreeSet<String>) {

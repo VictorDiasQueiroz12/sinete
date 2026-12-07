@@ -114,7 +114,7 @@ impl UnixBroker {
                 Ok::<_, super::peer::PeerError>((identity, stream))
             });
             let (identity, stream) = match lookup.await {
-                Ok(Ok(identified)) => identified,
+                Ok(Ok(connection)) => connection,
                 Ok(Err(error)) => {
                     tracing::warn!(%error, "refused a broker connection");
                     return;
