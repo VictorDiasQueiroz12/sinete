@@ -111,11 +111,11 @@ impl Refusal {
 }
 
 /// Validates the full flag mask before any padding pointer is read.
-pub(crate) fn is_pss(flags: u32, padding_present: bool) -> Result<bool, Refusal> {
+pub(crate) fn is_pss(flags: u32) -> Result<bool, Refusal> {
     let pss = flags & NCRYPT_PAD_PSS_FLAG != 0;
     let pkcs1 = flags & NCRYPT_PAD_PKCS1_FLAG != 0;
     let known = NCRYPT_PAD_PSS_FLAG | NCRYPT_PAD_PKCS1_FLAG | NCRYPT_SILENT_FLAG;
-    if pss == pkcs1 || flags & !known != 0 || !padding_present {
+    if pss == pkcs1 || flags & !known != 0 {
         return Err(Refusal::Flags);
     }
     Ok(pss)
@@ -139,7 +139,10 @@ pub fn choose(
     salt: Option<u32>,
     digest_len: usize,
 ) -> Result<Scheme, Refusal> {
-    let pss = is_pss(flags, padding_present)?;
+    if !padding_present {
+        return Err(Refusal::Flags);
+    }
+    let pss = is_pss(flags)?;
     let name = hash_name.ok_or(Refusal::Hash)?;
     let scheme = if name.eq_ignore_ascii_case("SHA256") {
         if pss {

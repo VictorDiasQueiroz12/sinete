@@ -302,7 +302,10 @@ unsafe extern "system" fn sign_hash(
     let key = unsafe { &*ptr::with_exposed_provenance::<Key>(key) };
     let need = u32::try_from(key.modulus_len).unwrap_or(0);
 
-    let pss = match scheme::is_pss(flags, !padding.is_null()) {
+    if padding.is_null() {
+        return scheme::NTE_BAD_FLAGS;
+    }
+    let pss = match scheme::is_pss(flags) {
         Ok(pss) => pss,
         Err(refusal) => return refusal.status(),
     };
@@ -320,13 +323,7 @@ unsafe extern "system" fn sign_hash(
     // SAFETY: the padding structure's name is a NUL-terminated string.
     let hash_name = unsafe { ffi::read_wide(alg, 64) };
     let digest_len = usize::try_from(hash_len).unwrap_or(usize::MAX);
-    let chosen: Scheme = match scheme::choose(
-        flags,
-        !padding.is_null(),
-        hash_name.as_deref(),
-        salt,
-        digest_len,
-    ) {
+    let chosen: Scheme = match scheme::choose(flags, true, hash_name.as_deref(), salt, digest_len) {
         Ok(chosen) => chosen,
         Err(refusal) => return refusal.status(),
     };
@@ -692,20 +689,24 @@ mod tests {
     }
 
     #[test]
-    fn invalid_sign_flags_are_rejected_before_reading_padding() {
+    fn invalid_sign_flags_are_refused_by_the_cng_callback() {
         let key = Key {
             id: "user-key".to_owned(),
             modulus_len: 256,
         };
         let handle = (&raw const key).expose_provenance();
         let mut written = 0;
-        // SAFETY: handle refers to the live test key, and the invalid flags
-        // cause a return before the placeholder padding pointer is read.
+        let padding = PssPaddingInfo {
+            alg: ptr::null(),
+            salt: 32,
+        };
+        // SAFETY: handle refers to the live test key and the padding and
+        // output length pointers are valid for the duration of the call.
         let result = unsafe {
             sign_hash(
                 0,
                 handle,
-                ptr::dangling(),
+                (&raw const padding).cast(),
                 ptr::null(),
                 0,
                 ptr::null_mut(),
