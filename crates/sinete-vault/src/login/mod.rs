@@ -32,6 +32,8 @@ pub(crate) mod session;
 pub(crate) mod store;
 #[cfg(all(test, sinete_db_tests))]
 mod store_tests;
+#[cfg(all(test, sinete_db_tests))]
+mod upgrade_tests;
 pub(crate) mod webauthn;
 #[cfg(test)]
 pub(crate) mod webauthn_test_support;

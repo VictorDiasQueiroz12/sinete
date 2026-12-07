@@ -40,7 +40,7 @@ Open:
 
 - **L12 (shared rate limits) is not done.** Budgets and permits are per process (E26).
 - **K1 to K3 (the contract migrations) are for the following release**, as section 4.4 says. Until they ship the Console's database role keeps every grant it had; the migrations of this release only add grants and objects. The amendment to K3 below lists what the Console still reads and writes, because K1 to K3 as written would break some of it.
-- Conditions of section 5.2 that no test or run covers yet (seeded-database upgrade check, lab rehearsal through a real identity provider, pool sizing, an old Console against the new schema outside the `upgrade` job) are listed in E27. The operator procedure is in [docs/upgrade.md](../upgrade.md).
+- The seeded-database upgrade check of section 5.2 item 3 is a test now (`crates/sinete-vault/src/login/upgrade_tests.rs`, in the `test` job; E27). Conditions of section 5.2 that no test or run covers yet (lab rehearsal through a real identity provider, pool sizing, an old Console against the new schema outside the `upgrade` job) are listed in E27. The operator procedure is in [docs/upgrade.md](../upgrade.md).
 - Open questions 1, 3, 4, 5 and 7 of section 8 are still open. Question 2 was answered by dropping two-origin mode (E19), and question 6 by building L10 as designed (E15, E16).
 
 ## 1. Goal and rule
