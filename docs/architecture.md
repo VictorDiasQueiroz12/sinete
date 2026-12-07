@@ -49,7 +49,7 @@ is the Vault's form). The names are those of the gateway template
 |---|---|---|
 | `GET /a1/upload` and its `.css` and `.js`, `POST /a1` | Vault | `/a1` (forwards `Authorization`, hides `Set-Cookie`) |
 | `POST /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/oidc/reauth`, `POST /auth/logout`, `POST /admin/users/{id}/disable`, `POST /account/passkeys/start`, `POST /account/passkeys`, `POST /devices` | Vault | `@vault_login` (forwards `Host`, `Content-Type`, `Origin`, `Cookie`, `Sec-Fetch-Site`, `Accept`; lets `Set-Cookie` through) |
-| `POST /agent/pair/start`, `POST /agent/pair/token` | Vault | `@vault_machine` (no `Cookie`; the gateway answers `403` to a request that has one; JSON, 1 KiB) |
+| `POST /agent/pair/start`, `POST /agent/pair/token`, `POST /agent/portals`, `POST /agent/native/certificates`, `POST /agent/native/sign` | Vault | `@vault_machine` (no `Cookie`; the gateway answers `403` to a request that has one; JSON, 3 KiB) |
 | Pages and the rest: `/`, `/login`, `/account`, `/auth/session-status`, `/auth/reauth`, `/admin/users`, `/admin/sso`, `GET /devices`, `/history`, `/approvals`, `/downloads`, `/certificates`, the console assets, usage pages, `POST /account/passkey-proposals/{id}` | Console | `/` |
 
 A path in neither map gets `404` from the gateway. Nothing is routed under

@@ -1306,6 +1306,119 @@ At the Edge, a session of an unreleased device is refused with `403` and
 existing `assurance-required` and `session-invalid`. A revoked device is
 `session-invalid`.
 
+## 12b. Native signing (plan 0006)
+
+Two machine routes for the agent, served by the Vault on the public origin
+behind the gateway's `@vault_machine` location, with the same rules as the
+pairing routes: JSON only, at most 3 KiB, a request that carries `Origin`,
+`Cookie` or a cross-site `Sec-Fetch-Site` is `403`, 120 requests a minute per
+client address and per device. They replace `POST /agent/portals` for the agent
+of plan 0006. The Vault is never told a host: the operating system hands over a
+digest, so no portal rule applies.
+
+### The proof
+
+Every request carries the bearer session and a proof by the device key, and has
+these fields besides the route's own:
+
+| Field | Value |
+|---|---|
+| `device_id` | the id the Vault derived at pairing (26 characters) |
+| `token` | the `sat.` session token of the pairing |
+| `timestamp` | integer seconds since the epoch on the agent's clock |
+| `nonce` | 16 to 32 random bytes, unpadded base64url, never reused |
+| `proof` | 64 bytes, unpadded base64url: ECDSA P-256 with SHA-256, fixed `r` then `s`, big endian |
+
+The proof signs this message: the label `sinete.native.proof`, then each of the
+following in order, every one (the label too) preceded by its length as four
+bytes, big endian. The label is a fixed constant, not a version.
+
+1. the route's path, `/agent/native/certificates` or `/agent/native/sign`;
+2. the device id, ASCII;
+3. the SHA-256 of the token's bytes (32 bytes);
+4. the timestamp in decimal ASCII;
+5. the nonce, decoded (the raw bytes);
+6. the route's own fields, below.
+
+The Vault accepts a proof only if the timestamp is within 60 seconds of its
+clock, the key is the one stored for the device at pairing (the device id is
+derived from it), the signature verifies and the nonce was not used by that
+device in the last five minutes. The nonce is recorded only for a proof that
+verified. A session that is not live, a revoked device, another device's token
+or key, a stale, future or replayed proof and a field changed after signing all
+answer the same `401` with no reason. Unknown fields are `400`.
+
+### `POST /agent/native/certificates`
+
+Request: the five fields above; the route has no fields of its own. Answer:
+
+```
+{released, list_revision, certificates: [{id, label, not_after, chain, ready}]}
+```
+
+`released` is `false`, with no certificates, until an administrator releases the
+computer. `certificates` holds the certificates the person may use natively:
+those with an active native grant for the person or for the whole organization,
+while the organization has native use on (an organization that never turned it on
+has it off, and the list is empty). A portal rule is not a native grant.
+`id` is opaque and binds the certificate, its current version and the grant's
+revision; `label` is the name the person sees; `not_after` is seconds since the
+epoch; `chain` is the DER of the leaf then the intermediates, each in standard
+base64, and a certificate outside its validity is left out; `ready` is `false`
+for a grant that needs a recent confirmation of the person's identity
+(`verified_mfa`) that was not given. `list_revision` is the SHA-256 in hex of the
+ids and `ready` flags, and changes when the list changes. At most 128
+certificates and 3 MiB of chains; a larger list is `503`. The agent installs what
+is in the answer and removes what is not. Read-only: no ledger event.
+
+### `POST /agent/native/sign`
+
+Request, besides the common fields: `certificate_id` (an `id` of the list),
+`algorithm`, `digest` (unpadded base64url) and optionally `program`:
+`{path, sha256, publisher}`, each text optional, a claim by the agent that is
+recorded and never trusted for a decision (`path` at most 512 bytes, `publisher`
+at most 256, `sha256` 64 lower case hex digits, no control character). The route's
+own fields signed in step 6 are, in order: `certificate_id`, `algorithm`, the
+decoded digest, then the program's `path`, `sha256` and `publisher` (an absent
+part is the empty string).
+
+`algorithm` is one of `rsa-pkcs1-sha256`, `rsa-pkcs1-sha384`, `rsa-pkcs1-sha512`,
+`rsa-pss-sha256`, `rsa-pss-sha384`, `rsa-pss-sha512`. PKCS#1 v1.5 signs the
+digest as a `DigestInfo` of that hash; PSS uses MGF1 with the same hash and a salt
+as long as the hash. The digest must be 32, 48 or 64 bytes for the SHA-256, 384 or
+512 schemes. The certificates are RSA, so ECDSA is not offered. An unknown
+algorithm, a digest of another length, a malformed `certificate_id` or `program`
+is `400`, and nothing is recorded.
+
+The Vault decides in one transaction, in this order, and writes a ledger event for
+every refusal after the first:
+
+1. session, release of the device and proof (`401`, no event);
+2. the organization has native use on;
+3. the certificate exists at the version named by the id;
+4. an active native grant covers the person (their own first, then the
+   organization's) at the revision named by the id;
+5. the grant's confirmation: `provider_session` needs the live session,
+   `verified_mfa` a recent confirmation of the person's identity;
+6. the budget: 60 signatures a minute and 2,000 a day (UTC) for the person on this
+   device. A refused signature spends nothing.
+
+A refusal of 2 to 5 is `403` with `{"denied": reason}`, `reason` being
+`native_off`, `certificate_version`, `native_grant` or `confirmation_required`; a
+spent budget is `429` with `Retry-After`; a storage, ledger or key failure is `503`.
+Otherwise the key signs, the event is written, the transaction commits, and only
+then the answer `{signature, ledger_seq}` is sent, the signature in unpadded
+base64url.
+
+The event is `sinete.certificate.used_native` (a refusal is
+`sinete.policy.denied` with `reason`). Its attributes are the person (the actor),
+the organization, the session, the `device`, the `certificate_id` and `version_id`,
+the grant's `usage_revision` and `usage_audience` (`person` or `organization`;
+`requested_revision` when no grant matched), the `scheme`, `digest_sha256` (the
+SHA-256 of the digest, never the digest), `used_at` (seconds since the epoch) and
+the agent's claim as `program_claim_path`, `program_claim_sha256` and
+`program_claim_publisher`. It has no host, no portal and no address.
+
 ## Open questions
 
 Settled by part B and moved into the body: who holds the tenant CA key
