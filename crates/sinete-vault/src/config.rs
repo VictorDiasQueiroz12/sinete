@@ -680,4 +680,9 @@ mod tests {
             Err(ConfigError::Missing(_))
         ));
     }
+
+    #[test]
+    fn listens_on_loopback_by_default() {
+        assert!(Config::default().listen.ip().is_loopback());
+    }
 }
