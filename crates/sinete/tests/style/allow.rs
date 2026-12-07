@@ -7,19 +7,6 @@
 
 /// Non-test `use` statements with a `::` inside their braces, per file.
 pub(super) const NESTED_USE: &[(&str, usize)] = &[
-    ("crates/sinete-agent-testkit/src/browser.rs", 1),
-    ("crates/sinete-agent-testkit/src/browser_client.rs", 5),
-    ("crates/sinete-agent-testkit/src/console.rs", 5),
-    ("crates/sinete-agent-testkit/src/devtools.rs", 3),
-    ("crates/sinete-agent-testkit/src/edge.rs", 7),
-    ("crates/sinete-agent-testkit/src/lab.rs", 2),
-    ("crates/sinete-agent-testkit/src/logs.rs", 1),
-    ("crates/sinete-agent-testkit/src/pki.rs", 3),
-    ("crates/sinete-agent-testkit/src/portal.rs", 3),
-    ("crates/sinete-agent-testkit/src/real_browser.rs", 1),
-    ("crates/sinete-agent-testkit/src/tempdir.rs", 1),
-    ("crates/sinete-agent-testkit/src/tokens.rs", 2),
-    ("crates/sinete-agent-testkit/src/websocket.rs", 3),
     ("crates/sinete-agent-ui/src/client.rs", 1),
     ("crates/sinete-agent-ui/src/mark.rs", 1),
     ("crates/sinete-db/src/custody_ledger.rs", 1),
@@ -109,15 +96,6 @@ pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[];
 
 /// Calls of free functions imported by name, per file (see `bare_function_calls`).
 pub(super) const BARE_CALLS: &[(&str, usize)] = &[
-    ("crates/sinete-agent-testkit/src/browser_client.rs", 4),
-    ("crates/sinete-agent-testkit/src/console.rs", 2),
-    ("crates/sinete-agent-testkit/src/devtools.rs", 5),
-    ("crates/sinete-agent-testkit/src/edge.rs", 3),
-    ("crates/sinete-agent-testkit/src/pki.rs", 3),
-    ("crates/sinete-agent-testkit/src/portal.rs", 1),
-    ("crates/sinete-agent-testkit/src/real_browser.rs", 2),
-    ("crates/sinete-agent-testkit/src/wait.rs", 2),
-    ("crates/sinete-agent-testkit/src/websocket.rs", 1),
     ("crates/sinete-agent-ui/src/client.rs", 1),
     ("crates/sinete-agent-ui/src/screens.rs", 21),
     ("crates/sinete-db/src/changes.rs", 3),
