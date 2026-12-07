@@ -75,7 +75,9 @@ deployment.
 | `max_request_body`, `max_recorded_response_body` in `[edge.proxy]` | removed; refused as unknown fields |
 | chart `secrets.edgeAuditKey` (Secret `sinete-custody-edge-audit-key`, mounted at `/run/secrets/sinete/audit/key`) | removed; a leftover value fails the render. Compose: remove the audit key mount and `audit.key` |
 | content upload task and its advisory lock class | removed |
-| `agent.toml`, `Config::load*`, every key of the agent profile (`console_origin`, `console_ca`, `edge_address`, `edge_server_name`, `edge_ca`, `device_cert`, `device_key`, `portal_ca`, `portal_url`, `browser_portal_ca`, `browser`) | removed; the agent reads the Sinete's discovery document and its own folder. The Windows `agent.sample.toml` no longer applies |
+| `agent.toml`, `Config::load*`, every key of the agent profile (`console_origin`, `console_ca`, `edge_address`, `edge_server_name`, `edge_ca`, `device_cert`, `device_key`, `portal_ca`, `portal_url`, `browser_portal_ca`, `browser`) | removed; the agent reads the Sinete's discovery document and its own folder. `agent.sample.toml` is no longer in the Windows ZIP |
+| macOS launcher defaulting to the simulated UI (`--real` for the real flow) | the launcher starts the real mode by default; `--demo` (or `SINETE_PREVIEW_MODE=demo`) chooses the demonstration |
+| the app's text about creating `agent.toml` | the app asks for the address of the Sinete on the first run and mentions no file |
 | `sinete-agent portal --config <file>` | hidden `portal --sinete <address> [--data-dir <folder>] [--extra-ca <pem>]`; `--extra-ca` is for labs |
 | `sinete-agent-ui --config <file>` | `--data-dir <folder>`; the app never reads an extra CA |
 | agent `portal --browser` printing and needing a typed proxy password | no terminal, no password shown; the app protocol's `portal_opened` carries no `proxy_address`, `username` or `password` |
