@@ -16,11 +16,9 @@
 //!   never shows simulated data.
 //!
 //! In the live mode the app holds, in memory only, the paired session's
-//! device id and expiry and, while the isolated browser is open, the proxy
-//! password the user types into the browser's prompt. The password is
-//! shown on screen only, never copied to the clipboard, logged, put in a
-//! window title or `Debug` output, and dropped (zeroized) when the browser
-//! closes or the session ends. The session token stays inside the engine.
+//! device id and expiry. The session token and the proxy password stay
+//! inside the engine: nobody types the password, the engine answers the
+//! browser's proxy challenge itself.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -28,10 +26,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Subscription, Task, Theme, window};
-use secrecy::{ExposeSecret, SecretString};
 use sinete_agent::ipc::protocol::{
     CertificateId, DeviceFlowInfo, ErrorCode, Event, Notice, PickCertificateResponse, PickRequest,
-    ProxyCredential, Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
+    Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
 };
 
 use crate::browser;
@@ -49,8 +46,6 @@ const COUNTDOWN_INTERVAL: Duration = Duration::from_secs(1);
 /// How often the tray menu is checked for clicks.
 #[cfg(feature = "tray")]
 const TRAY_POLL_INTERVAL: Duration = Duration::from_millis(250);
-/// Characters per group when the proxy password is shown.
-const PASSWORD_GROUP: usize = 4;
 
 /// The screens of the main window. Status, usage and notices are the three
 /// tabs of the home screen; login and the picker take the whole window.
@@ -105,58 +100,10 @@ pub(crate) enum PortalView {
     /// Not running.
     #[default]
     Closed,
-    /// `OpenPortal` was sent; waiting for the proxy credentials.
+    /// `OpenPortal` was sent; waiting for the engine to start the browser.
     Opening,
-    /// Running; the user types these credentials into its proxy prompt.
-    Open(OpenPortal),
-}
-
-/// The credentials of the running isolated browser's proxy. The password
-/// is zeroized when this is dropped and never shown by `Debug`.
-pub(crate) struct OpenPortal {
-    /// Loopback address of the proxy.
-    pub(crate) proxy_address: String,
-    /// Proxy user name.
-    pub(crate) username: String,
-    password: SecretString,
-}
-
-impl OpenPortal {
-    fn new(credential: ProxyCredential) -> Self {
-        Self {
-            proxy_address: credential.proxy_address,
-            username: credential.username,
-            password: credential.password,
-        }
-    }
-
-    /// The password in groups of [`PASSWORD_GROUP`] characters, for the
-    /// screen only.
-    pub(crate) fn password_groups(&self) -> Vec<&str> {
-        let password = self.password.expose_secret();
-        let mut groups = Vec::new();
-        let mut start = 0;
-        for (count, (index, _)) in password.char_indices().enumerate() {
-            if count > 0 && count % PASSWORD_GROUP == 0 {
-                groups.push(&password[start..index]);
-                start = index;
-            }
-        }
-        if start < password.len() {
-            groups.push(&password[start..]);
-        }
-        groups
-    }
-}
-
-impl fmt::Debug for OpenPortal {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OpenPortal")
-            .field("proxy_address", &self.proxy_address)
-            .field("username", &self.username)
-            .field("password", &"[redacted]")
-            .finish()
-    }
+    /// Running.
+    Open,
 }
 
 /// A certificate choice the user asked to remember ("até o fim do dia").
@@ -192,8 +139,7 @@ pub(crate) enum Call {
     OpenPortal,
 }
 
-/// Everything that can happen in the app. `Debug` never shows the proxy
-/// password: [`ProxyCredential`] redacts it.
+/// Everything that can happen in the app.
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     /// Go to a screen.
@@ -659,7 +605,7 @@ impl App {
         }
     }
 
-    /// Forgets the isolated browser: its password is zeroized here.
+    /// Forgets the isolated browser.
     fn close_portal(&mut self) {
         self.portal = PortalView::Closed;
         self.assurance = None;
@@ -839,11 +785,11 @@ impl App {
                 self.usage = Some(report);
                 Task::none()
             }
-            (Call::OpenPortal, Response::PortalOpened(credential)) => {
-                // Shown only for the browser the user asked for; if it closed
-                // or the session ended meanwhile, the credential is dropped.
+            (Call::OpenPortal, Response::PortalOpened) => {
+                // Only for the browser the user asked for; if it closed or
+                // the session ended meanwhile, the answer is dropped.
                 if matches!(self.portal, PortalView::Opening) && self.session.is_some() {
-                    self.portal = PortalView::Open(OpenPortal::new(credential));
+                    self.portal = PortalView::Open;
                 }
                 Task::none()
             }
@@ -852,8 +798,8 @@ impl App {
                 self.call(Call::Status, Request::Status)
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
-            // An unsolicited credential is dropped unseen.
-            (_, Response::Ack | Response::PortalOpened(_)) => Task::none(),
+            // An unsolicited answer is dropped.
+            (_, Response::Ack | Response::PortalOpened) => Task::none(),
             (call, Response::Error(error)) => {
                 let s = self.strings();
                 let message = match call {
@@ -1049,8 +995,8 @@ impl App {
         ))
     }
 
-    /// Everything the live home screen says, top to bottom, except the
-    /// password. For tests: the view shows the same texts.
+    /// Everything the live home screen says, top to bottom. For tests: the
+    /// view shows the same texts.
     #[cfg(test)]
     pub(crate) fn live_texts(&self) -> Vec<String> {
         let mut texts = Vec::new();
@@ -1067,9 +1013,6 @@ impl App {
         }
         texts.extend(self.ended_text().map(str::to_owned));
         texts.extend(self.session_left(Instant::now()));
-        if let PortalView::Open(open) = &self.portal {
-            texts.extend([open.username.clone(), open.proxy_address.clone()]);
-        }
         texts.extend(self.assurance.clone());
         texts
     }
@@ -1104,15 +1047,17 @@ mod tests {
         CertificateKind, CertificateSummary, ErrorInfo, NoticeLevel, PickRequestId, ProgramInfo,
         UserInfo,
     };
-    use sinete_agent::portal::{EDGE_ALPN, PROXY_USER, Portal, TOKEN_PREFIX};
     use sinete_agent_testkit::{
-        browser_client,
         console::USER_CODE,
         lab::{self, Lab, LabSpec},
-        logs,
         pki::DEVICE_ID,
-        secrets,
     };
+    use sinete_agent::portal::Portal;
+    // Only the portal-path test uses these, and it is Unix only.
+    #[cfg(unix)]
+    use sinete_agent::portal::PROXY_USER;
+    #[cfg(unix)]
+    use sinete_agent_testkit::{browser_client, logs, secrets};
 
     /// An agent that is never reached in these tests: update is tested by
     /// feeding it replies directly.
@@ -1748,16 +1693,6 @@ mod tests {
         }
     }
 
-    const PASSWORD: &str = "Q7xk-p2Ze_9vLmNa";
-
-    fn credential() -> ProxyCredential {
-        ProxyCredential {
-            proxy_address: "127.0.0.1:49152".into(),
-            username: "sinete".into(),
-            password: SecretString::from(PASSWORD.to_owned()),
-        }
-    }
-
     fn event(event: Event) -> Message {
         Message::Agent(event)
     }
@@ -1774,7 +1709,7 @@ mod tests {
     }
 
     fn portal_opened() -> Message {
-        reply(Call::OpenPortal, Response::PortalOpened(credential()))
+        reply(Call::OpenPortal, Response::PortalOpened)
     }
 
     /// A live app paired as device `pc-1`, on the status screen.
@@ -1845,7 +1780,7 @@ mod tests {
     }
 
     #[test]
-    fn open_portal_shows_the_credential_until_the_browser_closes() {
+    fn open_portal_shows_no_credential_and_ends_when_the_browser_closes() {
         let mut app = paired_app();
         // Nothing to open without a session, and only one browser at a time.
         assert_eq!(self::app().update(Message::OpenPortal).units(), 0);
@@ -1853,14 +1788,9 @@ mod tests {
         assert!(matches!(app.portal, PortalView::Opening));
         assert_eq!(app.update(Message::OpenPortal).units(), 0);
         let _ = app.update(portal_opened());
-        let PortalView::Open(open) = &app.portal else {
-            panic!("expected the open portal, got {:?}", app.portal);
-        };
-        assert_eq!(open.username, "sinete");
-        assert_eq!(open.proxy_address, "127.0.0.1:49152");
-        assert_eq!(open.password_groups(), ["Q7xk", "-p2Z", "e_9v", "LmNa"]);
+        assert!(matches!(app.portal, PortalView::Open));
 
-        // The browser closed: the credential is gone, the session stays and
+        // The browser closed: the session stays and
         // the portal can be opened again.
         let _ = app.update(ended(SessionEndReason::BrowserClosed));
         assert!(matches!(app.portal, PortalView::Closed));
@@ -1871,11 +1801,11 @@ mod tests {
         assert!(matches!(app.portal, PortalView::Opening));
         assert_eq!(app.ended_text(), None);
         let _ = app.update(portal_opened());
-        assert!(matches!(app.portal, PortalView::Open(_)));
+        assert!(matches!(app.portal, PortalView::Open));
     }
 
     #[test]
-    fn a_credential_that_arrives_after_the_browser_closed_is_dropped() {
+    fn an_answer_that_arrives_after_the_browser_closed_is_dropped() {
         let mut app = paired_app();
         let _ = app.update(Message::OpenPortal);
         let _ = app.update(ended(SessionEndReason::BrowserClosed));
@@ -1927,10 +1857,7 @@ mod tests {
         }));
         assert_eq!(app.assurance.as_deref(), Some(uri));
         assert!(app.live_texts().iter().any(|text| text == uri));
-        assert!(
-            matches!(app.portal, PortalView::Open(_)),
-            "the browser stays"
-        );
+        assert!(matches!(app.portal, PortalView::Open), "the browser stays");
         assert!(app.update(Message::ConfirmIdentity).units() > 0);
         assert!(app.error.is_none());
         let _ = app.view();
@@ -1976,27 +1903,15 @@ mod tests {
     }
 
     #[test]
-    fn debug_output_never_contains_the_proxy_password() {
-        let message = portal_opened();
+    fn nothing_the_app_shows_names_a_proxy_password() {
         let mut app = paired_app();
         let _ = app.update(Message::OpenPortal);
-        let _ = app.update(message.clone());
-        assert!(matches!(app.portal, PortalView::Open(_)));
-        let shown = format!(
-            "{message:?} {message:#?} {app:?} {app:#?} {:?} {:?} {:?}",
-            app.portal,
-            app.live_texts(),
-            app.title()
-        );
-        assert!(!shown.contains(PASSWORD), "{shown}");
-        for group in ["Q7xk", "-p2Z", "e_9v", "LmNa"] {
-            assert!(!shown.contains(group), "{group} in {shown}");
+        let _ = app.update(portal_opened());
+        assert!(matches!(app.portal, PortalView::Open));
+        let shown = format!("{:?} {:?}", app.live_texts(), app.title());
+        for word in ["password", "senha", "contraseña", "127.0.0.1"] {
+            assert!(!shown.to_lowercase().contains(word), "{word} in {shown}");
         }
-        // Only the screen gets it.
-        let PortalView::Open(open) = &app.portal else {
-            panic!("expected the open portal");
-        };
-        assert_eq!(open.password_groups().concat(), PASSWORD);
         let _ = app.view();
     }
 
@@ -2181,9 +2096,12 @@ mod tests {
     }
 
     /// The path the Windows app takes, with the real engine in process:
-    /// pair, open the portal (the proxy credentials reach the screen), read
-    /// the page through the proxy and the Edge tunnel with those
-    /// credentials, then close the browser and see the session end.
+    /// pair, open the portal (the browser is started and the engine answers
+    /// its proxy challenge), read the page through the proxy and the Edge
+    /// tunnel with the credential the browser learned over its control
+    /// channel, then close the browser and see the session end.
+    // Unix only: the fake browser reaches the control pipe through /dev/fd.
+    #[cfg(unix)]
     #[tokio::test]
     async fn in_process_agent_runs_the_whole_portal_path_and_the_app_shows_each_step() {
         use iced::futures::StreamExt;
@@ -2208,25 +2126,24 @@ mod tests {
         let _ = app.update(Message::Agent(event));
         assert!(app.session.is_some());
 
-        // Open the portal: the answer carries the proxy credentials.
+        // Open the portal: the answer carries nothing secret.
         let _ = app.update(Message::OpenPortal);
         assert!(matches!(app.portal, PortalView::Opening));
         let answer = client.call(Request::OpenPortal).await;
         let _ = app.update(Message::Replied(Call::OpenPortal, answer));
-        let PortalView::Open(open) = &app.portal else {
-            panic!("expected the open portal, got {:?}", app.portal);
-        };
-        assert_eq!(open.username, PROXY_USER);
-        assert!(open.proxy_address.starts_with("127.0.0.1:"));
-        let password = open.password_groups().concat();
-        assert_eq!(password.len(), 16);
+        assert!(matches!(app.portal, PortalView::Open));
         let started = lab.browser.started().await;
         assert!(started.profile().is_dir() && lab.browser.is_running());
 
-        // What the browser does with them: read the portal's page.
+        // What the browser learned from the engine's answer to its proxy
+        // challenge, used to read the portal's page.
+        let proxy = lab.browser.proxy().await;
+        assert_eq!(proxy.username, PROXY_USER);
+        assert!(proxy.address.starts_with("127.0.0.1:"));
+        assert_eq!(proxy.password.len(), 16);
         let page = browser_client::fetch_page(
-            &open.proxy_address,
-            Some((&open.username, &password)),
+            &proxy.address,
+            Some((&proxy.username, &proxy.password)),
             lab.pki.portal_ca_pem(),
         )
         .await
@@ -2257,7 +2174,7 @@ mod tests {
 
         // None of the secrets is on any text the app shows or logs.
         let mut secrets = lab.secrets();
-        secrets.push(password);
+        secrets.push(proxy.password);
         let shown = format!("{:?}{:?}", app.live_texts(), app.portal);
         secrets::assert_absent("the app's texts", &shown, &secrets);
         secrets::assert_absent("the captured log lines", &logs.text(), &secrets);

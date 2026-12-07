@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use common::{engine, handler, login, open, spec, the_portal};
+use common::{engine, handler, login, open_portal, spec, the_portal};
 use sinete_agent::ipc::protocol::{ErrorCode, Request, Response};
 use sinete_agent::portal::{Availability, Error, Portal, PortalEvent, PortalInfo};
 use sinete_agent::service::Handler;
@@ -452,8 +452,7 @@ async fn one_portal_opens_directly_several_ask() {
     assert_eq!(asked.code, ErrorCode::BadRequest);
     assert!(!handler.select_portal("c"), "not one of the portals");
     assert!(handler.select_portal("b"));
-    let proxy = open(&handler).await;
-    assert!(proxy.proxy_address.starts_with("127.0.0.1:"));
+    open_portal(&handler).await;
     lab.browser.started().await;
 
     // With exactly one, there is nothing to ask.
@@ -464,7 +463,7 @@ async fn one_portal_opens_directly_several_ask() {
         panic!("expected one portal");
     };
     assert_eq!(portals.len(), 1);
-    open(&handler).await;
+    open_portal(&handler).await;
 }
 
 #[tokio::test]

@@ -2,15 +2,13 @@
 // Each test binary uses some of these; test helpers may unwrap and panic.
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
-use secrecy::ExposeSecret;
 use sinete_agent::{
-    ipc::protocol::{
-        Event, ProxyCredential, Request as AgentRequest, Response as AgentResponse, StatusInfo,
-    },
+    ipc::protocol::{Event, Request as AgentRequest, Response as AgentResponse, StatusInfo},
     portal::{Availability, EDGE_ALPN, Portal, PortalInfo, Session, TOKEN_PREFIX},
     service::{Handler, PortalHandler},
 };
 use sinete_agent_testkit::{
+    browser::{FakeBrowser, Proxy},
     lab::{Lab, LabSpec},
     wait,
 };
@@ -85,19 +83,25 @@ pub(crate) async fn login(handler: &PortalHandler, received: &mut broadcast::Rec
     assert!(listed.is_ok());
 }
 
-/// Asks the handler to open the portal and returns the proxy credentials.
-pub(crate) async fn open(handler: &PortalHandler) -> ProxyCredential {
-    let AgentResponse::PortalOpened(proxy) = handler.handle(AgentRequest::OpenPortal).await else {
-        panic!("expected the proxy credentials");
-    };
-    proxy
+/// Asks the handler to open the portal. The answer carries nothing secret.
+pub(crate) async fn open_portal(handler: &PortalHandler) {
+    let response = handler.handle(AgentRequest::OpenPortal).await;
+    assert!(
+        matches!(response, AgentResponse::PortalOpened),
+        "expected the portal to open, got {response:?}"
+    );
 }
 
-/// What the proxy credential holds, as the `(user, password)` pair a
-/// browser would send.
-pub(crate) fn basic(proxy: &ProxyCredential) -> (String, String) {
-    (
-        proxy.username.clone(),
-        proxy.password.expose_secret().to_owned(),
-    )
+/// Asks the handler to open the portal and returns what the fake browser
+/// learned from the agent over its control pipe: the proxy's address and
+/// credential, as the `(user, password)` pair a browser would send. (Unix:
+/// the fake answers the pipe there.)
+pub(crate) async fn open(handler: &PortalHandler, browser: &FakeBrowser) -> Proxy {
+    open_portal(handler).await;
+    browser.proxy().await
+}
+
+/// The `(user, password)` pair of `proxy`.
+pub(crate) fn basic(proxy: &Proxy) -> (String, String) {
+    (proxy.username.clone(), proxy.password.clone())
 }

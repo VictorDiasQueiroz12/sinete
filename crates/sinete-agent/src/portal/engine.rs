@@ -395,8 +395,8 @@ impl Portal {
     /// contain the portal CA's key the Sinete published; only that browser
     /// process is.
     ///
-    /// Emits [`PortalEvent::ProxyCredentials`] before the browser starts,
-    /// then [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`],
+    /// Emits [`PortalEvent::BrowserStarted`] once the browser runs, then
+    /// [`PortalEvent::AssuranceRequired`], [`PortalEvent::Denied`],
     /// [`PortalEvent::DeviceNotReleased`] or [`PortalEvent::SecurityChanged`]
     /// for refused tunnels, which leave the browser open. It ends, closing
     /// the browser and removing its profile, when the browser exits
@@ -404,7 +404,10 @@ impl Portal {
     /// ([`PortalEvent::SessionExpired`]), the Edge marks a refused tunnel as
     /// an invalid device session ([`PortalEvent::SessionInvalid`], once,
     /// however many tunnels it refuses) or `shutdown` completes.
-    /// The proxy listens on loopback only and needs no terminal.
+    /// The proxy listens on loopback only and needs no terminal: the engine
+    /// answers its password challenge over the browser's control channel.
+    /// On Windows the browser is started through a launcher that passes it
+    /// the pipe's handles.
     ///
     /// # Errors
     ///

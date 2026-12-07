@@ -1,7 +1,5 @@
 //! Background tasks of the Sinete console process.
 //!
-//! - [`upload::ContentUploader`] moves encrypted session content from
-//!   `content_staging` to S3 with Object Lock.
 //! - [`checkpoint::Checkpointer`] closes signed, RFC 3161-stamped Merkle
 //!   checkpoints over the ledger and copies them to S3.
 //! - [`export::Exporter`] sends ledger entries to an OpenTelemetry collector
@@ -37,7 +35,6 @@ pub mod signer;
 mod testing;
 mod tick;
 pub mod tsa_client;
-pub mod upload;
 pub mod verify;
 
 pub use self::box_future::BoxFuture;

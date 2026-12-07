@@ -13,12 +13,9 @@
 //!
 //! The device private key and the device session token stay inside the
 //! engine and are never shown. In the real mode the app holds in memory the
-//! paired session's device id and expiry and, only while the isolated
-//! browser is open, the ephemeral proxy password, which it shows on screen
-//! for the user to type into the browser's proxy prompt. It never copies the
-//! password to the clipboard, logs it or shows it in `Debug` output, the
-//! window title or the tray, and drops it when the browser closes or the
-//! session ends. The engine removes the isolated browser's temporary profile
+//! paired session's device id and expiry. The ephemeral proxy password
+//! stays inside the engine, which answers the browser's proxy challenge
+//! over a private pipe: nobody types or sees it. The engine removes the isolated browser's temporary profile
 //! when the browser closes. The only file the app itself writes is its log,
 //! and only on Windows release builds, which have no console: see
 //! [`logfile`].

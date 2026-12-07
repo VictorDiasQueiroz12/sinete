@@ -66,22 +66,31 @@ async fn output_writes_the_portal_page_to_a_new_file_and_refuses_to_overwrite_it
     assert_eq!(lab.edge.seen().len(), 2, "each run asked for the page once");
 }
 
+// Unix only: the fake browser reaches the control pipe through /dev/fd.
+#[cfg(unix)]
 #[tokio::test]
-async fn browser_mode_without_a_terminal_fails_and_starts_no_browser() {
-    let lab = Lab::start(spec()).await;
+async fn browser_mode_needs_no_terminal_and_prints_no_password() {
+    let mut spec = spec();
+    // A browser that exits at once, so that the command ends by itself.
+    spec.browser = sinete_agent_testkit::browser::Behavior {
+        exit_at_once: true,
+        ..Default::default()
+    };
+    let lab = Lab::start(spec).await;
+    // No terminal: standard input is null and the output is captured.
     let output = portal(&lab, &[Path::new("--browser"), lab.browser.path()]).await;
     let shown = text(&output);
-    assert!(!output.status.success(), "{shown}");
+    assert!(output.status.success(), "{shown}");
     assert!(
-        shown.contains("start browser mode in an interactive terminal"),
+        lab.browser.dir().join("pid").exists(),
+        "the browser was not started"
+    );
+    // Nobody types a proxy password, so the command says nothing about one.
+    let lower = shown.to_lowercase();
+    assert!(
+        !lower.contains("password") && !lower.contains("prompt"),
         "{shown}"
     );
-    assert!(
-        !lab.browser.dir().join("pid").exists(),
-        "the browser was started"
-    );
-    assert!(lab.edge.seen().is_empty());
-    assert_eq!(lab.portal.connections(), 0);
     secrets::assert_absent("the command's output", &shown, &lab.secrets());
 }
 

@@ -7,19 +7,17 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
 use tokio::time::{self, Instant};
 
 use super::Handler;
 use crate::ipc::protocol::{
-    DeviceFlowInfo, ErrorCode, ErrorInfo, Event, ProxyCredential, Request, Response,
-    SessionEndReason, SessionInfo, StatusInfo,
+    DeviceFlowInfo, ErrorCode, ErrorInfo, Event, Request, Response, SessionEndReason, SessionInfo,
+    StatusInfo,
 };
 use crate::portal::{
-    self, Availability, EventSender, Pairing, PairingCode, Portal, PortalEvent, PortalInfo,
-    ProxyCredentials, Session,
+    self, Availability, EventSender, Pairing, PairingCode, Portal, PortalEvent, PortalInfo, Session,
 };
 
 /// Longest wait for the isolated browser's proxy to come up.
@@ -38,7 +36,7 @@ const BROWSER_START: Duration = Duration::from_secs(15);
 ///   none. [`Request::OpenPortal`] opens the only portal, or the one chosen
 ///   with [`PortalHandler::select_portal`].
 /// - [`Request::OpenPortal`] starts the configured browser behind the
-///   loopback proxy and answers with the proxy credentials. When the Edge
+///   loopback proxy and answers once it runs. When the Edge
 ///   marks a refused tunnel as an invalid device session, the browser is
 ///   closed, its profile removed and the session dropped, then the handler
 ///   emits [`Event::SessionEnded`] with [`SessionEndReason::Invalid`] once;
@@ -91,7 +89,7 @@ struct RunningBrowser {
     task: AbortHandle,
 }
 
-type Ready = oneshot::Sender<Result<ProxyCredentials, portal::Error>>;
+type Ready = oneshot::Sender<Result<(), portal::Error>>;
 
 /// What one browser run needs.
 struct RunBrowser {
@@ -464,11 +462,7 @@ impl Shared {
             });
         }
         match time::timeout(BROWSER_START, started).await {
-            Ok(Ok(Ok(credentials))) => Response::PortalOpened(ProxyCredential {
-                proxy_address: credentials.address().to_string(),
-                username: credentials.username().to_owned(),
-                password: SecretString::from(credentials.password().expose_secret().to_owned()),
-            }),
+            Ok(Ok(Ok(()))) => Response::PortalOpened,
             Ok(Ok(Err(cause))) => failure(&cause),
             Ok(Err(_)) | Err(_) => error(ErrorCode::Internal, "the isolated browser did not start"),
         }
@@ -527,9 +521,9 @@ impl Shared {
 
     fn forward(&self, event: PortalEvent, ready: &mut Option<Ready>) {
         match event {
-            PortalEvent::ProxyCredentials(credentials) => {
+            PortalEvent::BrowserStarted => {
                 if let Some(ready) = ready.take() {
-                    let _ = ready.send(Ok(credentials));
+                    let _ = ready.send(Ok(()));
                 }
             }
             PortalEvent::AssuranceRequired { confirmation_uri } => {

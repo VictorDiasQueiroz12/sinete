@@ -58,7 +58,7 @@ def check_agent(contents, storage, console_address, vault_host):
         assert identity["ca_file"] == grpc_paths["ca_cert"]
         assert identity["certificate_file"] == grpc_paths["cert"]
         assert identity["private_key_file"] == grpc_paths["key"]
-    assert edge["edge_services"]["identity"]["kek_file"]
+    assert "kek_file" not in edge["edge_services"]["identity"]
     assert "kek_file" not in console["console_services"]
 
     pack = "/etc/sinete/packs/pack.toml"

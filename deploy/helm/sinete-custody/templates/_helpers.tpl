@@ -76,7 +76,7 @@ securityContext:
 {{- /* Values the chart does not have, including the ones earlier releases had, are refused by values.schema.json. */ -}}
 {{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.oidcPolicy $s.oidcCa $s.oidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
 {{- if and .Values.agent.enabled (eq .Values.stage "runtime") -}}
-{{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeAuditKey $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa -}}
+{{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa -}}
 {{- if ne (len (compact $extra)) (len $extra) -}}
 {{- fail "the agent profile requires the Edge and gRPC Secrets" -}}
 {{- end -}}
