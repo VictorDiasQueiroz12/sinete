@@ -21,7 +21,7 @@ pub(super) fn panel(
                 p class="usage-target-kind" { (target_kind) }
                 h2 id="usage-target" { (page.target_name) }
                 p class="usage-notice" {
-                    "Uma regra publicada por um administrador passa a valer na hora, sem segunda aprovação. "
+                    "Uma regra publicada por um administrador passa a valer na hora, sem segunda aprovação, e continua valendo quando o certificado for renovado. "
                     "Um cadastro A3 serve apenas como referência e fica fora deste editor."
                 }
                 @if !can_submit {
@@ -133,17 +133,17 @@ fn grant_operation(id: uuid::Uuid, operation: &str, label: &str) -> Markup {
 
 fn add_form(scope: Scope, page: &Page, applications: &[Application]) -> Markup {
     let (fixed_field, fixed_id, candidate_field, candidate_label, no_candidate) = match scope {
-        Scope::Certificate(_) => (
-            "version_id",
-            page.certificate_version,
+        Scope::Certificate(certificate_id) => (
+            "certificate_id",
+            certificate_id,
             "user_id",
             "Usuário",
             "Nenhum usuário ativo disponível.",
         ),
         Scope::User(user_id) => (
             "user_id",
-            Some(user_id),
-            "version_id",
+            user_id,
+            "certificate_id",
             "Certificado A1",
             "Nenhum certificado A1 disponível.",
         ),
@@ -156,9 +156,6 @@ fn add_form(scope: Scope, page: &Page, applications: &[Application]) -> Markup {
         };
         return html! { p class="usage-unavailable" { (reason) } };
     }
-    let Some(fixed_id) = fixed_id else {
-        return html! { p class="usage-unavailable" { "A versão atual do certificado está indisponível." } };
-    };
     if page.candidates.is_empty() || applications.is_empty() {
         let reason = if applications.is_empty() {
             "Nenhum portal disponível para proposta."

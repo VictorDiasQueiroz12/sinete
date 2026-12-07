@@ -243,15 +243,16 @@ impl CustodySigner {
         let Some(certificate) = certificate else {
             return Err(deny(tx, &session, selected, ctx, "certificate_version").await);
         };
+        // The rule names the certificate, not a version: the version checked
+        // above is the current one, and the ledger event records it.
         let authorized: Option<bool> = sqlx::query_scalar(
             "SELECT confirmation = 'provider_session' OR
-                    (confirmation = 'verified_mfa' AND COALESCE($6 > pg_catalog.clock_timestamp(), FALSE))
-             FROM custody.lock_a1_usage_grant($1,$2,$3,$4,$5) WHERE revision = $7",
+                    (confirmation = 'verified_mfa' AND COALESCE($5 > pg_catalog.clock_timestamp(), FALSE))
+             FROM custody.lock_a1_usage_rule($1,$2,$3,$4) WHERE revision = $6",
         )
         .bind(session.organization_id)
         .bind(session.user_id)
         .bind(selected.id)
-        .bind(selected.version)
         .bind(&ctx.app_id)
         .bind(session.use_confirmed_until)
         .bind(selected.revision)
@@ -370,9 +371,10 @@ async fn list_certificate_page(
          FROM custody.a1_usage_grants AS grant_row
          JOIN custody.vault_a1_inventory AS cert
            ON cert.organization_id = grant_row.organization_id
-          AND cert.id = grant_row.certificate_id AND cert.version_id = grant_row.version_id
+          AND cert.id = grant_row.certificate_id
          WHERE grant_row.organization_id = $1 AND grant_row.user_id = $2
-           AND grant_row.application_id = $3 AND grant_row.active AND grant_row.revision > 0
+           AND grant_row.application_id = $3 AND grant_row.version_id IS NULL
+           AND grant_row.active AND grant_row.revision > 0
            AND ($4::uuid IS NULL OR grant_row.certificate_id > $4)
          ORDER BY grant_row.certificate_id LIMIT $7",
     )

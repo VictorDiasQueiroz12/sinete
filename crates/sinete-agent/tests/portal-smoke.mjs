@@ -793,10 +793,10 @@ async function registerRule(admin, adminIdentity, certificateInfo, memberId, con
   await confirm(admin, adminIdentity);
   const path = '/certificates/' + certificateInfo.id + '/usage';
   const response = await admin.send(path, { method: 'POST', accept: 'application/json', json: {
-    operation: 'add', user_id: memberId, version_id: certificateInfo.version_id, application_id: appId, confirmation,
+    operation: 'add', user_id: memberId, certificate_id: certificateInfo.id, application_id: appId, confirmation,
   } });
   status(response, 204, 'an elevated admin saved the scoped certificate proposal');
-  const draft = sql('SELECT id FROM custody.console_a1_usage_drafts WHERE version_id = ' + quote(certificateInfo.version_id));
+  const draft = sql('SELECT id FROM custody.console_a1_usage_drafts WHERE certificate_id = ' + quote(certificateInfo.id));
   check(/^[0-9a-f-]{36}$/.test(draft), 'the certificate usage draft is available');
   return [path, draft];
 }
@@ -839,7 +839,7 @@ function assertLatestUse(count, expected, label) {
   const uses = certificateUses();
   same(uses.length, count, label + ': one certificate-use event per portal handshake');
   const revision = sql('SELECT revision FROM custody.a1_usage_grants WHERE active AND user_id = ' + quote(expected.user)
-    + ' AND certificate_id = ' + quote(expected.certificate) + ' AND version_id = ' + quote(expected.version)
+    + ' AND certificate_id = ' + quote(expected.certificate) + ' AND version_id IS NULL'
     + ' AND application_id = ' + quote(appId));
   check(/^[1-9][0-9]*$/.test(revision), label + ': the used rule is published');
   assertUse(uses.at(-1), { ...expected, revision }, label);
@@ -1083,18 +1083,13 @@ try {
   const replacement = await importA1(admin, adminIdentity, 'update', 'a1-replacement', { id: a1.id, version_id: a1.version_id });
   same(replacement.id, a1.id, 'the replacement keeps the certificate id');
   check(replacement.version_id !== a1.version_id, 'the replacement is a new version');
-  await portalGet(config, member, 'replaced', false);
-  same(hits, 2, 'replacing the certificate version does not transfer the old permission');
-  same(certificateUses().length, 3, 'the stale A1 version records no use');
-  out('PASS revoked rule, MFA only where specified, and stale A1 version denied');
-
-  phase = 'rule republished for the new A1 version';
-  const [replacementRule, replacementDraft] = await registerRule(admin, adminIdentity, replacement, memberId, 'provider_session');
-  await submit(admin, adminIdentity, replacementRule, 'publish', replacementDraft);
-  await portalGet(config, member, 'republished', true);
-  same(hits, 3, 'the rule published for the new version authorizes the replacement A1');
-  assertLatestUse(4, { ...firstVersion, version: replacement.version_id }, 'republished');
-  out('PASS rule republished for the new A1 version by one administrator, and use resumes on that version');
+  // A rule names the certificate (decision G12): the renewal keeps it.
+  same(sql('SELECT count(*) FROM custody.a1_usage_grants WHERE active'), '1', 'the renewal left the one published rule in place');
+  await confirm(member, 'member-mfa');
+  await portalGet(config, member, 'renewed', true);
+  same(hits, 3, 'the same rule authorizes the renewed A1 with no new rule');
+  assertLatestUse(4, { ...firstVersion, version: replacement.version_id }, 'renewed');
+  out('PASS revoked rule, MFA only where specified, and the rule follows the renewed A1');
 
   phase = 'device revocation';
   let relay = await heldRelay(gatewayPort);

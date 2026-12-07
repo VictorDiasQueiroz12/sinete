@@ -82,7 +82,7 @@ async fn save(
     let mut tx = state.pool.begin().await?;
     match change {
         Change::Add {
-            version_id,
+            certificate_id,
             user_id,
             application_id,
             confirmation,
@@ -98,7 +98,7 @@ async fn save(
                 &mut tx,
                 &admin,
                 scope,
-                version_id,
+                certificate_id,
                 user_id,
                 &application_id,
                 confirmation,

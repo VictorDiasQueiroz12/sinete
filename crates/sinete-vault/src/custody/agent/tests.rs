@@ -167,13 +167,12 @@ impl Fixture {
     async fn grant(&self, pool: &PgPool, confirmation: &str) -> TestResult {
         sqlx::query(
             "INSERT INTO custody.a1_usage_grants
-               (organization_id,user_id,certificate_id,version_id,application_id,confirmation,active,revision)
-             VALUES ($1,$2,$3,$4,$5,$6,TRUE,1)",
+               (organization_id,user_id,certificate_id,application_id,confirmation,active,revision)
+             VALUES ($1,$2,$3,$4,$5,TRUE,1)",
         )
         .bind(self.organization)
         .bind(self.user)
         .bind(self.cert)
-        .bind(self.version)
         .bind(APP)
         .bind(confirmation)
         .execute(pool)
@@ -279,12 +278,26 @@ async fn active_scoped_grant_signs_the_tls_digest_and_audits_before_returning(
         vault.list(&ctx).await?.certificates[0].id,
         fixture.selected(3)
     );
+    // Decision G12: the rule names the certificate, so a new version is
+    // listed under the same rule; only a selection of the old version is
+    // refused.
+    let renewed = Uuid::now_v7();
     sqlx::query("UPDATE custody.vault_a1_inventory SET version_id=$1 WHERE id=$2")
-        .bind(Uuid::now_v7())
+        .bind(renewed)
         .bind(fixture.cert)
         .execute(&pool)
         .await?;
-    assert!(vault.list(&ctx).await?.certificates.is_empty());
+    let listed = vault.list(&ctx).await?.certificates;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        listed[0].id,
+        SelectedCertificate {
+            id: fixture.cert,
+            version: renewed,
+            revision: 3
+        }
+        .reference()
+    );
     assert_eq!(
         vault
             .sign(&sign_request(fixture.selected(3)), &ctx)
@@ -344,12 +357,13 @@ async fn only_live_user_confirmation_satisfies_a_grant_with_mfa(pool: PgPool) ->
     sqlx::query("UPDATE custody.a1_usage_grants SET active=TRUE")
         .execute(&pool)
         .await?;
+    // The rule follows a renewed version, so the confirmation is still needed.
     sqlx::query("UPDATE custody.vault_a1_inventory SET version_id=$1 WHERE id=$2")
         .bind(Uuid::now_v7())
         .bind(fixture.cert)
         .execute(&pool)
         .await?;
-    assert!(vault.list(&ctx).await?.certificates.is_empty());
+    assert_confirmation_required(&vault.list(&ctx).await.unwrap_err());
     sqlx::query("UPDATE custody.agent_sessions SET revoked_at=pg_catalog.clock_timestamp()")
         .execute(&pool)
         .await?;
@@ -365,9 +379,7 @@ async fn only_live_user_confirmation_satisfies_a_grant_with_mfa(pool: PgPool) ->
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn replacement_requires_the_envelope_and_grant_for_the_current_version(
-    pool: PgPool,
-) -> TestResult {
+async fn replacement_requires_the_envelope_for_the_current_version(pool: PgPool) -> TestResult {
     let mut fixture = fixture(&pool).await?;
     let ctx = context();
     fixture.grant(&pool, "provider_session").await?;
@@ -382,13 +394,13 @@ async fn replacement_requires_the_envelope_and_grant_for_the_current_version(
         .bind(fixture.cert)
         .execute(&pool)
         .await?;
-    assert!(vault.list(&ctx).await?.certificates.is_empty());
+    // The rule follows the certificate, and the old selection is refused.
+    assert_eq!(vault.list(&ctx).await?.certificates.len(), 1);
     assert_eq!(
         vault.sign(&old, &ctx).await.unwrap_err().code(),
         Code::PermissionDenied
     );
 
-    fixture.grant(&pool, "provider_session").await?;
     let current = sign_request(fixture.selected(1));
     assert_eq!(
         vault.sign(&current, &ctx).await.unwrap_err().code(),
@@ -402,6 +414,176 @@ async fn replacement_requires_the_envelope_and_grant_for_the_current_version(
         .execute(&pool)
         .await?;
     assert!(!vault.sign(&current, &ctx).await?.signature.is_empty());
+    Ok(())
+}
+
+/// Replaces the certificate's key material with a new version, as an import
+/// with `operation = update` does.
+async fn renew(pool: &PgPool, fixture: &mut Fixture) -> TestResult {
+    fixture.version = Uuid::now_v7();
+    let sealed = seal_version(&fixture.signer.vault, fixture.organization, fixture.version)?;
+    sqlx::query(
+        "UPDATE custody.vault_a1_inventory
+         SET version_id=$1, certificate_der=$2, envelope=$3 WHERE id=$4",
+    )
+    .bind(fixture.version)
+    .bind(sealed.certificate_der)
+    .bind(sealed.envelope)
+    .bind(fixture.cert)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_rule_survives_a_certificate_renewal(pool: PgPool) -> TestResult {
+    let mut fixture = fixture(&pool).await?;
+    let ctx = context();
+    fixture.grant(&pool, "provider_session").await?;
+    let first = fixture.signer.list(&ctx).await?.certificates;
+    assert_eq!(first[0].id, fixture.selected(1));
+    assert!(
+        !fixture
+            .signer
+            .sign(&sign_request(first[0].id.clone()), &ctx)
+            .await?
+            .signature
+            .is_empty()
+    );
+
+    renew(&pool, &mut fixture).await?;
+    let renewed = fixture.signer.list(&ctx).await?.certificates;
+    assert_eq!(renewed.len(), 1, "no new rule was needed for the renewal");
+    assert_eq!(renewed[0].id, fixture.selected(1));
+    assert_ne!(
+        renewed[0].id, first[0].id,
+        "the listing names the new version"
+    );
+    let response = fixture
+        .signer
+        .sign(&sign_request(renewed[0].id.clone()), &ctx)
+        .await?;
+    let leaf = Certificate::from_der(&renewed[0].chain[0])?;
+    let key = leaf
+        .tbs_certificate()
+        .subject_public_key_info()
+        .subject_public_key
+        .as_bytes()
+        .unwrap();
+    assert!(
+        UnparsedPublicKey::new(&RSA_PSS_2048_8192_SHA256, key)
+            .verify(b"synthetic authorized TLS handshake", &response.signature)
+            .is_ok()
+    );
+    let rules: Vec<(bool, i64)> =
+        sqlx::query_as("SELECT active, revision FROM custody.a1_usage_grants")
+            .fetch_all(&pool)
+            .await?;
+    assert_eq!(
+        rules,
+        vec![(true, 1)],
+        "the renewal left the rule untouched"
+    );
+    Ok(())
+}
+
+async fn ledger_uses_naming(pool: &PgPool, version: Uuid) -> Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) FROM public.ledger_entries
+         WHERE position(convert_to('sinete.certificate.used', 'UTF8') in payload) > 0
+           AND position(convert_to($1, 'UTF8') in payload) > 0",
+    )
+    .bind(version.to_string())
+    .fetch_one(pool)
+    .await
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_ledger_records_the_version_that_signed(pool: PgPool) -> TestResult {
+    let mut fixture = fixture(&pool).await?;
+    let ctx = context();
+    fixture.grant(&pool, "provider_session").await?;
+    let before = fixture.version;
+    let request = sign_request(fixture.selected(1));
+    fixture.signer.sign(&request, &ctx).await?;
+    assert_eq!(ledger_uses_naming(&pool, before).await?, 1);
+
+    renew(&pool, &mut fixture).await?;
+    let after = fixture.version;
+    assert_eq!(ledger_uses_naming(&pool, after).await?, 0);
+    fixture
+        .signer
+        .sign(&sign_request(fixture.selected(1)), &ctx)
+        .await?;
+    assert_eq!(ledger_uses_naming(&pool, after).await?, 1);
+    assert_eq!(
+        ledger_uses_naming(&pool, before).await?,
+        1,
+        "the earlier use still names the earlier version"
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_withdrawn_rule_stops_the_next_signature(pool: PgPool) -> TestResult {
+    let fixture = fixture(&pool).await?;
+    let ctx = context();
+    fixture.grant(&pool, "provider_session").await?;
+    let request = sign_request(fixture.selected(1));
+    assert!(
+        !fixture
+            .signer
+            .sign(&request, &ctx)
+            .await?
+            .signature
+            .is_empty()
+    );
+
+    sqlx::query("UPDATE custody.a1_usage_grants SET active=FALSE, revision=2")
+        .execute(&pool)
+        .await?;
+    assert_eq!(
+        fixture
+            .signer
+            .sign(&request, &ctx)
+            .await
+            .unwrap_err()
+            .code(),
+        Code::PermissionDenied
+    );
+    assert!(fixture.signer.list(&ctx).await?.certificates.is_empty());
+    Ok(())
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn deleting_a_certificate_deletes_its_rules_and_drafts(pool: PgPool) -> TestResult {
+    let fixture = fixture(&pool).await?;
+    fixture.grant(&pool, "provider_session").await?;
+    sqlx::query(
+        "INSERT INTO custody.console_a1_usage_drafts
+           (id,organization_id,certificate_id,user_id,application_id)
+         VALUES ($1,$2,$3,$4,$5)",
+    )
+    .bind(Uuid::now_v7())
+    .bind(fixture.organization)
+    .bind(fixture.cert)
+    .bind(fixture.user)
+    .bind(APP)
+    .execute(&pool)
+    .await?;
+    // The Vault role deletes the inventory row, as the delete operation does.
+    sqlx::query("DELETE FROM custody.vault_a1_inventory WHERE id=$1")
+        .bind(fixture.cert)
+        .execute(&fixture.signer.db)
+        .await?;
+    let rules: i64 = sqlx::query_scalar("SELECT count(*) FROM custody.a1_usage_grants")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(rules, 0);
+    let drafts: i64 = sqlx::query_scalar("SELECT count(*) FROM custody.console_a1_usage_drafts")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(drafts, 0);
     Ok(())
 }
 
@@ -435,8 +617,8 @@ async fn expired_and_corrupt_entries_neither_hide_a_valid_certificate_nor_prompt
              RETURNING id,organization_id,version_id
          )
          INSERT INTO custody.a1_usage_grants
-             (organization_id,user_id,certificate_id,version_id,application_id,confirmation,active,revision)
-         SELECT organization_id,$3,id,version_id,$4,'provider_session',TRUE,1 FROM inserted",
+             (organization_id,user_id,certificate_id,application_id,confirmation,active,revision)
+         SELECT organization_id,$3,id,$4,'provider_session',TRUE,1 FROM inserted",
     )
     .bind(fixture.cert)
     .bind(expired.der().as_ref())
@@ -497,13 +679,12 @@ async fn a_second_grant_without_confirmation_avoids_an_mfa_prompt(pool: PgPool) 
     .await?;
     sqlx::query(
         "INSERT INTO custody.a1_usage_grants
-           (organization_id,user_id,certificate_id,version_id,application_id,confirmation,active,revision)
-         VALUES ($1,$2,$3,$4,$5,'provider_session',TRUE,1)",
+           (organization_id,user_id,certificate_id,application_id,confirmation,active,revision)
+         VALUES ($1,$2,$3,$4,'provider_session',TRUE,1)",
     )
     .bind(fixture.organization)
     .bind(fixture.user)
     .bind(cert)
-    .bind(version)
     .bind(APP)
     .execute(&pool)
     .await?;

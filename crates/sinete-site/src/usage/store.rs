@@ -9,7 +9,6 @@ use crate::store::{self, Session};
 pub(super) struct Page {
     pub(super) target_name: String,
     pub(super) target_disabled: bool,
-    pub(super) certificate_version: Option<Uuid>,
     pub(super) candidates: Vec<Candidate>,
     pub(super) entries: Vec<Entry>,
 }
@@ -37,7 +36,6 @@ pub(super) struct Entry {
 struct Draft {
     id: Uuid,
     certificate_id: Uuid,
-    version_id: Uuid,
     user_id: Uuid,
     application_id: String,
     confirmation: String,
@@ -62,10 +60,10 @@ pub(super) async fn load(
     organization: Uuid,
     scope: Scope,
 ) -> Result<Page, AuthError> {
-    let (target_name, target_disabled, certificate_version, candidates) = match scope {
+    let (target_name, target_disabled, candidates) = match scope {
         Scope::Certificate(id) => {
-            let (name, version): (String, Uuid) = sqlx::query_as(
-                "SELECT label, version_id FROM custody.vault_a1_inventory
+            let name: String = sqlx::query_scalar(
+                "SELECT label FROM custody.vault_a1_inventory
                  WHERE organization_id = $1 AND id = $2",
             )
             .bind(organization)
@@ -80,7 +78,7 @@ pub(super) async fn load(
             .bind(organization)
             .fetch_all(&mut **tx)
             .await?;
-            (name, false, Some(version), users)
+            (name, false, users)
         }
         Scope::User(id) => {
             let (name, disabled): (String, bool) = sqlx::query_as(
@@ -92,11 +90,11 @@ pub(super) async fn load(
             .fetch_optional(&mut **tx)
             .await?
             .ok_or(AuthError::Conflict)?;
-            let versions = if disabled {
+            let certificates = if disabled {
                 Vec::new()
             } else {
                 sqlx::query_as(
-                    "SELECT version_id AS id, label || ' · …' || right(fingerprint, 8) AS label
+                    "SELECT id, label || ' · …' || right(fingerprint, 8) AS label
                      FROM custody.vault_a1_inventory
                      WHERE organization_id = $1 ORDER BY label, id",
                 )
@@ -104,7 +102,7 @@ pub(super) async fn load(
                 .fetch_all(&mut **tx)
                 .await?
             };
-            (name, disabled, None, versions)
+            (name, disabled, certificates)
         }
     };
 
@@ -118,64 +116,63 @@ pub(super) async fn load(
          FROM custody.console_a1_usage_drafts d
          JOIN custody.vault_a1_inventory c
            ON c.organization_id = d.organization_id AND c.id = d.certificate_id
-          AND c.version_id = d.version_id
          JOIN custody.console_users u ON u.organization_id = d.organization_id AND u.id = d.user_id
          LEFT JOIN custody.a1_usage_grants g
            ON g.organization_id = d.organization_id AND g.user_id = d.user_id
-          AND g.certificate_id = d.certificate_id AND g.version_id = d.version_id
-          AND g.application_id = d.application_id
-         WHERE d.organization_id = $1
+          AND g.certificate_id = d.certificate_id AND g.application_id = d.application_id
+          AND g.version_id IS NULL
+         WHERE d.organization_id = $1 AND d.version_id IS NULL
            AND ($2::uuid IS NULL OR d.certificate_id = $2)
            AND ($3::uuid IS NULL OR d.user_id = $3)
-           AND ($4::uuid IS NULL OR d.version_id = $4)
          ORDER BY c.label, u.display_name, d.application_id, d.id",
     )
     .bind(organization)
     .bind(certificate)
     .bind(user)
-    .bind(certificate_version)
     .fetch_all(&mut **tx)
     .await?;
 
     Ok(Page {
         target_name,
         target_disabled,
-        certificate_version,
         candidates,
         entries,
     })
 }
 
+/// Saves a draft rule for `user` to use `certificate` on `application`. The
+/// rule names the certificate: it keeps applying when the certificate is
+/// renewed (decision G12).
 pub(super) async fn add(
     tx: &mut Transaction<'_, Postgres>,
     actor: &Session,
     scope: Scope,
-    version: Uuid,
+    certificate: Uuid,
     user: Uuid,
     application: &str,
     confirmation: Confirmation,
 ) -> Result<(), AuthError> {
-    let (certificate, scoped_user) = scope_ids(scope);
-    if scoped_user.is_some_and(|expected| expected != user) {
+    let (scoped_certificate, scoped_user) = scope_ids(scope);
+    if scoped_certificate.is_some_and(|expected| expected != certificate)
+        || scoped_user.is_some_and(|expected| expected != user)
+    {
         return Err(AuthError::Conflict);
     }
 
     let draft: Draft = sqlx::query_as(
         "INSERT INTO custody.console_a1_usage_drafts
-            (id, organization_id, certificate_id, version_id, user_id, application_id, confirmation)
-         SELECT $1, c.organization_id, c.id, c.version_id, u.id, $6, $7
+            (id, organization_id, certificate_id, user_id, application_id, confirmation)
+         SELECT $1, c.organization_id, c.id, u.id, $5, $6
          FROM custody.vault_a1_inventory c
          JOIN custody.console_users u ON u.organization_id = c.organization_id
-         WHERE c.organization_id = $2 AND c.version_id = $3
-           AND ($4::uuid IS NULL OR c.id = $4)
-           AND u.id = $5 AND u.disabled_at IS NULL
+         WHERE c.organization_id = $2 AND c.id = $3
+           AND u.id = $4 AND u.disabled_at IS NULL
          FOR SHARE OF u NOWAIT
          ON CONFLICT DO NOTHING
-         RETURNING id, certificate_id, version_id, user_id, application_id, confirmation",
+         RETURNING id, certificate_id, user_id, application_id, confirmation",
     )
     .bind(Uuid::now_v7())
     .bind(actor.organization_id)
-    .bind(version)
     .bind(certificate)
     .bind(user)
     .bind(application)
@@ -207,14 +204,14 @@ pub(super) async fn set_confirmation(
     let draft: Draft = sqlx::query_as(
         "UPDATE custody.console_a1_usage_drafts d SET confirmation = $6
          FROM custody.vault_a1_inventory c, custody.console_users u
-         WHERE d.organization_id = $1 AND d.id = $2
+         WHERE d.organization_id = $1 AND d.id = $2 AND d.version_id IS NULL
            AND ($3::uuid IS NULL OR d.certificate_id = $3)
            AND ($4::uuid IS NULL OR d.user_id = $4)
            AND c.organization_id = d.organization_id AND c.id = d.certificate_id
-           AND c.version_id = d.version_id AND d.confirmation = $5
+           AND d.confirmation = $5
            AND u.organization_id = d.organization_id AND u.id = d.user_id
            AND u.disabled_at IS NULL
-         RETURNING d.id, d.certificate_id, d.version_id, d.user_id, d.application_id, d.confirmation",
+         RETURNING d.id, d.certificate_id, d.user_id, d.application_id, d.confirmation",
     )
     .bind(actor.organization_id)
     .bind(id)
@@ -253,12 +250,11 @@ pub(super) async fn remove(
     let (certificate, user) = scope_ids(scope);
     let removed: Draft = sqlx::query_as(
         "DELETE FROM custody.console_a1_usage_drafts d USING custody.vault_a1_inventory c
-         WHERE d.organization_id = $1 AND d.id = $2
+         WHERE d.organization_id = $1 AND d.id = $2 AND d.version_id IS NULL
            AND ($3::uuid IS NULL OR d.certificate_id = $3)
            AND ($4::uuid IS NULL OR d.user_id = $4)
            AND c.organization_id = d.organization_id AND c.id = d.certificate_id
-           AND c.version_id = d.version_id
-         RETURNING d.id, d.certificate_id, d.version_id, d.user_id, d.application_id, d.confirmation",
+         RETURNING d.id, d.certificate_id, d.user_id, d.application_id, d.confirmation",
     )
     .bind(actor.organization_id)
     .bind(draft)
@@ -278,11 +274,11 @@ async fn lock_draft(
 ) -> Result<Draft, AuthError> {
     let (certificate, user) = scope_ids(scope);
     sqlx::query_as(
-        "SELECT d.id, d.certificate_id, d.version_id, d.user_id, d.application_id, d.confirmation
+        "SELECT d.id, d.certificate_id, d.user_id, d.application_id, d.confirmation
          FROM custody.console_a1_usage_drafts d
          JOIN custody.vault_a1_inventory c ON c.organization_id = d.organization_id
-          AND c.id = d.certificate_id AND c.version_id = d.version_id
-         WHERE d.organization_id = $1 AND d.id = $2
+          AND c.id = d.certificate_id
+         WHERE d.organization_id = $1 AND d.id = $2 AND d.version_id IS NULL
            AND ($3::uuid IS NULL OR d.certificate_id = $3)
            AND ($4::uuid IS NULL OR d.user_id = $4)
          FOR UPDATE OF d",
@@ -304,12 +300,11 @@ async fn active_grant(
     Ok(sqlx::query_as(
         "SELECT confirmation, active, revision FROM custody.a1_usage_grants
          WHERE organization_id = $1 AND user_id = $2 AND certificate_id = $3
-           AND version_id = $4 AND application_id = $5",
+           AND application_id = $4 AND version_id IS NULL",
     )
     .bind(actor.organization_id)
     .bind(draft.user_id)
     .bind(draft.certificate_id)
-    .bind(draft.version_id)
     .bind(&draft.application_id)
     .fetch_optional(&mut **tx)
     .await?)
@@ -370,7 +365,7 @@ pub(super) async fn publish(
     };
     let base_revision = current.as_ref().map_or(0, |grant| grant.revision);
     let revision: Option<i64> = sqlx::query_scalar(
-        "SELECT custody.publish_a1_usage_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
+        "SELECT custody.publish_a1_usage_rule($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(actor.organization_id)
     .bind(actor.user_id)
@@ -378,7 +373,6 @@ pub(super) async fn publish(
     .bind(&actor.issuer)
     .bind(draft.user_id)
     .bind(draft.certificate_id)
-    .bind(draft.version_id)
     .bind(&draft.application_id)
     .bind(confirmation)
     .bind(publish)
@@ -398,7 +392,6 @@ pub(super) async fn publish(
             .with("approval", "administrator_without_second_approver")
             .with("draft_id", draft.id.to_string())
             .with("certificate_id", draft.certificate_id.to_string())
-            .with("version_id", draft.version_id.to_string())
             .with("user_id", draft.user_id.to_string())
             .with("application_id", draft.application_id.as_str())
             .with("confirmation", confirmation)
@@ -419,7 +412,6 @@ async fn record(
             .with("action", action)
             .with("draft_id", draft.id.to_string())
             .with("certificate_id", draft.certificate_id.to_string())
-            .with("version_id", draft.version_id.to_string())
             .with("user_id", draft.user_id.to_string())
             .with("application_id", draft.application_id.as_str())
             .with("confirmation", draft.confirmation.as_str()),
@@ -443,7 +435,6 @@ mod tests {
         actor: Session,
         member: Uuid,
         certificate: Uuid,
-        version: Uuid,
     }
 
     async fn seed(tx: &mut Transaction<'_, Postgres>, origin: &str) -> Fixture {
@@ -498,7 +489,6 @@ mod tests {
             },
             member,
             certificate,
-            version,
         }
     }
 
@@ -588,7 +578,7 @@ mod tests {
             &mut tx,
             &local.actor,
             scope,
-            local.version,
+            local.certificate,
             local.member,
             APPLICATION,
             Confirmation::ProviderSession,
@@ -659,7 +649,7 @@ mod tests {
             &mut tx,
             &local.actor,
             scope,
-            local.version,
+            local.certificate,
             local.member,
             APPLICATION,
             Confirmation::ProviderSession,
@@ -679,7 +669,7 @@ mod tests {
         // The database refuses it too, whatever the Console checked: the
         // function runs as the Console role and finds no administrator.
         let direct: Option<i64> = sqlx::query_scalar(
-            "SELECT custody.publish_a1_usage_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, TRUE, 0)",
+            "SELECT custody.publish_a1_usage_rule($1, $2, $3, $4, $5, $6, $7, $8, TRUE, 0)",
         )
         .bind(member.organization_id)
         .bind(member.user_id)
@@ -687,7 +677,6 @@ mod tests {
         .bind(&member.issuer)
         .bind(local.member)
         .bind(local.certificate)
-        .bind(local.version)
         .bind(APPLICATION)
         .bind("provider_session")
         .fetch_one(&mut *tx)
@@ -704,14 +693,13 @@ mod tests {
         make_admin(&mut tx, &local).await;
         sqlx::query(
             "INSERT INTO custody.a1_usage_grants
-                (organization_id, user_id, certificate_id, version_id, application_id,
+                (organization_id, user_id, certificate_id, application_id,
                  confirmation, active, revision)
-             VALUES ($1, $2, $3, $4, $5, 'provider_session', TRUE, 1)",
+             VALUES ($1, $2, $3, $4, 'provider_session', TRUE, 1)",
         )
         .bind(local.actor.organization_id)
         .bind(local.member)
         .bind(local.certificate)
-        .bind(local.version)
         .bind(APPLICATION)
         .execute(&mut *tx)
         .await
@@ -725,7 +713,7 @@ mod tests {
             &mut tx,
             &local.actor,
             scope,
-            local.version,
+            local.certificate,
             local.member,
             APPLICATION,
             Confirmation::VerifiedMfa,
@@ -764,9 +752,9 @@ mod tests {
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     #[allow(
         clippy::too_many_lines,
-        reason = "the scenario follows one version-scoped draft across tenants and revocations"
+        reason = "the scenario follows one certificate-scoped draft across tenants and revocations"
     )]
-    async fn drafts_are_scoped_and_bound_to_the_current_a1_version(pool: PgPool) {
+    async fn drafts_are_scoped_to_the_certificate_and_follow_its_renewals(pool: PgPool) {
         let mut tx = pool.begin().await.unwrap();
         let local = seed(&mut tx, "https://local.example.test").await;
         let other = seed(&mut tx, "https://other.example.test").await;
@@ -782,7 +770,7 @@ mod tests {
             &mut tx,
             &local.actor,
             certificate,
-            local.version,
+            local.certificate,
             local.member,
             APPLICATION,
             Confirmation::ProviderSession,
@@ -790,7 +778,6 @@ mod tests {
         .await
         .unwrap();
         let page = load(&mut tx, organization, certificate).await.unwrap();
-        assert_eq!(page.certificate_version, Some(local.version));
         assert!(page.candidates.iter().any(|candidate| {
             candidate.id == local.member && candidate.label == "Member · @member"
         }));
@@ -799,22 +786,22 @@ mod tests {
         assert_eq!(page.entries[0].user_label, "Member · @member");
         assert_eq!(page.entries[0].certificate_label, "Payroll · …aaaaaaaa");
 
-        for (scope, version, user) in [
-            (member, local.version, local.member),
+        for (scope, certificate_id, user) in [
+            (member, local.certificate, local.member),
             (
                 Scope::User(local.actor.user_id),
-                local.version,
+                local.certificate,
                 local.member,
             ),
-            (certificate, other.version, local.member),
-            (certificate, local.version, other.member),
+            (certificate, other.certificate, local.member),
+            (certificate, local.certificate, other.member),
         ] {
             assert!(matches!(
                 add(
                     &mut tx,
                     &local.actor,
                     scope,
-                    version,
+                    certificate_id,
                     user,
                     APPLICATION,
                     Confirmation::ProviderSession,
@@ -854,7 +841,7 @@ mod tests {
                 &mut tx,
                 &local.actor,
                 member,
-                local.version,
+                local.certificate,
                 local.member,
                 "br/test",
                 Confirmation::ProviderSession,
@@ -878,7 +865,7 @@ mod tests {
                 .is_empty()
         );
 
-        assert_replacement_hides_old_drafts(&mut tx, &local).await;
+        assert_drafts_follow_a_renewal(&mut tx, &local).await;
         let audited: i64 = sqlx::query_scalar("SELECT count(*) FROM public.ledger_entries")
             .fetch_one(&mut *tx)
             .await
@@ -886,10 +873,9 @@ mod tests {
         assert_eq!(audited, 4);
     }
 
-    async fn assert_replacement_hides_old_drafts(
-        tx: &mut Transaction<'_, Postgres>,
-        local: &Fixture,
-    ) {
+    /// A draft names the certificate, so a renewal (a new version of the same
+    /// certificate) neither hides it nor needs a new one (decision G12).
+    async fn assert_drafts_follow_a_renewal(tx: &mut Transaction<'_, Postgres>, local: &Fixture) {
         let certificate = Scope::Certificate(local.certificate);
         let member = Scope::User(local.member);
         let organization = local.actor.organization_id;
@@ -902,14 +888,14 @@ mod tests {
             tx,
             &local.actor,
             member,
-            local.version,
+            local.certificate,
             local.member,
             APPLICATION,
             Confirmation::ProviderSession,
         )
         .await
         .unwrap();
-        let stale = load(tx, organization, member).await.unwrap().entries[0].id;
+        let draft = load(tx, organization, member).await.unwrap().entries[0].id;
         let replacement = Uuid::now_v7();
         sqlx::query("SET LOCAL ROLE sinete_vault")
             .execute(&mut **tx)
@@ -927,20 +913,18 @@ mod tests {
             .unwrap();
 
         let current = load(tx, organization, member).await.unwrap();
-        assert!(current.entries.is_empty());
+        assert_eq!(current.entries.len(), 1);
+        assert_eq!(current.entries[0].id, draft);
         assert!(current.candidates.iter().any(|candidate| {
-            candidate.id == replacement && candidate.label == "Payroll · …aaaaaaaa"
+            candidate.id == local.certificate && candidate.label == "Payroll · …aaaaaaaa"
         }));
-        assert!(matches!(
-            remove(tx, &local.actor, certificate, stale).await,
-            Err(AuthError::Conflict)
-        ));
+        // The same rule cannot be drafted twice, before or after the renewal.
         assert!(matches!(
             add(
                 tx,
                 &local.actor,
                 certificate,
-                local.version,
+                local.certificate,
                 local.member,
                 APPLICATION,
                 Confirmation::ProviderSession,
@@ -948,22 +932,19 @@ mod tests {
             .await,
             Err(AuthError::Conflict)
         ));
-        add(
+        set_confirmation(
             tx,
             &local.actor,
             certificate,
-            replacement,
-            local.member,
-            APPLICATION,
+            draft,
+            Confirmation::ProviderSession,
             Confirmation::VerifiedMfa,
         )
         .await
         .unwrap();
         let current = load(tx, organization, certificate).await.unwrap();
-        assert_eq!(current.certificate_version, Some(replacement));
         assert_eq!(current.entries.len(), 1);
         assert_eq!(current.entries[0].confirmation, Confirmation::VerifiedMfa);
-        assert_ne!(current.entries[0].id, stale);
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
@@ -982,13 +963,12 @@ mod tests {
         // An alpha.2 insert does not supply the new column.
         sqlx::query(
             "INSERT INTO custody.console_a1_usage_drafts
-                (id, organization_id, certificate_id, version_id, user_id, application_id)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+                (id, organization_id, certificate_id, user_id, application_id)
+             VALUES ($1, $2, $3, $4, $5)",
         )
         .bind(id)
         .bind(organization)
         .bind(local.certificate)
-        .bind(local.version)
         .bind(local.member)
         .bind(APPLICATION)
         .execute(&mut *tx)
