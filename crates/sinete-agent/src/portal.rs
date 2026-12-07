@@ -26,6 +26,7 @@ mod edge;
 mod engine;
 mod error;
 mod event;
+mod launcher;
 mod opener;
 mod pair;
 mod request;
@@ -38,6 +39,7 @@ pub use self::edge::EDGE_ALPN;
 pub use self::engine::Portal;
 pub use self::error::Error;
 pub use self::event::{EventSender, PairingCode, PortalEvent};
+pub use self::launcher::{LAUNCHER_FLAG, run_browser_launcher};
 pub use self::opener::{
     MAX_URL_LEN, OpenerOs, is_safe_url, open_default_browser, open_url, opener_command,
 };

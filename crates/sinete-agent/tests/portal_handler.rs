@@ -90,8 +90,7 @@ const REFUSALS: [Refusal; 3] = [
     Refusal::SessionInvalid,
 ];
 
-// Unix only until the Windows browser pipe exists: the engine starts no
-// browser on Windows.
+// Unix only: the fake browser reaches the control pipe through /dev/fd.
 #[cfg(unix)]
 #[tokio::test]
 async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_browser() {

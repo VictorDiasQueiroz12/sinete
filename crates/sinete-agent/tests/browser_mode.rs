@@ -3,9 +3,10 @@
 //! would reaches the fake portal through the Edge. Runs on every operating
 //! system, with a fake browser that is a Rust executable, not a script.
 //!
-//! The fake browser answers the agent's control pipe, which exists on Unix
-//! only until the Windows spike lands: the engine starts no browser on
-//! Windows, so none of this runs there.
+//! The fake browser answers the agent's control pipe through `/dev/fd/3` and
+//! `/dev/fd/4`, which exist on Unix only (a program cannot open a handle by
+//! number on Windows without `unsafe`); real Chrome and Edge cover Windows
+//! in `real_browser.rs`.
 #![cfg(unix)]
 // Test helpers outside `#[test]` functions may unwrap and panic too.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]

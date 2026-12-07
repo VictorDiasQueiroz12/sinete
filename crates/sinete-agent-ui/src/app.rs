@@ -2098,8 +2098,7 @@ mod tests {
     /// its proxy challenge), read the page through the proxy and the Edge
     /// tunnel with the credential the browser learned over its control
     /// channel, then close the browser and see the session end.
-    // Unix only until the Windows browser pipe exists: the engine starts no
-    // browser on Windows.
+    // Unix only: the fake browser reaches the control pipe through /dev/fd.
     #[cfg(unix)]
     #[tokio::test]
     async fn in_process_agent_runs_the_whole_portal_path_and_the_app_shows_each_step() {

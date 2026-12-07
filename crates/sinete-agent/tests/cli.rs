@@ -67,8 +67,7 @@ async fn output_writes_the_portal_page_to_a_new_file_and_refuses_to_overwrite_it
     assert_eq!(lab.edge.seen().len(), 2, "each run asked for the page once");
 }
 
-// Unix only until the Windows browser pipe exists: the engine starts no
-// browser on Windows.
+// Unix only: the fake browser reaches the control pipe through /dev/fd.
 #[cfg(unix)]
 #[tokio::test]
 async fn browser_mode_needs_no_terminal_and_prints_no_password() {

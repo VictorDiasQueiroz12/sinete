@@ -192,8 +192,8 @@ impl Portal {
     /// however many tunnels it refuses) or `shutdown` completes.
     /// The proxy listens on loopback only and needs no terminal: the engine
     /// answers its password challenge over the browser's control channel.
-    /// On Windows the browser is not started yet and this returns
-    /// [`Error::Browser`].
+    /// On Windows the browser is started through a launcher that passes it
+    /// the pipe's handles.
     ///
     /// # Errors
     ///

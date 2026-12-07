@@ -15,12 +15,13 @@
 //! never supplies a credential and never opens the portal: the agent does,
 //! and the test only watches (over the `DevTools` port the wrapper adds).
 //!
-//! Unix only until the Windows browser pipe exists: the engine starts no
-//! browser on Windows (the Edge tests, which only run there, wait for it).
+//! On Windows the pipe is two inherited handles that the agent's launcher
+//! (`sinete-agent.exe`, built for this test target) passes to the browser as
+//! `--remote-debugging-io-pipes=<read>,<write>`; the wrapper passes that
+//! switch on like every other.
 //!
 //! Missing browser: on other systems it prints `SKIPPED` with the reason
 //! and passes, because a developer machine may have neither.
-#![cfg(unix)]
 // Test helpers outside `#[test]` functions may unwrap and panic too.
 #![allow(
     clippy::unwrap_used,
@@ -144,6 +145,15 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
             "--ignore-certificate-errors-spki-list={}",
             lab.pki.portal_ca_pin()
         ));
+    }
+    // Windows: the launcher adds the numbers of the pipe's two handles.
+    if cfg!(windows) {
+        let pipes = started
+            .arguments
+            .iter()
+            .find(|argument| argument.starts_with("--remote-debugging-io-pipes="))
+            .unwrap_or_else(|| panic!("the launcher passes the pipe's handles"));
+        expected.push(pipes.clone());
     }
     let (last, rest) = started.arguments.split_last().unwrap();
     // The control channel opens the portal, so the command line ends blank.

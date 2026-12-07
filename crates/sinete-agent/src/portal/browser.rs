@@ -45,6 +45,10 @@ const TREE_KILL: Duration = Duration::from_secs(5);
 const PROFILE_POLL: Duration = Duration::from_millis(50);
 /// How long the control channel has to open the portal in the browser.
 const CONTROL_SETUP: Duration = Duration::from_secs(30);
+/// Process creation flag: no console window for a console program started
+/// by the agent, which runs inside a GUI program.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// User name of the loopback proxy's Basic credentials.
 pub const PROXY_USER: &str = "sinete";
 
@@ -194,7 +198,6 @@ impl Drop for Tree {
 #[cfg(windows)]
 fn taskkill_command(pid: u32) -> std::process::Command {
     use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot")
         .filter(|root| !root.is_empty())
         .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
@@ -356,15 +359,24 @@ fn start(executable: &Path, arguments: Vec<OsString>) -> Result<tokio::process::
         .map_err(|_| Error::Browser)
 }
 
-/// Windows does not start a browser yet: Chrome takes its pipe there as two
-/// inheritable handles in `--remote-debugging-io-pipes`, and whether the
-/// standard library's pipes can be handed over that way is the open
-/// question of the Windows spike. Without a control channel the proxy's
-/// password could not be answered, and it is not shown to a person, so the
-/// browser is not started at all.
+/// Windows: Chrome takes its pipe as two inherited handle numbers, which
+/// the standard library cannot hand over directly, so the agent starts a
+/// launcher (see [`super::launcher`]) with the pipe as its standard input and
+/// output, and the launcher starts the browser. The launcher is the child
+/// the agent keeps, and ending its process tree ends the browser too.
 #[cfg(not(unix))]
-fn start(_executable: &Path, _arguments: Vec<OsString>) -> Result<tokio::process::Child, Error> {
-    Err(Error::Browser)
+fn start(executable: &Path, arguments: Vec<OsString>) -> Result<tokio::process::Child, Error> {
+    tokio::process::Command::new(super::launcher::executable()?)
+        .arg(super::LAUNCHER_FLAG)
+        .arg(executable)
+        .args(arguments)
+        .kill_on_drop(true)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|_| Error::Browser)
 }
 
 struct ProxyAuth {
