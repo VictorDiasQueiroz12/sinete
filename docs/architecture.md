@@ -19,20 +19,84 @@ All three signing paths are meant to enter through the **edge** (today only
 the proxy path exists). The signing gRPC
 interface accepts only authorized internal identities over mTLS.
 
-For A1 inventory, a single-origin Custody deployment exposes an HTTPS gateway.
-It routes the Console UI and the upload form under one hostname. The gateway
-streams upload requests to the private Custody listener using its client
-certificate. The Console uses a separate client identity to delete a
-certificate. The gateway and browser UI are trusted during import.
-See the [Custody decision](adr/0009-integrated-installation.md).
+For A1 inventory and sign-in, a single-origin Custody deployment exposes one
+HTTPS gateway (NGINX) on one hostname, `public_origin`. The gateway selects a
+route by exact method and raw request URI and sends it to the Console or to the
+Vault. It streams upload requests, sends the sign-in, passkey, user-disable and
+device-pairing routes, and the agent's pairing calls, to the Vault's private
+listener with its own client certificate, and sends every page to the Console.
+It forwards a fixed set of headers per route and nothing else. The gateway and
+the browser UI are trusted during import. See the
+[Custody decision](adr/0009-integrated-installation.md) and the
+[gateway README](../deploy/custody-gateway/README.md).
 
 ## Processes
 
 | Process | Does | Never does |
 |---|---|---|
-| `sinete vault` | Holds keys (envelope encryption, KEK in HSM/KMS), evaluates Cedar policies, signs hashes, verifies WebAuthn quorum on changes | Talk to PCs or portals |
+| `sinete vault` | Holds keys (envelope encryption, KEK in HSM/KMS), evaluates Cedar policies, signs hashes, verifies WebAuthn quorum on changes. Runs login: it is the only process that talks to the identity provider and verifies ID tokens, issues and checks browser sessions and agent tokens, writes the passkey registry and pairings, disables users and prunes expired sessions | Talk to PCs or portals |
 | `sinete edge` | TLS proxy to portals, device sessions, asks the vault to sign TLS client handshakes | Hold keys |
-| `sinete console` | Admin UI and downloads (server-rendered with Maud and axum, small plain JavaScript files, no HTMX), OIDC SSO. Started only when `[console]` is configured; there is one console profile | Hold keys or change policy without an admin's passkey signature |
+| `sinete console` | Admin UI and downloads (server-rendered with Maud and axum, small plain JavaScript files, no HTMX). Started only when `[console]` is configured; there is one console profile. It reads who is signed in from the Vault | Hold keys, hold login code, create or change a session, verify an ID token or contact the identity provider, change policy without an admin's passkey signature |
+
+## Who serves which browser-facing route
+
+In a Custody deployment the gateway decides. A route is selected by method and
+exact URI, never by prefix (`GET /devices` is the Console's page, `POST /devices`
+is the Vault's form). The names are those of the gateway template
+(`deploy/custody-gateway/default.conf.template`).
+
+| Routes | Served by | Gateway location |
+|---|---|---|
+| `GET /a1/upload` and its `.css` and `.js`, `POST /a1` | Vault | `/a1` (forwards `Authorization`, hides `Set-Cookie`) |
+| `POST /auth/oidc/login`, `GET /auth/oidc/callback`, `POST /auth/oidc/reauth`, `POST /auth/logout`, `POST /admin/users/{id}/disable`, `POST /account/passkeys/start`, `POST /account/passkeys`, `POST /devices` | Vault | `@vault_login` (forwards `Host`, `Content-Type`, `Origin`, `Cookie`, `Sec-Fetch-Site`, `Accept`; lets `Set-Cookie` through) |
+| `POST /agent/pair/start`, `POST /agent/pair/token` | Vault | `@vault_machine` (no `Cookie`; the gateway answers `403` to a request that has one; JSON, 1 KiB) |
+| Pages and the rest: `/`, `/login`, `/account`, `/auth/session-status`, `/auth/reauth`, `/admin/users`, `/admin/sso`, `GET /devices`, `/history`, `/approvals`, `/downloads`, `/certificates`, the console assets, usage pages, `POST /account/passkey-proposals/{id}` | Console | `/` |
+
+A path in neither map gets `404` from the gateway. Nothing is routed under
+`/vault/`; that prefix is reserved. The Vault serves the sign-in pages and the
+device confirmation page itself; the Console renders every other page.
+
+## The Console and the Vault
+
+The Console has no OIDC client and no login code, and nothing in it names a JWT
+library (`crates/sinete/tests/boundaries.rs` scans for both). It learns who is
+signed in by asking the Vault over the private mTLS channel it already uses for
+certificate deletion. The Vault's custody listener serves these routes to the
+peer whose certificate has the DNS name `sinete-custody-console`, and no other
+peer:
+
+| Route | What the Console gets |
+|---|---|
+| `POST /internal/login/session` | The session behind a cookie hash and origin: identity, issuer, role and lease times, or no session |
+| `GET /internal/login/ready` | `200` only when this Vault carries login and its policy is the active revision; the Console's `/readyz` depends on it |
+| `POST /internal/login/approval` | Verification of an approval assertion and the advance of the passkey counter, in one Vault transaction |
+| `POST /internal/login/devices` | The signed-in person's devices and pending pairings, for the `/devices` page |
+| `GET /internal/login/policy` | The facts of the active SSO policy, for `/admin/sso` |
+| `POST /a1/delete` | Deletion of an A1 certificate, with a one-time grant |
+
+The gateway peer (`sinete-custody-gateway`) is served the browser and machine
+routes above and the upload routes, and nothing internal. Contracts:
+[`docs/protocol/internal-session.md`](protocol/internal-session.md),
+[`internal-approval.md`](protocol/internal-approval.md),
+[`internal-devices.md`](protocol/internal-devices.md),
+[`internal-policy.md`](protocol/internal-policy.md). The Console and the Vault
+are released together; a change to a contract changes both.
+
+What the Console does with its database role is a separate matter from what its
+code does. In code it creates no session, link, pairing, agent token or passkey,
+and does not set `enabled`; the Vault writes all of those. Its database role,
+`sinete_console`, still holds the grants it had, because the migrations that
+revoke them ship in the following release (plan 0003, K1 to K3). So today the
+Console's credential can still write the login tables, the group and user tables
+the quorum reads, and credential rows at the SQL level. It cannot make a
+passkey count toward a quorum: `counts` can be set only by the owner commands
+and by a function only the Vault role may execute. It can still read
+non-secret session and link facts, and it still appends to the ledger. The
+Console's check of a session is a request to the Vault made before its own
+transaction, so a check and the write that follows are not atomic (decision D6);
+the Vault re-checks at the moments that matter (`custody.apply_a1_usage_grant`,
+`custody.vault_a1_authorize`, `custody.apply_passkey_change`). See the
+[threat model](threat-model-v2.md).
 
 ## Crates
 
@@ -41,15 +105,16 @@ See the [Custody decision](adr/0009-integrated-installation.md).
 | `sinete-core` | Domain types, audit events, ledger chain, crypto primitives (Apache-2.0) |
 | `sinete-proto` | Generated gRPC code (Apache-2.0) |
 | `sinete-packs` | Country packs and the application registry |
-| `sinete-keys` | The only server crate that loads or uses certificate private keys: KEK slot, imported A1 certificates, signing |
+| `sinete-keys` | The only server crate that loads or uses certificate private keys: KEK slot (it also derives the login pending-state key from the mounted KEK), imported A1 certificates, signing |
 | `sinete-rc2-ffi` | RC2-40 decryption for legacy PKCS#12, used by `sinete-keys` |
 | `sinete-db` | Migrations, per-process roles, ledger store |
-| `sinete-vault` | The `vault` process |
+| `sinete-vault` | The `vault` process, including the `login` module (OIDC client and fetch guard, sessions, passkey registry and approval verification, pairing, policy commands) |
 | `sinete-portal` | The `edge` process |
-| `sinete-site` | The `console` process |
+| `sinete-site` | The `console` process: pages only, reads sessions through the Vault |
 | `sinete-tasks` | Upload, checkpoint, export and verify tasks; not run by any process yet |
 | `sinete` | The binary and CLI |
 | `sinete-agent`, `sinete-agent-ui`, `sinete-ksp`, `sinete-pkcs11` | PC side (Apache-2.0) |
+| `sinete-agent-testkit`, `sinete-agent-fake-browser` | Test support for the PC side (Apache-2.0): fakes of the Console, the Edge and a portal, and a recording fake browser |
 
 `crates/sinete/tests/boundaries.rs` pins every dependency between workspace
 crates. The proposed next architecture is in ADRs 0011 to 0014 and in
@@ -58,7 +123,11 @@ crates. The proposed next architecture is in ADRs 0011 to 0014 and in
 ## State
 
 - **Postgres** holds all state: metadata, policies, sessions, queues, and the
-  ledger. Each process has its own role; ledger tables are insert-only.
+  ledger. Each process has its own role; ledger tables are insert-only. Browser
+  sessions, pending logins, pairings and the passkey registry are rows the Vault
+  owns. The one login secret that is not a row, the key that seals a pending
+  login, is derived from the mounted KEK, so every Vault replica derives the same
+  one and a login begun on one replica completes on another.
 - **S3 with Object Lock** (compliance mode) holds encrypted session content,
   signed checkpoints and backups.
 - No local disk, no Redis, no Kafka.
@@ -77,6 +146,22 @@ Audit events (`sinete_core::audit::AuditEvent`) implement neither `Debug`,
 (spans, metrics) goes through `tracing` and never carries audit data or
 personal data.
 
+## Configuration
+
+One file, `sinete.toml`, named by `--config` or `SINETE_CONFIG`; a named file
+must exist. Keys that more than one process reads are at the top level, once:
+`public_origin` (the installation's one HTTPS origin, whose host is the WebAuthn
+relying party id), `[login]` (the OIDC policy file and the provider's CA bundle)
+and `[unsafe]` (every switch that weakens a security property, all off, a
+warning at start for each that is on). `[vault]`, `[edge]` and `[console]` hold
+only what their process reads. A key that is not listed is refused as an unknown
+field, including a key an earlier release had. There is no version in any
+configuration file, path, name or token, and no compatibility path: an old shape
+is refused, not translated (decision record P8 and P9). The server crates read
+three environment variables, `RUST_LOG`, `SINETE_CONFIG` and `SINETE_LOG_FORMAT`;
+none carries a path or switches a behaviour. See the
+[upgrade guide](upgrade.md).
+
 ## Deployment
 
 One binary, one image:
@@ -85,9 +170,12 @@ One binary, one image:
   child processes. For small offices and testing.
 - **Kubernetes**: each process is its own Deployment; vault and edge in one
   namespace, console in another, NetworkPolicy between them. Postgres with a
-  synchronous replica.
+  synchronous replica. The Custody chart runs two Vault replicas and one
+  Console by default, and only the Vault (and the policy Job) may reach the
+  identity provider.
 
 ## Further reading
 
-- [Threat model](threat-model.md)
-- [Architecture decision records](adr/)
+- [Threat model](threat-model.md) and [threat model v2](threat-model-v2.md)
+- [Architecture decision records](adr/) and the [plans](plans/)
+- [Upgrading](upgrade.md)
