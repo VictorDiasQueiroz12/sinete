@@ -442,10 +442,16 @@ impl Native {
             replaced,
             removed: removed_labels.len().saturating_sub(replaced),
         };
+        // What the broker offers: eligible (ready, not expired, a good
+        // chain) and installed. A certificate the Vault no longer lists as
+        // ready whose removal the system refused is not offered; the next
+        // look tries to remove it again.
         state.ready = list
             .certificates
             .iter()
-            .filter(|listed| current.contains(&listed.id))
+            .filter(|listed| {
+                wanted_ids.contains(listed.id.as_str()) && current.contains(&listed.id)
+            })
             .cloned()
             .collect();
         let info = NativeInfo {

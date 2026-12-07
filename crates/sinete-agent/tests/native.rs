@@ -948,6 +948,30 @@ async fn a_pairing_that_finishes_after_sign_out_never_turns_the_engine_on() {
 }
 
 #[tokio::test]
+async fn a_certificate_the_vault_no_longer_lists_as_ready_is_not_offered_even_if_it_stays() {
+    let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
+    assert_eq!(harness.native.certificates().len(), 1);
+    // The Vault says "not ready" and the system refuses to remove it.
+    harness
+        .vault
+        .answer(Ok(list(true, vec![cert("cert-1", "ACME", false)])));
+    harness.installer.refuse_changes(true);
+    harness.native.sync_now().await.unwrap();
+    assert_eq!(harness.installer.ids(), ids(&["cert-1"]));
+    assert!(harness.native.certificates().is_empty());
+    assert_eq!(harness.native.chain("cert-1"), None);
+    assert_eq!(
+        harness.native.sign(sign_request("cert-1")).await,
+        Err(GatewayError::NotReady)
+    );
+    assert_eq!(harness.vault.signed(), 0);
+    // The next look removes it.
+    harness.installer.refuse_changes(false);
+    harness.native.sync_now().await.unwrap();
+    assert!(harness.installer.ids().is_empty());
+}
+
+#[tokio::test]
 async fn only_a_verified_browser_shares_the_window_and_every_other_program_asks_each_time() {
     let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
     let (asked, answerer) = harness.answer_confirmations(true);
