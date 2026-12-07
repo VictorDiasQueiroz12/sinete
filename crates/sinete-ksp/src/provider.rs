@@ -49,6 +49,7 @@ const NTE_DEVICE_NOT_READY: Status = 0x8009_0030_u32.cast_signed();
 
 const NCRYPT_IMPL_SOFTWARE_FLAG: u32 = 0x2;
 const NCRYPT_ALLOW_SIGNING_FLAG: u32 = 0x2;
+const NCRYPT_MACHINE_KEY_FLAG: u32 = 0x20;
 /// The longest key name accepted: the Vault's ids are far shorter.
 const MAX_KEY_NAME: usize = 256;
 
@@ -153,8 +154,14 @@ unsafe extern "system" fn open_key(
     out: *mut Handle,
     name: *const u16,
     _legacy_spec: u32,
-    _flags: u32,
+    flags: u32,
 ) -> Status {
+    if flags & !(scheme::NCRYPT_SILENT_FLAG | NCRYPT_MACHINE_KEY_FLAG) != 0 {
+        return scheme::NTE_BAD_FLAGS;
+    }
+    if flags & NCRYPT_MACHINE_KEY_FLAG != 0 {
+        return NTE_BAD_KEYSET;
+    }
     // SAFETY: `name` is null or a NUL-terminated string per `NCryptOpenKeyFn`.
     let name = unsafe { ffi::read_wide(name, MAX_KEY_NAME) };
     if provider == 0 || out.is_null() {
@@ -242,8 +249,6 @@ unsafe extern "system" fn get_key_property(
     unsafe { write_property(&value, out, cap, written) }
 }
 
-// Browsers set properties such as the window handle; the provider has no
-// use for them and accepts them without storing anything.
 unsafe extern "system" fn set_provider_property(
     _provider: Handle,
     _property: *const u16,
@@ -251,7 +256,7 @@ unsafe extern "system" fn set_provider_property(
     _len: u32,
     _flags: u32,
 ) -> Status {
-    SUCCESS
+    NTE_NOT_SUPPORTED
 }
 
 unsafe extern "system" fn set_key_property(
@@ -262,7 +267,7 @@ unsafe extern "system" fn set_key_property(
     _len: u32,
     _flags: u32,
 ) -> Status {
-    SUCCESS
+    NTE_NOT_SUPPORTED
 }
 
 unsafe extern "system" fn is_alg_supported(
@@ -297,25 +302,23 @@ unsafe extern "system" fn sign_hash(
     let key = unsafe { &*ptr::with_exposed_provenance::<Key>(key) };
     let need = u32::try_from(key.modulus_len).unwrap_or(0);
 
-    // Read what the padding structure holds. It is only read when its
-    // flag is set and the pointer is not null.
-    let pss = flags & scheme::NCRYPT_PAD_PSS_FLAG != 0;
-    let pkcs1 = flags & scheme::NCRYPT_PAD_PKCS1_FLAG != 0;
-    let (alg, salt) = if padding.is_null() || pss == pkcs1 {
-        (None, None)
-    } else if pss {
-        // SAFETY: with `NCRYPT_PAD_PSS_FLAG` the caller passes a
-        // `BCRYPT_PSS_PADDING_INFO` in `padding`.
+    let pss = match scheme::is_pss(flags, !padding.is_null()) {
+        Ok(pss) => pss,
+        Err(refusal) => return refusal.status(),
+    };
+    let (alg, salt) = if pss {
+        // SAFETY: the validated PSS flag requires a non-null pointer to
+        // BCRYPT_PSS_PADDING_INFO under the callback contract.
         let info = unsafe { &*padding.cast::<PssPaddingInfo>() };
-        (Some(info.alg), Some(info.salt))
+        (info.alg, Some(info.salt))
     } else {
-        // SAFETY: with `NCRYPT_PAD_PKCS1_FLAG` the caller passes a
-        // `BCRYPT_PKCS1_PADDING_INFO` in `padding`.
+        // SAFETY: the validated PKCS#1 flag requires a non-null pointer to
+        // BCRYPT_PKCS1_PADDING_INFO under the callback contract.
         let info = unsafe { &*padding.cast::<Pkcs1PaddingInfo>() };
-        (Some(info.alg), None)
+        (info.alg, None)
     };
     // SAFETY: the padding structure's name is a NUL-terminated string.
-    let hash_name = alg.and_then(|alg| unsafe { ffi::read_wide(alg, 64) });
+    let hash_name = unsafe { ffi::read_wide(alg, 64) };
     let digest_len = usize::try_from(hash_len).unwrap_or(usize::MAX);
     let chosen: Scheme = match scheme::choose(
         flags,
@@ -644,4 +647,74 @@ pub unsafe extern "system" fn GetKeyStorageInterface(
     // static table lives as long as the DLL stays loaded.
     unsafe { *table = ptr::from_ref(&TABLE).cast::<c_void>() };
     SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_key_refuses_machine_scope_and_unknown_flags_without_opening_a_key() {
+        let mut out = 0;
+        let name = ffi::wide("user-key");
+        // SAFETY: the flags are rejected before any handle is used, and the
+        // pointers are to a valid out slot and NUL-terminated name.
+        unsafe {
+            assert_eq!(
+                open_key(0, &raw mut out, name.as_ptr(), 0, NCRYPT_MACHINE_KEY_FLAG),
+                NTE_BAD_KEYSET
+            );
+            assert_eq!(
+                open_key(0, &raw mut out, name.as_ptr(), 0, 0x8000),
+                scheme::NTE_BAD_FLAGS
+            );
+        }
+        assert_eq!(out, 0);
+    }
+
+    #[test]
+    fn property_writes_report_that_they_are_unsupported() {
+        let key_usage = ffi::wide("Key Usage");
+        let window = ffi::wide("HWND Handle");
+        let mut value = 0_u32.to_le_bytes();
+        // SAFETY: these callbacks never access the handles or pointers;
+        // the property names and value buffers also live through the calls.
+        unsafe {
+            assert_eq!(
+                set_key_property(0, 0, key_usage.as_ptr(), value.as_mut_ptr(), 4, 0),
+                NTE_NOT_SUPPORTED
+            );
+            assert_eq!(
+                set_provider_property(0, window.as_ptr(), value.as_mut_ptr(), 4, 0),
+                NTE_NOT_SUPPORTED
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_sign_flags_are_rejected_before_reading_padding() {
+        let key = Key {
+            id: "user-key".to_owned(),
+            modulus_len: 256,
+        };
+        let handle = (&raw const key).expose_provenance();
+        let mut written = 0;
+        // SAFETY: handle refers to the live test key, and the invalid flags
+        // cause a return before the placeholder padding pointer is read.
+        let result = unsafe {
+            sign_hash(
+                0,
+                handle,
+                ptr::dangling(),
+                ptr::null(),
+                0,
+                ptr::null_mut(),
+                0,
+                &raw mut written,
+                scheme::NCRYPT_PAD_PSS_FLAG | 0x8000,
+            )
+        };
+        assert_eq!(result, scheme::NTE_BAD_FLAGS);
+        assert_eq!(written, 0);
+    }
 }
