@@ -32,7 +32,6 @@ rustls.workspace = true
 rustls-pki-types.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
 tokio-rustls.workspace = true
-toml.workspace = true
 url.workspace = true
 uuid.workspace = true
 x509-cert.workspace = true

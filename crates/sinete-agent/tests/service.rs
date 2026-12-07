@@ -57,7 +57,7 @@ fn macos_requires_an_explicit_agent_mode() {
     };
     let missing = agent(&[]);
     assert!(!missing.status.success());
-    let message = "select `portal --config <file>` or `--demo`";
+    let message = "select `portal --sinete <address>` or `--demo`";
     assert!(
         String::from_utf8_lossy(&missing.stdout).contains(message)
             || String::from_utf8_lossy(&missing.stderr).contains(message)
@@ -72,7 +72,21 @@ fn macos_requires_an_explicit_agent_mode() {
     }
     let help = agent(&["portal", "--help"]);
     assert!(help.status.success());
-    assert!(String::from_utf8_lossy(&help.stdout).contains("--config"));
+    // The lab flags exist but are not documented as a user feature.
+    let shown = String::from_utf8_lossy(&help.stdout);
+    assert!(shown.contains("--browser"), "{shown}");
+    // The usage line still names the required `--sinete`; the option list
+    // must not.
+    let options: Vec<&str> = shown
+        .lines()
+        .filter(|line| line.trim_start().starts_with('-'))
+        .collect();
+    for hidden in ["--sinete", "--data-dir", "--extra-ca", "--config"] {
+        assert!(
+            !options.iter().any(|line| line.contains(hidden)),
+            "{hidden} is listed: {shown}"
+        );
+    }
 }
 
 fn scratch_dir(name: &str) -> PathBuf {

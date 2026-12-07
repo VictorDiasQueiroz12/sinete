@@ -11,7 +11,7 @@ use common::{handler, login, next, open, spec, status};
 use sinete_agent::ipc::protocol::{
     ErrorCode, Event, Request as AgentRequest, Response as AgentResponse, SessionEndReason,
 };
-use sinete_agent::portal::{Portal, TOKEN_PREFIX};
+use sinete_agent::portal::TOKEN_PREFIX;
 use sinete_agent::service::{Handler, PortalHandler};
 use sinete_agent_testkit::{
     browser::Behavior,
@@ -38,7 +38,7 @@ async fn start_login_returns_the_console_code_and_reports_completion() {
     ));
     // Without a configured browser the portal cannot be opened at all.
     let (events, _) = tokio::sync::broadcast::channel(1);
-    let without_browser = PortalHandler::new(Portal::load(&lab.config).unwrap(), None, events);
+    let without_browser = PortalHandler::new(common::engine(&lab), None, events);
     assert!(matches!(
         without_browser.handle(AgentRequest::OpenPortal).await,
         AgentResponse::Error(error) if error.code == ErrorCode::Unsupported
@@ -55,7 +55,20 @@ async fn start_login_returns_the_console_code_and_reports_completion() {
     assert!(flow.expires_in_secs > 0 && flow.expires_in_secs <= 300);
     let starts = lab.console.starts();
     assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0]["device_id"], DEVICE_ID);
+    // The request carries the public key and what the person compares, and
+    // not the device id: the Vault derives that from the key.
+    assert!(starts[0].get("device_id").is_none(), "{:?}", starts[0]);
+    assert!(
+        starts[0]["public_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+    );
+    assert!(
+        starts[0]["device_name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+    );
+    assert_eq!(starts[0]["os"], std::env::consts::OS);
     // A second request while the pairing is pending returns the same code.
     let AgentResponse::LoginStarted(again) = handler.handle(AgentRequest::StartLogin).await else {
         panic!("expected the pending pairing code");
