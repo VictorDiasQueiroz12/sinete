@@ -39,7 +39,7 @@ pub(super) fn panel(
                     "Um cadastro A3 serve apenas como referência e fica fora deste editor."
                 }
                 p class="usage-notice" {
-                    "Regras de portal não têm efeito sobre o uso nativo do certificado pelo sistema operacional. "
+                    "Regras de portal não têm efeito sobre o uso nativo do certificado pelo computador. "
                     "Para dar ou retirar uso nativo, abra a página do certificado."
                 }
                 (publisher_notice(publisher))
@@ -271,7 +271,7 @@ fn certificate_panel(
                 p class="usage-target-kind" { "Certificado A1" }
                 h2 id="usage-target" { (page.target_name) }
                 p class="usage-notice" {
-                    "Uso nativo: a pessoa escolhe este certificado na lista do próprio sistema operacional, em qualquer site e navegador, "
+                    "Uso nativo: a pessoa escolhe este certificado na lista de certificados do próprio computador (macOS ou Windows), em qualquer site e navegador, "
                     "e o Vault assina cada pedido sem que a chave saia dele. "
                     "Uma concessão publicada por um administrador passa a valer na hora, sem segunda aprovação, e continua valendo quando o certificado for renovado. "
                     "Escolha \"Todos os usuários da organização\" para que qualquer pessoa admitida pelo SSO use este certificado em um computador liberado. "
@@ -286,7 +286,7 @@ fn certificate_panel(
                     p { "As concessões abaixo valem em computadores liberados." }
                 } @else {
                     p class="usage-assurance" { "Desativado" }
-                    p { "Nenhuma pessoa usa certificados pelo sistema operacional enquanto estiver desativado, mesmo com concessões publicadas." }
+                    p { "Nenhuma pessoa usa certificados pela lista do computador enquanto estiver desativado, mesmo com concessões publicadas." }
                 }
                 @if can_submit {
                     form class="usage-remove" method="post" data-usage-form="" {
