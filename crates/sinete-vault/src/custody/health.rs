@@ -1,6 +1,12 @@
-use std::{future::pending, io, net::SocketAddr, sync::Arc};
+use std::future;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
 
-use axum::{Router, extract::State, http::StatusCode, routing::get};
+use axum::Router;
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::get;
 use sqlx::PgPool;
 use tokio::net::TcpListener;
 
@@ -29,7 +35,7 @@ pub(super) async fn serve(
     agent_mode: bool,
 ) -> io::Result<()> {
     let Some(address) = address else {
-        return pending().await;
+        return future::pending().await;
     };
     let router = Router::new()
         .route("/livez", get(|| async { StatusCode::OK }))

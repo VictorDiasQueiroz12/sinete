@@ -13,32 +13,28 @@
 
 use std::sync::Arc;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    extract::{Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    middleware::from_fn_with_state,
-    response::{IntoResponse, Response},
-    routing::post,
-};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use axum::Router;
+use axum::body::{self, Body};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::middleware;
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use sinete_core::webauthn::{Assertion, RelyingParty as CoreRelyingParty};
 use sqlx::{Postgres, Transaction};
 
-use super::{
-    Custody,
-    login_http::{self, Failure, LoginState, json_response, login_state},
-};
-use crate::login::{
-    LoginError,
-    approval::{self, ApprovalError},
-    passkeys, proof_hash,
-    session::{self, CookieKind, cookie_token},
-    store::Session,
-    webauthn::{RegistrationResponse, RelyingParty, b64, unb64, verify_registration},
-};
+use super::Custody;
+use super::login_http::{self, Failure, LoginState};
+use crate::login;
+use crate::login::LoginError;
+use crate::login::approval::{self, ApprovalError};
+use crate::login::passkeys;
+use crate::login::session::{self, CookieKind};
+use crate::login::store::Session;
+use crate::login::webauthn::{self, RegistrationResponse, RelyingParty};
 
 const START_PATH: &str = "/account/passkeys/start";
 const FINISH_PATH: &str = "/account/passkeys";
@@ -60,7 +56,10 @@ pub(super) fn browser_routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
     Router::new()
         .route(START_PATH, post(start))
         .route(FINISH_PATH, post(finish))
-        .route_layer(from_fn_with_state(Arc::clone(state), login_http::guard))
+        .route_layer(middleware::from_fn_with_state(
+            Arc::clone(state),
+            login_http::guard,
+        ))
 }
 
 /// The route for the console peer. The caller adds the peer check and wraps the
@@ -116,8 +115,8 @@ async fn admin_session(
     headers: &HeaderMap,
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<Session, Failure> {
-    let token = cookie_token(headers, CookieKind::Session).ok_or(Failure::Unauthorized)?;
-    let hash = proof_hash(&token)?;
+    let token = session::cookie_token(headers, CookieKind::Session).ok_or(Failure::Unauthorized)?;
+    let hash = login::proof_hash(&token)?;
     let access = session::lookup(tx, &login.client, login.origin.as_str(), &hash)
         .await?
         .ok_or(Failure::Unauthorized)?;
@@ -151,7 +150,7 @@ struct RegistrationOptions {
 /// `POST /account/passkeys/start`: a fresh challenge for the signed-in
 /// administrator and the credentials to exclude.
 async fn start(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Result<Response, Refusal> {
-    let login = login_state(&state).ok_or(Failure::Unavailable)?;
+    let login = login_http::login_state(&state).ok_or(Failure::Unavailable)?;
     let rp = relying_party(&state)?;
     let mut tx = state.db.begin().await?;
     let session = admin_session(login, &headers, &mut tx).await?;
@@ -160,7 +159,7 @@ async fn start(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Result<
         .ok_or(Failure::Forbidden)?;
     let options = passkeys::start(&mut tx, &session, &approver).await?;
     tx.commit().await?;
-    Ok(json_response(
+    Ok(login_http::json_response(
         StatusCode::OK,
         &RegistrationOptions {
             challenge: options.challenge,
@@ -185,7 +184,7 @@ fn decode_field(value: &str, max: usize) -> Option<Vec<u8>> {
     if value.is_empty() || value.len() > max * 4 / 3 + 4 {
         return None;
     }
-    let bytes = unb64(value).ok()?;
+    let bytes = webauthn::unb64(value).ok()?;
     (!bytes.is_empty() && bytes.len() <= max).then_some(bytes)
 }
 
@@ -198,7 +197,7 @@ async fn json_body<T: for<'de> Deserialize<'de>>(headers: &HeaderMap, body: Body
     if !json {
         return None;
     }
-    let bytes = to_bytes(body, MAX_BODY).await.ok()?;
+    let bytes = body::to_bytes(body, MAX_BODY).await.ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
@@ -210,7 +209,7 @@ async fn json_body<T: for<'de> Deserialize<'de>>(headers: &HeaderMap, body: Body
 async fn finish(State(state): State<Arc<Custody>>, request: Request) -> Result<Response, Refusal> {
     let (parts, body) = request.into_parts();
     let headers = parts.headers;
-    let login = login_state(&state).ok_or(Failure::Unavailable)?;
+    let login = login_http::login_state(&state).ok_or(Failure::Unavailable)?;
     let rp = relying_party(&state)?;
     let form: RegistrationForm = json_body(&headers, body).await.ok_or(Refusal::Bad)?;
     let response = RegistrationResponse {
@@ -230,7 +229,8 @@ async fn finish(State(state): State<Arc<Custody>>, request: Request) -> Result<R
         .ok_or(Failure::OidcAttemptExpired)?;
     tx.commit().await?;
 
-    let credential = verify_registration(&rp, &challenge, &response).map_err(|_| Refusal::Bad)?;
+    let credential =
+        webauthn::verify_registration(&rp, &challenge, &response).map_err(|_| Refusal::Bad)?;
 
     let mut tx = state.db.begin().await?;
     let current = admin_session(login, &headers, &mut tx).await?;
@@ -298,7 +298,7 @@ impl ApprovalRequest {
         {
             return None;
         }
-        let challenge: [u8; 32] = unb64(&self.challenge).ok()?.try_into().ok()?;
+        let challenge: [u8; 32] = webauthn::unb64(&self.challenge).ok()?.try_into().ok()?;
         let wire = self.assertion;
         // A handle that is present must decode; one that is absent stays absent.
         let user_handle = match wire.user_handle.as_deref() {
@@ -345,7 +345,7 @@ impl IntoResponse for ApprovalAnswer {
             Self::Refused => (StatusCode::FORBIDDEN, "refused"),
             Self::Unavailable | Self::Busy => (StatusCode::SERVICE_UNAVAILABLE, "unavailable"),
         };
-        let mut response = json_response(status, &ErrorBody { error });
+        let mut response = login_http::json_response(status, &ErrorBody { error });
         if self == Self::Busy {
             response
                 .headers_mut()
@@ -404,7 +404,7 @@ async fn approve(
     let Ok(_permit) = Arc::clone(&state.approval_permits).try_acquire_owned() else {
         return Err(ApprovalAnswer::Busy);
     };
-    let login = login_state(state).ok_or(ApprovalAnswer::Unavailable)?;
+    let login = login_http::login_state(state).ok_or(ApprovalAnswer::Unavailable)?;
     let origin = state
         .origin
         .to_str()
@@ -450,10 +450,10 @@ async fn approve(
     )
     .await?;
     tx.commit().await?;
-    Ok(json_response(
+    Ok(login_http::json_response(
         StatusCode::OK,
         &ApprovedBody {
-            credential_id: b64(&approved.credential_id),
+            credential_id: webauthn::b64(&approved.credential_id),
             user_id: approved.user_id,
             sign_count: approved.sign_count,
         },

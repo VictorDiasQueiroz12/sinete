@@ -1,22 +1,22 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
+use std::time::Duration;
 
-use aws_lc_rs::digest::{Digest, SHA256, digest};
-use axum::{
-    Router,
-    body::Body,
-    extract::{Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
-    middleware::{Next, from_fn, from_fn_with_state},
-    response::{Html, IntoResponse, Response},
-    routing::{get, post},
-};
+use aws_lc_rs::digest::{self, Digest, SHA256};
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{get, post};
 use axum_server::tls::TlsInfo;
 use http_body_util::BodyExt as _;
 use secrecy::SecretString;
 use uuid::Uuid;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::{Custody, login_http, login_pairing_http, login_passkeys_http, store, tls::Peer};
+use super::tls::Peer;
+use super::{Custody, login_http, login_pairing_http, login_passkeys_http, store};
 use sinete_keys::a1::{A1Error, CertificateContext};
 
 const MAX_BUNDLE: usize = 1024 * 1024;
@@ -83,16 +83,16 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
         .route("/a1/upload.css", get(upload_css))
         .route("/a1/upload.js", get(upload_script));
     let routes = health
-        .route_layer(from_fn_with_state(None::<Peer>, authorize_peer))
+        .route_layer(middleware::from_fn_with_state(None::<Peer>, authorize_peer))
         .merge(
             uploads
                 .route("/a1", post(submit))
-                .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
+                .route_layer(middleware::from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
         )
         .merge(
             Router::new()
                 .route("/a1/delete", post(remove))
-                .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
+                .route_layer(middleware::from_fn_with_state(Some(Peer::Console), authorize_peer)),
         )
         // The console's session and readiness lookups (plan 0003, L3). The
         // headers wrap the peer check, so its refusals carry them too.
@@ -100,8 +100,8 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
             login_http::internal_routes()
                 .merge(login_pairing_http::internal_routes())
                 .merge(login_passkeys_http::internal_routes())
-                .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer))
-                .layer(from_fn(login_http::no_store)),
+                .route_layer(middleware::from_fn_with_state(Some(Peer::Console), authorize_peer))
+                .layer(middleware::from_fn(login_http::no_store)),
         );
     // The login routes exist only when the operator configured a policy.
     let routes = if state.login.is_some() {
@@ -109,17 +109,17 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
             .merge(
                 login_http::browser_routes(&state)
                     .merge(login_passkeys_http::browser_routes(&state))
-                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
-                    .layer(from_fn(login_http::harden)),
+                    .route_layer(middleware::from_fn_with_state(Some(Peer::Gateway), authorize_peer))
+                    .layer(middleware::from_fn(login_http::harden)),
             )
             // Device pairing (plan 0003, L9): the agent's machine endpoints and
             // the page's form, for the same peer and with the same headers.
             .merge(
                 login_pairing_http::routes(&state)
-                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
-                    .layer(from_fn(login_http::harden))
+                    .route_layer(middleware::from_fn_with_state(Some(Peer::Gateway), authorize_peer))
+                    .layer(middleware::from_fn(login_http::harden))
                     // Outside `harden`: the confirmation page has a form.
-                    .layer(from_fn(login_pairing_http::form_headers)),
+                    .layer(middleware::from_fn(login_pairing_http::form_headers)),
             )
     } else {
         routes
@@ -372,7 +372,7 @@ fn proof_hash(headers: &HeaderMap) -> Option<Digest> {
     {
         return None;
     }
-    Some(digest(&SHA256, proof))
+    Some(digest::digest(&SHA256, proof))
 }
 
 fn allows_origin(headers: &HeaderMap, origin: &HeaderValue) -> bool {
