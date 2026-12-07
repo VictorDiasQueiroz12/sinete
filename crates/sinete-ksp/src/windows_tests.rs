@@ -358,7 +358,11 @@ fn the_client_reports_what_the_agent_refuses_and_an_absent_agent() {
     let pki = pki();
     let id = random_id();
     {
-        let agent = FakeAgent::start(&id, Arc::clone(&pki.leaf_key), &[pki.leaf_der.clone()]);
+        let agent = FakeAgent::start(
+            &id,
+            Arc::clone(&pki.leaf_key),
+            std::slice::from_ref(&pki.leaf_der),
+        );
         let digest = [1_u8; 32];
         assert_eq!(
             client::chain("another-id"),
@@ -386,7 +390,7 @@ fn a_second_server_cannot_take_the_pipe_name() {
     let _agent = FakeAgent::start(
         &random_id(),
         Arc::clone(&pki.leaf_key),
-        &[pki.leaf_der.clone()],
+        std::slice::from_ref(&pki.leaf_der),
     );
     let sid = ffi::current_user_sid().unwrap();
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -473,10 +477,22 @@ fn the_store_installs_replaces_and_removes_with_their_intermediates() {
 fn the_store_refuses_a_bad_id_and_an_empty_chain_and_leaves_foreign_intermediates() {
     let pki = pki();
     let store = CertificateStore::new();
-    assert!(store.install("", "x", &[pki.leaf_der.clone()]).is_err());
-    assert!(store.install("a\nb", "x", &[pki.leaf_der.clone()]).is_err());
+    assert!(
+        store
+            .install("", "x", std::slice::from_ref(&pki.leaf_der))
+            .is_err()
+    );
+    assert!(
+        store
+            .install("a\nb", "x", std::slice::from_ref(&pki.leaf_der))
+            .is_err()
+    );
     assert!(store.install("id", "x", &[]).is_err());
-    assert!(store.install("id", "x", &[Vec::new()]).is_err());
+    assert!(
+        store
+            .install("id", "x", std::slice::from_ref(&Vec::new()))
+            .is_err()
+    );
     assert!(store.install("id", "x", &[b"not der".to_vec()]).is_err());
 }
 

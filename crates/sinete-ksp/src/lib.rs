@@ -51,7 +51,8 @@ mod server;
 #[cfg(windows)]
 mod store;
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
+#[cfg(windows)]
 mod windows_tests;
 
 #[cfg(windows)]
