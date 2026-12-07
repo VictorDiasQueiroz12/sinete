@@ -3,14 +3,13 @@
 //! headless behind the agent's own launch code, and how to tell that none
 //! of its processes is left.
 
-use std::{
-    env::{self, consts::EXE_SUFFIX},
-    fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::env;
+use std::env::consts::EXE_SUFFIX;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use tokio::task::spawn_blocking;
+use tokio::task;
 
 use crate::browser::{self, Started};
 
@@ -104,7 +103,9 @@ pub async fn find(kind: Kind) -> Option<RealBrowser> {
     let path = candidates(kind).into_iter().find(|path| path.is_file())?;
     let version = {
         let path = path.clone();
-        spawn_blocking(move || read_version(&path)).await.unwrap()
+        task::spawn_blocking(move || read_version(&path))
+            .await
+            .unwrap()
     };
     Some(RealBrowser {
         kind,
@@ -205,7 +206,7 @@ impl Wrapper {
 /// included.
 pub async fn processes_mentioning(needle: &str) -> Vec<String> {
     let needle = needle.to_owned();
-    spawn_blocking(move || list_processes(&needle))
+    task::spawn_blocking(move || list_processes(&needle))
         .await
         .unwrap()
 }

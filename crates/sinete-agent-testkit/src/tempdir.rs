@@ -1,9 +1,7 @@
 //! A scratch directory removed on drop.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A new, empty directory under the system temporary directory, removed
 /// (best effort) when dropped.

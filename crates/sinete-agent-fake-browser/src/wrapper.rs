@@ -22,14 +22,11 @@
 //! Unix, where this process becomes the browser), `child-pid`. Chromium's
 //! own stderr goes to `browser.log`.
 
-use std::{
-    env,
-    ffi::OsString,
-    fs::{self, File},
-    io,
-    path::{Path, PathBuf},
-    process::{self, Command, ExitCode, Stdio},
-};
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+use std::process::{self, Command, ExitCode, Stdio};
+use std::{env, io};
 
 /// What this wrapper adds to the agent's arguments, in this order.
 const ADDED: &[&str] = &[
