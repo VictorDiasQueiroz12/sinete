@@ -198,7 +198,6 @@ pub(in crate::custody) async fn sign(
     vault: &LocalA1Vault,
     proof: &Proof<'_>,
     input: &SignInput<'_>,
-    spend_device: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<Signed, Failure> {
     // Shape errors cost nothing and leave no trace.
     let scheme = parse_scheme(input.algorithm).ok_or(Failure::Input)?;
@@ -222,7 +221,7 @@ pub(in crate::custody) async fn sign(
         input.program.publisher.as_bytes(),
     ];
     let access = proof::authenticate(&mut tx, proof, &fields).await?;
-    let within_budget = spend_device(proof.device_id);
+    let within_budget = budget::spend_device(&mut tx, proof.device_id).await?;
     let Access::Released(session) = access else {
         tx.commit().await.map_err(shared::unavailable)?;
         return Err(Failure::Unauthorized);

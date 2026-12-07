@@ -7,6 +7,7 @@ use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+use super::budget;
 use super::proof::{self, Access, Proof, Session};
 use super::shared::{self, Failure, MAX_CHAIN_BYTES, Selected, bounded_intermediates};
 
@@ -110,18 +111,11 @@ impl ListedRow {
 }
 
 /// The certificates the person behind a session may use natively on this
-/// computer. Read-only apart from the proof's nonce: no ledger event.
-///
-/// `spend_device` takes one request from the computer's own budget once the
-/// proof checked out.
-pub(in crate::custody) async fn list(
-    db: &PgPool,
-    proof: &Proof<'_>,
-    spend_device: &(dyn Fn(&str) -> bool + Sync),
-) -> Result<Listing, Failure> {
+/// computer. Records the nonce and request budget without a ledger event.
+pub(in crate::custody) async fn list(db: &PgPool, proof: &Proof<'_>) -> Result<Listing, Failure> {
     let mut tx = db.begin().await.map_err(shared::unavailable)?;
     let access = proof::authenticate(&mut tx, proof, &[]).await?;
-    if !spend_device(proof.device_id) {
+    if !budget::spend_device(&mut tx, proof.device_id).await? {
         tx.commit().await.map_err(shared::unavailable)?;
         return Err(Failure::TooManyRequests);
     }

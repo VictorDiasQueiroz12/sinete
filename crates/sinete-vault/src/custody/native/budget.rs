@@ -3,7 +3,7 @@
 //! Both allowances are charged together in the signing transaction (plan 0006,
 //! decision H6). A refusal is recorded without charging either allowance.
 
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
 use super::shared::{Failure, unavailable};
@@ -32,4 +32,26 @@ pub(super) async fn spend(
         .map_err(unavailable)?;
     let wait = u32::try_from(wait).map_err(unavailable)?;
     Ok((wait > 0).then_some(wait))
+}
+
+/// Charges the address budget shared by both native routes. The empty key
+/// groups requests for which the gateway supplied no usable client address.
+pub(in crate::custody) async fn spend_address(db: &PgPool, address: &str) -> Result<bool, Failure> {
+    sqlx::query_scalar("SELECT custody.native_http_spend('address', $1)")
+        .bind(address)
+        .fetch_one(db)
+        .await
+        .map_err(unavailable)
+}
+
+/// Charges the shared device budget after the session and proof check out.
+pub(super) async fn spend_device(
+    tx: &mut Transaction<'_, Postgres>,
+    device: &str,
+) -> Result<bool, Failure> {
+    sqlx::query_scalar("SELECT custody.native_http_spend('device', $1)")
+        .bind(device)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(unavailable)
 }

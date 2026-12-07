@@ -24,6 +24,7 @@ mod proof;
 mod shared;
 mod sign;
 
+pub(in crate::custody) use self::budget::spend_address;
 pub(in crate::custody) use self::list::list;
 pub(in crate::custody) use self::proof::Proof;
 pub(in crate::custody) use self::shared::Failure;

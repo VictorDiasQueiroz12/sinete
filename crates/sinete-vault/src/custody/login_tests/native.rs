@@ -640,7 +640,99 @@ async fn a_valid_proof_from_an_unreleased_device_consumes_its_nonce(pool: PgPool
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(f.h.count("custody.native_proof_nonces").await, 1);
+    let spent: i32 = sqlx::query_scalar(
+        "SELECT used FROM custody.native_http_counters WHERE dimension = 'device' AND client_key = $1",
+    )
+    .bind(dev("PC-2"))
+    .fetch_one(&f.h.pool)
+    .await
+    .unwrap();
+    assert_eq!(spent, 1);
     assert!(f.events_of(EventKind::PolicyDenied).await.is_empty());
+}
+
+async fn native_request_from(
+    h: &Harness,
+    app: &Replica,
+    path: &str,
+    address: &str,
+    body: &Value,
+) -> Reply {
+    app.send(call(
+        "POST",
+        path,
+        Some(&h.gateway),
+        &[
+            ("content-type", "application/json"),
+            ("x-sinete-client-address", address),
+        ],
+        &body.to_string(),
+    ))
+    .await
+}
+
+/// Leave one request in a budget so the test exercises the boundary at the router.
+async fn one_native_request_left(pool: &PgPool, dimension: &str, client: &str) {
+    sqlx::query(
+        "INSERT INTO custody.native_http_counters (dimension, client_key, window_start, used)
+         VALUES ($1, $2, date_trunc('minute', clock_timestamp()), 119)",
+    )
+    .bind(dimension)
+    .bind(client)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_http_budgets_are_shared_by_routes_and_replicas(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let replica = f.h.replica().await;
+    let id = f.id_at(1).await;
+    let digest = sha256_of(b"shared HTTP allowance");
+    let list = || list_body(&f.token, "PC-1", "PC-1", unix_now(), &new_nonce());
+    let sign = || Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest).body();
+
+    room_in_the_minute().await;
+    one_native_request_left(&f.h.pool, "address", "203.0.113.1").await;
+    assert_eq!(
+        native_request_from(&f.h, &f.app, CERTIFICATES, "203.0.113.1", &list())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        native_request_from(&f.h, &replica, SIGN, "203.0.113.1", &sign())
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        native_request_from(&f.h, &replica, SIGN, "203.0.113.2", &sign())
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    sqlx::query("DELETE FROM custody.native_http_counters WHERE dimension = 'device'")
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+    one_native_request_left(&f.h.pool, "device", &dev("PC-1")).await;
+    assert_eq!(
+        native_request_from(&f.h, &replica, SIGN, "203.0.113.2", &sign())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        native_request_from(&f.h, &f.app, CERTIFICATES, "203.0.113.3", &list())
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]

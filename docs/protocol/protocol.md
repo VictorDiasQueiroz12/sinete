@@ -1294,7 +1294,8 @@ Two machine routes for the agent, served by the Vault on the public origin
 behind the gateway's `@vault_machine` location, with the same rules as the
 pairing routes: JSON only, at most 3 KiB, a request that carries `Origin`,
 `Cookie` or a cross-site `Sec-Fetch-Site` is `403`, 120 requests a minute per
-client address and per device. They replace the portal list of plan 0005. The Vault is never told a host: the operating system hands over a
+client address and per authenticated device, shared by both routes and all Vault
+replicas. They replace the portal list of plan 0005. The Vault is never told a host: the operating system hands over a
 digest, so no portal rule applies.
 
 ### The proof
