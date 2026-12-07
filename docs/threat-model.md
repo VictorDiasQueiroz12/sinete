@@ -266,6 +266,15 @@ yet).
    encrypted pod networking.
 8. **Metrics.** No `/metrics`: certificate expiry, export lag and checkpoint
    age are inferred by the collector or from logs.
+9. **Recorded paths.** The ledger keeps the path of every request verbatim,
+   segment by segment (without the query string, fragment and path
+   parameters). A portal that puts an identifier in a path segment, such as a
+   taxpayer number or a document key, has it recorded in clear in the ledger,
+   which is not encrypted per field. Recording the path as is a product
+   decision; the only reduction is the cut at 2048 bytes. Pack authors and
+   operators should treat the ledger as holding what the portal puts in URLs.
+   Events of a third-party pass-through host carry `passthrough_for`, so the
+   audit can tell a captcha host from the application's own host.
 
 ## Out of scope for 1.0
 

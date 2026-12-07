@@ -12,7 +12,9 @@
 //! Metadata only (decision record G13): no header, no query string and no
 //! body is stored, hashed or kept in any form. Every event carries the
 //! session, the person (actor), the device, the application, the host and
-//! the trace id.
+//! the trace id. A session on a third-party pass-through host (a captcha
+//! script, for example) also carries `passthrough_for`, the application host
+//! it serves, on every event; the application's own hosts do not.
 //!
 //! | Record | Ledger event | Attributes besides the common ones |
 //! |---|---|---|
@@ -197,12 +199,18 @@ struct LedgerSession<S> {
 }
 
 fn session_event(kind: EventKind, info: &SessionInfo) -> AuditEvent {
-    AuditEvent::new(kind, ActorId::new(info.actor.as_str()))
+    let event = AuditEvent::new(kind, ActorId::new(info.actor.as_str()))
         .with("session", info.session.as_uuid().to_string())
         .with("app", info.app.as_str())
         .with("host", info.host.as_str())
         .with("device", info.device.id.as_str())
-        .with("trace_id", info.trace_id.as_str())
+        .with("trace_id", info.trace_id.as_str());
+    // A third-party host (a captcha, say) names the application host it
+    // serves; the application's own hosts carry no such attribute.
+    match info.passthrough_for.as_deref() {
+        Some(owner) => event.with("passthrough_for", owner),
+        None => event,
+    }
 }
 
 impl<S: AuditStore> RequestRecorder for LedgerRecorder<S> {
@@ -291,6 +299,7 @@ mod tests {
             host: "portal.example".into(),
             listed: true,
             observation: false,
+            passthrough_for: None,
             actor: "user:maria".into(),
             device: DeviceIdentity {
                 id: "pc-1".into(),
@@ -357,6 +366,54 @@ mod tests {
         assert!(contains(&entries[2].1, "4096"));
         assert!(contains(&entries[2].1, "302"));
         assert!(contains(&entries[3].1, "closed"));
+    }
+
+    #[tokio::test]
+    async fn a_third_party_host_is_marked_on_every_event_of_its_session() {
+        let store = Arc::new(MemoryAuditStore::new());
+        let recorder = LedgerRecorder::new(Arc::clone(&store));
+        let mut third = info();
+        third.host = "captcha.third.example".into();
+        third.passthrough_for = Some("portal.example".into());
+        let session = recorder.open_session(&third).await.unwrap();
+        session
+            .record_request(&RequestRecord {
+                session: third.session,
+                sequence: 0,
+                app: third.app.clone(),
+                host: third.host.clone(),
+                method: "GET".into(),
+                path: "/api.js".into(),
+                certificate: None,
+                started_unix_ms: 1,
+            })
+            .await
+            .unwrap();
+        session
+            .record_exchange(ExchangeRecord {
+                session: third.session,
+                sequence: 0,
+                status: 200,
+                request_bytes: 0,
+                response_bytes: 1,
+                started_unix_ms: 1,
+                duration_ms: 1,
+                complete: true,
+            })
+            .await
+            .unwrap();
+        session.close(SessionSummary { requests: 1 }).await.unwrap();
+        let entries = store.entries();
+        assert_eq!(entries.len(), 4);
+        for (_, payload) in &entries {
+            assert!(contains(payload, "passthrough_for"));
+        }
+
+        // The application's own host carries no marker.
+        let own = info();
+        recorder.open_session(&own).await.unwrap();
+        let entries = store.entries();
+        assert!(!contains(&entries[4].1, "passthrough_for"));
     }
 
     #[tokio::test]

@@ -44,6 +44,7 @@ fn info() -> SessionInfo {
         host: "portal.example".into(),
         listed: true,
         observation: false,
+        passthrough_for: None,
         actor: "user:maria".into(),
         device: DeviceIdentity {
             id: "pc-1".into(),

@@ -295,6 +295,7 @@ mod tests {
             host: "h.example".into(),
             listed: true,
             observation: false,
+            passthrough_for: None,
             actor: "user:x".into(),
             device: DeviceIdentity {
                 id: "d".into(),

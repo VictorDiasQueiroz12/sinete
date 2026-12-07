@@ -155,6 +155,7 @@ pub(super) async fn run_tunnel(
         host: tunnel.app.host.clone(),
         listed: tunnel.app.listed,
         observation: tunnel.app.observation,
+        passthrough_for: tunnel.app.passthrough_for.clone(),
         actor: tunnel.actor.clone(),
         device: tunnel.context.device.clone(),
         source_ip: tunnel.context.source_ip,

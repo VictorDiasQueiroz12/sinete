@@ -1884,3 +1884,41 @@ async fn a_duplicate_host_header_is_refused_and_the_portal_gets_the_apps_own_hos
         vec![vec![PORTAL_HOST.to_owned()]]
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn events_of_a_third_party_host_are_marked_and_the_applications_own_are_not() {
+    let h = harness(Opts {
+        multi: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut third = tunnel(&h, THIRD_PARTY_HOST).await;
+    assert_eq!(
+        send(&mut third, THIRD_PARTY_HOST, "GET", "/api.js", b"", &[])
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let mut own = tunnel(&h, PORTAL_HOST).await;
+    assert_eq!(get(&mut own, "/").await.status, StatusCode::OK);
+    drop((third, own));
+    // Both sessions' events, including the closes.
+    for _ in 0..200 {
+        if h.store.entries().len() >= 8 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let entries = h.store.entries();
+    let marked = entries
+        .iter()
+        .filter(|(_, p)| contains(p, "passthrough_for"))
+        .count();
+    assert_eq!(marked, 4, "one session of four events is marked");
+    assert!(
+        entries
+            .iter()
+            .filter(|(_, p)| contains(p, THIRD_PARTY_HOST))
+            .all(|(_, p)| contains(p, "passthrough_for"))
+    );
+}
