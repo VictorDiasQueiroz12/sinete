@@ -27,7 +27,9 @@ pub async fn run(
     let mut custody = config.custody.take();
     if let Some(custody) = &mut custody {
         custody.installation = config.installation.clone();
-        custody.agent.clone_from(&config.agent);
+        // Moved, not copied: the combined server validates `config` again
+        // without `custody`, and a leftover `agent` would then be refused.
+        custody.agent = config.agent.take();
     }
     if config.custody_rpc_only && custody.is_none() {
         return Err(io::Error::new(
