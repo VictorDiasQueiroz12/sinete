@@ -386,9 +386,7 @@ mod tests {
 
     /// A portal that sends only its leaf: root -> intermediate -> leaf. Returns
     /// its address, the root and the intermediate.
-    async fn portal(
-        versions: &'static [&'static rustls::SupportedProtocolVersion],
-    ) -> (
+    async fn portal(tls12_only: bool) -> (
         std::net::SocketAddr,
         CertificateDer<'static>,
         CertificateDer<'static>,
@@ -400,6 +398,11 @@ mod tests {
         params.distinguished_name.push(DnType::CommonName, HOST);
         let leaf = params.signed_by(&leaf_key, &intermediate_issuer).unwrap();
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+        let versions: &[&rustls::SupportedProtocolVersion] = if tls12_only {
+            &[&rustls::version::TLS12]
+        } else {
+            rustls::DEFAULT_VERSIONS
+        };
         let config = ServerConfig::builder_with_provider(provider())
             .with_protocol_versions(versions)
             .unwrap()
@@ -444,8 +447,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_missing_intermediate_is_completed_from_the_pack() {
-        for versions in [rustls::DEFAULT_VERSIONS, &[&rustls::version::TLS12]] {
-            let (addr, root, intermediate) = portal(versions).await;
+        for tls12_only in [false, true] {
+            let (addr, root, intermediate) = portal(tls12_only).await;
             let app = app(addr);
 
             // Without the intermediate the chain does not build.
