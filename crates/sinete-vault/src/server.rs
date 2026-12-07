@@ -27,14 +27,14 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use hyper::body::Incoming;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
-use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::server::graceful::{GracefulShutdown, Watcher};
 use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use secrecy::SecretString;
-use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
+use sinete_core::pki::{self, Identity, LeafCertificate, PkiError, RotatingCert};
 use sinete_db::{Db, DbConfig, Process, Tls};
 use time::{OffsetDateTime, UtcOffset};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, watch};
 use tokio_rustls::TlsAcceptor;
 use tonic::Status;
@@ -47,7 +47,7 @@ use crate::changes::{ApprovalSettings, ChangeStore};
 use crate::config::{Config, ConfigError};
 use crate::custody::agent::CustodySigner;
 use crate::pg::{PostgresAdmin, PostgresCertificateStore, PostgresChangeStore};
-use crate::policy::{PolicyHandle, run_reloader};
+use crate::policy::{self, PolicyHandle};
 use crate::service::{Clock, GeoIp, Parts, SystemClock, UnknownGeoIp, VaultService};
 use crate::session::SessionVerifier;
 use crate::store::CertificateStore;
@@ -72,7 +72,7 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
     /// TLS material is invalid.
     #[error(transparent)]
-    Pki(#[from] pki::PkiError),
+    Pki(#[from] PkiError),
     /// The KEK file is invalid.
     #[error(transparent)]
     Kek(#[from] KekError),
@@ -112,10 +112,10 @@ impl TlsMaterial {
     pub fn from_files(ca: &Path, cert: &Path, key: &Path) -> Result<Self, ServeError> {
         let ca_pem = read(ca)?;
         let ca = CertificateDer::from_pem_slice(ca_pem.as_bytes())
-            .map_err(|_| pki::PkiError::InvalidMaterial("CA certificate"))?;
+            .map_err(|_| PkiError::InvalidMaterial("CA certificate"))?;
         let leaf = load_leaf(cert, key)?;
         if leaf.identity() != Identity::Vault {
-            return Err(pki::PkiError::InvalidMaterial("leaf is not the vault's").into());
+            return Err(PkiError::InvalidMaterial("leaf is not the vault's").into());
         }
         Ok(Self {
             ca,
@@ -414,7 +414,7 @@ impl VaultServer {
         if !config.custody_rpc_only
             && let Some(db) = deps.policy_source.clone()
         {
-            tokio::spawn(run_reloader(
+            tokio::spawn(policy::run_reloader(
                 db,
                 config.organization.clone(),
                 Arc::clone(&deps.policy),
@@ -518,12 +518,12 @@ impl VaultServer {
 /// One mTLS connection: handshake (bounded), peer identity, then HTTP/2
 /// with per-RPC authorization until the peer or the drain closes it.
 async fn handle_connection<V, A>(
-    tcp: tokio::net::TcpStream,
+    tcp: TcpStream,
     remote: SocketAddr,
     acceptor: TlsAcceptor,
     vault: V,
     admin: A,
-    watcher: hyper_util::server::graceful::Watcher,
+    watcher: Watcher,
 ) where
     V: tower::Service<
             http::Request<Incoming>,

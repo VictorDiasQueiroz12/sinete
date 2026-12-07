@@ -30,7 +30,7 @@ use hyper::body::Incoming;
 use hyper::client::conn::http2::SendRequest;
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use rustls::ClientConfig;
-use sinete_core::pki::{self, Identity};
+use sinete_core::pki::{self, Identity, PkiError};
 use sinete_proto::sinete::vault_admin_client::VaultAdminClient;
 use sinete_proto::sinete::vault_client::VaultClient;
 use tokio::net::TcpStream;
@@ -52,7 +52,7 @@ pub enum ClientError {
     Http(#[from] hyper::Error),
     /// Bad server name (a bug).
     #[error(transparent)]
-    Pki(#[from] pki::PkiError),
+    Pki(#[from] PkiError),
     /// Resolving the vault or opening a connection took too long.
     #[error("timed out opening the vault connection")]
     Timeout,

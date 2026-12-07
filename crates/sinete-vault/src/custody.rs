@@ -8,21 +8,33 @@ mod login_passkeys_http;
 mod store;
 mod tls;
 
+use std::fs;
+use std::future::Future;
+use std::io;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
-use std::{fs, future::Future, io, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use axum::http::HeaderValue;
 use secrecy::SecretString;
 use serde::Deserialize;
 use sinete_db::{DbConfig, Process, Tls};
-use sqlx::{ConnectOptions as _, postgres::PgPoolOptions};
+use sqlx::ConnectOptions as _;
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use tokio::net::TcpListener;
 use tokio::sync::Semaphore;
+use url::Url;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use login_http::LoginSlot;
 use sinete_keys::a1::LocalA1Vault;
 
-use crate::{ConfigError, Installation, login::oidc::OidcFiles};
+use crate::ConfigError;
+use crate::Installation;
+use crate::login::oidc::OidcFiles;
 
 /// Connections in the custody database pool unless configured otherwise.
 const DEFAULT_DATABASE_MAX_CONNECTIONS: u32 = 10;
@@ -117,7 +129,7 @@ fn pool_options(config: &CustodyConfig) -> PgPoolOptions {
 }
 
 struct Custody {
-    db: sqlx::PgPool,
+    db: PgPool,
     vault: Arc<LocalA1Vault>,
     /// The installation's public origin, as the `Origin` header value every
     /// browser write must carry.
@@ -126,7 +138,7 @@ struct Custody {
     in_flight: Arc<Semaphore>,
     /// Login, when the operator configured an OIDC policy file. Empty until the
     /// client is built and its registration is the active one.
-    login: Option<Arc<login_http::LoginSlot>>,
+    login: Option<Arc<LoginSlot>>,
     /// Permits for the browser login routes, half the pool: see
     /// [`browser_permits`].
     login_permits: Arc<Semaphore>,
@@ -136,7 +148,7 @@ struct Custody {
 }
 
 pub(super) struct Storage {
-    db: sqlx::PgPool,
+    db: PgPool,
     vault: Arc<LocalA1Vault>,
 }
 
@@ -196,9 +208,9 @@ impl Storage {
 
 /// Parses the canonical HTTPS origin of the installation: scheme, host and an
 /// optional non-default port, nothing else.
-pub(crate) fn parse_origin(value: &str) -> io::Result<url::Url> {
+pub(crate) fn parse_origin(value: &str) -> io::Result<Url> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid custody HTTPS origin");
-    let url = url::Url::parse(value).map_err(|_| invalid())?;
+    let url = Url::parse(value).map_err(|_| invalid())?;
     if url.scheme() != "https"
         || url.origin().ascii_serialization() != value
         || url.port() == Some(0)
@@ -274,9 +286,7 @@ async fn serve_intake(
     }
     let probe_vault = Arc::clone(&vault);
     let login_enabled = oidc_files.is_some();
-    let login = oidc_files
-        .as_ref()
-        .map(|_| Arc::new(login_http::LoginSlot::default()));
+    let login = oidc_files.as_ref().map(|_| Arc::new(LoginSlot::default()));
     let setup = login_http::Setup {
         slot: login.clone(),
         files: oidc_files,
@@ -294,7 +304,7 @@ async fn serve_intake(
         login_permits,
         approval_permits: console_permits,
     }));
-    let listener = tokio::net::TcpListener::bind(address).await?;
+    let listener = TcpListener::bind(address).await?;
     let serving = tls::serve(listener, tls, app, shutdown);
     let cleanup = async {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -316,7 +326,7 @@ async fn serve_intake(
 
 /// Prunes expired sessions and pending logins while login is configured; with
 /// no policy file the Vault owns no live login rows and this never returns.
-async fn prune_login(db: sqlx::PgPool, enabled: bool) {
+async fn prune_login(db: PgPool, enabled: bool) {
     if enabled {
         crate::login::prune::run(db, crate::login::prune::PRUNE_PERIOD).await;
     } else {
