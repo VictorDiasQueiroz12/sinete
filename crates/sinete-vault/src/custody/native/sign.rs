@@ -73,7 +73,7 @@ pub(in crate::custody) struct SignInput<'a> {
     pub(in crate::custody) program: Program<'a>,
 }
 
-/// The answer of [`sign`].
+/// The answer of [`sign()`].
 #[derive(Serialize)]
 pub(in crate::custody) struct Signed {
     /// The signature, base64url without padding.

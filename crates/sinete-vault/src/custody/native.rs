@@ -4,8 +4,8 @@
 //!
 //! Two operations, both machine routes of the custody listener:
 //!
-//! - [`list`]: the certificates this person may use natively on this computer;
-//! - [`sign`]: one RSA signature over a digest the operating system hands over.
+//! - [`list()`]: the certificates this person may use natively on this computer;
+//! - [`sign()`]: one RSA signature over a digest the operating system hands over.
 //!
 //! The Vault is not told a host: the operating system only gives a digest, so
 //! the portal rules of earlier plans cannot apply. What decides is a native

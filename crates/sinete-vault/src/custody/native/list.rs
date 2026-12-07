@@ -35,7 +35,7 @@ pub(in crate::custody) struct Entry {
     ready: bool,
 }
 
-/// The answer of [`list`].
+/// The answer of [`list()`].
 #[derive(Serialize)]
 pub(in crate::custody) struct Listing {
     /// `false` until an administrator releases the computer.

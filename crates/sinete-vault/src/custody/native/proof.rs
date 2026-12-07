@@ -28,7 +28,7 @@ const NONCE_LEN: std::ops::RangeInclusive<usize> = 16..=32;
 /// What a native request carries to prove who sends it: the bearer session
 /// and a signature by the device key.
 ///
-/// The device signs [`proof_message`] over, in order: the route's path, the
+/// The device signs [`device_key::proof_message`] over, in order: the route's path, the
 /// device id, the SHA-256 of the token, the timestamp in decimal ASCII, the
 /// nonce bytes, and then the route's own fields (see each route). A proof is
 /// good for one request, within a minute of the Vault's clock.
