@@ -1,0 +1,43 @@
+# Spike S0 of plan 0006 (throwaway): an ad hoc signed CryptoTokenKit token on a
+# hosted macOS runner. Findings are in the uploaded artifacts and the summary.
+name: spike-native-s0
+
+on:
+  push:
+    branches: [spike/native-s0-ctk]
+    paths: [spikes/native-s0-ctk/**, .github/workflows/spike-native-s0.yml]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  ctk:
+    name: ctk-${{ matrix.variant }}
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [plan, group-only, sandbox-min]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run the spike
+        run: ./spikes/native-s0-ctk/run.sh "$VARIANT"
+        env:
+          VARIANT: ${{ matrix.variant }}
+      - name: Summary
+        if: always()
+        run: |
+          { echo '```'; cat "out/$VARIANT/summary.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          VARIANT: ${{ matrix.variant }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: s0-${{ matrix.variant }}
+          path: out/${{ matrix.variant }}
+          retention-days: 14
