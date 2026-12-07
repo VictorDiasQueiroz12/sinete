@@ -23,7 +23,7 @@ use url::Url;
 use x509_cert::Certificate;
 use x509_cert::der::Decode;
 
-use super::device_ca::pem_certificate;
+use super::device_ca;
 use crate::AgentConfig;
 
 /// Path of the pairing start route, relative to the origin.
@@ -148,7 +148,7 @@ fn certificates(bytes: &[u8], setting: &'static str) -> Result<String, Discovery
     let mut out = String::new();
     for der in &ders {
         Certificate::from_der(der.as_ref()).map_err(|_| invalid())?;
-        out.push_str(&pem_certificate(der.as_ref()));
+        out.push_str(&device_ca::pem_certificate(der.as_ref()));
     }
     Ok(out)
 }

@@ -585,13 +585,11 @@ async fn paired_but_unreleased_device_is_refused_with_the_marker(pool: PgPool) -
         assert!(status.metadata().get(AUTH_RESULT).is_none());
     }
     // A session with no device record at all (one issued before the device
-    // table existed) is refused as well.
+    // table existed) is a device nobody released: the marker, so the agent
+    // waits for an administrator.
     sqlx::query("DELETE FROM custody.devices")
         .execute(&pool)
         .await?;
-    assert_eq!(
-        vault.list(&ctx).await.unwrap_err().code(),
-        Code::Unauthenticated
-    );
+    assert_not_released(&vault.list(&ctx).await.unwrap_err());
     Ok(())
 }
