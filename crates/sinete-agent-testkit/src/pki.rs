@@ -7,7 +7,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use rcgen::{
     BasicConstraints, CertificateParams, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
-    PublicKeyData, SanType,
+    PublicKeyData, SanType, SubjectPublicKeyInfo,
 };
 use rustls::ServerConfig;
 use rustls::crypto;
@@ -62,13 +62,37 @@ fn issue(authority: &Authority, params: &CertificateParams) -> Identity {
     }
 }
 
-fn device(authority: &Authority) -> Identity {
+fn device_params() -> CertificateParams {
     let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
     params.subject_alt_names = vec![SanType::URI(
         format!("urn:sinete:device:{DEVICE_ID}").try_into().unwrap(),
     )];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
-    issue(authority, &params)
+    params
+}
+
+fn device(authority: &Authority) -> Identity {
+    issue(authority, &device_params())
+}
+
+/// Signs device certificates for public keys the agent sends, as the
+/// Vault does at the redeem of a pairing. Clones share the CA.
+#[derive(Clone)]
+pub struct DeviceIssuer {
+    authority: Arc<Authority>,
+}
+
+impl DeviceIssuer {
+    /// The PEM of a device certificate (SAN `urn:sinete:device:`
+    /// [`DEVICE_ID`], client authentication) for the public key
+    /// `spki_der` (a DER `SubjectPublicKeyInfo`), signed by this CA.
+    pub fn issue(&self, spki_der: &[u8]) -> String {
+        let public_key = SubjectPublicKeyInfo::from_der(spki_der).unwrap();
+        device_params()
+            .signed_by(&public_key, &self.authority.issuer)
+            .unwrap()
+            .pem()
+    }
 }
 
 /// The certificates of one test deployment: the server CA that signs the
@@ -82,6 +106,10 @@ pub struct Pki {
     device_ca_pem: String,
     device: Identity,
     rogue_device: Identity,
+    issuer: DeviceIssuer,
+    rogue_issuer: DeviceIssuer,
+    rogue_portal_ca_spki: Vec<u8>,
+    rogue_portal_ca_pem: String,
     portal_ca_pem: String,
     portal_ca_spki: Vec<u8>,
     portal: Identity,
@@ -100,6 +128,7 @@ impl Pki {
         let device_ca = authority();
         let rogue_ca = authority();
         let portal_ca = authority();
+        let other_portal_ca = authority();
         let server = issue(
             &server_ca,
             &CertificateParams::new(vec!["127.0.0.1".into()]).unwrap(),
@@ -108,12 +137,22 @@ impl Pki {
             &portal_ca,
             &CertificateParams::new(vec![PORTAL_HOST.into()]).unwrap(),
         );
+        let device_identity = device(&device_ca);
+        let rogue_identity = device(&rogue_ca);
         Self {
             server_ca_pem: server_ca.pem,
             server,
             device_ca_pem: device_ca.pem.clone(),
-            device: device(&device_ca),
-            rogue_device: device(&rogue_ca),
+            device: device_identity,
+            rogue_device: rogue_identity,
+            issuer: DeviceIssuer {
+                authority: Arc::new(device_ca),
+            },
+            rogue_issuer: DeviceIssuer {
+                authority: Arc::new(rogue_ca),
+            },
+            rogue_portal_ca_spki: other_portal_ca.spki,
+            rogue_portal_ca_pem: other_portal_ca.pem,
             portal_ca_pem: portal_ca.pem,
             portal_ca_spki: portal_ca.spki,
             portal,
@@ -138,6 +177,26 @@ impl Pki {
     /// The certificate for the Console and the Edge (`127.0.0.1`).
     pub fn server(&self) -> &Identity {
         &self.server
+    }
+
+    /// The signer of device certificates that the Edge trusts.
+    pub fn device_issuer(&self) -> DeviceIssuer {
+        self.issuer.clone()
+    }
+
+    /// A signer of device certificates the Edge does not trust.
+    pub fn rogue_device_issuer(&self) -> DeviceIssuer {
+        self.rogue_issuer.clone()
+    }
+
+    /// The PEM of a CA that did not sign the portal's certificate.
+    pub fn other_portal_ca_pem(&self) -> &str {
+        &self.rogue_portal_ca_pem
+    }
+
+    /// The browser pin of [`Pki::other_portal_ca_pem`].
+    pub fn other_portal_ca_pin(&self) -> String {
+        STANDARD.encode(digest::digest(&SHA256, &self.rogue_portal_ca_spki))
     }
 
     /// The device certificate, chained to the device CA.
