@@ -23,7 +23,7 @@ use super::response::ProxyBody;
 use super::server::State;
 use super::tee::TeeBody;
 use super::tunnel::Tunnel;
-use super::upstream::UpstreamError;
+use super::upstream::{Probe, UpstreamError, UpstreamIo};
 use crate::recorder::{self, RequestRecord, ResponseRecord};
 use crate::signer::{NoClientCert, RemoteClientCert};
 /// Hop-by-hop headers, never forwarded (RFC 9110, section 7.6.1).
@@ -155,6 +155,9 @@ pub(super) async fn handle_request(
         return handle_reserved(state, tunnel, req, sequence).await;
     }
 
+    if let Err(code) = probe_portal(state, tunnel).await {
+        return response::status(code);
+    }
     let certificate = match resolve::resolve_certificate(state, tunnel).await {
         Resolution::Use(certificate) => certificate,
         Resolution::Block(reason, code) => return tunnel.block(reason, sequence, code),
@@ -249,6 +252,58 @@ pub(super) async fn handle_request(
     Response::from_parts(parts, body.boxed())
 }
 
+/// Finds out, once per tunnel, whether the portal asks for a client
+/// certificate. A portal that does not ask is served over the probe's own
+/// connection, without the vault being consulted: nothing is listed, chosen
+/// or signed for it. A portal that asks keeps the certificate path, which
+/// lists, chooses, records and then signs. Only a TLS handshake reaches the
+/// portal before the request is recorded; no request data does.
+async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> {
+    let app = &tunnel.app;
+    if !app.listed || app.passthrough_for.is_some() {
+        return Ok(());
+    }
+    let mut asks = tunnel.asks.lock().await;
+    if asks.is_some() {
+        return Ok(());
+    }
+    if tunnel.certificate.lock().await.is_some() {
+        *asks = Some(true);
+        return Ok(());
+    }
+    match state.connector.probe(app).await {
+        Ok(Probe::Open(io)) => {
+            let sender = start_http(io).await.map_err(|e| {
+                tracing::warn!(app = %app.id, error = %e, "upstream request failed");
+                StatusCode::BAD_GATEWAY
+            })?;
+            *tunnel.upstream.lock().await = Some(sender);
+            *tunnel.certificate.lock().await = Some(ClientCertificate::Without);
+            *asks = Some(false);
+            Ok(())
+        }
+        Ok(Probe::AsksForCertificate) => {
+            *asks = Some(true);
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(app = %app.id, error = %e, "upstream request failed");
+            Err(StatusCode::BAD_GATEWAY)
+        }
+    }
+}
+
+/// Starts HTTP/1.1 on an established upstream connection.
+async fn start_http(io: Box<dyn UpstreamIo>) -> Result<SendRequest<Full<Bytes>>, UpstreamError> {
+    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            tracing::debug!(error = %e, "upstream connection ended");
+        }
+    });
+    Ok(sender)
+}
+
 /// Sends on the tunnel's upstream connection, opening it first if needed.
 async fn send_upstream(
     state: &State,
@@ -304,13 +359,7 @@ async fn connect_upstream(
             return Err(e);
         }
     };
-    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
-    tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            tracing::debug!(error = %e, "upstream connection ended");
-        }
-    });
-    Ok(sender)
+    start_http(io).await
 }
 #[cfg(test)]
 mod tests {

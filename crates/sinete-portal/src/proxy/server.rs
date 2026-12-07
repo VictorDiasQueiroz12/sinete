@@ -97,6 +97,7 @@ impl Proxy {
             deps,
             client_auth,
             roots: None,
+            intermediates: Vec::new(),
             leaf_validity: Duration::from_secs(crate::config::DEFAULT_LEAF_VALIDITY_SECS),
             max_request_body: crate::config::DEFAULT_MAX_REQUEST_BODY,
             max_recorded_response_body: crate::config::DEFAULT_MAX_RECORDED_RESPONSE_BODY,
@@ -142,8 +143,10 @@ impl Proxy {
                 ClientAuth::insecure_dev(device_id, config.listen.ip().is_loopback())?
             }
         };
+        let intermediates = packs::upstream_intermediates(&config.packs)?;
         Ok(Self::builder(apps, Arc::new(ca), deps, client_auth)
             .upstream_roots(Arc::new(roots))
+            .upstream_intermediates(intermediates)
             .leaf_validity(Duration::from_secs(config.ca.leaf_validity_secs))
             .max_request_body(config.max_request_body)
             .max_recorded_response_body(config.max_recorded_response_body))

@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::RootCertStore;
+use rustls_pki_types::CertificateDer;
 use sinete_packs::apps::AppRegistry;
 
 use super::chooser::ChoiceStore;
@@ -20,6 +21,7 @@ pub struct ProxyBuilder {
     pub(super) deps: ProxyDeps,
     pub(super) client_auth: ClientAuth,
     pub(super) roots: Option<Arc<RootCertStore>>,
+    pub(super) intermediates: Vec<CertificateDer<'static>>,
     pub(super) leaf_validity: Duration,
     pub(super) max_request_body: usize,
     pub(super) max_recorded_response_body: usize,
@@ -42,6 +44,15 @@ impl ProxyBuilder {
     #[must_use]
     pub fn upstream_roots(mut self, roots: Arc<RootCertStore>) -> Self {
         self.roots = Some(roots);
+        self
+    }
+
+    /// Intermediate CA certificates added to the ones portals send when the
+    /// edge builds their chain (a pack's `[upstream_trust]`). They are not
+    /// trust anchors.
+    #[must_use]
+    pub fn upstream_intermediates(mut self, intermediates: Vec<CertificateDer<'static>>) -> Self {
+        self.intermediates = intermediates;
         self
     }
 
@@ -97,11 +108,10 @@ impl ProxyBuilder {
         let roots = self
             .roots
             .unwrap_or_else(|| Arc::new(roots::webpki_root_store()));
-        let connector = Arc::new(RustlsConnector::new(
-            Arc::clone(&provider),
-            roots,
-            self.connect_timeout,
-        ));
+        let connector = Arc::new(
+            RustlsConnector::new(Arc::clone(&provider), roots, self.connect_timeout)
+                .with_intermediates(self.intermediates),
+        );
         Proxy {
             state: Arc::new(State {
                 apps: self.apps,
