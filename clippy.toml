@@ -2,3 +2,14 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-print-in-tests = true
+
+# Google Rust Style Guide, enforced by clippy (see crates/sinete/tests/style.rs
+# for the rules that clippy cannot express).
+disallowed-types = [
+    { path = "std::rc::Rc", reason = "avoid Rc; use a borrow, or Arc where shared ownership is needed (Google Rust Style Guide)" },
+]
+disallowed-methods = [
+    { path = "std::panic::catch_unwind", reason = "do not catch panics; return a Result, or let the process fail" },
+    { path = "core::iter::Iterator::for_each", reason = "write a `for` loop instead of Iterator::for_each" },
+    { path = "std::sync::PoisonError::into_inner", reason = "never read through a poisoned mutex; fail the operation instead" },
+]

@@ -2,25 +2,19 @@
 
 use std::num::NonZeroU32;
 
-use aws_lc_rs::{
-    cipher::{self, DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey},
-    hmac,
-    iv::FixedLength,
-    pbkdf2,
-};
-use der::{
-    Decode, Reader, SliceReader, Tag, TagNumber, Tagged,
-    asn1::{AnyRef, OctetStringRef},
-    oid::ObjectIdentifier,
-};
+use aws_lc_rs::cipher::{DecryptionContext, PaddedBlockDecryptingKey, UnboundCipherKey};
+use aws_lc_rs::iv::FixedLength;
+use aws_lc_rs::{cipher, hmac, pbkdf2};
+use der::asn1::{AnyRef, OctetStringRef};
+use der::oid::ObjectIdentifier;
+use der::{Decode, Reader, SliceReader, Tag, TagNumber, Tagged};
 use ribergshamra_pkcs12::{Pkcs12Contents, PrivateKeyDer};
-use riptering::{
-    algorithm::HashAlgorithm,
-    pkcs12::{ID_IV, ID_KEY, ID_MAC, derive},
-};
+use riptering::algorithm::HashAlgorithm;
+use riptering::pkcs12::{self, ID_IV, ID_KEY, ID_MAC};
 use zeroize::Zeroizing;
 
-use super::{A1Error, IMPORT_LIMITS};
+use super::limits::IMPORT_LIMITS;
+use crate::a1::A1Error;
 
 const DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.1");
 const ENCRYPTED_DATA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.7.6");
@@ -372,7 +366,7 @@ fn kdf(
     iterations: u32,
     size: usize,
 ) -> Result<Zeroizing<Vec<u8>>, A1Error> {
-    derive(hash, diversifier, password, salt, iterations, size)
+    pkcs12::derive(hash, diversifier, password, salt, iterations, size)
         .map(Zeroizing::new)
         .map_err(|_| A1Error::InvalidBundle)
 }

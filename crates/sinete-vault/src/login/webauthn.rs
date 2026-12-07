@@ -15,15 +15,15 @@
 //! the attested credential data holds an ES256 `COSE_Key` whose point is on the
 //! curve, and nothing follows it but declared extensions.
 
-use aws_lc_rs::{
-    constant_time::verify_slices_are_equal,
-    digest::{SHA256, digest},
-    rand::{SecureRandom, SystemRandom},
-    signature::{ECDSA_P256_SHA256_ASN1, ParsedPublicKey},
-};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use aws_lc_rs::constant_time;
+use aws_lc_rs::digest::{self, SHA256};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ParsedPublicKey};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ciborium::value::Value;
 use serde::Deserialize;
+use url::Url;
 
 /// Bytes in a challenge.
 pub(crate) const CHALLENGE_LEN: usize = 32;
@@ -48,7 +48,7 @@ impl RelyingParty {
     /// The relying party of a canonical HTTPS origin: the host is the RP id.
     /// `None` when `origin` has no host.
     pub(crate) fn from_origin(origin: &str) -> Option<Self> {
-        let url = url::Url::parse(origin).ok()?;
+        let url = Url::parse(origin).ok()?;
         Some(Self {
             id: url.host_str()?.to_owned(),
             origin: origin.to_owned(),
@@ -159,12 +159,12 @@ struct ClientData {
 
 fn sha256(bytes: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    out.copy_from_slice(digest(&SHA256, bytes).as_ref());
+    out.copy_from_slice(digest::digest(&SHA256, bytes).as_ref());
     out
 }
 
 fn equal(left: &[u8], right: &[u8]) -> bool {
-    verify_slices_are_equal(left, right).is_ok()
+    constant_time::verify_slices_are_equal(left, right).is_ok()
 }
 
 fn check_client_data(

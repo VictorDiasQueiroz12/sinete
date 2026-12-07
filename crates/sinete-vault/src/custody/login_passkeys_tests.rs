@@ -7,18 +7,24 @@
     reason = "test code; the assertions never print cookies, tokens or bodies"
 )]
 
+use std::fs;
+use std::sync::Arc;
+
 use aws_lc_rs::rand;
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header},
+    http::{HeaderValue, Request, StatusCode, header},
 };
 use axum_server::tls::TlsInfo;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use rcgen::{CertificateParams, KeyPair};
 use serde_json::{Value, json};
+use sinete_keys::a1::LocalA1Vault;
 use sqlx::postgres::PgPoolOptions;
+use tokio::sync::Semaphore;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 use super::{login_http::LoginSlot, login_passkeys_http::validate_approval, tests::TestMount, *};
 

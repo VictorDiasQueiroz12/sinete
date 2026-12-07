@@ -192,10 +192,12 @@ async fn call_demo_socket(
     path: &std::path::Path,
     request: Request,
 ) -> Result<Response, ClientError> {
-    use sinete_agent::ipc::{client::IpcClient, paths::validate_macos_demo_socket};
+    use sinete_agent::ipc::client::IpcClient;
+    use sinete_agent::ipc::paths;
     use tokio::net::UnixStream;
 
-    let expected_uid = validate_macos_demo_socket(path).map_err(|_| ClientError::Unreachable)?;
+    let expected_uid =
+        paths::validate_macos_demo_socket(path).map_err(|_| ClientError::Unreachable)?;
     let stream = UnixStream::connect(path)
         .await
         .map_err(|_| ClientError::Unreachable)?;
@@ -254,6 +256,10 @@ impl FakeAgent {
         Arc::new(Self::default())
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is; the behaviour change is a separate pull request"
+    )]
     fn respond(&self, request: Request) -> Response {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match request {

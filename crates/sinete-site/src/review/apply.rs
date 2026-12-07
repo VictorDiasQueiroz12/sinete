@@ -1,23 +1,20 @@
 //! Applies a reviewed Custody proposal (an A1 usage grant or a passkey change)
 //! over the Console's private Vault channel.
 
-use sinete_core::{
-    audit::EventKind,
-    change::{ApprovedChange, ChangeKind, challenge_of},
-};
-use sinete_db::{Db, console_store::ConsoleStore};
+use sinete_core::audit::EventKind;
+use sinete_core::change::{self, ApprovedChange, ChangeKind};
+use sinete_db::Db;
+use sinete_db::console_store::ConsoleStore;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::{
-    approvals::SignedApproval,
-    auth::AuthError,
-    http::Console,
-    store::{Session, user_event},
-    user_id::UserId,
-    vault::Applied,
-    webauthn::Assertion,
-};
+use crate::approvals::SignedApproval;
+use crate::auth::AuthError;
+use crate::http::Console;
+use crate::store::{self, Session};
+use crate::user_id::UserId;
+use crate::vault::Applied;
+use crate::webauthn::Assertion;
 
 #[derive(sqlx::FromRow)]
 struct Queued {
@@ -52,7 +49,7 @@ pub(super) async fn ready_proposal(
     if queued.status == "applied" {
         return Ok(());
     }
-    let hash = challenge_of(&queued.change);
+    let hash = change::challenge_of(&queued.change);
     if queued.status != "quorum" || hash.as_slice() != queued.hash.as_slice() {
         return Err(AuthError::Conflict);
     }
@@ -121,7 +118,7 @@ pub(super) async fn ready_proposal(
     } else {
         "console.a1_usage.application_recorded"
     };
-    let event = user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
+    let event = store::user_event(EventKind::RuleChanged, actor.user_id, actor.organization_id)
         .with("action", action)
         .with("proposal_id", id.to_string())
         .with("vault_seq", sequence.to_string());

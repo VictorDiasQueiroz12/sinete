@@ -14,18 +14,16 @@
 
 use std::path::PathBuf;
 
-use sinete_core::{audit::EventKind, id::ActorId};
+use sinete_core::audit::EventKind;
+use sinete_core::id::ActorId;
 use sinete_db::custody_sso;
 use sinete_keys::a1::LoginPendingKey;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{
-    LoginError,
-    fetch::FetchGuard,
-    oidc::{OidcClient, OidcError, OidcFiles, Origin, configured},
-    session, store,
-};
+use super::fetch::FetchGuard;
+use super::oidc::{self, OidcClient, OidcError, OidcFiles, Origin};
+use super::{LoginError, session, store};
 use crate::Installation;
 
 /// Why an administrator action was refused or failed. The variants carry no
@@ -262,7 +260,7 @@ impl PolicyInputs {
         // Neither command seals a login, so the key is one nothing can reopen.
         let key = LoginPendingKey::ephemeral().map_err(|_| PolicyError::Storage)?;
         let fetch = FetchGuard::new(self.allow_private_addresses);
-        Ok(configured(&files, &origin, key, &fetch).await?)
+        Ok(oidc::configured(&files, &origin, key, &fetch).await?)
     }
 }
 

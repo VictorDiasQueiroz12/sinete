@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::change::{ApprovedChange, ChangeError, ChangeKind, challenge_of};
+use sinete_core::change::{self, ApprovedChange, ChangeError, ChangeKind};
 use sinete_core::id::ActorId;
 use sinete_core::pki::Identity;
 use sinete_core::policy::{
@@ -546,7 +546,7 @@ where
         request: Request<ApplySignedChangeRequest>,
     ) -> Result<Response<ApplySignedChangeResponse>, Status> {
         let req = request.into_inner();
-        let hash = challenge_of(&req.change);
+        let hash = change::challenge_of(&req.change);
         let settings = &self.parts.approvals;
         let change = match ApprovedChange::parse(&req.change) {
             Ok(change) => change,

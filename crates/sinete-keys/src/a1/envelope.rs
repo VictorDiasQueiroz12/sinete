@@ -1,8 +1,6 @@
-use aws_lc_rs::{
-    aead::{self, Aad, Nonce, RandomizedNonceKey},
-    digest, rand,
-    rsa::KeyPair,
-};
+use aws_lc_rs::aead::{Aad, Nonce, RandomizedNonceKey};
+use aws_lc_rs::rsa::KeyPair;
+use aws_lc_rs::{aead, digest, rand};
 use zeroize::Zeroizing;
 
 use super::{A1Error, CertificateContext, LocalA1Vault};

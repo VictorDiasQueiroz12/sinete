@@ -2,11 +2,9 @@ use axum::http::{StatusCode, header};
 use maud::{DOCTYPE, Markup, html};
 use uuid::Uuid;
 
-use crate::{
-    release_catalog::{Catalog, Platform, RELEASES_URL},
-    review,
-    store::Session,
-};
+use crate::release_catalog::{Catalog, Platform, RELEASES_URL};
+use crate::review;
+use crate::store::Session;
 
 /// The Vault's sign-in start, which the login page posts to.
 const LOGIN_PATH: &str = "/auth/oidc/login";
@@ -620,6 +618,10 @@ pub(crate) mod tests {
     ];
 
     #[test]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the guard under test panics on forbidden markup; the test asserts it does"
+    )]
     fn the_markup_guard_rejects_what_the_policy_forbids() {
         for (bad, what) in [
             ("<script>alert(1)</script>", "inline script"),

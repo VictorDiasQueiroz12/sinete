@@ -14,7 +14,7 @@ use aws_lc_rs::digest;
 use bytes::{Bytes, BytesMut};
 use hyper::body::{Body, Frame, SizeHint};
 
-use crate::recorder::{ResponseBodyRecord, ResponseRecord, SessionRecorder, hex};
+use crate::recorder::{self, ResponseBodyRecord, ResponseRecord, SessionRecorder};
 
 struct Pending {
     recorder: Arc<dyn SessionRecorder>,
@@ -71,7 +71,7 @@ impl<B> TeeBody<B> {
         let sha = self
             .hasher
             .take()
-            .map(|h| hex(h.finish().as_ref()))
+            .map(|h| recorder::hex(h.finish().as_ref()))
             .unwrap_or_default();
         let record = ResponseBodyRecord {
             response: pending.response,

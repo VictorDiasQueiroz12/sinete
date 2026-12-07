@@ -2,10 +2,8 @@
 //! vault's custody agent module. It is deliberately separate from
 //! [`crate::packs`]: the two parsers differ on purpose and are not merged.
 
-use std::{
-    collections::{HashMap, HashSet},
-    io,
-};
+use std::collections::{HashMap, HashSet};
+use std::io;
 
 use serde::Deserialize;
 

@@ -1,6 +1,7 @@
 //! Organization-scoped projections of the canonical audit ledger.
 
-use sinete_core::audit::decode::{DecodedEvent, decode as decode_event};
+use sinete_core::audit;
+use sinete_core::audit::decode::DecodedEvent;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -227,7 +228,7 @@ struct Visible {
 }
 
 fn decode(id: Uuid, payload: &[u8], organization: &str) -> Option<Visible> {
-    let event = decode_event(payload).ok()?;
+    let event = audit::decode::decode(payload).ok()?;
     if *event.id.as_uuid() != id || event.attributes.len() > MAX_ATTRIBUTES {
         return None;
     }

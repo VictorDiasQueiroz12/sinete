@@ -1,20 +1,16 @@
 //! [`PortalHandler`]: the live device flow of [`crate::portal`] behind the
 //! local protocol.
 
-use std::{
-    fmt,
-    future::Future,
-    path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard, PoisonError},
-    time::Duration,
-};
+use std::fmt;
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use secrecy::{ExposeSecret, SecretString};
-use tokio::{
-    sync::{broadcast, mpsc, oneshot},
-    task::AbortHandle,
-    time::{Instant, sleep_until},
-};
+use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::task::AbortHandle;
+use tokio::time::{self, Instant};
 
 use super::Handler;
 use crate::ipc::protocol::{
@@ -151,6 +147,10 @@ impl Handler for PortalHandler {
 }
 
 impl Shared {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is; the behaviour change is a separate pull request"
+    )]
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -252,7 +252,7 @@ impl Shared {
     }
 
     async fn expire(shared: Arc<Self>, id: u64, at: Instant) {
-        sleep_until(at).await;
+        time::sleep_until(at).await;
         let mut state = shared.lock();
         if state.session.as_ref().map(|open| open.id) != Some(id) {
             return;
@@ -299,7 +299,7 @@ impl Shared {
                 task: task.abort_handle(),
             });
         }
-        match tokio::time::timeout(BROWSER_START, started).await {
+        match time::timeout(BROWSER_START, started).await {
             Ok(Ok(Ok(credentials))) => Response::PortalOpened(ProxyCredential {
                 proxy_address: credentials.address().to_string(),
                 username: credentials.username().to_owned(),

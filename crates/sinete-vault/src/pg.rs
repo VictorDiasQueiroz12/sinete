@@ -22,8 +22,9 @@ use sinete_db::certificates::{
     CertificateError, CertificateRecord, CertificateRepo, ImportRequest, ImportSealer,
     REWRAP_BATCH, SealedCertificate,
 };
-use sinete_db::changes::{AdminStore, AppliedChange, ChangeApplyError, apply_change_with_quorum};
+use sinete_db::changes::{self, AdminStore, AppliedChange, ChangeApplyError};
 use sinete_db::ledger::LedgerStore;
+use sinete_db::policies::PolicyStoreError;
 use time::OffsetDateTime;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -31,7 +32,7 @@ use zeroize::Zeroizing;
 use crate::admin::{AdminError, CertificateAdmin, Imported};
 use crate::changes::{ChangeStore, ChangeStoreError};
 use crate::store::{CertificateStore, StoreError, StoredCertificate};
-use sinete_keys::import::{SealImportError, parse_and_seal};
+use sinete_keys::import::{self, SealImportError};
 use sinete_keys::kek::KekSlot;
 
 /// Active certificates of one organization.
@@ -153,7 +154,7 @@ impl ChangeStore for PostgresChangeStore {
         if kek.is_sealed() && matches!(change.kind, ChangeKind::CertificateImport { .. }) {
             return Err(ChangeStoreError::Sealed);
         }
-        apply_change_with_quorum(
+        changes::apply_change_with_quorum(
             &self.db,
             &self.ledger,
             &KekSealer(kek.as_ref()),
@@ -174,7 +175,7 @@ impl ChangeStore for PostgresChangeStore {
                 ChangeStoreError::Rejected("passkey no longer matches the approved change")
             }
             ChangeApplyError::InvalidRule(_)
-            | ChangeApplyError::Policy(sinete_db::policies::PolicyStoreError::Invalid(_)) => {
+            | ChangeApplyError::Policy(PolicyStoreError::Invalid(_)) => {
                 ChangeStoreError::Rejected("invalid rule")
             }
             ChangeApplyError::Certificate(CertificateError::Pkcs12(_)) => {
@@ -220,7 +221,7 @@ fn seal_for_db(
     pfx: &[u8],
     password: &SecretString,
 ) -> Result<SealedCertificate, CertificateError> {
-    let sealed = parse_and_seal(kek, pfx, password).map_err(|e| match e {
+    let sealed = import::parse_and_seal(kek, pfx, password).map_err(|e| match e {
         SealImportError::Pkcs12(p) => CertificateError::Pkcs12(p),
         SealImportError::Crypto(c) => CertificateError::Crypto(c),
     })?;

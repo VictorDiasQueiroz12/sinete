@@ -1,15 +1,12 @@
-use aws_lc_rs::{
-    digest::{SHA256, digest},
-    rand::{SecureRandom, SystemRandom},
-};
-use axum::{
-    http::{HeaderMap, HeaderValue, StatusCode, Uri, header},
-    response::{IntoResponse, Response},
-};
+use aws_lc_rs::digest::{self, SHA256};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
 use secrecy::SecretString;
 use zeroize::Zeroizing;
 
-use crate::{Config, ui::AccessPage};
+use crate::Config;
+use crate::ui::AccessPage;
 
 /// The name of the session cookie. The Vault sets it (`__Host-` prefix, so only
 /// over HTTPS); the console only reads it.
@@ -225,7 +222,7 @@ pub(crate) fn proof_hash(proof: &str) -> Result<Vec<u8>, AuthError> {
     {
         return Err(AuthError::Unauthorized);
     }
-    Ok(digest(&SHA256, proof.as_bytes()).as_ref().to_vec())
+    Ok(digest::digest(&SHA256, proof.as_bytes()).as_ref().to_vec())
 }
 
 #[cfg(test)]

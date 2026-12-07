@@ -1,10 +1,8 @@
 //! Active policy and session registrations for the browser custody console.
 
 use aws_lc_rs::digest::{Context, SHA256};
-use sinete_core::{
-    audit::{AuditEvent, EventKind},
-    id::ActorId,
-};
+use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::id::ActorId;
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 

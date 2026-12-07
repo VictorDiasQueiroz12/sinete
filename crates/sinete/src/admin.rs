@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::Args;
-use rustls_pki_types::{CertificateDer, pem::PemObject};
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
-use sinete_core::change::hex_lower;
+use sinete_core::change;
 use sinete_core::crypto::LocalKekProvider;
 use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
 use sinete_db::custody_quorum::Passkeys;
@@ -415,7 +416,7 @@ pub(super) async fn quorum_member(
     } else {
         let mut ids = Vec::with_capacity(passkeys.len());
         for text in passkeys {
-            match sinete_core::change::unhex_lower(text) {
+            match change::unhex_lower(text) {
                 Some(id) if (16..=1023).contains(&id.len()) => ids.push(id),
                 _ => bail!(
                     "--passkey takes a credential id in lowercase hex, as this command prints it"
@@ -450,10 +451,10 @@ pub(super) async fn quorum_member(
         };
         println!(
             "  id={} key_sha256={} created_at={} aaguid={} {state}",
-            hex_lower(&passkey.credential_id),
-            hex_lower(&passkey.key_sha256),
+            change::hex_lower(&passkey.credential_id),
+            change::hex_lower(&passkey.key_sha256),
             passkey.created_at,
-            hex_lower(&passkey.aaguid),
+            change::hex_lower(&passkey.aaguid),
         );
     }
     if enabled && matches!(marks, Passkeys::None) && report.passkeys.iter().any(|p| !p.counts) {

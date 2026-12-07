@@ -1,21 +1,17 @@
 //! The whole test deployment wired together: PKI, Console, portal, Edge,
 //! fake browser and an `agent.toml` that points the agent at them.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use crate::{
-    browser::{Behavior, FakeBrowser},
-    console::{Console, ConsoleSpec},
-    edge::Edge,
-    pki::{PORTAL_HOST, Pki},
-    portal::FakePortal,
-    tempdir::TempDir,
-    tokens::{DEFAULT_TTL, Tokens},
-};
+use crate::browser::{Behavior, FakeBrowser};
+use crate::console::{Console, ConsoleSpec};
+use crate::edge::Edge;
+use crate::pki::{PORTAL_HOST, Pki};
+use crate::portal::FakePortal;
+use crate::tempdir::TempDir;
+use crate::tokens::{DEFAULT_TTL, Tokens};
 
 #[allow(
     clippy::struct_excessive_bools,

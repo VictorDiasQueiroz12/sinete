@@ -15,43 +15,38 @@
 //! The handlers are ports of the console's (`sinete-site`, `oidc_routes.rs` and
 //! `http.rs`). The gateway does not route to them yet.
 
-use std::{
-    sync::{Arc, Mutex, OnceLock},
-    time::{Duration, Instant},
-};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
-use aws_lc_rs::digest::{SHA256, digest};
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    extract::{RawQuery, Request, State},
-    http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header},
-    middleware::{Next, from_fn_with_state},
-    response::{IntoResponse, Response},
-    routing::{get, post},
-};
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use aws_lc_rs::digest::{self, SHA256};
+use axum::Router;
+use axum::body::{self, Body};
+use axum::extract::{RawQuery, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use sinete_db::custody_sso;
 use sinete_keys::a1::LoginPendingKey;
 use sqlx::{PgPool, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{Custody, login_pairing_http};
-use crate::login::{
-    LoginError,
-    fetch::FetchGuard,
-    new_proof,
-    oidc::{
-        CALLBACK_PATH, Callback, FederatedIdentity, FederatedRole, Flow, OidcClient, OidcError,
-        OidcFiles, Origin, PolicySummary, PrivilegedLease, VerifiedObservation, configured,
-    },
-    pages::{self, AccessPage, ConfirmationOutcome},
-    proof_hash,
-    session::{self, CookieKind, cookie_token, set_cookie},
-    store::{self, Restriction, TakenLogin},
+use crate::login;
+use crate::login::LoginError;
+use crate::login::fetch::FetchGuard;
+use crate::login::oidc::{
+    self, CALLBACK_PATH, Callback, FederatedIdentity, FederatedRole, Flow, OidcClient, OidcError,
+    OidcFiles, Origin, PolicySummary, PrivilegedLease, VerifiedObservation,
 };
+use crate::login::pages::{self, AccessPage, ConfirmationOutcome};
+use crate::login::session::{self, CookieKind};
+use crate::login::store::{self, Restriction, TakenLogin};
 
 const LOGIN_PATH: &str = "/auth/oidc/login";
 const REAUTH_PATH: &str = "/auth/oidc/reauth";
@@ -228,7 +223,8 @@ pub(super) async fn build(
     db: &PgPool,
 ) -> Result<LoginState, SetupError> {
     let origin = Origin::parse(&setup.origin).map_err(|_| SetupError::Origin)?;
-    let mut client = configured(files, &origin, setup.pending_key.clone(), &setup.fetch).await?;
+    let mut client =
+        oidc::configured(files, &origin, setup.pending_key.clone(), &setup.fetch).await?;
     let fingerprint: [u8; 32] = client
         .registration()
         .try_into()
@@ -263,7 +259,7 @@ pub(super) fn browser_routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
         .route(REAUTH_PATH, post(reauth_start))
         .route(LOGOUT_PATH, post(logout))
         .merge(super::login_admin_http::routes())
-        .route_layer(from_fn_with_state(Arc::clone(state), guard))
+        .route_layer(middleware::from_fn_with_state(Arc::clone(state), guard))
 }
 
 /// The routes for the console peer. The caller adds the peer check and wraps
@@ -432,7 +428,7 @@ pub(super) async fn guard(
     request: Request,
     next: Next,
 ) -> Response {
-    if request.method() == axum::http::Method::POST {
+    if request.method() == Method::POST {
         let headers = request.headers();
         if !fetch_site_allows(headers) || !origin_accepts(headers, &state.origin) {
             return Failure::Forbidden.into_response();
@@ -519,10 +515,10 @@ async fn read_session(
     login: &LoginState,
     headers: &HeaderMap,
 ) -> Result<Option<store::Session>, Failure> {
-    let Some(token) = cookie_token(headers, CookieKind::Session) else {
+    let Some(token) = session::cookie_token(headers, CookieKind::Session) else {
         return Ok(None);
     };
-    let hash = proof_hash(&token)?;
+    let hash = login::proof_hash(&token)?;
     let mut tx = state.db.begin().await?;
     let found = session::resolve(&mut tx, &login.client, login.origin.as_str(), &hash).await?;
     tx.commit().await?;
@@ -569,9 +565,9 @@ async fn start(state: &Custody, login: &LoginState, flow: Flow) -> Result<Respon
     let request = client
         .begin(false, require_fresh_auth)
         .map_err(|_| Failure::Internal)?;
-    let browser = new_proof()?;
+    let browser = login::new_proof()?;
     let sealed = client
-        .seal_pending(&request.pending, &proof_hash(&browser)?, flow)
+        .seal_pending(&request.pending, &login::proof_hash(&browser)?, flow)
         .map_err(|_| Failure::Internal)?;
     let expires_at = i64::try_from(request.pending.expires_at()).map_err(|_| Failure::Internal)?;
     let reauth = match flow {
@@ -581,11 +577,11 @@ async fn start(state: &Custody, login: &LoginState, flow: Flow) -> Result<Respon
     let mut response = pages::oidc_continue(request.location.expose_secret()).into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
-        set_cookie(CookieKind::Oidc, Some(&browser))?,
+        session::set_cookie(CookieKind::Oidc, Some(&browser))?,
     );
     store::save_pending(
         &mut tx,
-        digest(&SHA256, request.pending.state().as_bytes()).as_ref(),
+        digest::digest(&SHA256, request.pending.state().as_bytes()).as_ref(),
         &browser,
         None,
         reauth,
@@ -604,7 +600,8 @@ async fn callback(
 ) -> Result<Response, Failure> {
     let login = login_state(&state).ok_or(Failure::Unavailable)?;
     let client = &login.client;
-    let browser = cookie_token(&headers, CookieKind::Oidc).ok_or(Failure::OidcAttemptExpired)?;
+    let browser =
+        session::cookie_token(&headers, CookieKind::Oidc).ok_or(Failure::OidcAttemptExpired)?;
     let callback = Callback::parse(query.as_deref().ok_or(Failure::OidcFailed)?)
         .map_err(|_| Failure::OidcFailed)?;
     let mut tx = state.db.begin().await?;
@@ -613,7 +610,7 @@ async fn callback(
     // gone for a replay, and for any other browser it never matched.
     let taken = store::take_pending(
         &mut tx,
-        digest(&SHA256, callback.state().as_bytes()).as_ref(),
+        digest::digest(&SHA256, callback.state().as_bytes()).as_ref(),
         &browser,
         client.registration(),
     )
@@ -626,9 +623,10 @@ async fn callback(
 
     let result = complete(&state, login, &browser, taken, callback).await;
     let mut response = result.into_response();
-    response
-        .headers_mut()
-        .append(header::SET_COOKIE, set_cookie(CookieKind::Oidc, None)?);
+    response.headers_mut().append(
+        header::SET_COOKIE,
+        session::set_cookie(CookieKind::Oidc, None)?,
+    );
     Ok(response)
 }
 
@@ -658,7 +656,12 @@ async fn complete(
         .ok_or(Failure::Forbidden)?;
     let uri = format!("{}{CALLBACK_PATH}", login.origin.as_str());
     let pending = client
-        .open_pending(callback.state(), &proof_hash(browser)?, flow, taken.pending)
+        .open_pending(
+            callback.state(),
+            &login::proof_hash(browser)?,
+            flow,
+            taken.pending,
+        )
         .map_err(|error| callback_error(&error, false))?;
     let requested_at = pending.requested_at();
     let confirming_user = match flow {
@@ -703,7 +706,7 @@ async fn finish(
     let mut tx = state.db.begin().await?;
     store::require_current(&mut tx, client.registration()).await?;
     let response = if let Some(previous) = reauth_session {
-        let proof = new_proof()?;
+        let proof = login::new_proof()?;
         let rotation = store::rotate_session(
             &mut tx,
             login.origin.as_str(),
@@ -729,7 +732,7 @@ async fn finish(
         let mut response = (status, pages::reauth_result(outcome)).into_response();
         response.headers_mut().append(
             header::SET_COOKIE,
-            set_cookie(CookieKind::Session, Some(&proof))?,
+            session::set_cookie(CookieKind::Session, Some(&proof))?,
         );
         response
     } else {
@@ -749,11 +752,11 @@ async fn sign_in(
     let (user, organization) =
         store::provision_sso_account(tx, login.origin.as_str(), &admin.organization, identity)
             .await?;
-    let proof = new_proof()?;
+    let proof = login::new_proof()?;
     let mut response = pages::oidc_success().into_response();
     response.headers_mut().append(
         header::SET_COOKIE,
-        set_cookie(CookieKind::Session, Some(&proof))?,
+        session::set_cookie(CookieKind::Session, Some(&proof))?,
     );
     let id = store::issue_session(tx, client.registration(), identity, user, &proof).await?;
     store::record_session(tx, identity.role, user, organization, id, None).await?;
@@ -887,14 +890,14 @@ async fn logout(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Respon
         Err(failure) => failure.into_response(),
     };
     // The cookie is cleared whatever the outcome, as the console does.
-    if let Ok(cleared) = set_cookie(CookieKind::Session, None) {
+    if let Ok(cleared) = session::set_cookie(CookieKind::Session, None) {
         response.headers_mut().append(header::SET_COOKIE, cleared);
     }
     response
 }
 
 async fn end_session(state: &Custody, headers: &HeaderMap) -> Result<(), Failure> {
-    let Some(token) = cookie_token(headers, CookieKind::Session) else {
+    let Some(token) = session::cookie_token(headers, CookieKind::Session) else {
         return Ok(());
     };
     let origin = state.origin.to_str().map_err(|_| Failure::Internal)?;
@@ -992,7 +995,7 @@ async fn parse_session_request(headers: &HeaderMap, body: Body) -> Result<Lookup
     if !json {
         return Err(InternalError::InvalidRequest);
     }
-    let bytes = to_bytes(body, MAX_INTERNAL_BODY)
+    let bytes = body::to_bytes(body, MAX_INTERNAL_BODY)
         .await
         .map_err(|_| InternalError::InvalidRequest)?;
     let request: SessionRequest =
@@ -1069,7 +1072,7 @@ impl From<session::Access> for ActiveBody {
             local: access.local,
             may_elevate: access.may_elevate,
             may_elevate_admin: access.may_elevate_admin,
-            server_now: time::OffsetDateTime::now_utc().unix_timestamp(),
+            server_now: OffsetDateTime::now_utc().unix_timestamp(),
         }
     }
 }
@@ -1266,7 +1269,9 @@ mod tests {
             let response = callback_error(&error, confirming).into_response();
             assert_eq!(response.status(), status);
             assert!(!response.headers().contains_key(header::SET_COOKIE));
-            let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+            let body = body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
             let html = std::str::from_utf8(&body).unwrap();
             assert!(html.contains(title), "{title}");
             assert!(html.contains(&format!("href=\"{target}\"")), "{title}");
@@ -1281,7 +1286,9 @@ mod tests {
         let response = demotion_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
         assert!(!response.headers().contains_key(header::SET_COOKIE));
-        let body = to_bytes(response.into_body(), 64 * 1024).await.unwrap();
+        let body = body::to_bytes(response.into_body(), 64 * 1024)
+            .await
+            .unwrap();
         let html = std::str::from_utf8(&body).unwrap();
         assert!(html.contains("Seu papel mudou"));
         assert!(html.contains("href=\"/\""));
@@ -1350,7 +1357,7 @@ mod tests {
 
     #[test]
     fn the_session_request_is_strict_about_shape() {
-        let proof = URL_SAFE_NO_PAD.encode(digest(&SHA256, b"cookie").as_ref());
+        let proof = URL_SAFE_NO_PAD.encode(digest::digest(&SHA256, b"cookie").as_ref());
         let good = format!(
             r#"{{"proof":"{proof}","origin":"https://console.example.test","kind":"session"}}"#
         );
@@ -1435,7 +1442,7 @@ mod tests {
             let response = error.into_response();
             assert_eq!(response.status(), status);
             assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
-            let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+            let bytes = body::to_bytes(response.into_body(), 1024).await.unwrap();
             assert_eq!(bytes.as_ref(), body.as_bytes());
         }
     }

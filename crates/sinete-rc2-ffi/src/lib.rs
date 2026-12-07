@@ -1,10 +1,8 @@
 //! RC2-40 compatibility for authenticated legacy PKCS#12 imports.
 
-use std::{
-    ffi::c_int,
-    fmt,
-    ptr::{NonNull, null, null_mut},
-};
+use std::ffi::c_int;
+use std::fmt;
+use std::ptr::{NonNull, null, null_mut};
 
 use aws_lc_sys as lc;
 use zeroize::{Zeroize as _, Zeroizing};
