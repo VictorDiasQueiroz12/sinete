@@ -24,7 +24,7 @@ use tokio::{
     process::Command,
     sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
-    time::{Instant, sleep, sleep_until, timeout_at},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use url::Url;
 use zeroize::Zeroizing;
@@ -41,6 +41,9 @@ const PROFILE_REMOVAL: Duration = Duration::from_secs(5);
 /// How long the removed profile must stay gone before [`Profile::remove`]
 /// trusts that no helper process writes to it any more.
 const PROFILE_SETTLE: Duration = Duration::from_millis(500);
+/// How long the end of a session waits for `taskkill` to end the browser's
+/// process tree.
+const TREE_KILL: Duration = Duration::from_secs(5);
 /// How often [`Profile::remove`] looks at the profile.
 const PROFILE_POLL: Duration = Duration::from_millis(50);
 /// User name of the loopback proxy's Basic credentials.
@@ -133,7 +136,7 @@ pub(super) async fn serve(
         result = relay(&listener, edge, auth, notify, cancelled) => result,
     };
     drop(cancel);
-    tree.kill();
+    tree.stop().await;
     let _ = browser.kill().await;
     profile.remove().await;
     result
@@ -147,6 +150,17 @@ pub(super) async fn serve(
 struct Tree(Option<u32>);
 
 impl Tree {
+    /// Ends the tree off the async worker, waiting at most [`TREE_KILL`]
+    /// for `taskkill`.
+    async fn stop(&mut self) {
+        let Some(pid) = self.0.take() else { return };
+        let task = tokio::task::spawn_blocking(move || kill_tree(pid));
+        if timeout(TREE_KILL, task).await.is_err() {
+            tracing::warn!(pid, "taskkill did not finish; the browser may still run");
+        }
+    }
+
+    /// The same, blocking: for [`Drop`], where nothing can be awaited.
     fn kill(&mut self) {
         if let Some(pid) = self.0.take() {
             kill_tree(pid);
@@ -160,17 +174,31 @@ impl Drop for Tree {
     }
 }
 
+/// The `taskkill` that ends `pid` and every process it started. It is a
+/// console program and the agent runs inside a GUI program, so it is
+/// created without a console window (`CREATE_NO_WINDOW`); the standard
+/// library offers no way to read creation flags back, so only the
+/// arguments are tested.
 #[cfg(windows)]
-fn kill_tree(pid: u32) {
+fn taskkill_command(pid: u32) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let root = std::env::var_os("SystemRoot")
         .filter(|root| !root.is_empty())
         .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let _ = std::process::Command::new(root.join("System32").join("taskkill.exe"))
+    let mut command = std::process::Command::new(root.join("System32").join("taskkill.exe"));
+    command
         .args(["/PID", pid.to_string().as_str(), "/T", "/F"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status();
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let _ = taskkill_command(pid).status();
 }
 
 #[cfg(not(windows))]
@@ -230,6 +258,12 @@ impl Profile {
                 return;
             }
             if now >= until {
+                if fs::symlink_metadata(&self.0).is_ok() {
+                    tracing::warn!(
+                        profile = %self.0.display(),
+                        "the browser profile could not be removed"
+                    );
+                }
                 return;
             }
             sleep(PROFILE_POLL).await;
@@ -448,6 +482,20 @@ mod tests {
 
     use super::*;
     use crate::portal::Session;
+
+    #[cfg(windows)]
+    #[test]
+    fn taskkill_ends_the_given_process_and_its_children_by_absolute_path() {
+        let command = taskkill_command(4242);
+        let program = Path::new(command.get_program());
+        assert!(program.is_absolute(), "{program:?}");
+        assert!(program.ends_with(r"System32\taskkill.exe"), "{program:?}");
+        let arguments: Vec<_> = command
+            .get_args()
+            .map(|argument| argument.to_str().unwrap())
+            .collect();
+        assert_eq!(arguments, ["/PID", "4242", "/T", "/F"]);
+    }
 
     #[test]
     fn a_verbatim_drive_path_becomes_a_plain_one_and_nothing_else_changes() {
