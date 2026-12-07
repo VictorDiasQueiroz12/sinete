@@ -5411,6 +5411,10 @@ dependencies = [
 [[package]]
 name = "sinete-ksp"
 version = "0.1.0-alpha.8"
+dependencies = [
+ "aws-lc-rs",
+ "zeroize",
+]
 
 [[package]]
 name = "sinete-packs"
