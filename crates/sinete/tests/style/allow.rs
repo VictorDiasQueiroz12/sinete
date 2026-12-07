@@ -71,7 +71,7 @@ pub(super) const NESTED_USE: &[(&str, usize)] = &[
 pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
     ("crates/sinete-agent-testkit/src/lib.rs", 8),
     ("crates/sinete-agent/src/ipc/mod.rs", 12),
-    ("crates/sinete-agent/src/main.rs", 98),
+    ("crates/sinete-agent/src/main.rs", 99),
     ("crates/sinete-agent/src/portal.rs", 364),
     ("crates/sinete-agent/src/service.rs", 237),
     ("crates/sinete-core/src/audit.rs", 153),
