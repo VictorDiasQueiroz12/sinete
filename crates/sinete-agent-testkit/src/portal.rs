@@ -80,6 +80,10 @@ impl FakePortal {
         self.lock().clone()
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is; the behaviour change is a separate pull request"
+    )]
     fn lock(&self) -> MutexGuard<'_, Vec<PortalRequest>> {
         self.state
             .requests

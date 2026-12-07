@@ -254,6 +254,10 @@ impl FakeAgent {
         Arc::new(Self::default())
     }
 
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "poisoned-mutex read kept as is; the behaviour change is a separate pull request"
+    )]
     fn respond(&self, request: Request) -> Response {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         match request {
