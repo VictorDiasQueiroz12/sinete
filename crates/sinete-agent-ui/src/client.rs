@@ -20,9 +20,9 @@ use sinete_agent::ipc::protocol::{
     ErrorInfo, Event, Notice, NoticeLevel, NoticeList, PickRequest, PickRequestId, ProgramInfo,
     Request, Response, StatusInfo, UsageEntry, UsageReport, UserInfo,
 };
-use sinete_agent::portal::Portal;
+use sinete_agent::portal::{Availability, Portal};
 use sinete_agent::service::{Handler, PortalHandler};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 /// Future returned by [`AgentClient::call`].
 pub(crate) type CallFuture = Pin<Box<dyn Future<Output = Result<Response, ClientError>> + Send>>;
@@ -46,6 +46,13 @@ pub(crate) enum ClientError {
 pub(crate) trait AgentClient: Send + Sync + 'static {
     /// Sends `request` and resolves to the service's response.
     fn call(&self, request: Request) -> CallFuture;
+
+    /// Chooses which of the available portals the next
+    /// [`Request::OpenPortal`] opens. `false` if the agent has no such
+    /// portal now (the demonstration has none).
+    fn select_portal(&self, _id: &str) -> bool {
+        false
+    }
 }
 
 /// Events kept for a slow app before the oldest are skipped.
@@ -75,11 +82,31 @@ impl LocalAgent {
     }
 }
 
+impl LocalAgent {
+    /// What the Sinete offers this person, for an iced subscription
+    /// ([`availability`]).
+    pub(crate) fn availability_feed(&self) -> AvailabilityFeed {
+        AvailabilityFeed {
+            id: next_feed_id(),
+            receiver: self.handler.availability(),
+        }
+    }
+}
+
 impl AgentClient for LocalAgent {
     fn call(&self, request: Request) -> CallFuture {
         let handler = Arc::clone(&self.handler);
         Box::pin(async move { Ok(handler.handle(request).await) })
     }
+
+    fn select_portal(&self, id: &str) -> bool {
+        self.handler.select_portal(id)
+    }
+}
+
+fn next_feed_id() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The events of one [`LocalAgent`], for an iced subscription
@@ -93,9 +120,8 @@ pub(crate) struct EventFeed {
 
 impl EventFeed {
     fn new(events: broadcast::Sender<Event>) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         Self {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
+            id: next_feed_id(),
             events,
         }
     }
@@ -120,6 +146,37 @@ pub(crate) fn events(feed: &EventFeed) -> impl Stream<Item = Event> + Send + use
                 Err(broadcast::error::RecvError::Closed) => return None,
             }
         }
+    })
+}
+
+/// What the Sinete offers this person on this computer, as one
+/// [`LocalAgent`] learns it. Like [`EventFeed`], two feeds are the same
+/// subscription only if they come from the same agent.
+#[derive(Debug, Clone)]
+pub(crate) struct AvailabilityFeed {
+    id: u64,
+    receiver: watch::Receiver<Option<Availability>>,
+}
+
+impl Hash for AvailabilityFeed {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.id.hash(state);
+    }
+}
+
+/// The current answer first, then each change, in order. `None` means the
+/// agent has no answer for the current session (a new pairing, or the
+/// session ended). The stream ends with the agent.
+pub(crate) fn availability(
+    feed: &AvailabilityFeed,
+) -> impl Stream<Item = Option<Availability>> + Send + use<> {
+    let mut receiver = feed.receiver.clone();
+    // Report the value already there as the first change.
+    receiver.mark_changed();
+    iced::futures::stream::unfold(receiver, |mut receiver| async move {
+        receiver.changed().await.ok()?;
+        let value = receiver.borrow_and_update().clone();
+        Some((value, receiver))
     })
 }
 

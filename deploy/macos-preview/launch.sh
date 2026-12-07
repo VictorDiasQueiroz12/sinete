@@ -1,11 +1,16 @@
 #!/bin/bash
-# Sinete Preview launcher (the bundle's executable). The mode is chosen
-# explicitly, by the first argument or SINETE_PREVIEW_MODE, never guessed:
+# Sinete Preview launcher (the bundle's executable). The real device flow is
+# the default; the demonstration is chosen explicitly, by the first argument
+# or SINETE_PREVIEW_MODE:
 #
-#   SinetePreview [--demo]                demonstration (also when nothing is
-#                                         chosen): demo service + simulated app
-#   SinetePreview --real [--config FILE]  real device flow: only the app, which
-#                                         runs the agent engine itself
+#   SinetePreview [--real] [APP ARGS]     real device flow (also when nothing is
+#                                         chosen): only the app, which runs the
+#                                         agent engine itself. The person types
+#                                         the address of their Sinete in it;
+#                                         APP ARGS go to the app, for example
+#                                         --data-dir FOLDER
+#   SinetePreview --demo                  demonstration: demo service + app
+#                                         with simulated data
 #   SINETE_PREVIEW_MODE=demo|real         the same, for `open --env`
 #
 # When both are given they must agree.
@@ -40,11 +45,12 @@ case "${1:-}" in
         shift
         ;;
 esac
-mode=${mode:-demo}
+mode=${mode:-real}
 
 if [[ "$mode" == real ]]; then
-    # The app reads the per-user profile (or --config) and runs the agent
-    # engine in its own process. No demo service and no demo socket.
+    # The app keeps what it learns in the per-user data folder (or
+    # --data-dir) and runs the agent engine in its own process. No demo
+    # service and no demo socket.
     exec "$bundle_bin/sinete-agent-ui" "$@"
 fi
 if [[ $# -ne 0 ]]; then
