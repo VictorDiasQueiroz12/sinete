@@ -167,7 +167,9 @@ impl Portal {
             parsed.scheme() == "https" && parsed.host_str() == Some(host) && parsed.as_str() == url
         });
         let authorities_ok = authorities.len() <= MAX_AUTHORITIES
-            && authorities.iter().all(|authority| valid_authority(authority));
+            && authorities
+                .iter()
+                .all(|authority| valid_authority(authority));
         (id_ok && name_ok && url_ok && authorities_ok).then(|| Self {
             id,
             name: name.to_owned(),
@@ -190,7 +192,9 @@ fn valid_authority(authority: &str) -> bool {
                             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
                         })
                 })
-                && !host.bytes().all(|byte| byte.is_ascii_digit() || byte == b'.')
+                && !host
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || byte == b'.')
         })
 }
 

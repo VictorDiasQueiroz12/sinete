@@ -603,6 +603,7 @@ mod tests {
             session: Session {
                 token: Arc::new(String::from("sat.unused").into()),
                 until: tokio::time::Instant::now() + Duration::from_secs(60),
+                device_id: String::from("pc-test-1"),
             },
         }
     }

@@ -534,9 +534,10 @@ async fn the_authorities_of_a_portal_reach_the_agent() {
         .await
         .unwrap();
     let mut entry = PortalEntry::fake("a", "Portal A");
-    entry
-        .authorities
-        .extend(["login.portal.test:443".to_owned(), "captcha.third.test:443".to_owned()]);
+    entry.authorities.extend([
+        "login.portal.test:443".to_owned(),
+        "captcha.third.test:443".to_owned(),
+    ]);
     let sent = entry.authorities.clone();
     lab.console.set_portals(vec![entry]);
     let Availability::Portals(portals) = portal.portals(&session, &sink).await.unwrap() else {

@@ -66,6 +66,7 @@ impl PortalHosts {
     /// Fails on a malformed pack, a bad id or host, a duplicate, or a
     /// selected id the pack does not have. The last two say so: the message
     /// names `application_ids`.
+    #[allow(clippy::too_many_lines)]
     pub fn parse(input: &str, application_ids: Option<&[String]>) -> io::Result<Self> {
         let invalid = || {
             io::Error::new(

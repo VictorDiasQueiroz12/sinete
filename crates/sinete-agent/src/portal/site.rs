@@ -672,6 +672,7 @@ mod tests {
                     id: (*id).into(),
                     name: (*name).into(),
                     url: (*url).into(),
+                    authorities: Vec::new(),
                 })
                 .collect(),
         };
