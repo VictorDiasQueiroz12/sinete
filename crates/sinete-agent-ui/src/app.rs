@@ -531,10 +531,14 @@ impl App {
             }
             Event::SessionEnded { reason } => self.session_ended(reason),
             // The live agent has no certificate choices, notices or pause;
-            // the status poll carries them for other agents.
-            Event::PickCertificate(_) | Event::Notice(_) | Event::PausedChanged { .. } => {
-                Task::none()
-            }
+            // the status poll carries them for other agents. The native
+            // store's events are shown by the screens of the native slice.
+            Event::PickCertificate(_)
+            | Event::Notice(_)
+            | Event::PausedChanged { .. }
+            | Event::NativeChanged(_)
+            | Event::ConfirmUse(_)
+            | Event::ConfirmUseClosed { .. } => Task::none(),
         }
     }
 
@@ -546,7 +550,7 @@ impl App {
                 self.login_deadline = None;
                 Task::none()
             }
-            SessionEndReason::Expired | SessionEndReason::Invalid => {
+            SessionEndReason::Expired | SessionEndReason::Invalid | SessionEndReason::SignedOut => {
                 self.session = None;
                 self.login = Login::Idle;
                 self.login_deadline = None;
@@ -808,7 +812,7 @@ impl App {
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
             // An unsolicited answer is dropped.
-            (_, Response::Ack) => Task::none(),
+            (_, Response::Native(_) | Response::Ack) => Task::none(),
             (call, Response::Error(error)) => self.on_call_error(call, &error),
         }
     }
@@ -998,10 +1002,12 @@ impl App {
     /// user, if anything is to be said.
     pub(crate) fn ended_text(&self) -> Option<&'static str> {
         let s = self.strings();
-        self.ended.map(|reason| match reason {
-            SessionEndReason::PairingFailed => s.ended_pairing,
-            SessionEndReason::Expired => s.ended_expired,
-            SessionEndReason::Invalid => s.ended_invalid,
+        self.ended.and_then(|reason| match reason {
+            SessionEndReason::PairingFailed => Some(s.ended_pairing),
+            SessionEndReason::Expired => Some(s.ended_expired),
+            SessionEndReason::Invalid => Some(s.ended_invalid),
+            // The person did it: nothing to explain.
+            SessionEndReason::SignedOut => None,
         })
     }
 

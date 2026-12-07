@@ -7,9 +7,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use url::Url;
 
 use super::key::Store;
+use super::native::NativeClient;
 use super::pair::{self, Begin};
 use super::site::{self, Address, Settings};
-use super::{Error, EventSender, Pairing};
+use super::{Error, EventSender, Pairing, Session};
 
 /// What the pairing and the engine share: the address, the folder and the
 /// settings in force.
@@ -176,6 +177,25 @@ impl Portal {
             events,
         )
         .await
+    }
+
+    /// The client of the native routes for `session`: the certificate list
+    /// and the signature, each request carrying the session and a proof by
+    /// this computer's device key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::NotPaired`] if there is no device key, [`Error::Store`] or
+    /// [`Error::DeviceIdentity`] if it cannot be read.
+    pub fn native(&self, session: &Session) -> Result<NativeClient, Error> {
+        let key = self.shared.store.read_key()?.ok_or(Error::NotPaired)?;
+        Ok(NativeClient::new(
+            self.client.clone(),
+            self.shared.address.native_certificates()?,
+            self.shared.address.native_sign()?,
+            session.clone(),
+            key,
+        ))
     }
 
     /// Drops the Sinete's stored settings, so that the next pairing fetches

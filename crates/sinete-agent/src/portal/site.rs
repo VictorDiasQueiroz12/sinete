@@ -116,6 +116,16 @@ impl Address {
     pub(super) fn reauth(&self) -> Result<Url, Error> {
         self.join(REAUTH_PATH)
     }
+
+    /// The machine route that lists the certificates for the native store.
+    pub(super) fn native_certificates(&self) -> Result<Url, Error> {
+        self.join(super::native::CERTIFICATES_PATH)
+    }
+
+    /// The machine route that signs one digest for the native store.
+    pub(super) fn native_sign(&self) -> Result<Url, Error> {
+        self.join(super::native::SIGN_PATH)
+    }
 }
 
 /// The default folder for the agent's per-Sinete folders.
