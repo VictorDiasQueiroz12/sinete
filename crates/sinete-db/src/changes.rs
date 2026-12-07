@@ -20,12 +20,11 @@
 
 use secrecy::SecretString;
 use sinete_core::audit::{AuditEvent, EventKind};
-use sinete_core::change::{A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange};
+use sinete_core::change::{ApprovedChange, ChangeKind, PasskeyChange};
 use sinete_core::id::ActorId;
 use sinete_core::policy::{self, PolicyError};
 use sinete_core::webauthn::{AdminCredential, VerifiedApproval};
 use sqlx::{PgConnection, Postgres, Transaction};
-use uuid::Uuid;
 
 use crate::Db;
 use crate::certificates;
@@ -57,9 +56,6 @@ pub enum ChangeApplyError {
         /// Version the change is based on.
         base: u64,
     },
-    /// The requested custody grant no longer refers to an applicable scope or revision.
-    #[error("custody certificate usage scope or revision changed")]
-    StaleA1Usage,
     /// The passkey change no longer applies: the credential or its key is not
     /// what was approved, someone involved is no longer a quorum member, or
     /// the credential is already in the requested state.
@@ -423,11 +419,6 @@ async fn apply_effect(
             applied.certificate_id = Some(id);
         }
         ChangeKind::ContentAccess { .. } => return Err(ChangeApplyError::NotForVault),
-        ChangeKind::CustodyA1Usage(grant) => {
-            let revision = apply_a1_usage_grant(tx, org, grant, change, hash, approvals).await?;
-            applied.policy_version = Some(revision);
-            event = a1_usage_event(event, grant, revision);
-        }
         ChangeKind::PasskeyEnrol(passkey) | ChangeKind::PasskeyRemove(passkey) => {
             let enrol = matches!(change.kind, ChangeKind::PasskeyEnrol(_));
             apply_passkey_change(tx, org, passkey, enrol, change, approvals, required).await?;
@@ -488,58 +479,6 @@ async fn apply_passkey_change(
     } else {
         Err(ChangeApplyError::StalePasskey)
     }
-}
-
-fn a1_usage_event(event: AuditEvent, grant: &A1UsageChange, revision: u64) -> AuditEvent {
-    let action = if grant.active {
-        "vault.a1_usage.published"
-    } else {
-        "vault.a1_usage.withdrawn"
-    };
-    event
-        .with("action", action)
-        .with("organization_id", grant.organization_id.to_string())
-        .with("certificate_id", grant.certificate_id.to_string())
-        .with("version_id", grant.version_id.to_string())
-        .with("user_id", grant.user_id.to_string())
-        .with("application_id", grant.application_id.as_str())
-        .with("confirmation", grant.confirmation.name())
-        .with("revision", revision.to_string())
-}
-
-async fn apply_a1_usage_grant(
-    tx: &mut Transaction<'_, Postgres>,
-    workspace_org: &str,
-    grant: &A1UsageChange,
-    change: &ApprovedChange,
-    hash: &[u8; 32],
-    approvals: &[VerifiedApproval],
-) -> Result<u64, ChangeApplyError> {
-    let base_revision =
-        i64::try_from(grant.base_revision).map_err(|_| ChangeApplyError::StaleA1Usage)?;
-    let proposal_id =
-        Uuid::parse_str(&change.proposal_id).map_err(|_| ChangeApplyError::StaleA1Usage)?;
-    let revision: Option<i64> = sqlx::query_scalar(
-        "SELECT custody.apply_a1_usage_grant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
-    )
-    .bind(workspace_org)
-    .bind(grant.organization_id)
-    .bind(grant.user_id)
-    .bind(grant.certificate_id)
-    .bind(grant.version_id)
-    .bind(&grant.application_id)
-    .bind(grant.confirmation.name())
-    .bind(grant.active)
-    .bind(base_revision)
-    .bind(proposal_id)
-    .bind(hash.as_slice())
-    .bind(&change.proposed_by)
-    .bind(approvers(approvals))
-    .fetch_one(&mut **tx)
-    .await?;
-    revision
-        .and_then(|number| u64::try_from(number).ok())
-        .ok_or(ChangeApplyError::StaleA1Usage)
 }
 
 fn approvers(approvals: &[VerifiedApproval]) -> Vec<String> {

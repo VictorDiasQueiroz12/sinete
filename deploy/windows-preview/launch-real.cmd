@@ -1,6 +1,8 @@
 @echo off
-rem Starts the Sinete agent on the real profile (%APPDATA%\Sinete\agent.toml).
-rem Extra arguments go to the app, for example: --config C:\path\agent.toml
+rem Starts the Sinete agent on the real device flow: the person types the
+rem address of their Sinete in the app. What the app learns is kept in
+rem %APPDATA%\Sinete.
+rem Extra arguments go to the app, for example: --data-dir C:\path\to\folder
 rem The app is a window program: "start /wait" keeps this script until it
 rem closes so that its exit code is known.
 start "" /wait "%~dp0sinete-agent-ui.exe" %*

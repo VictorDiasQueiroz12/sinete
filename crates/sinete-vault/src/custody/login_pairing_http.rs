@@ -735,12 +735,7 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
                 Some(reviewed) => {
                     // The confirmation is the answer to this request and to
                     // nothing else: no part of the pairing goes into an address.
-                    let page = pages::device_review(
-                        &session.id.to_string(),
-                        &reviewed.pair_id.to_string(),
-                        &reviewed.device_id,
-                        &pairing::canonical_code(code)?,
-                    );
+                    let page = confirmation(session.id, &reviewed, code)?;
                     tx.commit().await?;
                     let mut response = (StatusCode::OK, page).into_response();
                     response.extensions_mut().insert(FormPage);
@@ -779,6 +774,26 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
     };
     tx.commit().await?;
     Ok(back_to_the_page(&query))
+}
+
+/// The confirmation page for a reviewed pairing and the code the person typed.
+fn confirmation(
+    session: Uuid,
+    reviewed: &pairing::Reviewed,
+    code: &str,
+) -> Result<maud::Markup, Refusal> {
+    Ok(pages::device_review(
+        &session.to_string(),
+        &reviewed.pair_id.to_string(),
+        &pages::ReviewedDevice {
+            device_id: &reviewed.device_id,
+            name: &reviewed.name,
+            os: &reviewed.os,
+            remote_addr: reviewed.remote_addr.as_deref(),
+            requested_at: reviewed.requested_at,
+        },
+        &pairing::canonical_code(code)?,
+    ))
 }
 
 /// Marks the response that is the confirmation page, so that [`form_headers`]

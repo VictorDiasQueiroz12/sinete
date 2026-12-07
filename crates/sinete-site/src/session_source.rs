@@ -157,6 +157,34 @@ pub(crate) struct DeviceList {
     pub(crate) devices: Vec<String>,
     /// Device ids with an approved pairing no machine redeemed yet.
     pub(crate) pending: Vec<String>,
+    /// Whether the session holds the administrator role now. Only then are
+    /// `waiting` and `released` filled.
+    pub(crate) administrator: bool,
+    /// Computers whose code a person confirmed and nobody released.
+    pub(crate) waiting: Vec<OrgDevice>,
+    /// Computers an administrator released and nobody revoked.
+    pub(crate) released: Vec<OrgDevice>,
+}
+
+/// A computer of the organization, as the administrator's lists show it.
+///
+/// `name`, `os`, `remote_addr` and `confirmed_by` are text the agent or a
+/// person chose: the page escapes them.
+#[derive(Deserialize)]
+pub(crate) struct OrgDevice {
+    /// The device id the Vault derived from the computer's key.
+    pub(crate) device_id: String,
+    /// The computer's name, as the agent sent it.
+    pub(crate) name: String,
+    /// The operating system, as the agent sent it.
+    pub(crate) os: String,
+    /// The address the Vault's gateway saw, if any.
+    pub(crate) remote_addr: Option<String>,
+    /// Unix seconds: the last confirmation of a code while it waited, or its
+    /// release.
+    pub(crate) at: i64,
+    /// The display name of the person who first confirmed the code.
+    pub(crate) confirmed_by: String,
 }
 
 #[derive(Serialize)]
@@ -173,6 +201,12 @@ struct DevicesReply {
     devices: Vec<String>,
     #[serde(default)]
     pending: Vec<String>,
+    #[serde(default)]
+    administrator: bool,
+    #[serde(default)]
+    waiting: Vec<OrgDevice>,
+    #[serde(default)]
+    released: Vec<OrgDevice>,
 }
 
 #[derive(Serialize)]
@@ -396,6 +430,9 @@ impl VaultSessions {
             WireStatus::Active => Some(DeviceList {
                 devices: reply.devices,
                 pending: reply.pending,
+                administrator: reply.administrator,
+                waiting: reply.waiting,
+                released: reply.released,
             }),
         })
     }

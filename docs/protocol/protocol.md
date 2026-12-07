@@ -167,8 +167,9 @@ Status: Stable enough to prototype.
   byte string carries the tenant id as a field (sections 7.3 and 7.8), so an
   approval for one tenant cannot be applied to another. Today the change
   kinds `rule.set` and `certificate.import` have no tenant field
-  (`crates/sinete-core/src/change.rs:20-34`) and `custody.a1_usage.set` has
-  only `organization_id`; the new field is work.
+  (`crates/sinete-core/src/change.rs:20-34`); the new field is work. (The
+  `custody.a1_usage.set` kind no longer exists: usage rules are published
+  by one administrator, section 7.2.)
 - WebAuthn. `rp_id` must equal the tenant host. A parent domain shared with
   sibling tenants is refused.
 - Cookies never authenticate an API or tunnel call. Those endpoints ignore
@@ -590,12 +591,34 @@ the exposed part or a pending change in clear.
 | Get rule | `GET /api/admin/rules/{id}` | Same |
 | Propose rule change | `POST /api/admin/rules/{id}/changes` | `rule.set` (`crates/sinete-vault/src/service.rs:18-30`) |
 | Usage rules for a certificate | `GET /api/admin/certificates/{id}/usage` | `usage.rs:188-190` (console survey) |
-| Propose usage change | `POST /api/admin/certificates/{id}/usage/changes` | `A1UsageChange` (`crates/sinete-core/src/change.rs:274`) |
+| Publish or withdraw a usage rule | `POST /api/admin/certificates/{id}/usage` | `POST /certificates/{id}/usage` with `operation` `publish` or `withdraw`, by one administrator, at once |
 
 Rules are Cedar policies validated against the schema before apply
 (`crates/sinete-vault/src/service.rs:18-30`, step 3). Per-user usage rules
-(`/admin/users/{id}/certificate-usage`) become `GET` and change proposals
-under `/api/admin/users/{id}/usage`.
+(`/admin/users/{id}/certificate-usage`) become `GET` and changes under
+`/api/admin/users/{id}/usage`.
+
+A usage rule names a certificate, a portal application and either one person
+or the whole organization (decisions G10 to G12):
+
+- **Whole organization.** A rule with no person means "everyone admitted to
+  this organization may use this certificate on this portal". A person who
+  signs in through the organization's SSO and is admitted is covered with no
+  per-person row; a disabled or unadmitted person, and a person of another
+  organization, are not (the agent session is refused). A person's own rule
+  keeps working next to it. Each use is a ledger event naming the actual
+  person, device, certificate version and portal.
+- **One administrator.** Publishing or withdrawing a rule needs an
+  administrator with a live administrator lease and no second approver. The
+  ledger event (`console.a1_usage.published_by_administrator` or
+  `console.a1_usage.withdrawn_by_administrator`) carries
+  `approval = administrator_without_second_approver`. The quorum is not used
+  for usage rules; it stays for passkey enrolment and the other changes of
+  section 7.3.
+- **Renewal.** The rule names the certificate, not a version. The version in
+  use at signing time is the current one and the `certificate.used` event
+  records it; a selection of an earlier version is refused. Deleting a
+  certificate deletes its rules and drafts.
 
 ### 7.3 Changes and quorum approval with WebAuthn
 

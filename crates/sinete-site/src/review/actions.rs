@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 use sinete_core::audit::EventKind;
-use sinete_core::change::{self, A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange};
+use sinete_core::change::{self, ApprovedChange, ChangeKind, PasskeyChange};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -64,11 +64,9 @@ async fn open_proposal(
     sqlx::query_as(
         "SELECT p.proposed_by, p.required, p.change_plain, p.change_sha256
          FROM public.console_proposals AS p
-         LEFT JOIN custody.a1_usage_proposals AS a1 ON a1.proposal_id = p.id
-         LEFT JOIN custody.passkey_proposals AS pk ON pk.proposal_id = p.id
+         JOIN custody.passkey_proposals AS pk ON pk.proposal_id = p.id
          JOIN public.console_users AS proposer ON proposer.id = p.proposed_by
          WHERE p.id = $1 AND proposer.org_id = $2 AND p.status = 'pending'
-           AND (a1.proposal_id IS NOT NULL OR pk.proposal_id IS NOT NULL)
            AND p.kind = 'rule-change' AND p.applies_in = 'vault' AND p.change_plain IS NOT NULL
          FOR UPDATE OF p",
     )
@@ -80,17 +78,13 @@ async fn open_proposal(
 }
 
 /// What a stored proposal asks the quorum to approve, checked against the
-/// bytes the approvals sign.
-pub(super) enum Reviewed {
-    /// Publish or withdraw an A1 usage grant.
-    Usage(A1UsageChange),
-    /// Let one passkey count toward the quorum, or stop it counting.
-    Passkey {
-        /// True to enrol, false to remove.
-        enrol: bool,
-        /// The exact passkey.
-        change: PasskeyChange,
-    },
+/// bytes the approvals sign: let one passkey count toward the quorum, or stop
+/// it counting.
+pub(super) struct Reviewed {
+    /// True to enrol, false to remove.
+    pub(super) enrol: bool,
+    /// The exact passkey.
+    pub(super) change: PasskeyChange,
 }
 
 /// The change in `canonical`, if it is exactly what proposal `proposal` by
@@ -110,36 +104,19 @@ pub(super) fn reviewed(
         return None;
     }
     match approved.kind {
-        ChangeKind::CustodyA1Usage(usage) if usage.organization_id == organization => {
-            Some(Reviewed::Usage(usage))
-        }
         ChangeKind::PasskeyEnrol(change) if change.organization_id == organization => {
-            Some(Reviewed::Passkey {
+            Some(Reviewed {
                 enrol: true,
                 change,
             })
         }
         ChangeKind::PasskeyRemove(change) if change.organization_id == organization => {
-            Some(Reviewed::Passkey {
+            Some(Reviewed {
                 enrol: false,
                 change,
             })
         }
         _ => None,
-    }
-}
-
-#[cfg(test)]
-pub(super) fn scope_matches(
-    canonical: &[u8],
-    digest: &[u8],
-    proposed_by: &str,
-    proposal: Uuid,
-    organization: Uuid,
-) -> Option<A1UsageChange> {
-    match reviewed(canonical, digest, proposed_by, proposal, organization)? {
-        Reviewed::Usage(usage) => Some(usage),
-        Reviewed::Passkey { .. } => None,
     }
 }
 
@@ -264,47 +241,50 @@ pub(super) async fn retry(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a failed fixture must fail its test")]
 mod tests {
-    use sinete_core::change::{A1UsageChange, A1UsageConfirmation, challenge_of};
+    use sinete_core::change::challenge_of;
 
     use super::*;
 
     #[test]
     fn signing_target_matches_the_exact_published_bytes_and_custody_organization() {
-        let grant = A1UsageChange {
+        let passkey = PasskeyChange {
             organization_id: Uuid::now_v7(),
             user_id: Uuid::now_v7(),
-            certificate_id: Uuid::now_v7(),
-            version_id: Uuid::now_v7(),
-            application_id: "br-icp/ecac".into(),
-            confirmation: A1UsageConfirmation::VerifiedMfa,
-            active: true,
-            base_revision: 1,
+            credential_id: vec![3; 16],
+            public_key_sha256: [4; 32],
         };
         let proposal = Uuid::now_v7();
         let proposer = "user:test-proposer";
-        let bytes = grant
-            .proposal(&proposal.to_string(), proposer)
+        let bytes = passkey
+            .enrol(&proposal.to_string(), proposer)
             .canonical_bytes();
         let hash = challenge_of(&bytes);
-        assert_eq!(
-            scope_matches(&bytes, &hash, proposer, proposal, grant.organization_id),
-            Some(grant.clone())
-        );
-        assert!(scope_matches(&bytes, &hash, proposer, proposal, Uuid::now_v7()).is_none());
-        assert!(scope_matches(&bytes, &hash, "other", proposal, grant.organization_id).is_none());
+        let found = reviewed(&bytes, &hash, proposer, proposal, passkey.organization_id).unwrap();
+        assert!(found.enrol);
+        assert_eq!(found.change, passkey);
+        assert!(reviewed(&bytes, &hash, proposer, proposal, Uuid::now_v7()).is_none());
+        assert!(reviewed(&bytes, &hash, "other", proposal, passkey.organization_id).is_none());
         assert!(
-            scope_matches(
+            reviewed(
                 &bytes,
                 &hash,
                 proposer,
                 Uuid::now_v7(),
-                grant.organization_id
+                passkey.organization_id
             )
             .is_none()
         );
         assert!(
-            scope_matches(&bytes, &[0; 32], proposer, proposal, grant.organization_id).is_none()
+            reviewed(
+                &bytes,
+                &[0; 32],
+                proposer,
+                proposal,
+                passkey.organization_id
+            )
+            .is_none()
         );
     }
 }

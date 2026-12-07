@@ -73,7 +73,7 @@ The Vault resolves the session, checks the registration and reads the lists in o
 
 `POST /devices` is served by the Vault from slice L9, with the page's existing form fields (`action` of `review`, `approve` or `revoke`, `session_id`, `code`, `pair_id`, `device_id`).
 
-- `review` with the typed code: `200` with an HTML confirmation page rendered by the Vault (the device id, the code, a Confirm form that posts `approve` with the pairing id and the session id back to `/devices`, and a Cancel link). It is the answer to that `POST` and nothing else, so the code and the pairing id are in no address, no history entry and no `Location` header. The page carries `Content-Security-Policy` with `form-action 'self'` and `Referrer-Policy: same-origin`, the only Vault page that does. A code that names no live pairing answers `303` to `/devices?notice=invalid`.
+- `review` with the typed code: `200` with an HTML confirmation page rendered by the Vault (the computer's name, system, address as the server saw it and the time of the request, then the device id, the code, a Confirm form that posts `approve` with the pairing id and the session id back to `/devices`, and a Cancel link). It is the answer to that `POST` and nothing else, so the code and the pairing id are in no address, no history entry and no `Location` header. The page carries `Content-Security-Policy` with `form-action 'self'` and `Referrer-Policy: same-origin`, the only Vault page that does. A code that names no live pairing answers `303` to `/devices?notice=invalid`.
 - `release` with `device_id` (administrators only): releases a computer that waits for it. One administrator is enough, and may release the computer they confirmed. A session that is not an administrator's is `403`. Answers `303` with `notice=released`, or `notice=invalid` when the computer is unknown, already released or revoked.
 - `revoke` with `device_id`: for an administrator it ends the computer for the whole organization (the device record, its sessions and its unredeemed pairings) in one transaction with the ledger event; for anyone else it ends their own sessions and pairings for that id, as before.
 - `approve`, `revoke` and `release` answer `303 See Other` to `/devices` with one constant query parameter, and the page words it:
@@ -88,6 +88,10 @@ The Vault resolves the session, checks the registration and reads the lists in o
 Any other value is ignored, and the page reads nothing else from its query. A form the Vault refuses answers with a status and no redirect: `400` malformed, `401` no live session, `403` origin or fetch site, `409` the form is for another session than the cookie's, `413` body too large, `429` budget spent, `503` login not available.
 
 The machine endpoints answer `429` with `Retry-After`, never `503`, when the Vault has no free database permit: the shipped agent retries a `429` and gives up on anything else.
+
+## What the page shows (plan 0005, slice S4)
+
+The console draws, from this endpoint and for every signed-in person, the person's own computers with a "Revogar acesso" form. When `administrator` is `true` it also draws "Aguardando liberação" (`waiting`, each with a "Liberar" form that posts `release`) and "Computadores liberados" (`released`, each with a "Revogar" form that posts `revoke`). When `administrator` is `false` or absent it draws neither list, whatever the lists hold. Every button is a plain form; the page has no script. The Vault refuses a `release` from a session that is not an administrator's with `403` whatever the page drew. The notice `released` reads "Computador liberado".
 
 ## Releases
 

@@ -527,6 +527,10 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
             .contains(&format!("<code>{}</code>", dev("PC-1")))
     );
     assert!(review.body.contains(&code));
+    // The computer's name, system and time, from the pairing's own row.
+    assert!(review.body.contains("<dd>Computer PC-1</dd>"));
+    assert!(review.body.contains("<dd>TestOS 1.0</dd>"));
+    assert!(review.body.contains(" UTC</dd>"));
     assert!(review.body.contains(&format!("value=\"{pair_id}\"")));
     assert!(review.body.contains(&format!("value=\"{}\"", person.id)));
     assert_eq!(review.headers[header::CACHE_CONTROL], "no-store");
@@ -1926,9 +1930,21 @@ async fn the_console_lists_waiting_and_released_computers_for_an_administrator(p
 /// Gives `user` an active usage rule for `application`, over a certificate
 /// that exists in the inventory.
 async fn publish_rule(h: &Harness, user: Uuid, application: &str) {
+    publish_rule_for(h, Some(user), user, application).await;
+}
+
+/// Gives the whole organization of `of` an active usage rule for `application`
+/// (`user_id` NULL, decision G10), over a certificate in the inventory.
+async fn publish_organization_rule(h: &Harness, of: Uuid, application: &str) {
+    publish_rule_for(h, None, of, application).await;
+}
+
+/// The rule's `user` is `None` for the organization's own rule; `of` names
+/// the organization through one of its users.
+async fn publish_rule_for(h: &Harness, user: Option<Uuid>, of: Uuid, application: &str) {
     let organization: Uuid =
         sqlx::query_scalar("SELECT organization_id FROM custody.console_users WHERE id = $1")
-            .bind(user)
+            .bind(of)
             .fetch_one(&h.pool)
             .await
             .unwrap();
@@ -1946,14 +1962,13 @@ async fn publish_rule(h: &Harness, user: Uuid, application: &str) {
     .unwrap();
     sqlx::query(
         "INSERT INTO custody.a1_usage_grants
-            (organization_id, user_id, certificate_id, version_id, application_id, confirmation,
+            (organization_id, user_id, certificate_id, application_id, confirmation,
              active, revision)
-         VALUES ($1, $2, $3, $4, $5, 'provider_session', TRUE, 1)",
+         VALUES ($1, $2, $3, $4, 'provider_session', TRUE, 1)",
     )
     .bind(organization)
     .bind(user)
     .bind(certificate)
-    .bind(version)
     .bind(application)
     .execute(&h.pool)
     .await
@@ -2005,6 +2020,43 @@ async fn portals_lists_only_applications_with_a_published_rule(pool: PgPool) {
     );
     // Reading the list writes nothing.
     assert_eq!(device_events(&h, "console.device.released").await, 1);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_organization_rule_makes_the_portal_appear_in_the_list(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let admin = administrator(&h).await;
+    let token = pair_unreleased(&h, &app, &person, "PC-1").await;
+    device_form(&h, &app, &admin, "release", "PC-1").await;
+    let (user, _) = user_of(&h, person.id).await;
+    assert_eq!(
+        portals(&h, &app, "PC-1", &token).await.json(),
+        json!({"released": true, "portals": []})
+    );
+
+    // No rule names this person, only the organization's, and the portal
+    // appears; a certificate renewal keeps it there.
+    publish_organization_rule(&h, user, "br/sefaz").await;
+    let listed = portals(&h, &app, "PC-1", &token).await.json();
+    assert_eq!(listed["portals"].as_array().map(Vec::len), Some(1));
+    assert_eq!(listed["portals"][0]["id"], "br.sefaz");
+    sqlx::query("UPDATE custody.vault_a1_inventory SET version_id = gen_random_uuid()")
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(portals(&h, &app, "PC-1", &token).await.json(), listed);
+
+    // Withdrawn, the portal goes.
+    sqlx::query("UPDATE custody.a1_usage_grants SET active = FALSE WHERE user_id IS NULL")
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        portals(&h, &app, "PC-1", &token).await.json(),
+        json!({"released": true, "portals": []})
+    );
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]

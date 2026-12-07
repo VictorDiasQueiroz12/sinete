@@ -56,7 +56,7 @@ async fn index(State(state): ConsoleState, headers: HeaderMap) -> Result<Respons
         "SELECT i.id, i.label, i.version_id, i.fingerprint, EXISTS (
              SELECT 1 FROM custody.a1_usage_grants g
              WHERE g.organization_id = i.organization_id AND g.certificate_id = i.id
-               AND g.version_id = i.version_id AND g.active
+               AND g.version_id IS NULL AND g.active
          ) AS has_published_rule FROM custody.vault_a1_inventory i
          WHERE i.organization_id = $1 ORDER BY i.updated_at DESC, i.id",
     )
