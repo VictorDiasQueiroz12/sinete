@@ -80,20 +80,21 @@ Apply to [SignPath Foundation](https://signpath.org/terms) with the project's
 [GitHub trusted build integration](https://docs.signpath.io/trusted-build-systems/github)
 for this public repository. Restrict the SignPath pipeline policy to
 GitHub-hosted runners, the protected version tags and the release workflow.
-Create two ZIP-root artifact configurations in the signing project:
+Import these ZIP-root artifact configurations in the signing project using
+the listed slugs:
 
-- `windows-payload` signs `sinete-agent-ui.exe`, `sinete-agent.exe`,
-  `sinete-ksp-setup.exe` and `sinete_ksp.dll` in the ZIP root.
-- `windows-msi` signs `sinete-windows-x86_64.msi` in the ZIP root.
+- [`windows-payload`](../deploy/windows-preview/msi/signpath/windows-payload.xml)
+  verifies the product metadata and signs the three EXEs and the KSP DLL.
+- [`windows-msi`](../deploy/windows-preview/msi/signpath/windows-msi.xml)
+  checks the package subject and author and signs the assembled MSI.
 
 Use the same publicly trusted publisher certificate with SHA-256 Authenticode
-and RFC 3161 timestamps for both configurations. Enforce the `Sinete`
-product name and its mapped MSI ProductVersion in both signing configurations.
+and RFC 3161 timestamps for both configurations.
 The workflow verifies the signed payload, packages it, signs the MSI and
-verifies it with
-`signtool verify /pa /all /tw`. Hosted smoke installs the same MSI on Windows
-Server 2022 and 2025 and verifies the installed signatures. If SignPath is unconfigured, the unsigned workflow artifact is available
-for CI testing and the release asset check blocks the draft.
+verifies it with `signtool verify /pa /all /tw`. Hosted smoke installs the
+same MSI on Windows Server 2022 and 2025 and verifies the installed signatures.
+If SignPath is unconfigured, the unsigned workflow artifact is available for
+CI testing and the release asset check blocks the draft.
 
 Set up licensed x64 client VMs for Windows 10 and 11. Use a supported servicing
 channel or Windows 10 ESU as applicable. Configure `windows-client-validation`

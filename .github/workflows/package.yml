@@ -248,6 +248,7 @@ jobs:
       contents: read
     outputs:
       payload_id: ${{ steps.payload.outputs.artifact-id }}
+      version: ${{ steps.stage.outputs.version }}
     env:
       TARGET: x86_64-pc-windows-msvc
     steps:
@@ -262,9 +263,11 @@ jobs:
           ./deploy/windows-preview/msi/install-wix.ps1
 
       - name: Stage the release payload
+        id: stage
         run: |
           . ./deploy/windows-preview/msi/version.ps1
           $version = Get-WorkspaceMsiVersion .
+          "version=$version" >> $env:GITHUB_OUTPUT
           $resource = ./deploy/windows-preview/msi/version-resource.ps1 -OutputDirectory "${env:RUNNER_TEMP}/sinete"
           # The embedded metadata identifies the publisher's own binaries.
           # The static runtime keeps the MSI independent of a VC runtime installer.
@@ -375,6 +378,8 @@ jobs:
           github-artifact-id: ${{ needs.windows_msi.outputs.payload_id }}
           output-artifact-directory: signed-payload
           wait-for-completion-timeout-in-seconds: 1200
+          parameters: |
+            version: ${{ toJSON(needs.windows_msi.outputs.version) }}
 
       - name: Verify signed payload and build MSI
         if: steps.signing.outputs.configured == 'true'
