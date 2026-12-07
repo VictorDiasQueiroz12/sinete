@@ -95,6 +95,7 @@ impl Proxy {
             deps,
             client_auth,
             roots: None,
+            intermediates: Vec::new(),
             leaf_validity: Duration::from_secs(crate::config::DEFAULT_LEAF_VALIDITY_SECS),
             sign_timeout: DEFAULT_SIGN_TIMEOUT,
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
@@ -138,8 +139,10 @@ impl Proxy {
                 ClientAuth::insecure_dev(device_id, config.listen.ip().is_loopback())?
             }
         };
+        let intermediates = packs::upstream_intermediates(&config.packs)?;
         Ok(Self::builder(apps, Arc::new(ca), deps, client_auth)
             .upstream_roots(Arc::new(roots))
+            .upstream_intermediates(intermediates)
             .leaf_validity(Duration::from_secs(config.ca.leaf_validity_secs)))
     }
 

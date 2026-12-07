@@ -69,6 +69,8 @@ pub struct PortalEntry {
     pub name: String,
     /// The portal's address.
     pub url: String,
+    /// The `host:443` authorities the browser may tunnel to for this portal.
+    pub authorities: Vec<String>,
 }
 
 impl PortalEntry {
@@ -78,6 +80,7 @@ impl PortalEntry {
             id: id.to_owned(),
             name: name.to_owned(),
             url: format!("https://{PORTAL_HOST}/"),
+            authorities: vec![format!("{PORTAL_HOST}:443")],
         }
     }
 }
@@ -301,7 +304,12 @@ fn portals(shared: &Shared, body: &serde_json::Value) -> Response<Full<Bytes>> {
             .portals
             .iter()
             .map(|portal| {
-                serde_json::json!({"id": portal.id, "name": portal.name, "url": portal.url})
+                serde_json::json!({
+                    "id": portal.id,
+                    "name": portal.name,
+                    "url": portal.url,
+                    "authorities": portal.authorities,
+                })
             })
             .collect()
     } else {

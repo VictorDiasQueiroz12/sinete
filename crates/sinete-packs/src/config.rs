@@ -32,6 +32,14 @@ pub struct AppConfig {
     /// client certificate, while `observation` is on.
     #[serde(default)]
     pub observe_domains: Vec<String>,
+    /// Marks this host as a third-party resource of an application (for
+    /// example a captcha script), set by packs from `passthrough_hosts`. The
+    /// value is the application's first listed host. A pass-through host is
+    /// tunneled and recorded like the application, never presents a client
+    /// certificate and is never offered to the vault for signing; the vault
+    /// verifies the session against the named host.
+    #[serde(default)]
+    pub passthrough_for: Option<String>,
 }
 
 /// Applications taken from a country pack (`[[edge.proxy.packs]]`).

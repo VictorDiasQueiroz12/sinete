@@ -72,7 +72,8 @@ pub(super) async fn handle_connect(
     let query = SessionQuery {
         device: &device,
         app: &app.id,
-        host: &app.host,
+        // A third-party host is verified as the application it serves.
+        host: app.passthrough_for.as_deref().unwrap_or(&app.host),
         source_ip,
         trace_id: &trace_id,
     };
@@ -116,6 +117,7 @@ pub(super) async fn handle_connect(
         next_sequence: AtomicU64::new(0),
         upstream: tokio::sync::Mutex::new(None),
         certificate: tokio::sync::Mutex::new(None),
+        asks: tokio::sync::Mutex::new(None),
         allowed: tokio::sync::Mutex::new(verified.allowed),
         recording: None,
     };

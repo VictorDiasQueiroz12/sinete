@@ -528,6 +528,7 @@ struct PortalEntry {
     id: String,
     name: String,
     url: String,
+    authorities: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -573,6 +574,7 @@ async fn portal_list(
                     id: portal.id,
                     name: portal.name,
                     url: portal.url,
+                    authorities: portal.authorities,
                 });
                 // The agent refuses a larger answer: leave the rest out.
                 if !serde_json::to_vec(&body).is_ok_and(|bytes| bytes.len() <= MAX_PORTALS_BODY) {
