@@ -17,10 +17,15 @@ on:
         description: The version tag being released (for example v1.2.3). Empty outside a release.
         type: string
         default: ""
+    outputs:
+      windows_signing_configured:
+        description: Whether SignPath is configured, when the release signing job runs.
+        value: ${{ jobs.windows_sign.outputs.configured }}
   pull_request:
     paths:
       - ".github/workflows/package.yml"
       - ".github/workflows/release.yml"
+      - ".github/scripts/select-release-assets.sh"
       - "Cargo.toml"
       - "Cargo.lock"
       - "rust-toolchain.toml"

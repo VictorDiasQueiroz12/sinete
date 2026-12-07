@@ -121,8 +121,19 @@ if ($Signed) {
         if ((Assert-SignedFile $file) -ne $publisher) { throw 'The payload and MSI have different signers.' }
     }
 }
-& $tests --ignored --nocapture --test-threads=1 ksp_signs_
-if ($LASTEXITCODE -ne 0) { throw 'The installed KSP failed the CNG end-to-end tests.' }
+# The release KSP accepts the pipe only from the installed agent image path.
+$agent = Join-Path $folder 'sinete-agent-ui.exe'
+$backup = "$agent.original"
+if (Test-Path -LiteralPath $backup) { throw 'The installed agent backup path is already in use.' }
+Move-Item -LiteralPath $agent -Destination $backup
+try {
+    Copy-Item -LiteralPath $tests -Destination $agent
+    & $agent --ignored --nocapture --test-threads=1 ksp_signs_
+    if ($LASTEXITCODE -ne 0) { throw 'The installed KSP failed the CNG end-to-end tests.' }
+} finally {
+    if (Test-Path -LiteralPath $agent) { Remove-Item -LiteralPath $agent }
+    Move-Item -LiteralPath $backup -Destination $agent
+}
 
 Invoke-Msi '/x' $msi 'uninstall'
 if ([SineteStorageProviders]::Contains($provider)) { throw 'The provider is still registered.' }
