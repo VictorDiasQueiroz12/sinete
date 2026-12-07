@@ -162,6 +162,7 @@ impl DeviceCa {
     ///
     /// # Errors
     /// As [`load`](Self::load), without the file errors.
+    #[cfg(test)]
     pub(crate) fn from_pem(
         certificate_pem: &str,
         key_pem: &str,
@@ -590,7 +591,7 @@ mod tests {
             format!("{key}{key}"),
             key.replace("BEGIN PRIVATE KEY", "BEGIN EC PRIVATE KEY"),
             key.replace("-----END PRIVATE KEY-----", ""),
-            key.replace("\n", "\n!"),
+            key.replace('\n', "\n!"),
         ] {
             assert!(key_der(bad.as_bytes()).is_err(), "{bad:?}");
         }
