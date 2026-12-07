@@ -16,6 +16,5 @@
    <key>com.apple.ctk.class-id</key><string>dev.ryro.sinete.s0.token</string>
    <key>com.apple.ctk.driver-class</key><string>SinetePOCToken.TokenDriver</string>
   </dict>
-  <key>NSExtensionPrincipalClass</key><string>SinetePOCToken.TokenDriver</string>
  </dict>
 </dict></plist>
