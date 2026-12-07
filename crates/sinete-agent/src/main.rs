@@ -34,7 +34,9 @@ fn main() -> ExitCode {
             None if cli.demo || cfg!(target_os = "linux") => {
                 demo::demo().await.map_err(|error| error.to_string())
             }
-            None => Err(String::from("select `portal --sinete <address>` or `--demo`")),
+            None => Err(String::from(
+                "select `portal --sinete <address>` or `--demo`",
+            )),
         }
     });
     match result {

@@ -40,7 +40,13 @@ pub(crate) async fn run(command: crate::args::Command) -> Result<(), Error> {
                 data_dir: data_dir.as_deref(),
                 extra_ca: extra_ca.as_deref(),
             };
-            portal(&target, browser.as_deref(), output.as_deref(), manual_pairing).await
+            portal(
+                &target,
+                browser.as_deref(),
+                output.as_deref(),
+                manual_pairing,
+            )
+            .await
         }
     }
 }

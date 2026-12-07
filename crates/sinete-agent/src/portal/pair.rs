@@ -75,7 +75,7 @@ impl fmt::Debug for Session {
             .field("device_id", &self.device_id)
             .field("token", &"[redacted]")
             .field("expires_in", &self.expires_in())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 

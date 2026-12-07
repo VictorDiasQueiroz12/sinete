@@ -54,7 +54,7 @@ impl Edge {
         let mut stream = TlsConnector::from(Arc::clone(&self.tls))
             .connect(self.name.clone(), socket)
             .await
-            .map_err(tls_error)?;
+            .map_err(|error| tls_error(&error))?;
         if stream.get_ref().1.alpn_protocol() != Some(EDGE_ALPN) {
             return Err(Error::EdgeConnect);
         }
@@ -76,7 +76,7 @@ impl Edge {
 /// A handshake failure. The Edge's certificate not chaining to the CA
 /// stored at pairing means the Sinete changed its security settings; any
 /// other failure is a connection problem.
-fn tls_error(error: std::io::Error) -> Error {
+fn tls_error(error: &std::io::Error) -> Error {
     let changed = error
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<rustls::Error>())
@@ -272,19 +272,19 @@ mod tests {
         let wrap =
             |error: rustls::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
         assert!(matches!(
-            tls_error(wrap(rustls::Error::InvalidCertificate(
+            tls_error(&wrap(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::UnknownIssuer
             ))),
             Error::SecurityChanged
         ));
         assert!(matches!(
-            tls_error(wrap(rustls::Error::InvalidCertificate(
+            tls_error(&wrap(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::Expired
             ))),
             Error::EdgeConnect
         ));
         assert!(matches!(
-            tls_error(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+            tls_error(&std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
             Error::EdgeConnect
         ));
     }

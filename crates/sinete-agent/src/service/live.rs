@@ -130,6 +130,7 @@ impl PortalHandler {
 
     /// Chooses which of the available portals [`Request::OpenPortal`]
     /// opens. `false` if no portal with this id is available now.
+    #[must_use]
     pub fn select_portal(&self, id: &str) -> bool {
         let available = self
             .shared
@@ -189,6 +190,17 @@ impl Handler for PortalHandler {
     }
 }
 
+fn no_portal() -> Box<Response> {
+    Box::new(error(
+        ErrorCode::BadRequest,
+        "no portal is available for this person on this computer yet",
+    ))
+}
+
+fn choose_first() -> Box<Response> {
+    Box::new(error(ErrorCode::BadRequest, "choose a portal first"))
+}
+
 impl Shared {
     #[expect(
         clippy::disallowed_methods,
@@ -203,7 +215,7 @@ impl Shared {
         let _ = self.events.send(event);
     }
 
-    fn session_info(&self, session: &Session) -> SessionInfo {
+    fn session_info(session: &Session) -> SessionInfo {
         SessionInfo {
             device_id: session.device_id().to_owned(),
             expires_in_secs: seconds(session.expires_in()),
@@ -224,7 +236,7 @@ impl Shared {
             edge_connected: session.is_some() && state.browser.is_some(),
             paused: false,
             pending_pick: None,
-            session: session.map(|session| self.session_info(session)),
+            session: session.map(Self::session_info),
         })
     }
 
@@ -274,7 +286,7 @@ impl Shared {
         state.pairing = None;
         let event = match result {
             Ok(session) => {
-                let info = shared.session_info(&session);
+                let info = Self::session_info(&session);
                 let expiry =
                     tokio::spawn(Self::expire(Arc::clone(&shared), id, session.expires_at()));
                 let portals = tokio::spawn(Self::watch_portals(
@@ -354,21 +366,18 @@ impl Shared {
 
     /// The portal [`Request::OpenPortal`] opens: the chosen one, or the
     /// only one.
-    fn portal_to_open(&self) -> Result<PortalInfo, Response> {
+    fn portal_to_open(&self) -> Result<PortalInfo, Box<Response>> {
         let portals = self.current_portals();
         let selected = self.lock().selected.clone();
         match (portals.as_slice(), selected) {
-            ([], _) => Err(error(
-                ErrorCode::BadRequest,
-                "no portal is available for this person on this computer yet",
-            )),
+            ([], _) => Err(no_portal()),
             ([only], _) => Ok(only.clone()),
             (many, Some(id)) => many
                 .iter()
                 .find(|portal| portal.id() == id)
                 .cloned()
-                .ok_or_else(|| error(ErrorCode::BadRequest, "choose a portal first")),
-            (_, None) => Err(error(ErrorCode::BadRequest, "choose a portal first")),
+                .ok_or_else(choose_first),
+            (_, None) => Err(choose_first()),
         }
     }
 
@@ -413,7 +422,7 @@ impl Shared {
         }
         let portal = match shared.portal_to_open() {
             Ok(portal) => portal,
-            Err(response) => return response,
+            Err(response) => return *response,
         };
         let (ready, started) = oneshot::channel();
         {

@@ -164,15 +164,13 @@ impl Store {
     /// key file that exists but cannot be read is an error; it is never
     /// replaced.
     pub(super) fn key(&self) -> Result<DeviceKey, Error> {
-        match self.read_key()? {
-            Some(key) => Ok(key),
-            None => {
-                let key = DeviceKey::generate()?;
-                self.write(KEY_FILE, key.to_pem().as_bytes())?;
-                let _ = fs::remove_file(self.dir.join(CERTIFICATE_FILE));
-                Ok(key)
-            }
+        if let Some(key) = self.read_key()? {
+            return Ok(key);
         }
+        let key = DeviceKey::generate()?;
+        self.write(KEY_FILE, key.to_pem().as_bytes())?;
+        let _ = fs::remove_file(self.dir.join(CERTIFICATE_FILE));
+        Ok(key)
     }
 
     /// The device key in the folder, if the file exists.

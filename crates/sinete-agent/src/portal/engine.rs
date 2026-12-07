@@ -144,13 +144,14 @@ impl Portal {
         // A stored copy that is not valid is dropped: the next pairing
         // fetches the settings again over verified HTTPS.
         let settings = match store.read_site()? {
-            Some(text) => match Settings::from_stored(&address, &text) {
-                Ok(settings) => Some(Arc::new(settings)),
-                Err(_) => {
+            Some(text) => {
+                if let Ok(settings) = Settings::from_stored(&address, &text) {
+                    Some(Arc::new(settings))
+                } else {
                     store.remove_site();
                     None
                 }
-            },
+            }
             None => None,
         };
         Ok(Self {
