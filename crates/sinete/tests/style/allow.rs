@@ -7,8 +7,6 @@
 
 /// Non-test `use` statements with a `::` inside their braces, per file.
 pub(super) const NESTED_USE: &[(&str, usize)] = &[
-    ("crates/sinete-agent-ui/src/client.rs", 1),
-    ("crates/sinete-agent-ui/src/mark.rs", 1),
     ("crates/sinete-db/src/custody_ledger.rs", 1),
     ("crates/sinete-db/src/custody_quorum.rs", 1),
     ("crates/sinete-db/src/custody_sso.rs", 1),
@@ -96,8 +94,6 @@ pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[];
 
 /// Calls of free functions imported by name, per file (see `bare_function_calls`).
 pub(super) const BARE_CALLS: &[(&str, usize)] = &[
-    ("crates/sinete-agent-ui/src/client.rs", 1),
-    ("crates/sinete-agent-ui/src/screens.rs", 21),
     ("crates/sinete-db/src/changes.rs", 3),
     ("crates/sinete-db/src/custody_quorum.rs", 2),
     ("crates/sinete-db/src/db.rs", 1),
