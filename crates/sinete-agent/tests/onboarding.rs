@@ -548,7 +548,7 @@ async fn the_authorities_of_a_portal_reach_the_agent() {
 
     // A malformed authority makes the whole list invalid.
     let mut bad = PortalEntry::fake("a", "Portal A");
-    bad.authorities.push("login.portal.test:8443".to_owned());
+    bad.authorities.push("login.portal.test:0".to_owned());
     lab.console.set_portals(vec![bad]);
     assert!(matches!(
         portal.portals(&session, &sink).await,

@@ -79,6 +79,10 @@ pub struct SessionInfo {
     pub actor: String,
     /// The device.
     pub device: DeviceIdentity,
+    /// For a third-party pass-through host, the application's own host it
+    /// serves; `None` for the application's own hosts. Recorded on every
+    /// event of the session so the audit can tell the two apart.
+    pub passthrough_for: Option<String>,
     /// Source address of the PC.
     pub source_ip: Option<IpAddr>,
     /// Trace id (also sent to the vault).

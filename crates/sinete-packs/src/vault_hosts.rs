@@ -1,6 +1,8 @@
 //! The vault's private application-pack parser, moved verbatim from the
 //! vault's custody agent module. It is deliberately separate from
-//! [`crate::packs`]: the two parsers differ on purpose and are not merged.
+//! [`crate::packs`]: the two parsers differ on purpose and are not merged. They
+//! do share one host validator, `normalize_pack_host`, so a host that one
+//! refuses the other refuses too.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -21,6 +23,8 @@ struct Application {
     #[serde(default)]
     name: String,
     hosts: Vec<String>,
+    /// The port the portal listens on; 443 when the pack gives none.
+    port: Option<u16>,
     #[serde(default)]
     passthrough_hosts: Vec<String>,
     status: ReleaseStatus,
@@ -45,7 +49,8 @@ pub struct ExposedApplication {
     /// The first host of the application, lower case, with no trailing dot.
     pub host: String,
     /// Every listed host of the application, then its pass-through hosts, as
-    /// `host:443`, lower case: the authorities a browser may tunnel to for
+    /// `host:port` (the application's own port, 443 by default), lower case:
+    /// the authorities a browser may tunnel to for
     /// this portal. Only the portal list uses them. They are not exposed
     /// hosts: [`PortalHosts::allows`] never says yes to a pass-through host.
     pub authorities: Vec<String>,
@@ -112,38 +117,33 @@ impl PortalHosts {
             {
                 return Err(invalid());
             }
+            let port = app.port.unwrap_or(443);
+            if port == 0 {
+                return Err(invalid());
+            }
             let exposed = !matches!(app.status, ReleaseStatus::Draft)
                 && selected
                     .as_mut()
                     .is_none_or(|selected| selected.remove(app.id.as_str()));
             let mut first_host = None;
             let mut authorities = Vec::new();
+            // The same host rules as the edge's parser.
             let mut valid_host = |host: &str| -> Option<String> {
-                let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
-                (host.contains('.')
-                    && host.len() <= 253
-                    && host
-                        .split('.')
-                        .all(|label| label.len() <= 63 && valid_part(label))
-                    && host
-                        .rsplit('.')
-                        .next()
-                        .is_some_and(|last| !last.bytes().all(|byte| byte.is_ascii_digit()))
-                    && known_hosts.insert(host.clone()))
-                .then_some(host)
+                crate::packs::normalize_pack_host(host)
+                    .filter(|host| known_hosts.insert(host.clone()))
             };
             for host in &app.hosts {
                 let host = valid_host(host).ok_or_else(invalid)?;
                 if exposed {
                     first_host.get_or_insert_with(|| host.clone());
-                    authorities.push(format!("{host}:443"));
+                    authorities.push(format!("{host}:{port}"));
                     hosts.insert(host, app.id.clone());
                 }
             }
             for host in &app.passthrough_hosts {
                 let host = valid_host(host).ok_or_else(invalid)?;
                 if exposed {
-                    authorities.push(format!("{host}:443"));
+                    authorities.push(format!("{host}:{port}"));
                 }
             }
             if let Some(host) = first_host {

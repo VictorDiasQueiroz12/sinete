@@ -80,6 +80,13 @@ name, validity and signatures are still checked. They are never trust anchors.
 Take a missing intermediate from the `caIssuers` entry of the portal's leaf
 certificate.
 
+Each certificate must be a CA (Basic Constraints `cA = true`) and valid now;
+the pack is refused otherwise, so an end-entity or expired certificate cannot
+be listed. The intermediates are pack-global: the edge offers all of them when
+it builds the chain of any portal of any enabled pack. They only add path
+candidates, the chain still has to end at a trust anchor and match the host,
+but they are not limited to the hosts of the pack's own applications.
+
 The edge asks for a client certificate only where the portal does: for each
 listed host it first opens a connection that sends no certificate. A host that
 sends a `CertificateRequest` in the handshake takes the certificate path (the
@@ -87,6 +94,15 @@ vault lists, the user chooses if needed, the request is recorded, the vault
 signs). A host that does not is served over that connection, without any vault
 call, and its record carries no certificate. So a pack can list every host of
 a login flow and only the hosts that ask cost a signature.
+
+That first connection is a TLS handshake with the portal, and it can happen
+before anything about the request is recorded. It carries no request data (no
+header, path or body), but the portal sees a connection from the Edge's
+address. To keep that small the Edge remembers the answer, asks or does not ask,
+per application and host for ten minutes, so one handshake serves many
+tunnels; and each device may have at most four of these handshakes running and
+thirty per minute, after which the request gets `429`. The request itself is
+recorded before any part of it is sent.
 
 `renegotiates = true` marks a portal whose first handshake has no
 CertificateRequest: it sends a HelloRequest after the first request and asks

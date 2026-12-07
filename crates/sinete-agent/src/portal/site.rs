@@ -355,7 +355,7 @@ impl PortalInfo {
         }
     }
 
-    /// The `host:443` authorities the browser may tunnel to for this
+    /// The `host:port` authorities the browser may tunnel to for this
     /// portal: the application's hosts and its third-party resource hosts.
     /// The portal's own address is among them.
     #[must_use]
@@ -414,19 +414,21 @@ pub(super) struct PortalList {
 const MAX_PORTALS: usize = 64;
 const MAX_NAME: usize = 128;
 const MAX_AUTHORITIES: usize = 32;
-/// A 253-character host and `:443`.
-const MAX_AUTHORITY: usize = 253 + 4;
+/// A 253-character host and `:65535`.
+const MAX_AUTHORITY: usize = 253 + 6;
 
-/// Checks one portal's authorities: a bounded list of distinct `host:443`
-/// pairs, each a lower-case DNS name and nothing else.
+/// Checks one portal's authorities: a bounded list of distinct `host:port`
+/// pairs, each a lower-case DNS name and a port from 1 to 65535 written in
+/// plain digits, and nothing else.
 fn checked_authorities(list: Vec<String>) -> Result<Vec<String>, Error> {
     if list.len() > MAX_AUTHORITIES {
         return Err(Error::PairResponse);
     }
     for (index, authority) in list.iter().enumerate() {
         let valid = authority.len() <= MAX_AUTHORITY
-            && authority.strip_suffix(":443").is_some_and(|host| {
-                host.contains('.')
+            && authority.rsplit_once(':').is_some_and(|(host, port)| {
+                valid_port(port)
+                    && host.contains('.')
                     && host.split('.').all(|label| {
                         (1..=63).contains(&label.len())
                             && !label.starts_with('-')
@@ -444,6 +446,13 @@ fn checked_authorities(list: Vec<String>) -> Result<Vec<String>, Error> {
         }
     }
     Ok(list)
+}
+
+/// A port from 1 to 65535 in plain digits: no sign, no leading zero.
+fn valid_port(port: &str) -> bool {
+    port.bytes().all(|byte| byte.is_ascii_digit())
+        && !port.starts_with('0')
+        && port.parse::<u16>().is_ok()
 }
 
 impl RawPortals {
@@ -725,13 +734,23 @@ mod tests {
             ["cav.example.gov.br:443", "captcha.third.example:443"]
         );
         assert!(check("[]").unwrap().portals[0].authorities().is_empty());
+        // Any port from 1 to 65535.
+        for port in ["1", "8443", "65535"] {
+            let text = format!(r#"["cav.example.gov.br:{port}"]"#);
+            assert!(check(&text).is_ok(), "{port}");
+        }
     }
 
     #[test]
     fn a_malformed_authority_makes_the_whole_list_invalid() {
         for bad in [
             r#"["cav.example.gov.br"]"#,
-            r#"["cav.example.gov.br:8443"]"#,
+            r#"["cav.example.gov.br:0"]"#,
+            r#"["cav.example.gov.br:65536"]"#,
+            r#"["cav.example.gov.br:0443"]"#,
+            r#"["cav.example.gov.br:+443"]"#,
+            r#"["cav.example.gov.br:44a"]"#,
+            r#"["cav.example.gov.br:"]"#,
             r#"["CAV.example.gov.br:443"]"#,
             r#"["*.example.gov.br:443"]"#,
             r#"["127.0.0.1:443"]"#,

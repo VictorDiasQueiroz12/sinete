@@ -124,7 +124,7 @@ pub(crate) async fn started_in(dir: &Path) -> Started {
 impl FakeBrowser {
     /// Copies the helper into `dir` (which must exist) and configures it.
     pub fn install(dir: &Path, behavior: Behavior) -> Self {
-        let executable = dir.join(format!("browser{EXE_SUFFIX}"));
+        let executable = dir.join(format!("chrome{EXE_SUFFIX}"));
         fs::copy(helper("sinete-agent-fake-browser"), &executable).unwrap();
         let flags: Vec<&str> = [
             (behavior.hold_profile_file, "hold"),
