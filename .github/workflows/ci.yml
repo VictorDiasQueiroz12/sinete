@@ -438,6 +438,26 @@ jobs:
       - run: cargo test --locked -p sinete-agent -p sinete-agent-ui --no-default-features -- --skip real_chrome_ --skip real_edge_
       # The KSP and PKCS#11 modules ship as DLLs; make sure they link.
       - run: cargo build --locked --release -p sinete-ksp -p sinete-pkcs11
+      # The key storage provider through the real CNG router, as a browser
+      # reaches it (plan 0006, slice W). The runner is an administrator in a
+      # throwaway VM; the fake agent and the fake Vault live in the test.
+      - name: Register the key storage provider
+        run: target/release/sinete-ksp-setup.exe install --dll target/release/sinete_ksp.dll
+      - name: Provider is listed
+        shell: pwsh
+        run: |
+          $list = certutil -csplist | Out-String
+          if ($list -notmatch 'Sinete Key Storage Provider') { $list; throw 'the provider is not listed' }
+      - name: Sign through the provider (PKCS#1 and PSS) and the agent's pipe
+        run: cargo test --locked -p sinete-ksp --lib -- --ignored --nocapture --test-threads=1 ksp_signs_
+      - name: Unregister the key storage provider
+        if: ${{ always() }}
+        run: target/release/sinete-ksp-setup.exe uninstall
+      - name: Provider is gone
+        shell: pwsh
+        run: |
+          $list = certutil -csplist | Out-String
+          if ($list -match 'Sinete Key Storage Provider') { throw 'the provider is still listed' }
 
   # End to end through the real gateway (docs/ci.md): Postgres, the Vault with
   # the login in it, the Console, the Edge, NGINX from deploy/custody-gateway
