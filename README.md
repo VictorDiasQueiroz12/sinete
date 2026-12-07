@@ -74,48 +74,12 @@ reference.
 
 ## Upgrading
 
-Every key, variable and chart value removed or renamed, from this release and
-from the one before it:
-
-| Was | Now |
-|---|---|
-| `console.origin`, `vault.custody.console_origin`, `vault.custody.public_origin` | top-level `public_origin` |
-| `console.vault_origin` and the two-hostname mode | removed; the Vault is served on `public_origin` |
-| `vault.approvals.rp_id`, `vault.approvals.origins` | removed; the relying party id is the host of `public_origin`, its only origin is `public_origin` |
-| `vault.custody.oidc_config_file`, `vault.custody.oidc_ca_file` | top-level `[login]` `policy_file`, `ca_file` |
-| env `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` | removed; use `[login]` |
-| `vault.custody.allow_private_addresses` | `[unsafe] private_idp_addresses` |
-| `database.disable_tls_for_local_dev`, `vault.database.disable_tls_for_local_dev`, `vault.custody.disable_database_tls_for_local_dev` | `[unsafe] database_tls_disabled` (the `--disable-tls-for-local-dev` option of the owner commands stays) |
-| env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
-| `console.allow_insecure_loopback` | removed; the console serves only HTTPS |
-| env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` (an absolute path to an existing directory) |
-| env `SINETE_DATABASE_URL_FILE` | removed; pass `--database-url-file` |
-| `vault.custody.gateway_client_ca` (optional) | required: the custody listener serves the one origin behind the gateway and requires mTLS |
-| `console_services.kek_file` | removed; the console has no audit key |
-| `edge.proxy.apps[].legacy_tls` | removed; no connector exists for TLS renegotiation |
-| the hidden `sinete init` command | removed |
-| OIDC policy file `version = 1` | removed; delete the line (the registration fingerprint of the same policy is unchanged, so an active registration stays valid) |
-| OIDC `[provider]` file (static endpoints, `trusted_acr`, inline `client_secret`) | removed; use `[oidc]`, `[admission]`, `[roles]` and `[assurance]`, with `client_secret_file` for a confidential client |
-| sample `oidc-v1.toml` | `oidc.toml` |
-| `SINETE_LOG_FORMAT` other than `text` or `json` | refused at start |
-| `--config` or `SINETE_CONFIG` naming a missing file | refused at start (it used to mean defaults) |
-| chart value `vault.oidcAllowPrivateAddresses` | `unsafe.privateIdpAddresses` |
-| `console.sso_only`, `console.session_source` | removed (earlier release) |
-| chart value `console.sessionSource`, chart value `gateway.loginUpstream`, gateway variable `LOGIN_UPSTREAM`, Compose variable `SINETE_CUSTODY_LOGIN_UPSTREAM` | removed (earlier release) |
-| chart `secrets.consoleOidc`, `secrets.consoleOidcCa`, `secrets.consoleOidcClientSecret` | `secrets.oidcPolicy`, `secrets.oidcCa`, `secrets.oidcClientSecret` (earlier release) |
-| env `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` (earlier release) |
-| `/internal/login/v1/session`, `/internal/login/v1/ready`, `/internal/login/v1/approval`, `/internal/login/v1/devices` | `/internal/login/session`, `/internal/login/ready`, `/internal/login/approval`, `/internal/login/devices`. Internal between the Console and the Vault, which are released together. a hand-written `console.custody_gateway.session_url` must now end in `/internal/login/session` |
-| gRPC package `sinete.v1` (`/sinete.v1.Vault/Sign` and the other service paths) | package `sinete` (`/sinete.Vault/Sign`). Internal between the Edge, the Console and the Vault, which are released together |
-| TLS ALPN `sinete-edge/1` | `sinete-edge`. Update the agent and the server together: an agent that offers the old name is not routed to the Edge |
-| agent token prefix `sat1.` | `sat.`. The Vault stores the SHA-256 of the whole token, prefix included, so every token issued before the upgrade stops validating and its agent pairs again (a session lasts 8 hours at most) |
-| sign-ins in flight at the upgrade | start again: the sealing label and the associated data of a pending login lost their `v1`, so a login begun before the restart cannot be resumed |
-| any key, variable or value in this table that is still in your files | fails as an unknown key or value, with no hint of what replaced it |
-| a `public_origin` that is not a lowercase DNS name with a dot (an IP address, `localhost`, a single label, uppercase letters) | refused at start; `*.localhost` names still pass |
-| `vault.approvals.required` or `console.usage_approval_quorum` above 10, or the two different when one file holds both (the Vault's default, 2, counts when its table does not set it) | refused at start |
-| `vault.database.max_connections` or `vault.custody.database_max_connections` of 0 or above 100 | refused at start |
-| `application_ids` (console or Vault) that names an application the pack does not have, or repeats one | refused at start |
-| `console.release_cache_dir` that is relative or names a directory that does not exist | refused at start (the Compose profile now sets `/run/sinete/releases`: create `console/releases/` in its state directory) |
-| an installation whose active policy revision is 0 | has no sign-in until `activate-policy` runs; there is no configuration that works at revision 0 |
+[docs/upgrade.md](docs/upgrade.md) is the operator guide for the upgrade that
+moves login into the Vault: the order of operations, what to check before and
+after, what stops working, the rollback limits, and the one table of every key,
+variable and chart value that was removed or renamed. An old key is refused as an
+unknown key. The upgrade tables of the chart, gateway, Vault and lab READMEs list
+only their own entries.
 
 ## Development
 
@@ -143,15 +107,20 @@ in `rust-toolchain.toml`, and the same `just` recipes work.
 ```
 crates/
   sinete-core      shared types, audit events, ledger chain   Apache-2.0
+  sinete-proto     internal gRPC contracts                    Apache-2.0
   sinete-db        migrations, roles, ledger store            AGPL-3.0-only
-  sinete-proto     internal gRPC contracts                    AGPL-3.0-only
-  sinete-vault     vault process                              AGPL-3.0-only
+  sinete-packs     country packs, application registry        AGPL-3.0-only
+  sinete-keys      the only server crate that uses private keys AGPL-3.0-only
+  sinete-vault     vault process (keys, sign-in, sessions)    AGPL-3.0-only
   sinete-portal    edge process                               AGPL-3.0-only
-  sinete-site      console process (custody console, no login) AGPL-3.0-only
-  sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only
+  sinete-site      console process (pages, no login code)     AGPL-3.0-only
+  sinete-tasks     background tasks (not run by a process yet) AGPL-3.0-only
+  sinete-rc2-ffi   legacy PKCS#12 decryption                  AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
-  sinete-agent     device agent and paired portal CLI          Apache-2.0
+  sinete-agent     device agent and paired portal CLI         Apache-2.0
   sinete-agent-ui  agent app, iced (phase 4)                  Apache-2.0
+  sinete-agent-testkit, sinete-agent-fake-browser
+                   test support for the agent                 Apache-2.0
   sinete-ksp       Windows KSP (phase 4)                      Apache-2.0
   sinete-pkcs11    PKCS#11 module (phase 4)                   Apache-2.0
 proto/             internal gRPC contracts between processes

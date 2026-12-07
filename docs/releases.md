@@ -35,6 +35,10 @@ version and refusal of a missing profile, and the app in both modes with a
 window), but SmartScreen, antivirus and a real browser profile can be checked
 only on a real machine.
 
+An operator upgrading a Custody installation follows [upgrade.md](upgrade.md):
+the order of operations, the keys that changed and the rollback limits. Each
+release that changes configuration or the database adds its steps there.
+
 A pull request that touches a build input or a manual run of the **release**
 workflow validates and uploads the archives to that workflow run.
 

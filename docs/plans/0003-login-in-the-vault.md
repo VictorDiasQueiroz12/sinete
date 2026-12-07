@@ -12,6 +12,37 @@ Decisions D1 to D15 of the decision record, part D, were taken on that review an
 
 Decisions cited as P<n>, A<n>, B<n> and C<n> are in the [decision record](0000-decision-record.md). Plan 0001 (re-modularization) is done; its Status section shows how slices were run (one pull request each, `just ci` green, boundary test in `crates/sinete/tests/boundaries.rs`).
 
+## Status, as of 2026-12-06 (dated amendment)
+
+The text below is the plan as written. This section and the amendments marked "Amendment (2026-12-06)" say what happened. Where the code differs from the plan, the code is described in part E of the [decision record](0000-decision-record.md).
+
+Merged into `v2` (head 2b9264a), pull request numbers in the repository `ryro-hq/sinete`:
+
+| Slice | Pull request | Note |
+|---|---|---|
+| L1 grants, login store, upgrade job | 30 | The counter columns are not granted (E1, E3) |
+| L2 OIDC client, derived key, fetch guard | 31 | E5, E6 |
+| L3 Vault login endpoints, internal session endpoint | 33 | E7, E8, E11 |
+| L4 site reads sessions through the Vault | 32 | Its database source was removed in L11 (E18) |
+| L5 chart: OIDC inputs on the Vault | 34 | Rollback value removed in L11 (E18) |
+| L6 gateway switch, login routes | 38 | E19 |
+| L7 disable user, pruning, policy commands | 35 | Routed by pull request 40; E14 |
+| L8 passkey registry, approval verification | 37 | Routed by pull request 40; E1, E2, E17 |
+| L9 device pairing, agent token | 36 | Routed by pull request 40; E12, E13 |
+| Gateway routes of L7 to L9 | 40 | E12, E19 |
+| L10 quorum-approved passkey enrolment | 39 | E15, E16 |
+| L11 delete the site's login code | 41 | E18, E25 |
+| Review follow-ups to L11 | 42 | Issuer in the session answer, policy endpoint (E9, E10) |
+| Configuration shape | 43 | E23 |
+| No versions, no compatibility paths | 48 | E20, E21, E22 |
+
+Open:
+
+- **L12 (shared rate limits) is not done.** Budgets and permits are per process (E26).
+- **K1 to K3 (the contract migrations) are for the following release**, as section 4.4 says. Until they ship the Console's database role keeps every grant it had; the migrations of this release only add grants and objects. The amendment to K3 below lists what the Console still reads and writes, because K1 to K3 as written would break some of it.
+- Conditions of section 5.2 that no test or run covers yet (seeded-database upgrade check, lab rehearsal through a real identity provider, pool sizing, an old Console against the new schema outside the `upgrade` job) are listed in E27. The operator procedure is in [docs/upgrade.md](../upgrade.md).
+- Open questions 1, 3, 4, 5 and 7 of section 8 are still open. Question 2 was answered by dropping two-origin mode (E19), and question 6 by building L10 as designed (E15, E16).
+
 ## 1. Goal and rule
 
 Goal: after this step the Vault is the only process that verifies the tenant's identity provider, issues and checks browser and agent sessions, and writes the passkey and admin registry. The site becomes a reader of session facts and a renderer of pages. It keeps a database role, narrower, for the features that are not login (inventory, usage drafts, proposals, history).
@@ -433,6 +464,8 @@ Existing tests that must stay green with unchanged assertions in all slices: `cr
 - Acceptance (D1 and R2): after the migration the Vault's disable-user and prune paths still work, and the site binary has no code for them; `login_grants.rs` extended: `SET ROLE sinete_console` gets `permission denied` on every revoked write; a "site with database credential" test inserts a session row, inserts an admin link, updates `is_admin`, deletes a session, disables a user and creates a pairing, all denied; the release N site and database tests pass against the migration (the gate of 4.4).
 - Risk: high (irreversible without a re-grant migration). Behaviour visible: none.
 
+Amendment (2026-12-06), K1. The Console takes a row lock that needs `UPDATE` on a locked table, so the revoke of `UPDATE` on `custody.console_users` (the column grant `UPDATE (disabled_at)` is the only one) breaks `add` in `crates/sinete-site/src/usage/store.rs:195-199`, which selects `custody.console_users` with `FOR SHARE OF u NOWAIT`. PostgreSQL documents that `SELECT ... FOR UPDATE` and `FOR SHARE` need `UPDATE` privilege on at least one column of each locked table; migration `20261128010001` relies on the same rule (comment at lines 99-100 of that file). Either keep one non-sensitive column `UPDATE` on that table for the Console, or move the lock into a function the Console may execute. Nothing has run this against revoked grants: the K1 slice needs a `SET ROLE sinete_console` test of `add`. The Console does not call `custody.sso_policy_lock` (no use in `crates/sinete-site/src`), so the revoke of `EXECUTE` on it breaks nothing there.
+
 ### K2. Contract: revoke the site's writes on the registry and Workspace identity tables (release N+1)
 
 - Scope: a migration revoking `INSERT`, `DELETE` and `UPDATE` from `sinete_console` on `public.console_webauthn_credentials`, `console_groups` and `console_group_members`, and, as D13 requires, on `public.console_users` (including `enabled`) and `console_sso_identities` (grants at `20261128000020:112-127`). The projection that creates `console_users` rows runs as a definer trigger (`010003:130-146`), so the Vault's provisioning still works. Release note names the re-grant migration.
@@ -440,12 +473,28 @@ Existing tests that must stay green with unchanged assertions in all slices: `cr
 - Acceptance (R3): `SET ROLE sinete_console` cannot insert a credential, a group or a group member, cannot raise `sign_count`, cannot update `enabled` on `public.console_users` or insert a `console_sso_identities` row; `sinete quorum-member` still works under the owner credential (`custody_a1_grants.rs:346` unchanged); provisioning a new OIDC user through the Vault role still creates the projected user and, in `custody_identity.rs`, nothing changes; the release N site and database tests pass against the migration. Unverified: whether any site code outside login writes `public.console_users`; the gate finds it.
 - Risk: high. Behaviour visible: none.
 
+Amendment (2026-12-06), K2. Two Console queries take row locks that need `UPDATE` privilege and would break if the Console loses every `UPDATE` on these tables: `approver` in `crates/sinete-site/src/approval_keys.rs:82-90` (`FOR SHARE OF u` on `public.console_users`) and the passkey-proposal check at `crates/sinete-site/src/approval_keys.rs:261-262` (`FOR UPDATE` on `public.console_webauthn_credentials`). The Console's `UPDATE (display_name, password_hash, enabled, updated_at)` on `public.console_users` and `UPDATE (sign_count, last_used_at, label)` on the credentials are the only grants that permit those locks (`20261128000020_console_identity.sql:112-127`). K2 must either keep one harmless column (for example `updated_at`, `label`) or move the two locks into functions. The rest of K2 stands. K2 also does not close what the Vault's migrations of this release already closed: the Console role has no `UPDATE` on `counts` and no way to insert `counts = true` (E15).
+
 ### K3. Contract: revoke `SELECT` on tables the site no longer reads (release N+1)
 
 - Scope: revoke `SELECT` from `sinete_console` on `console_sessions`, `console_oidc_links`, `agent_pairings`, `agent_sessions`, `approval_registrations` and `console_passkeys`, once the L4 review shows the site does not read them. `custody.sso_policy` stays readable until `policy_admin.rs` is checked (unverified).
 - Dependencies: K1.
 - Acceptance: R2 and R3 complete: `SET ROLE sinete_console` has no write grant on any login table and no read on the secret-bearing ones; the release N site tests pass against the migration.
 - Risk: medium. Behaviour visible: none.
+
+Amendment (2026-12-06), K3. The L4 review that this slice depended on (the plan listed `device_pair.rs`, `http.rs` and `inventory.rs`) is out of date: L11 deleted the site's login code, and a search of `crates/sinete-site/src`, `crates/sinete-db/src` and `crates/sinete/src` on `v2` at 2b9264a (production code, not tests) finds these reads by the Console role (`sinete_console`). K3 as written would break the first three rows. Each must be moved first, or removed from K3's list, in the same release.
+
+| Table | Read by | Where | What K3's revoke does |
+|---|---|---|---|
+| `custody.console_sessions` | `a1_grant`, the browser upload grant: `INSERT INTO custody.vault_a1_grants ... SELECT ... FROM custody.console_sessions` (reads `id`, `user_id`, `expires_at`, `oidc_registration`, `oidc_admin_issued_at`, `oidc_privileged_until`) | `crates/sinete-site/src/inventory.rs:113`, query at `:152-165` | Every A1 import, replacement and delete grant fails |
+| `custody.console_sessions` and `custody.console_oidc_links` | `readyz`, a schema probe `WITH expected_oidc_schema AS (SELECT s.oidc_admin_issued_at, s.oidc_auditor_issued_at, s.oidc_privileged_until, s.oidc_use_confirmed_until, l.last_oidc_issued_at, l.last_oidc_admin, l.last_oidc_auditor, l.last_oidc_admitted ... WHERE FALSE)` | `crates/sinete-site/src/http.rs:310-331` | The probe names columns, and PostgreSQL checks column privileges of a query even when its filter is false (not run here), so `/readyz` would stay unready. Drop or replace the probe: the Vault's `ready` answer already covers the schema the Vault uses |
+| `custody.console_oidc_links` | `admin_users`, the user list: `LEFT JOIN custody.console_oidc_links l ON l.user_id = u.id AND l.issuer = $2`, columns `last_oidc_admin` and `last_oidc_auditor` | `crates/sinete-site/src/http.rs:424-436` | The `/admin/users` page fails. Either keep a column-level `SELECT` on `user_id`, `issuer`, `last_oidc_admin`, `last_oidc_auditor` (the table holds no secret; `subject` is the person's identifier at the provider), or add the roles to a Vault answer |
+| `custody.console_installation`, `custody.console_organizations` | `readyz`: `(o.origin IS NULL OR o.origin = $1)` | `crates/sinete-site/src/http.rs:320-331` | Not in K3's list; stays |
+| `custody.console_users` | `admin_users` (`http.rs:434`), `history::index` (`crates/sinete-site/src/history.rs:64`), `holder_facts` (`crates/sinete-site/src/review.rs:134`), the usage store `load`, `add`, `set_confirmation` (`crates/sinete-site/src/usage/store.rs:92,102,140,195,236`) | as listed | Not in K3's list; stays. K1's revoke of its writes has a lock hazard (amendment to K1) |
+| `custody.sso_policy` | the usage store: `load` (`usage/store.rs:150`), `proposal_open` (`:337`), `queue` (`INSERT ... SELECT revision FROM custody.sso_policy`, `:477`); and the `sinete policy-status` command, which connects with the Console role (`crates/sinete/src/admin.rs:199-205`) | as listed | `policy_admin.rs` no longer reads it (it asks the Vault: `GET /internal/login/policy`), but the usage store and `policy-status` still do. It must stay readable to `sinete_console`, or `policy-status` and the three queries move |
+| `custody.primary_admin_org`, `custody.a1_usage_proposer` (functions) | `can_read` (`crates/sinete-site/src/review.rs:51`), `proposer` (`usage/store.rs:369-375`), `approver` (`approval_keys.rs:82-90`) | as listed | Not affected: `EXECUTE` is granted to `sinete_console` (`20261128010003_custody_identity.sql:253`, `20261128010007_custody_a1_usage_grants.sql:73`) and the functions read sessions and links with the owner's rights. Keep the grants |
+
+No production Console code reads `custody.agent_pairings`, `custody.agent_sessions`, `custody.approval_registrations` or `custody.console_passkeys` (nor `console_oidc_pending`, `console_enrollment_grants` or `console_webauthn_ceremonies`). Those four of K3's list can be revoked in the contract release without moving anything. So K3 for the following release is: revoke `SELECT` on those four now; revoke it on `console_sessions` and `console_oidc_links` only after the `a1_grant`, `readyz` and `admin_users` changes above have shipped in a release the contract release follows. K3's acceptance test must run the paths above as `sinete_console` against the migrated schema. Some site tests already do (`/history` through a pool whose connections `SET ROLE sinete_console`, `crates/sinete-site/src/http.rs:1138-1158`; four usage-store tests with `SET LOCAL ROLE sinete_console`, `usage/store.rs:626,708,859,913`); none covers `a1_grant`, `readyz` or `admin_users` that way. Not verified: any of this against revoked grants.
 
 ### 5.1 Parallelism
 

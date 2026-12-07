@@ -23,6 +23,19 @@ re-read)". The list of lines actually read is at the end.
 
 Decisions cited as P<n>, A<n>, B<n> and C<n> are in the [decision record](plans/0000-decision-record.md).
 
+**As built, 2026-12-06 (login inside the Vault).** Login moved from the Console into
+the Vault (plan 0003, pull requests 30 to 43 and 48 on `v2`). Entries changed by
+that step carry a paragraph that starts "As built". What `v2` does is stated as
+what the code does, and what closes only with the contract migrations of the
+following release (plan 0003, K1 to K3) is stated as open until then: those
+migrations are not in `v2`, so the Console's database role still holds every
+grant it had. Nothing else in this document was re-checked against `v2`: the
+design below still describes the target layout, and its "today" statements about
+the old Console are history. The operator's view is in
+[`upgrade.md`](upgrade.md). Not verified outside CI: the gateway through a real
+browser, a login through a real identity provider, and any of this on a deployed
+installation.
+
 ## Assets
 
 1. Private keys of imported certificates (A1) and the wrapping keys (KEKs),
@@ -309,11 +322,11 @@ key then become part of this boundary (ADR 0012).
 | | Threat | Mitigation | Control state | Residual |
 |---|---|---|---|---|
 | S | A process that is not the exposed part opens the socket | Socket mode 0600 owned by the key uid; peer uid check; allow list | Allow list exists by certificate identity (`server.rs:259-273`). Peer uid check: new | A container with the same uid, or `shareProcessNamespace`, defeats it. Chart must use distinct uids. A second caller that gets past the peer check still faces B6 (credentials verified by the key part) |
-| S | **T-keypart-2.** A forged or substituted ID token or discovery document from the IdP | Exact issuer, HTTPS discovery, PKCE S256, nonce, state bound to the browser, signature, audience, expiry, `acr`, `max_age` | Exists in the custody console (`docs/adr/0006-login.md:15-21`; `oidc.rs:456,604` from the code survey, not re-read). Moves to the key part | A compromised IdP can assert any claim |
+| S | **T-keypart-2.** A forged or substituted ID token or discovery document from the IdP | Exact issuer, HTTPS discovery, PKCE S256, nonce, state bound to the browser, signature, audience, expiry, `acr`, `max_age` | Exists in the custody console (`docs/adr/0006-login.md:15-21`; `oidc.rs:456,604` from the code survey, not re-read). **As built:** it lives in the Vault (`crates/sinete-vault/src/login/oidc.rs`) with the same checks and the same vectors; the Console has none | A compromised IdP can assert any claim |
 | T | A change altered between approval and apply | Approvals sign SHA-256 of canonical bytes that carry the tenant id; the key part re-verifies the quorum and base revision | Exists in kind (`change.rs:18-30`, `webauthn.rs:1-24`). The tenant field is new: `rule.set` and `certificate.import` have none today (`change.rs:27-28`) | WebAuthn shows nothing to sign. Open question 3 |
 | R | An operator or admin denies an action | Ledger in the same transaction; operator actions in the tenant's chain | Ledger rule exists (CLAUDE.md). Tenant chain: new | Operator-level log before the tenant chain has no integrity design |
-| I | **T-keypart-1.** One bug in the key part leaks the KEKs, CA keys, content keys and database credentials of all tenants | KEK per tenant; lazy load, drop on suspension; tenant id in AAD; customer KMS; small surface | Trait exists (`crates/sinete-core/src/crypto.rs:144`). Registry, lazy load, AAD binding: new | Login code, JWT, WebAuthn and the socket parser now share a process with every tenant's keys, and B2 to B4 and B17 add more to it. Today the Vault has no OIDC code and one KEK. See Open question 2 |
-| I | **T-keypart-3.** Outbound requests to a URL a tenant chose | T-ssrf-1 | New | Egress cannot be separated from the exposed part in same-Pod mode |
+| I | **T-keypart-1.** One bug in the key part leaks the KEKs, CA keys, content keys and database credentials of all tenants | KEK per tenant; lazy load, drop on suspension; tenant id in AAD; customer KMS; small surface | Trait exists (`crates/sinete-core/src/crypto.rs:144`). Registry, lazy load, AAD binding: new | Login code, JWT, WebAuthn and the socket parser now share a process with every tenant's keys, and B2 to B4 and B17 add more to it. Today the Vault has no OIDC code and one KEK. See Open question 2. **As built:** the login module (OIDC client, JWT, WebAuthn registration, HTTP handlers) already shares the Vault process and its database role with the KEK. It receives a `LoginPendingKey` that seals and opens and never `LocalA1Vault`, a `KekProvider` or certificate key types (`crates/sinete/tests/boundaries.rs` scans for the first two), and `sinete_vault` now holds the login writes as well as the key tables' |
+| I | **T-keypart-3.** Outbound requests to a URL a tenant chose | T-ssrf-1 | New for the layout. **As built:** the Vault's fetch guard exists (see T-ssrf-1) | Egress cannot be separated from the exposed part in same-Pod mode; in the chart the NetworkPolicy `oidcEgress` rules apply to the whole Vault Pod |
 | I | PKCS#12 import parses hostile input in the process with the keys | Size limit; parse only after the upload is limited by role or quorum; HPKE decryption inside the key part (B4) | `sinete-rc2-ffi` is the only FFI crate (from the code survey, not re-read) | A crafted PFX that triggers a memory bug reads all tenants' memory. Consider a short-lived parser process without the KEK (T-tenant-4) |
 | D | Sealed or unavailable KMS stops all signing; one tenant's KMS outage blocks others; the key part is on the path of every ledger event | Per-tenant timeout and circuit breaker; no retry of `Sign` | `Sign` never retried (`crates/sinete-edge/src/grpc.rs:18-19`) | A slow KMS call holds a worker; needs per-tenant concurrency caps. B17 throughput is Unverified |
 | E | The exposed part asks for something outside its allow list | Per-RPC allow list on the socket | Exists in kind (`server.rs:259-273`), new in shape | The allow list does not stop abuse of allowed calls |
@@ -391,9 +404,9 @@ binary.
 | | Threat | Mitigation | Control state | Residual |
 |---|---|---|---|---|
 | S | **T-sso-1.** A compromised IdP asserts an admin | Admission claim and role mapping; accepted `acr`; `max_age`; admin changes need a passkey quorum; B7 | Policy v1 exists. Quorum exists. B7 is new | Under SSO-only admin assurance (commit `8c69527`) the IdP alone can administer rules and usage. The quorum is the only independent check and is independent only if B7 holds |
-| T | **T-sso-2.** Pending login state lost or split across replicas | State in the database, sealed, or a shared key | Not solved. The key is generated per process (`crates/sinete-custody-console/src/oidc.rs:433-446`). One replica until solved (B20) | A callback to the wrong replica fails. A stored-state fix must not let another browser finish a login |
-| E | **T-sso-3.** An admin session registers a passkey and manufactures approvals | Today the console role may insert registrations (`crates/sinete-db/migrations/20261128010010_custody_approval_passkeys.sql:11-12`) and the vault reads console identities (`.../20261128000030_vault_reads_console_admins.sql:1-8`). New: the key part owns the registry and the site has no database. B7: after setup `passkey.enrol` is a change that needs the existing quorum; SSO-only assurance cannot create a quorum member; every enrolment is a ledger event and notifies other admins | B7 new, unimplemented (protocol 7.3) | **During setup there is no existing quorum**: the first passkeys rest on the setup token and one SSO login (T-setup-1). A delay before a new passkey counts is proposed, not adopted |
-| E | The WebAuthn counter check is off in the vault | Counter stored and checked where the approval is made | `webauthn.rs:16-20`: a stored counter of 0 disables the check "since the console checks and stores the counter". With the console gone nobody checks it | Cloned passkeys go unnoticed unless the key part stores and checks counters. Must move with the code |
+| T | **T-sso-2.** Pending login state lost or split across replicas | State in the database, sealed, or a shared key | **As built: exists.** The row is in Postgres, sealed with a key derived (HKDF-SHA256) from the mounted KEK with the info `sinete login pending` plus the `kek_id` (`crates/sinete-keys/src/a1/login_key.rs:23,129-132`), so every Vault replica derives the same key; no key is generated per process or stored (D3). The associated data binds the state, the browser hash, the flow and, for a confirmation, the session (`crates/sinete-vault/src/login/oidc.rs:275-300`). The chart runs two Vault replicas | A callback to another browser fails (it cannot open the row). Whoever holds the mounted KEK can derive the key and read a pending login for at most 5 minutes, and holds more than that. A KEK change makes logins in flight fail; the person starts again |
+| E | **T-sso-3.** An admin session registers a passkey and manufactures approvals | Today the console role may insert registrations (`crates/sinete-db/migrations/20261128010010_custody_approval_passkeys.sql:11-12`) and the vault reads console identities (`.../20261128000030_vault_reads_console_admins.sql:1-8`). New: the key part owns the registry and the site has no database. B7: after setup `passkey.enrol` is a change that needs the existing quorum; SSO-only assurance cannot create a quorum member; every enrolment is a ledger event and notifies other admins | B7 new, unimplemented (protocol 7.3) for the layout. **As built: the SSO-session path is closed.** A passkey registered through a session is stored with `counts = false` and the quorum query ignores it (`crates/sinete-db/src/changes.rs:126-130`). It counts only after an applied `custody.passkey.enrol` change that the existing quorum approved (`custody.apply_passkey_change`, executable by the Vault role only) or after `sinete quorum-member --passkey` or `--all-passkeys` under the owner credential (migration `20261206000010`). Neither `sinete_console` nor `sinete_vault` can insert `counts = true` (column-level `INSERT` leaves it out) or update it. Test: `passkey_enrolment_after_setup_needs_existing_quorum` (`crates/sinete-vault/src/login/approval_tests.rs:799`) | **Open until the contract release (K2): the site-credential path.** The Console's database role still has `INSERT` and `DELETE` on `public.console_group_members`, `INSERT` and `UPDATE (name, admin)` on `public.console_groups`, `UPDATE (enabled)` on `public.console_users`, and `INSERT`, `DELETE` on credentials. With that credential an attacker cannot make a new passkey count, but can add a person who already holds a counting passkey to an admin group, set `admin` on a group, enable a disabled user, disable approvers, or delete credentials. Those edit who counts among holders of counting passkeys, not which passkeys exist. Backfill: only passkeys that counted before the migration count; passkeys of former administrators, disabled users and non-members do not. **During setup there is no existing quorum**: the first passkeys rest on the owner command today, and on the setup token and one SSO login in the target layout (T-setup-1). A rolling upgrade or a rollback of the Vault reopens the old behaviour while an older Vault replica serves. A delay before a new passkey counts is proposed, not adopted |
+| E | The WebAuthn counter check is off in the vault | Counter stored and checked where the approval is made | `webauthn.rs:16-20`: a stored counter of 0 disables the check "since the console checks and stores the counter". With the console gone nobody checks it. **As built:** the check moved into the Vault at approval: `POST /internal/login/approval` verifies the assertion against the stored counter and `custody.vault_advance_passkey_counter` advances it once, in the transaction that links the ledger event (`crates/sinete-vault/src/login/approval.rs`). A table of accepted assertion hashes stops the same assertion being presented again for a passkey whose counter stays 0 (`custody.passkey_assertions_seen`). At apply the registry still hands `verify_quorum` a counter of 0 (`crates/sinete-db/src/changes.rs:109-113,142`), because other approvals move the stored counter in between | Cloned passkeys go unnoticed unless the Vault stores and checks counters; now it does at approval, not at apply. The Console records the approval row after the Vault answers, so a failed Console insert leaves the counter advanced and the approver signs again |
 | E | A third-party site has its own origin, so its WebAuthn origin differs | `rp_id` equal to the tenant host; origins listed per tenant | Origin check exists (`webauthn.rs:10-12`). `rp_id` rule new | A malicious site added to the list can phish approvals (Open question 3) |
 | D | IdP down | Emergency access by quorum, 30 minutes (B13) | New | T-emergency-1 |
 
@@ -459,6 +472,16 @@ unimplemented**:
 - The user code is 40 bits, single use, voided after 5 wrong entries, valid
   300 seconds (proposed).
 
+**As built:** the pairing endpoints are served by the Vault with the same wire
+as before (anonymous `start` and `token`, a typed code). The confirmation page
+is rendered by the Vault in the response to the form post and no address
+carries a code or a pairing; the Console's `/devices` page ignores a code in
+its query. The confirmation page shows the device identifier and the pairing code, nothing
+about the operating system, the source address or the time. The approval does
+not demand a fresh SSO login (a live admitted SSO session is enough); the other
+B9 controls (no certificate access until named, the fresh-login page, the
+details) are not built.
+
 Residual: a person who types a code a caller dictated, and approves a
 device whose reported name looks right, still creates a session. The
 default policy limits what it can reach; a tenant that turns the policy off
@@ -503,7 +526,22 @@ document named it, not only the issuer:
 - the portal catalogue hosts (exposed part), which are also a connect target;
 - any URL carried by a pack or a discovery document.
 
-Controls, **new, unimplemented**: HTTPS only; resolve then refuse private,
+**As built (2026-12-06), for the Vault's identity-provider fetches** (`crates/sinete-vault/src/login/fetch.rs`): HTTPS only; no IP literal as issuer or endpoint host;
+a resolver of its own that resolves once, drops refused addresses and connects to
+the answer of that lookup (no connection reuse, so no later request rides an
+earlier check); loopback, private, CGNAT, link-local (the metadata address),
+unspecified, multicast, unique-local, IPv4-mapped IPv6 of any refused range,
+NAT64, 6to4, Teredo and the reserved ranges refused; no redirects; body, connect
+(3 s) and total (5 s) limits; `Content-Encoding` refused; one log line per fetch
+with the host and the outcome, never the URL query or the body; the endpoints
+must share the issuer's HTTPS origin. `[unsafe] private_idp_addresses` is an
+operator setting, off by default, outside the registration fingerprint and
+never tenant data; it relaxes loopback and the private classes only. Residual:
+the platform's metadata hop limit is a node setting the chart README names and
+cannot enforce; in same-Pod mode egress shares the Pod. Provider endpoints for
+remote signing, the portal catalogue and pack URLs have no such guard yet.
+
+Controls for the rest, **new, unimplemented**: HTTPS only; resolve then refuse private,
 loopback, link-local and unique-local addresses; pin the resolved address
 for the connection; refuse redirects off the host; size and time limits; per
 tenant allow-list where the platform wants it; log each fetch; the test login
@@ -640,6 +678,16 @@ to a caller with the setup token or a session. Residual: timing, TLS
 certificate presence and DNS reveal that a name exists; a setup tenant answers
 the setup endpoints to anyone with the token, and the presence of those
 endpoints is itself an oracle if not rate limited.
+
+**As built:** the unauthenticated login endpoints (`login`, `callback`, pairing
+`start` and `token`) have fixed-window request budgets and, per route group, a
+limit on how many requests may hold a database connection. Both are **per
+process** (`crates/sinete-vault/src/custody/login_http.rs:71`,
+`crates/sinete-vault/src/custody.rs:101-110`). With two Vault replicas behind
+the gateway a client that spreads its requests gets up to twice the stated
+rate. Moving the budgets to the database is not done (plan 0003, L12). The
+pairing routes answer `429` when no connection is free, not `503`, because the
+shipped agent retries only `429`.
 
 ### Idempotency storage
 
@@ -781,7 +829,11 @@ boundary against a compromised key part.
    console's identities (`...000030_vault_reads_console_admins.sql`). In v1
    the site has no database and the key part owns the registry, and after
    setup enrolment needs the existing quorum (B7). Not the full fix:
-   T-sso-3.
+   T-sso-3. As built on `v2`: a registered passkey does not count until the
+   existing quorum or the owner marks it, and the Vault is the only writer of
+   registrations in code; the Console's database role loses its writes only with
+   the contract migrations of the following release, so the site-credential path
+   is still open until then.
 2. **No standing bearer tokens.** A token copied from a log or proxy is
    useless without the DPoP key. Today `sat.` is a bearer credential that the
    vault re-verifies per call without a key binding (`agent.rs:497-530`).
@@ -854,6 +906,47 @@ reduces it. None of these is solved by part B.
     KEK file. The new design lists file, KMS and customer KMS and does not say
     what happens to Shamir.
 14. **Metrics** are still absent, and now needed per tenant.
+
+As built on `v2` (2026-12-06), residual risks of the login step that are not
+closed by the design above:
+
+15. **The Console's database credential, until the contract release.** The
+    migrations of `v2` only add grants. `sinete_console` can still write sessions,
+    links, pairings, agent sessions, approval registrations, groups, group
+    members, credentials (without `counts`) and `enabled`, and append any
+    `sinete.*` ledger event, because the kind check is a format check. The code
+    no longer does any of that and the Vault does not trust the rows alone
+    (E15, plan 0003 section 6), but the credential could. K1 to K3 close this; they
+    also have hazards that must be handled first (plan 0003, amendments).
+16. **Check-then-write at the site is not atomic (D6).** The Console asks the
+    Vault who the person is, in a request that ends before the Console opens its
+    own transaction and writes. A session revoked in that window can leave a stale
+    inventory row, usage draft or proposal, with the actor named in the ledger. It
+    cannot make the Vault apply a change or accept an upload: the Vault re-checks
+    at `custody.apply_a1_usage_grant`, `custody.vault_a1_authorize` and
+    `custody.apply_passkey_change`. The only handler that holds a row across the
+    Vault call is the approval (the proposal row, bounded by a 2 s client timeout).
+    Moving those writes behind the Vault belongs to the site-as-a-client step.
+17. **Per-process rate limits with two Vault replicas** (T-enum-1): up to twice the
+    stated budget until L12.
+18. **A compromised Console can misuse live sessions.** It holds the cookie hash of
+    every request it serves, can ask the Vault about any hash it holds, and can
+    show a person false pages. A cookie hash is a lookup, not a credential: the
+    Console cannot mint a session. The Console and the Vault share one browser
+    origin, so XSS on a Console page can call the Vault's login routes with the
+    person's cookie; the CSP is the control and this step does not weaken it.
+19. **The device identity on the PC is an operator-provisioned PEM file with no
+    key protection.** The agent reads `device_key` from a path in its
+    configuration (`crates/sinete-agent/src/portal/config.rs:143`); the README
+    asks for an OS-protected file. Whoever copies the file can present the device
+    to the Edge. Pairing binds the agent token to a live SSO session, not to
+    the file. DPoP with a keystore key (A3) is not built.
+20. **First-admin-wins bootstrap is unchanged** (T-setup-1): the first admitted
+    administrator creates the organization; there is no setup token. The Vault
+    runs the same checks the Console did.
+21. **A Vault replica keeps the registration it started with.** After
+    `activate-policy` its login routes answer `503` until it restarts. A replica
+    running an older release ignores `counts` during a rolling upgrade.
 
 ### Work required before 1.0
 
@@ -986,7 +1079,9 @@ Login, admins, quorum, setup
     `activating_policy_revokes_only_that_tenant_sessions`.
 39. `passkey_enrolment_after_setup_needs_existing_quorum`;
     `sso_only_assurance_cannot_create_quorum_member`;
-    `passkey_enrolment_alerts_other_admins`.
+    `passkey_enrolment_alerts_other_admins`. As built: the first two exist
+    (`crates/sinete-vault/src/login/approval_tests.rs:799`,
+    `crates/sinete-db/tests/passkey_quorum.rs:843`); the third does not.
 40. `quorum_needs_distinct_admins_not_proposer`; `one_bad_assertion_rejects_all`;
     `assertion_wrong_origin_wrong_rp_wrong_challenge_cross_origin_rejected`;
     `counter_regression_detected_in_key_part`.
@@ -999,7 +1094,9 @@ Login, admins, quorum, setup
     `emergency_grant_bytes_bind_tenant_jkt_nonce_single_use`;
     `emergency_cannot_use_certificates_read_content_or_approve_certificate_changes`;
     `emergency_alerts_all_admins`; `operator_cannot_start_emergency_access`.
-44. `local_login_disabled_when_sso_only`.
+44. `local_login_disabled_when_sso_only`. As built: the setting is gone and
+    the test is `the_moved_and_removed_paths_have_no_route_in_the_console`
+    (`crates/sinete-site/src/http.rs:505`).
 
 Tunnel
 45. `open_host_not_in_catalogue_refused`; `ip_literal_refused`;

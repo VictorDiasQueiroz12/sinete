@@ -141,19 +141,14 @@ running an old binary against the upgraded database is unsupported.
 
 ## Upgrading the lab
 
-The lab follows the configuration of the release it ships with. Removed or
-renamed:
+The lab follows the configuration of the release it ships with.
+[docs/upgrade.md](../../docs/upgrade.md) holds the one table of every removed or
+renamed key. The lab's own entries:
 
 | Was | Now |
 |---|---|
-| `console.origin`, Vault `console_origin` and `public_origin` | top-level `public_origin` |
-| `vault.custody.disable_database_tls_for_local_dev`, env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV`, `database.disable_tls_for_local_dev` | `[unsafe] database_tls_disabled` |
-| `vault.custody.allow_private_addresses` | `[unsafe] private_idp_addresses` |
-| `vault.custody.oidc_config_file`, `oidc_ca_file` | `[login] policy_file`, `ca_file` |
-| env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` |
-| `oidc.toml` in the `[provider]` format (static endpoints, `trusted_acr`) | the one policy format; the realm needs the `sinete-user` role |
-| `/internal/login/v1/...` in a hand-written `session_url` | `/internal/login/session` (`console.toml` of the lab is updated) |
-| TLS ALPN `sinete-edge/1`, agent token prefix `sat1.` | `sinete-edge`, `sat.`; tokens issued before the upgrade stop validating |
+| `oidc.toml` in the old `[provider]` format (static endpoints, `trusted_acr`) | the one policy format; the realm needs the `sinete-user` role |
+| `SINETE_LOCAL_SSO_LOGIN_UPSTREAM`, `/internal/login/v1/...` in a hand-written `session_url` | removed; `/internal/login/session` (`console.toml` of the lab is updated) |
 | `vault/config.toml` in the lab state | `vault/kek-id`; a lab state that still has `vault/config.toml` is not migrated, start from a new state directory |
 
 Run `lab.sh prepare` again after pulling this release: it keeps the Vault state and
