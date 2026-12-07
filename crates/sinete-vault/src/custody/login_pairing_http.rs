@@ -736,7 +736,13 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
                     let page = pages::device_review(
                         &session.id.to_string(),
                         &reviewed.pair_id.to_string(),
-                        &reviewed.device_id,
+                        &pages::ReviewedDevice {
+                            device_id: &reviewed.device_id,
+                            name: &reviewed.name,
+                            os: &reviewed.os,
+                            remote_addr: reviewed.remote_addr.as_deref(),
+                            requested_at: reviewed.requested_at,
+                        },
                         &pairing::canonical_code(code)?,
                     );
                     tx.commit().await?;

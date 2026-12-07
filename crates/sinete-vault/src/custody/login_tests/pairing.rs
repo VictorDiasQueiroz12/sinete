@@ -527,6 +527,10 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
             .contains(&format!("<code>{}</code>", dev("PC-1")))
     );
     assert!(review.body.contains(&code));
+    // The computer's name, system and time, from the pairing's own row.
+    assert!(review.body.contains("<dd>Computer PC-1</dd>"));
+    assert!(review.body.contains("<dd>TestOS 1.0</dd>"));
+    assert!(review.body.contains(" UTC</dd>"));
     assert!(review.body.contains(&format!("value=\"{pair_id}\"")));
     assert!(review.body.contains(&format!("value=\"{}\"", person.id)));
     assert_eq!(review.headers[header::CACHE_CONTROL], "no-store");

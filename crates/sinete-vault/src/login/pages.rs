@@ -8,6 +8,7 @@
 //! its own: the content policy of these routes forbids them.
 
 use maud::{DOCTYPE, Markup, html};
+use time::{OffsetDateTime, UtcOffset};
 
 /// What a confirmation (reauthentication) achieved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,21 +230,62 @@ impl AccessPage {
     }
 }
 
-/// The confirmation a person sees after typing a pairing code: the device and
-/// the code to compare with the agent's screen, and the form that approves it.
+/// What the agent said about the computer, and when. All text is untrusted.
+pub(crate) struct ReviewedDevice<'a> {
+    /// The device id the Vault derived from the computer's key.
+    pub(crate) device_id: &'a str,
+    /// The computer's name, as the agent sent it.
+    pub(crate) name: &'a str,
+    /// The operating system, as the agent sent it.
+    pub(crate) os: &'a str,
+    /// The address the gateway saw when the pairing started.
+    pub(crate) remote_addr: Option<&'a str>,
+    /// When the machine started the pairing.
+    pub(crate) requested_at: OffsetDateTime,
+}
+
+/// `YYYY-MM-DD HH:MM UTC`.
+fn utc_text(at: OffsetDateTime) -> String {
+    let at = at.to_offset(UtcOffset::UTC);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02} UTC",
+        at.year(),
+        u8::from(at.month()),
+        at.day(),
+        at.hour(),
+        at.minute()
+    )
+}
+
+/// The confirmation a person sees after typing a pairing code: the computer's
+/// name, system, address and time, the code to compare with the agent's
+/// screen, and the form that approves it.
 ///
 /// The Vault renders it because the pairing must not travel in an address: the
 /// page exists only as the answer to the `POST` that carried the typed code.
 /// Every value is escaped; the page carries the only form of these pages, so
 /// its route gives it a `form-action 'self'` policy.
-pub(crate) fn device_review(session_id: &str, pair_id: &str, device: &str, code: &str) -> Markup {
+pub(crate) fn device_review(
+    session_id: &str,
+    pair_id: &str,
+    device: &ReviewedDevice<'_>,
+    code: &str,
+) -> Markup {
     access_page(
-        "Confira o dispositivo",
-        "Compare o código e o identificador com os dados que aparecem no agente.",
+        "Confira o computador",
+        "Compare o código e os dados com o que aparece no agente. Confirme só se forem os do seu computador.",
         &html! {
             dl {
+                dt { "Nome do computador" }
+                dd { (device.name) }
+                dt { "Sistema operacional" }
+                dd { (device.os) }
+                dt { "Endereço (visto pelo servidor)" }
+                dd { (device.remote_addr.unwrap_or("-")) }
+                dt { "Horário do pedido" }
+                dd { (utc_text(device.requested_at)) }
                 dt { "Identificador do dispositivo" }
-                dd { code { (device) } }
+                dd { code { (device.device_id) } }
                 dt { "Código de pareamento" }
                 dd { code { (code) } }
             }
@@ -317,12 +359,23 @@ mod tests {
         }
     }
 
+    fn reviewed<'a>(name: &'a str, os: &'a str, addr: Option<&'a str>) -> ReviewedDevice<'a> {
+        ReviewedDevice {
+            device_id: "<b onmouseover=x>\"&",
+            name,
+            os,
+            remote_addr: addr,
+            requested_at: OffsetDateTime::from_unix_timestamp(1_796_601_600 + 3_660)
+                .unwrap_or(OffsetDateTime::UNIX_EPOCH),
+        }
+    }
+
     #[test]
     fn the_device_review_is_static_and_escapes_every_value() {
         let page = device_review(
             "00000000-0000-0000-0000-000000000000",
             "11111111-1111-1111-1111-111111111111",
-            "<b onmouseover=x>\"&",
+            &reviewed("MARIA-PC", "Windows 11", Some("203.0.113.9")),
             "ABCDE-FGHJK",
         )
         .into_string();
@@ -333,6 +386,33 @@ mod tests {
         assert!(page.contains("action=\"/devices\""));
         assert!(page.contains("href=\"/devices\""));
         assert!(page.contains("ABCDE-FGHJK"));
+    }
+
+    #[test]
+    fn confirmation_page_shows_name_system_address_and_time_escaped() {
+        let page = device_review(
+            "00000000-0000-0000-0000-000000000000",
+            "11111111-1111-1111-1111-111111111111",
+            &reviewed(
+                "<img src=x onerror=1>",
+                "<script>alert(1)</script>",
+                Some("203.0.113.9\"><i>"),
+            ),
+            "ABCDE-FGHJK",
+        )
+        .into_string();
+        assert_static(&page);
+        for raw in ["<img", "<script>alert", "<i>"] {
+            assert!(!page.contains(raw), "{raw} must be escaped");
+        }
+        assert!(page.contains("&lt;img src=x onerror=1&gt;"));
+        assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt;"));
+        assert!(page.contains("203.0.113.9&quot;&gt;&lt;i&gt;"));
+        assert!(page.contains("2026-12-07 01:01 UTC"));
+        // No address known: a dash, not a blank.
+        let page =
+            device_review("s", "p", &reviewed("PC", "macOS", None), "ABCDE-FGHJK").into_string();
+        assert!(page.contains("<dd>-</dd>"));
     }
 
     #[test]
