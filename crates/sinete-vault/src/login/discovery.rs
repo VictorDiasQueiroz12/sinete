@@ -212,6 +212,37 @@ mod tests {
     }
 
     #[test]
+    fn discovery_refuses_to_start_on_a_bad_ca_file() {
+        let config = |edge_ca: &str, portal_ca: &str| AgentConfig {
+            edge_address: "sinete.example.test:443".to_owned(),
+            edge_ca: edge_ca.into(),
+            portal_ca: portal_ca.into(),
+            portal_url: "https://portal.example.test/".to_owned(),
+            device_ca_cert: "/nonexistent/device-ca.crt".into(),
+            device_ca_key: "/nonexistent/device-ca.key".into(),
+        };
+        // A file that is missing, and a path that is not a file.
+        let missing = config("/nonexistent/edge-ca.crt", "/nonexistent/portal-ca.crt");
+        assert!(matches!(
+            Discovery::load(&missing),
+            Err(DiscoveryError::Read { setting: "edge_ca" })
+        ));
+        let directory = std::env::temp_dir();
+        let directory = directory.to_str().unwrap();
+        assert!(matches!(
+            Discovery::load(&config(directory, directory)),
+            Err(DiscoveryError::Read { setting: "edge_ca" })
+        ));
+        // A portal URL that does not parse stops it before any file is read.
+        let mut bad_url = missing;
+        bad_url.portal_url = "not a url".to_owned();
+        assert!(matches!(
+            Discovery::load(&bad_url),
+            Err(DiscoveryError::PortalUrl)
+        ));
+    }
+
+    #[test]
     fn files_that_are_not_certificates_are_refused() {
         for bad in [
             &b""[..],
