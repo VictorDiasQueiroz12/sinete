@@ -79,15 +79,12 @@ pub(crate) fn fill_all(template: &str, values: &[(&str, &str)]) -> String {
             tail.strip_prefix(*key)
                 .is_some_and(|after| after.starts_with('}'))
         });
-        match found {
-            Some((key, value)) => {
-                out.push_str(value);
-                rest = &tail[key.len() + 1..];
-            }
-            None => {
-                out.push('{');
-                rest = tail;
-            }
+        if let Some((key, value)) = found {
+            out.push_str(value);
+            rest = &tail[key.len() + 1..];
+        } else {
+            out.push('{');
+            rest = tail;
         }
     }
     out.push_str(rest);

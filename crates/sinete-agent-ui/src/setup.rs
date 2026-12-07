@@ -299,6 +299,7 @@ fn launch(portal: Portal, profile: &Path) -> Engine {
 }
 
 /// Builds the engine around an opened `portal` with native use off.
+#[cfg(test)]
 pub(crate) fn start_portal(portal: Portal) -> Engine {
     build(portal, None)
 }

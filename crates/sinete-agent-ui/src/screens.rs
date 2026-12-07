@@ -144,7 +144,7 @@ fn detail_row<'a>(name: &'static str, value: El<'a>) -> El<'a> {
 }
 
 /// A white card around `content`.
-fn card<'a>(content: Column<'a, Message>) -> El<'a> {
+fn card(content: Column<'_, Message>) -> El<'_> {
     container(content)
         .padding(16)
         .width(Length::Fill)
