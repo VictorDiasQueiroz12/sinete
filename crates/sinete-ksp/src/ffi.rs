@@ -85,6 +85,7 @@ unsafe extern "system" {
         collect_data_timeout: *const u32,
     ) -> Bool;
     pub(crate) fn GetNamedPipeClientProcessId(pipe: Handle, pid: *mut u32) -> Bool;
+    pub(crate) fn GetNamedPipeServerProcessId(pipe: Handle, pid: *mut u32) -> Bool;
     #[cfg(test)]
     pub(crate) fn GetLastError() -> u32;
 }

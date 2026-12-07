@@ -416,7 +416,26 @@ jobs:
           # certutil leaves a non-zero exit code even when it lists.
           exit 0
       - name: Sign through the provider (PKCS#1 and PSS) and the agent's pipe
-        run: cargo test --locked -p sinete-ksp --lib -- --ignored --nocapture --test-threads=1 ksp_signs_
+        shell: pwsh
+        run: |
+          $artifacts = cargo test --locked -p sinete-ksp --lib --no-run --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $test = $artifacts | ConvertFrom-Json | Where-Object {
+            $_.reason -eq 'compiler-artifact' -and $_.profile.test -and $_.executable
+          }
+          if (@($test).Count -ne 1) { throw 'expected one KSP test executable' }
+          # The release DLL accepts the pipe only from the MSI's protected image path.
+          $folder = Join-Path $env:ProgramFiles 'Sinete'
+          $agent = Join-Path $folder 'sinete-agent-ui.exe'
+          if (Test-Path $agent) { throw 'the test agent path is already in use' }
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          try {
+            Copy-Item -LiteralPath $test.executable -Destination $agent
+            & $agent --ignored --nocapture --test-threads=1 ksp_signs_
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -LiteralPath $agent -ErrorAction SilentlyContinue
+          }
       - name: Unregister the key storage provider
         if: ${{ always() }}
         run: target/release/sinete-ksp-setup.exe uninstall

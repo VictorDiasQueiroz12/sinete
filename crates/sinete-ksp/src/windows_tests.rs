@@ -393,6 +393,21 @@ fn the_client_reports_what_the_agent_refuses_and_an_absent_agent() {
 }
 
 #[test]
+fn the_client_refuses_a_pipe_hosted_by_an_unexpected_image() {
+    let pki = pki();
+    let agent = FakeAgent::start(
+        &random_id(),
+        pki.leaf_key,
+        std::slice::from_ref(&pki.leaf_der),
+    );
+    assert_eq!(
+        client::connect_to_installed_agent(),
+        Err(ClientError::Unavailable)
+    );
+    assert!(agent.seen().is_empty());
+}
+
+#[test]
 fn a_second_server_cannot_take_the_pipe_name() {
     let pki = pki();
     let _agent = FakeAgent::start(

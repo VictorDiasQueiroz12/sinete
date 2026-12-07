@@ -3,19 +3,19 @@
 //! One connection per request, no threads: connect, write one frame, read
 //! one frame, close. The pipe is `\\.\pipe\sinete-agent-<user SID>`, made
 //! by the agent with a DACL for the user and `LocalSystem` only. The client
-//! opens it with `SECURITY_IDENTIFICATION`, so a process that squats the
-//! name can never act as the caller. A squatter can read a digest (which is
-//! not secret) and answer with a bad signature, which the browser rejects;
-//! it cannot get a signature, because only the agent holds the session.
+//! uses SECURITY_IDENTIFICATION and checks the connected server's user and
+//! protected MSI image before sending a request.
 //!
-//! Waiting is bounded: [`CONNECT_TIMEOUT`] to find a free instance and
-//! [`RESPONSE_TIMEOUT`] for the answer, which has to cover the person's
-//! answer to the agent's question (a minute) and the Vault.
+//! Connection, request and response share an absolute deadline. Signing
+//! allows time for confirmation and the Vault. Chain lookup is local.
 #![allow(unsafe_code)]
 
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
+use std::path::Path;
+use std::ptr;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
@@ -58,7 +58,10 @@ fn pipe_path() -> Option<&'static str> {
         .as_deref()
 }
 
-fn connect(deadline: Instant) -> Result<File, ClientError> {
+fn connect(
+    deadline: Instant,
+    expected_image: impl FnOnce() -> Option<String>,
+) -> Result<File, ClientError> {
     let path = pipe_path().ok_or(ClientError::Unavailable)?;
     let deadline = deadline.min(Instant::now() + CONNECT_TIMEOUT);
     loop {
@@ -70,6 +73,7 @@ fn connect(deadline: Instant) -> Result<File, ClientError> {
             .open(path);
         match opened {
             Ok(file) => {
+                authenticate_server(&file, &expected_image().ok_or(ClientError::Unavailable)?)?;
                 set_nowait(&file)?;
                 return Ok(file);
             }
@@ -79,6 +83,84 @@ fn connect(deadline: Instant) -> Result<File, ClientError> {
             Err(_) => return Err(ClientError::Unavailable),
         }
     }
+}
+
+// FOLDERID_ProgramFilesX64, the MSI's ProgramFiles64Folder.
+const PROGRAM_FILES_X64: Guid = Guid {
+    data1: 0x6d80_9377,
+    data2: 0x6af0,
+    data3: 0x444b,
+    data4: [0x89, 0x57, 0xa3, 0x77, 0x3f, 0x02, 0x20, 0x0e],
+};
+
+#[repr(C)]
+struct Guid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+#[link(name = "shell32")]
+unsafe extern "system" {
+    fn SHGetKnownFolderPath(
+        id: *const Guid,
+        flags: u32,
+        token: ffi::Handle,
+        path: *mut *mut u16,
+    ) -> i32;
+}
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoTaskMemFree(memory: *mut std::ffi::c_void);
+}
+
+fn installed_agent_image() -> Option<String> {
+    // KF_FLAG_DEFAULT_PATH | KF_FLAG_DONT_VERIFY: use the fixed system
+    // location and avoid any filesystem lookups from within the provider.
+    let mut path = ptr::null_mut();
+    // SAFETY: the GUID and out pointer have the declared layouts; a null
+    // token selects the current user.
+    let status = unsafe {
+        SHGetKnownFolderPath(
+            &raw const PROGRAM_FILES_X64,
+            0x4400,
+            ptr::null_mut(),
+            &raw mut path,
+        )
+    };
+    // SAFETY: on success path is a NUL-terminated string owned by this call.
+    let folder = if status == 0 {
+        unsafe { ffi::read_wide(path, 32_767) }
+    } else {
+        None
+    };
+    // SAFETY: the API requires freeing its output even on failure. Null is allowed.
+    unsafe { CoTaskMemFree(path.cast()) };
+    Some(
+        Path::new(&folder?)
+            .join("Sinete")
+            .join("sinete-agent-ui.exe")
+            .to_str()?
+            .to_owned(),
+    )
+}
+
+fn authenticate_server(pipe: &File, expected_image: &str) -> Result<(), ClientError> {
+    let mut pid = 0;
+    // SAFETY: pipe is the connected client handle and pid is writable.
+    if unsafe { ffi::GetNamedPipeServerProcessId(pipe.as_raw_handle(), &raw mut pid) } == 0 {
+        return Err(ClientError::Unavailable);
+    }
+    let process = ffi::open_process(pid).ok_or(ClientError::Unavailable)?;
+    let server_user = ffi::process_user_sid(process.raw()).ok_or(ClientError::Unavailable)?;
+    let own_user = ffi::current_user_sid().ok_or(ClientError::Unavailable)?;
+    let image = ffi::process_image_path(&process).ok_or(ClientError::Unavailable)?;
+    if server_user != own_user || !image.eq_ignore_ascii_case(expected_image) {
+        return Err(ClientError::Unavailable);
+    }
+    Ok(())
 }
 
 fn remaining(deadline: Instant) -> Result<Duration, ClientError> {
@@ -135,7 +217,12 @@ fn read_exact_by(
 fn exchange(request: &Request, timeout: Duration) -> Result<Response, ClientError> {
     let deadline = Instant::now() + timeout;
     let frame = wire::encode_request(request).map_err(|_: FrameError| ClientError::Protocol)?;
-    let mut file = connect(deadline)?;
+    #[cfg(not(test))]
+    let mut file = connect(deadline, installed_agent_image)?;
+    #[cfg(test)]
+    let mut file = connect(deadline, || {
+        std::env::current_exe().ok()?.to_str().map(str::to_owned)
+    })?;
     write_all_by(&mut file, &frame, deadline)?;
     let mut prefix = [0_u8; 4];
     read_exact_by(&mut file, &mut prefix, deadline)?;
@@ -176,6 +263,11 @@ pub(crate) fn sign(
     )?
     .signature_bytes()
     .ok_or(ClientError::Protocol)
+}
+
+#[cfg(test)]
+pub(crate) fn connect_to_installed_agent() -> Result<(), ClientError> {
+    connect(Instant::now() + CONNECT_TIMEOUT, installed_agent_image).map(drop)
 }
 
 #[cfg(test)]
