@@ -419,6 +419,9 @@ mod tests {
         ] {
             assert!(policy.check(&bad).is_err(), "{bad:?}");
         }
-        assert_eq!(policy.caller(&identity(501, None, None)), Caller::Anonymous);
+        assert_eq!(
+            policy.check(&identity(501, None, None)),
+            Err(PeerError::UnknownCode)
+        );
     }
 }

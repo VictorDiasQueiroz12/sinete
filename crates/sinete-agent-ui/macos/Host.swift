@@ -6,6 +6,7 @@ import Security
 private let extensionID = "com.ryro.sinete.preview.token"
 private let installerLabel = "Sinete managed intermediate"
 private let notEnabled: Int32 = 3
+private let adHocSignatureFlag: UInt32 = 0x0002 // kSecCodeSignatureAdhoc in Security/CSCommon.h
 
 private enum HostError: Error {
     case invalid, extensionDisabled
@@ -63,7 +64,7 @@ private func hostSigningMode() throws -> (team: String?, adHocDevelopment: Bool)
     guard let flags = info[kSecCodeInfoFlags as String] as? NSNumber,
           let development = Bundle.main.object(forInfoDictionaryKey: "SineteAdHocDevelopment") as? Bool
     else { throw HostError.invalid }
-    let adHoc = flags.uint32Value & UInt32(kSecCodeSignatureAdhoc) != 0
+    let adHoc = flags.uint32Value & adHocSignatureFlag != 0
     if development {
         guard adHoc && team == nil else { throw HostError.invalid }
     } else {
