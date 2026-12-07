@@ -42,8 +42,8 @@ const MAX_NAME_CHARS: usize = 128;
 /// characters and no control character. Anything else is left out rather
 /// than cut or repaired.
 fn clean_name(name: &str) -> Option<String> {
-    let name = name.trim();
-    (!name.is_empty()
+    (name == name.trim()
+        && !name.is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
         && !name.chars().any(char::is_control))
     .then(|| name.to_owned())
@@ -259,7 +259,8 @@ mod tests {
 
     #[test]
     fn a_name_is_trimmed_printable_and_at_most_128_characters() {
-        assert_eq!(clean_name("  Ana Lima "), Some("Ana Lima".to_owned()));
+        assert_eq!(clean_name("  Ana Lima "), None);
+        assert_eq!(clean_name("Ana Lima\n"), None);
         assert_eq!(clean_name("Empresa Ação"), Some("Empresa Ação".to_owned()));
         assert_eq!(clean_name("   "), None);
         assert_eq!(clean_name("Ana\nLima"), None);
