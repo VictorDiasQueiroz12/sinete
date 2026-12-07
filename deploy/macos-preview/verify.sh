@@ -24,8 +24,8 @@ for binary in "$bundle"/MacOS/{SinetePreview,sinete-agent,sinete-agent-ui} "$tok
     [[ $(/usr/bin/lipo -archs "$binary") == arm64 ]]
     /usr/bin/codesign --verify --strict "$binary"
 done
-/usr/bin/codesign -d --entitlements - "$app" > "$scratch/app.entitlements"
-/usr/bin/codesign -d --entitlements - "$token" > "$scratch/token.entitlements"
+/usr/bin/codesign -d --entitlements - --xml "$app" > "$scratch/app.entitlements"
+/usr/bin/codesign -d --entitlements - --xml "$token" > "$scratch/token.entitlements"
 team=$(/usr/bin/codesign -dv "$app" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')
 token_team=$(/usr/bin/codesign -dv "$token" 2>&1 | /usr/bin/sed -n 's/^TeamIdentifier=//p')
 [[ -n $team && $team == "$token_team" ]]
