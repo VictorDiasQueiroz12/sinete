@@ -43,13 +43,6 @@ spec:
             - --database-ca-file
             - /run/secrets/sinete/db/ca.crt
             {{- end }}
-          {{- if $policy }}
-          env:
-            - {name: SINETE_CONSOLE_OIDC_CONFIG, value: /run/secrets/sinete/oidc/config.toml}
-            {{- if .Values.secrets.consoleOidcCa }}
-            - {name: SINETE_CONSOLE_OIDC_CA_FILE, value: /run/secrets/sinete/oidc/ca.crt}
-            {{- end }}
-          {{- end }}
           {{- include "sinete-custody.containerSecurity" . | nindent 10 }}
           resources:
             requests: {cpu: 50m, memory: 32Mi}
@@ -69,11 +62,11 @@ spec:
           projected:
             defaultMode: 0440
             sources:
-              {{- include "sinete-custody.secretProjection" (dict "name" .Values.secrets.consoleOidc "items" (dict "oidc.toml" "config.toml")) | nindent 14 }}
-              {{- with .Values.secrets.consoleOidcClientSecret }}
+              {{- include "sinete-custody.secretProjection" (dict "name" .Values.secrets.oidcPolicy "items" (dict "oidc.toml" "config.toml")) | nindent 14 }}
+              {{- with .Values.secrets.oidcClientSecret }}
               {{- include "sinete-custody.secretProjection" (dict "name" . "items" (dict "client-secret" "client-secret")) | nindent 14 }}
               {{- end }}
-              {{- with .Values.secrets.consoleOidcCa }}
+              {{- with .Values.secrets.oidcCa }}
               {{- include "sinete-custody.secretProjection" (dict "name" . "items" (dict "ca.crt" "ca.crt")) | nindent 14 }}
               {{- end }}
         {{- end }}

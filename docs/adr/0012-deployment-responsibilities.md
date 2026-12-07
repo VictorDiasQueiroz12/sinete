@@ -2,6 +2,10 @@
 
 Status: proposed
 
+Note, 2026-12-06: the hidden `sinete init` stub that the text below calls
+"today" was removed from the binary. `sinete init` here is a planned command
+that does not exist yet.
+
 Checked against: v0.1.0-alpha.5. Paths are relative to the repo root. Decisions
 A2, A4, A5, A6 and A7 of the 2026-12-06 record apply, as amended by decisions
 B1 to B3, B6, B8, B17, B18, B19 and B20 of the review of the same day
@@ -20,7 +24,7 @@ Kubernetes. At v0.1.0-alpha.5:
 
 - The chart reads 23 `secrets.*` entries (`deploy/helm/sinete-custody/values.yaml:67-91`):
   12 are required without the agent, 20 with it, and 3 are optional
-  (`consoleOidcCa`, `consoleOidcClientSecret`, `postgresCa`).
+  (`oidcCa`, `oidcClientSecret`, `postgresCa`).
   Twelve of them are internal TLS identities or CAs.
 - The chart ships its own NGINX gateway with a `LoadBalancer` Service
   (`deploy/helm/sinete-custody/values.yaml:19-31`,

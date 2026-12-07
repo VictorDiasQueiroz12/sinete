@@ -16,18 +16,45 @@ map "$request_method:$request_uri" $vault_route {
     ~^POST:/a1$ 1;
 }
 
+# The routes the Vault serves for browsers and agents (plan 0003, slices L6 to
+# L9). They go to the Vault unconditionally: the Console has no handler for
+# them.
+#
+# To move another browser route to the Vault, add one line to $vault_login_route
+# (and its media rule to $login_media_allowed) and keep it out of
+# $console_route. The machine routes ($vault_machine_route) have their own
+# location and header set below.
+# Routes are selected by method and exact URI,
+# never by prefix, because a path can have a Console method and a Vault method
+# (GET /devices stays with the Console, POST /devices moves).
+map "$request_method:$request_uri" $vault_login_route {
+    default 0;
+    ~^POST:/auth/oidc/login$ 1;
+    ~^GET:/auth/oidc/callback(?:\?.*)?$ 1;
+    ~^POST:/auth/oidc/reauth$ 1;
+    ~^POST:/auth/logout$ 1;
+    ~^POST:/admin/users/[0-9A-Fa-f-]+/disable$ 1;
+    ~^POST:/account/passkeys(?:/start)?$ 1;
+    ~^POST:/devices$ 1;
+}
+
+# The agent's pairing calls: no browser is involved, so a different header set.
+map "$request_method:$request_uri" $vault_machine_route {
+    default 0;
+    ~^POST:/agent/pair/(?:start|token)$ 1;
+}
+
 map "$request_method:$request_uri" $console_route {
     default 0;
-    ~^(?:GET|HEAD):/(?:login|claim|account|auth/(?:session-status|reauth|oidc/callback)|admin/(?:users|sso)|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
+    ~^(?:GET|HEAD):/(?:login|account|auth/(?:session-status|reauth)|admin/(?:users|sso)|history|approvals|downloads|certificates)?(?:\?.*)?$ 1;
     ~^(?:GET|HEAD):/assets/(?:console\.(?:js|css)|inventory\.(?:js|css)|custody-passkeys\.js|usage\.css)(?:\?.*)?$ 1;
     "~^(?:GET|HEAD):/downloads/[a-z0-9_-]+/[0-9a-f]{64}(?:\?.*)?$" 1;
     ~^(?:GET|HEAD|POST):/(?:certificates/[0-9A-Fa-f-]+/usage|admin/users/[0-9A-Fa-f-]+/certificate-usage)(?:\?.*)?$ 1;
     "~^POST:/approvals/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/(?:approve|apply)$" 1;
-    ~^POST:/account/passkeys(?:/start)?$ 1;
-    ~^(?:GET|HEAD|POST):/devices$ 1;
-    ~^POST:/agent/pair/(?:start|token)$ 1;
-    ~^POST:/(?:auth/(?:logout|oidc/(?:login|reauth|link)|(?:login|enroll)/(?:start|finish))|admin/invites|certificates/(?:a1/grant|a3))$ 1;
-    ~^POST:/(?:admin/(?:users/[0-9A-Fa-f-]+/disable|invites/[0-9A-Fa-f-]+/revoke)|certificates/a3/[0-9A-Fa-f-]+/(?:update|delete))$ 1;
+    "~^POST:/account/passkey-proposals/[A-Za-z0-9_-]{22,1400}$" 1;
+    ~^(?:GET|HEAD):/devices(?:\?notice=(?:approved|revoked|invalid))?$ 1;
+    ~^POST:/certificates/(?:a1/grant|a3)$ 1;
+    ~^POST:/certificates/a3/[0-9A-Fa-f-]+/(?:update|delete)$ 1;
 }
 
 map "$request_method:$http_content_length:$http_transfer_encoding" $read_has_body {
@@ -41,6 +68,26 @@ map "$request_method:$http_content_type:$http_content_length:$http_transfer_enco
     ~^(?:GET|HEAD): 1;
     "~*^POST:application/(?:json|x-www-form-urlencoded)(?:[ ]*;[^:]*)?:" 1;
     ~^POST::0*:$ 1;
+}
+
+# What each browser route sends, as the Vault reads it: the sign-in routes take
+# forms or JSON (or nothing), the disable and device forms are url-encoded (or
+# empty), the passkey routes are JSON and the passkey start reads no body.
+map "$request_method:$request_uri:$http_content_type:$http_content_length:$http_transfer_encoding" $login_media_allowed {
+    default 0;
+    ~^(?:GET|HEAD): 1;
+    "~*^POST:/auth/(?:oidc/(?:login|reauth)|logout):application/(?:json|x-www-form-urlencoded)(?:[ ]*;[^:]*)?:" 1;
+    ~^POST:/auth/(?:oidc/(?:login|reauth)|logout)::0*:$ 1;
+    "~*^POST:/(?:devices|admin/users/[0-9A-Fa-f-]+/disable):application/x-www-form-urlencoded(?:[ ]*;[^:]*)?:" 1;
+    ~^POST:/(?:devices|admin/users/[0-9A-Fa-f-]+/disable)::0*:$ 1;
+    "~*^POST:/account/passkeys(?:/start)?:application/json(?:[ ]*;[^:]*)?:" 1;
+    ~^POST:/account/passkeys/start::0*:$ 1;
+}
+
+# The pairing calls are JSON, as the agent sends them.
+map "$request_method:$http_content_type" $machine_media_allowed {
+    default 0;
+    "~*^POST:application/json(?:[ ]*;[^:]*)?$" 1;
 }
 
 map "$request_method:$http_content_type" $vault_media_allowed {
@@ -97,6 +144,12 @@ server {
     proxy_ssl_protocols TLSv1.2 TLSv1.3;
     proxy_redirect off;
 
+    # Requests that $vault_login_route selects are sent to @vault_login, and
+    # those of $vault_machine_route to @vault_machine. A named
+    # location keeps the request URI exactly as the client sent it.
+    error_page 418 = @vault_login;
+    error_page 419 = @vault_machine;
+
     if ($host_allowed = 0) { return 421; }
     if ($origin_form = 0) { return 400; }
     if ($read_has_body = 1) { return 400; }
@@ -121,6 +174,8 @@ server {
     }
 
     location / {
+        if ($vault_login_route = 1) { return 418; }
+        if ($vault_machine_route = 1) { return 419; }
         if ($console_route = 0) { return 404; }
         if ($console_media_allowed = 0) { return 415; }
 
@@ -137,5 +192,55 @@ server {
         proxy_set_header X-Real-IP "";
         proxy_set_header Authorization "";
         proxy_pass https://custody_console;
+    }
+
+    # The login routes. Own header set (decision D7): only what the Vault reads.
+    # No Authorization (no login route takes one); Set-Cookie is not hidden
+    # because the Vault sets the session cookie here.
+    location @vault_login {
+        if ($vault_login_route = 0) { return 404; }
+        if ($login_media_allowed = 0) { return 415; }
+
+        client_max_body_size 32k;
+        proxy_ssl_trusted_certificate /etc/nginx/tls/vault-ca.crt;
+        proxy_ssl_name ${VAULT_TLS_NAME};
+        proxy_ssl_certificate /etc/nginx/tls/vault-client.crt;
+        proxy_ssl_certificate_key /etc/nginx/tls/vault-client.key;
+
+        proxy_pass_request_headers off;
+        proxy_set_header Host "${PUBLIC_AUTHORITY}";
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Cookie $http_cookie;
+        proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+        proxy_set_header Accept $http_accept;
+        proxy_pass https://custody_vault;
+    }
+
+    # The agent's pairing calls (POST /agent/pair/start and /token). The Vault
+    # refuses a request that carries Cookie, Origin or a cross-site
+    # Sec-Fetch-Site. The gateway never forwards Cookie and refuses a request
+    # that has one, so that rule holds without the header reaching the Vault.
+    # Set-Cookie is hidden: nothing here sets a cookie. JSON only, small bodies
+    # (the Vault accepts 1 KiB).
+    location @vault_machine {
+        if ($vault_machine_route = 0) { return 404; }
+        if ($http_cookie != "") { return 403; }
+        if ($machine_media_allowed = 0) { return 415; }
+
+        client_max_body_size 1k;
+        proxy_ssl_trusted_certificate /etc/nginx/tls/vault-ca.crt;
+        proxy_ssl_name ${VAULT_TLS_NAME};
+        proxy_ssl_certificate /etc/nginx/tls/vault-client.crt;
+        proxy_ssl_certificate_key /etc/nginx/tls/vault-client.key;
+
+        proxy_pass_request_headers off;
+        proxy_set_header Host "${PUBLIC_AUTHORITY}";
+        proxy_set_header Content-Type $http_content_type;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
+        proxy_set_header Accept $http_accept;
+        proxy_hide_header Set-Cookie;
+        proxy_pass https://custody_vault;
     }
 }

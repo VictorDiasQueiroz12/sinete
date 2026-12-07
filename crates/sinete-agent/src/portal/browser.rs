@@ -24,7 +24,7 @@ use tokio::{
     process::Command,
     sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinSet,
-    time::{Instant, sleep, sleep_until, timeout_at},
+    time::{Instant, sleep, sleep_until, timeout, timeout_at},
 };
 use url::Url;
 use zeroize::Zeroizing;
@@ -41,6 +41,9 @@ const PROFILE_REMOVAL: Duration = Duration::from_secs(5);
 /// How long the removed profile must stay gone before [`Profile::remove`]
 /// trusts that no helper process writes to it any more.
 const PROFILE_SETTLE: Duration = Duration::from_millis(500);
+/// How long the end of a session waits for `taskkill` to end the browser's
+/// process tree.
+const TREE_KILL: Duration = Duration::from_secs(5);
 /// How often [`Profile::remove`] looks at the profile.
 const PROFILE_POLL: Duration = Duration::from_millis(50);
 /// User name of the loopback proxy's Basic credentials.
@@ -77,7 +80,8 @@ pub(super) async fn serve(
     events: &EventSender,
     shutdown: impl Future<Output = Result<(), Error>>,
 ) -> Result<(), Error> {
-    let executable = fs::canonicalize(launch.executable).map_err(|_| Error::Browser)?;
+    let executable =
+        without_verbatim_prefix(fs::canonicalize(launch.executable).map_err(|_| Error::Browser)?);
     if !executable.is_file() {
         return Err(Error::Browser);
     }
@@ -96,6 +100,7 @@ pub(super) async fn serve(
         &executable,
         arguments(&profile.0, address, launch.url, launch.spki_pins),
     )?;
+    let mut tree = Tree(browser.id());
     let until = edge.session.until;
     let edge = Arc::new(edge);
     let auth = Arc::new(auth);
@@ -109,6 +114,8 @@ pub(super) async fn serve(
     // Every way out kills the browser below, then removes the profile.
     let result = tokio::select! {
         result = browser.wait() => {
+            // The process is gone and its id may be reused.
+            tree.0 = None;
             event::emit(events, PortalEvent::BrowserClosed);
             match result {
                 Ok(status) if status.success() => Ok(()),
@@ -129,9 +136,92 @@ pub(super) async fn serve(
         result = relay(&listener, edge, auth, notify, cancelled) => result,
     };
     drop(cancel);
+    tree.stop().await;
     let _ = browser.kill().await;
     profile.remove().await;
     result
+}
+
+/// The id of the browser process while it runs. On Windows, ending that
+/// process leaves the browser's helper processes (GPU, renderers) running
+/// for a while, holding files of the profile open; [`Tree::kill`], which
+/// [`Drop`] calls too, ends the whole tree with `taskkill`. Elsewhere it
+/// does nothing and the process kill is left to Tokio.
+struct Tree(Option<u32>);
+
+impl Tree {
+    /// Ends the tree off the async worker, waiting at most [`TREE_KILL`]
+    /// for `taskkill`.
+    async fn stop(&mut self) {
+        let Some(pid) = self.0.take() else { return };
+        let task = tokio::task::spawn_blocking(move || kill_tree(pid));
+        if timeout(TREE_KILL, task).await.is_err() {
+            tracing::warn!(pid, "taskkill did not finish; the browser may still run");
+        }
+    }
+
+    /// The same, blocking: for [`Drop`], where nothing can be awaited.
+    fn kill(&mut self) {
+        if let Some(pid) = self.0.take() {
+            kill_tree(pid);
+        }
+    }
+}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// The `taskkill` that ends `pid` and every process it started. It is a
+/// console program and the agent runs inside a GUI program, so it is
+/// created without a console window (`CREATE_NO_WINDOW`); the standard
+/// library offers no way to read creation flags back, so only the
+/// arguments are tested.
+#[cfg(windows)]
+fn taskkill_command(pid: u32) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let root = std::env::var_os("SystemRoot")
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let mut command = std::process::Command::new(root.join("System32").join("taskkill.exe"));
+    command
+        .args(["/PID", pid.to_string().as_str(), "/T", "/F"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
+#[cfg(windows)]
+fn kill_tree(pid: u32) {
+    let _ = taskkill_command(pid).status();
+}
+
+#[cfg(not(windows))]
+fn kill_tree(_pid: u32) {}
+
+/// Windows' `canonicalize` returns `\\?\C:\...`, a form some programs
+/// cannot cope with as their own path; a plain drive path is the same file.
+/// Paths of any other shape, and ones too long for the plain form, stay
+/// as they are.
+fn without_verbatim_prefix(path: PathBuf) -> PathBuf {
+    const MAX_PLAIN: usize = 260;
+    let plain = path
+        .to_str()
+        .and_then(|text| text.strip_prefix(r"\\?\"))
+        .filter(|rest| {
+            let bytes = rest.as_bytes();
+            rest.len() < MAX_PLAIN
+                && bytes.first().is_some_and(u8::is_ascii_alphabetic)
+                && bytes.get(1) == Some(&b':')
+                && bytes.get(2) == Some(&b'\\')
+        })
+        .map(PathBuf::from);
+    plain.unwrap_or(path)
 }
 
 struct Profile(PathBuf);
@@ -168,6 +258,12 @@ impl Profile {
                 return;
             }
             if now >= until {
+                if fs::symlink_metadata(&self.0).is_ok() {
+                    tracing::warn!(
+                        profile = %self.0.display(),
+                        "the browser profile could not be removed"
+                    );
+                }
                 return;
             }
             sleep(PROFILE_POLL).await;
@@ -379,9 +475,47 @@ fn response(status: StatusCode) -> Response<Empty<Bytes>> {
 
 #[cfg(test)]
 mod tests {
+    use sinete_agent_testkit::{
+        browser::{Behavior, FakeBrowser},
+        tempdir::TempDir,
+    };
+
     use super::*;
-    #[cfg(unix)]
     use crate::portal::Session;
+
+    #[cfg(windows)]
+    #[test]
+    fn taskkill_ends_the_given_process_and_its_children_by_absolute_path() {
+        let command = taskkill_command(4242);
+        let program = Path::new(command.get_program());
+        assert!(program.is_absolute(), "{program:?}");
+        assert!(program.ends_with(r"System32\taskkill.exe"), "{program:?}");
+        let arguments: Vec<_> = command
+            .get_args()
+            .map(|argument| argument.to_str().unwrap())
+            .collect();
+        assert_eq!(arguments, ["/PID", "4242", "/T", "/F"]);
+    }
+
+    #[test]
+    fn a_verbatim_drive_path_becomes_a_plain_one_and_nothing_else_changes() {
+        let plain = |path: &str| without_verbatim_prefix(PathBuf::from(path));
+        assert_eq!(
+            plain(r"\\?\C:\Program Files\Google\Chrome\Application\chrome.exe"),
+            PathBuf::from(r"C:\Program Files\Google\Chrome\Application\chrome.exe")
+        );
+        for unchanged in [
+            "/usr/bin/google-chrome",
+            r"C:\Program Files\chrome.exe",
+            r"\\?\UNC\server\share\chrome.exe",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\chrome.exe",
+            r"\\?\C:",
+        ] {
+            assert_eq!(plain(unchanged), PathBuf::from(unchanged), "{unchanged}");
+        }
+        let long = format!(r"\\?\C:\{}", "a".repeat(300));
+        assert_eq!(plain(&long), PathBuf::from(&long));
+    }
 
     #[test]
     fn browser_proxy_accepts_only_connect_to_the_configured_portal() {
@@ -474,15 +608,19 @@ mod tests {
         assert_eq!(pinned.len(), plain.len() + 1);
     }
 
-    #[cfg(unix)]
     #[tokio::test]
     async fn browser_mode_hands_the_proxy_credentials_to_the_caller_without_a_terminal() {
-        // Any executable that exits at once stands in for the browser.
-        let browser = ["/usr/bin/true", "/bin/true"]
-            .into_iter()
-            .map(Path::new)
-            .find(|path| path.is_file())
-            .unwrap();
+        // A helper executable that exits at once stands in for the browser;
+        // it is a Rust program, so this runs the same on every system.
+        let dir = TempDir::new("browser-unit");
+        let fake = FakeBrowser::install(
+            dir.path(),
+            Behavior {
+                exit_at_once: true,
+                ..Behavior::default()
+            },
+        );
+        let browser = fake.path();
         let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
             rustls::crypto::aws_lc_rs::default_provider(),
         ))
@@ -490,7 +628,7 @@ mod tests {
         .unwrap()
         .with_root_certificates(rustls::RootCertStore::empty())
         .with_no_client_auth();
-        let token = "sat1.never-sent-in-this-test";
+        let token = "sat.never-sent-in-this-test";
         let edge = Edge {
             address: "127.0.0.1:9".into(),
             name: rustls::pki_types::ServerName::try_from("edge.example.test").unwrap(),

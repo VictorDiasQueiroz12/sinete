@@ -9,5 +9,7 @@ networkPolicy:
       podSelector:
         app: keycloak
       ports: [8443]
+unsafe:
+  privateIdpAddresses: true
 console:
   releaseCacheClaim: test-release-cache

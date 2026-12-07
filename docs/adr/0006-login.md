@@ -2,6 +2,12 @@
 
 Status: accepted
 
+Note, 2026-12-06: the policy file is named by `[login] policy_file` in
+`sinete.toml` (the environment variable and the `[vault.custody]` key that
+named it are gone), it has one format with no `version` key, and the static
+provider format of alpha.2 no longer exists. The text below is corrected to
+match.
+
 ## Decision
 
 Users enter the Console through their organization's OpenID Connect provider.
@@ -14,9 +20,10 @@ verifies the Workspace passkey quorum for changes that require approval.
 
 ### Custody OIDC policy in 0.1.0-alpha.3
 
-Custody uses one issuer and one client per installation. The Console reads
-the policy file named by `SINETE_CONSOLE_OIDC_CONFIG`. Version 1 defaults to
-a public client and uses verified HTTPS discovery. The discovery issuer
+Custody uses one issuer and one client per installation. The Vault reads
+the policy file named by `policy_file` in the top-level `[login]` table of
+`sinete.toml`; the Console does not read it. The file has one format and no
+version key. It defaults to a public client and uses verified HTTPS discovery. The discovery issuer
 must exactly match the configured issuer. The authorization, token and JWKS
 endpoints must share the issuer's HTTPS origin.
 
@@ -64,8 +71,8 @@ the policy with `sinete --config … activate-policy`. Activation records a
 new revision in the ledger and revokes prior Custody sessions and in-flight
 OIDC logins in the same transaction. `doctor` is read-only.
 
-The schema migration keeps the alpha.2 static provider usable at revision
-zero. Following activation, the active revision lives in Postgres. Restore
+Until the operator activates a policy the active revision is zero and
+nobody can sign in. After activation, the active revision lives in Postgres. Restore
 a previous policy by activating it at a higher revision so the earlier
 sessions stay revoked. For deployment steps and the shared configuration,
 see the [Custody gateway guide](../../deploy/custody-gateway/README.md#configure-oidc).

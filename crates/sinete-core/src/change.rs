@@ -28,12 +28,22 @@
 //! | `certificate.import` | `pfx`, `password`, `file_name` | vault |
 //! | `content.access` | `grantee`, `target`, `valid_secs` (decimal) | console |
 //! | `custody.a1_usage.set` | `organization_id`, `user_id`, `certificate_id`, `version_id`, `application_id`, `action`, `confirmation`, `active`, `base_revision` | vault |
+//! | `custody.passkey.enrol` | `organization_id`, `user_id`, `credential_id` (lowercase hex), `public_key_sha256` (lowercase hex) | vault |
+//! | `custody.passkey.remove` | the same four fields | vault |
+//!
+//! The two passkey kinds decide which registered passkeys count toward a
+//! quorum. `public_key_sha256` is the SHA-256 of the credential's public key
+//! as an uncompressed SEC1 P-256 point (65 bytes), so an approval covers one
+//! key, not whatever is later stored under the same credential id.
 
 use aws_lc_rs::digest;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
 /// Domain separator at the start of every change.
+///
+/// A fixed hash input, not a version: approvers already signed these bytes,
+/// so the label must not change.
 pub const DOMAIN: &[u8] = b"sinete.change.v1\0";
 
 /// `rule.set`: create or replace a Cedar rule.
@@ -44,6 +54,11 @@ pub const CERTIFICATE_IMPORT: &str = "certificate.import";
 pub const CONTENT_ACCESS: &str = "content.access";
 /// Publish or withdraw an exact browser custody A1 usage grant.
 pub const CUSTODY_A1_USAGE_SET: &str = "custody.a1_usage.set";
+
+/// Let a registered passkey count toward the quorum.
+pub const CUSTODY_PASSKEY_ENROL: &str = "custody.passkey.enrol";
+/// Stop a registered passkey counting toward the quorum.
+pub const CUSTODY_PASSKEY_REMOVE: &str = "custody.passkey.remove";
 
 /// Largest change [`decode`] accepts (a `.pfx` fits comfortably).
 pub const MAX_ENCODED_LEN: usize = 4 << 20;
@@ -237,6 +252,84 @@ pub enum ChangeKind {
     },
     /// Publish or withdraw a reviewed grant for TLS client authentication.
     CustodyA1Usage(A1UsageChange),
+    /// Let one registered passkey count toward the quorum.
+    PasskeyEnrol(PasskeyChange),
+    /// Stop one registered passkey counting toward the quorum.
+    PasskeyRemove(PasskeyChange),
+}
+
+/// The exact passkey a [`CUSTODY_PASSKEY_ENROL`] or [`CUSTODY_PASSKEY_REMOVE`]
+/// change is about.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PasskeyChange {
+    /// Browser custody organization.
+    pub organization_id: Uuid,
+    /// Browser custody user who holds the passkey.
+    pub user_id: Uuid,
+    /// The credential id as registered (16 to 1023 bytes).
+    pub credential_id: Vec<u8>,
+    /// SHA-256 of the credential's public key (uncompressed SEC1 point).
+    pub public_key_sha256: [u8; 32],
+}
+
+impl PasskeyChange {
+    /// Builds the canonical change that lets the passkey count.
+    #[must_use]
+    pub fn enrol(&self, id: &str, proposed_by: &str) -> Change {
+        self.change(CUSTODY_PASSKEY_ENROL, id, proposed_by)
+    }
+
+    /// Builds the canonical change that stops the passkey counting.
+    #[must_use]
+    pub fn remove(&self, id: &str, proposed_by: &str) -> Change {
+        self.change(CUSTODY_PASSKEY_REMOVE, id, proposed_by)
+    }
+
+    fn change(&self, kind: &'static str, id: &str, proposed_by: &str) -> Change {
+        Change::new(kind, id, proposed_by)
+            .with(
+                "organization_id",
+                self.organization_id.to_string().as_bytes(),
+            )
+            .with("user_id", self.user_id.to_string().as_bytes())
+            .with("credential_id", hex_lower(&self.credential_id).as_bytes())
+            .with(
+                "public_key_sha256",
+                hex_lower(&self.public_key_sha256).as_bytes(),
+            )
+    }
+}
+
+/// Lowercase hex of `bytes`: the form of `credential_id` and `public_key_sha256`.
+#[must_use]
+pub fn hex_lower(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        out.push(char::from(DIGITS[usize::from(b >> 4)]));
+        out.push(char::from(DIGITS[usize::from(b & 15)]));
+    }
+    out
+}
+
+/// Decodes lowercase hex only (an even number of digits); `None` otherwise.
+#[must_use]
+pub fn unhex_lower(text: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    if text.len() & 1 == 1 {
+        return None;
+    }
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| match pair {
+            [high, low] => Some((digit(*high)? << 4) | digit(*low)?),
+            _ => None,
+        })
+        .collect()
 }
 
 /// The authentication evidence required when a person uses an A1.
@@ -338,6 +431,8 @@ impl std::fmt::Debug for ChangeKind {
                 .field("valid_secs", valid_secs)
                 .finish(),
             Self::CustodyA1Usage(change) => std::fmt::Debug::fmt(change, f),
+            Self::PasskeyEnrol(change) => f.debug_tuple("PasskeyEnrol").field(change).finish(),
+            Self::PasskeyRemove(change) => f.debug_tuple("PasskeyRemove").field(change).finish(),
         }
     }
 }
@@ -351,6 +446,8 @@ impl ChangeKind {
             Self::CertificateImport { .. } => CERTIFICATE_IMPORT,
             Self::ContentAccess { .. } => CONTENT_ACCESS,
             Self::CustodyA1Usage(_) => CUSTODY_A1_USAGE_SET,
+            Self::PasskeyEnrol(_) => CUSTODY_PASSKEY_ENROL,
+            Self::PasskeyRemove(_) => CUSTODY_PASSKEY_REMOVE,
         }
     }
 }
@@ -390,6 +487,12 @@ impl ApprovedChange {
                 "organization_id",
                 "user_id",
                 "version_id",
+            ],
+            CUSTODY_PASSKEY_ENROL | CUSTODY_PASSKEY_REMOVE => &[
+                "credential_id",
+                "organization_id",
+                "public_key_sha256",
+                "user_id",
             ],
             _ => return Err(ChangeError::UnknownKind),
         };
@@ -453,6 +556,8 @@ impl ApprovedChange {
                 valid_secs: number("valid_secs")?,
             },
             CUSTODY_A1_USAGE_SET => ChangeKind::CustodyA1Usage(parse_a1_usage(&text, &number)?),
+            CUSTODY_PASSKEY_ENROL => ChangeKind::PasskeyEnrol(parse_passkey(&text)?),
+            CUSTODY_PASSKEY_REMOVE => ChangeKind::PasskeyRemove(parse_passkey(&text)?),
             _ => return Err(ChangeError::UnknownKind),
         };
         Ok(Self {
@@ -461,6 +566,31 @@ impl ApprovedChange {
             kind,
         })
     }
+}
+
+fn parse_passkey(
+    text: &impl Fn(&'static str) -> Result<String, ChangeError>,
+) -> Result<PasskeyChange, ChangeError> {
+    let uuid = |field| {
+        let value = text(field)?;
+        let id = Uuid::parse_str(&value).map_err(|_| ChangeError::Field(field))?;
+        if id.is_nil() || id.to_string() != value {
+            return Err(ChangeError::Field(field));
+        }
+        Ok(id)
+    };
+    let credential_id = unhex_lower(&text("credential_id")?)
+        .filter(|id| (16..=1023).contains(&id.len()))
+        .ok_or(ChangeError::Field("credential_id"))?;
+    let public_key_sha256 = unhex_lower(&text("public_key_sha256")?)
+        .and_then(|digest| <[u8; 32]>::try_from(digest).ok())
+        .ok_or(ChangeError::Field("public_key_sha256"))?;
+    Ok(PasskeyChange {
+        organization_id: uuid("organization_id")?,
+        user_id: uuid("user_id")?,
+        credential_id,
+        public_key_sha256,
+    })
 }
 
 fn parse_a1_usage(
@@ -688,5 +818,139 @@ mod tests {
         let d = digest::digest(&digest::SHA256, &bytes);
         assert_eq!(&challenge_of(&bytes)[..], d.as_ref());
         assert_ne!(challenge_of(&bytes), challenge_of(&rule(b"2")));
+    }
+
+    /// Fixed inputs for the passkey kinds' golden vectors.
+    fn passkey_fixture() -> PasskeyChange {
+        PasskeyChange {
+            organization_id: Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0001),
+            user_id: Uuid::from_u128(0x0000_0000_0000_7000_8000_0000_0000_0002),
+            credential_id: vec![0x11; 16],
+            public_key_sha256: [0x22; 32],
+        }
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        hex_lower(bytes)
+    }
+
+    /// The exact bytes of both passkey kinds, written out so other
+    /// implementations and later refactors are held to them. The golden
+    /// vector of every older kind is `known_vector` and must not change.
+    #[test]
+    fn passkey_kinds_have_golden_vectors() {
+        let want_enrol = "73696e6574652e6368616e67652e7631000000000000000015637573746f64792e706173736b65792e656e726f6c0000000000000006000000000000000d63726564656e7469616c5f696400000000000000203131313131313131313131313131313131313131313131313131313131313131000000000000000f6f7267616e697a6174696f6e5f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303031000000000000000b70726f706f73616c5f696400000000000000027031000000000000000b70726f706f7365645f6279000000000000000b757365723a617574686f7200000000000000117075626c69635f6b65795f7368613235360000000000000040323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232320000000000000007757365725f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303032";
+        let want_remove = "73696e6574652e6368616e67652e7631000000000000000016637573746f64792e706173736b65792e72656d6f76650000000000000006000000000000000d63726564656e7469616c5f696400000000000000203131313131313131313131313131313131313131313131313131313131313131000000000000000f6f7267616e697a6174696f6e5f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303031000000000000000b70726f706f73616c5f696400000000000000027031000000000000000b70726f706f7365645f6279000000000000000b757365723a617574686f7200000000000000117075626c69635f6b65795f7368613235360000000000000040323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232323232320000000000000007757365725f6964000000000000002430303030303030302d303030302d373030302d383030302d303030303030303030303032";
+        let fixture = passkey_fixture();
+        let enrol = fixture.enrol("p1", "user:author").canonical_bytes();
+        let remove = fixture.remove("p1", "user:author").canonical_bytes();
+        assert_eq!(hex_of(&enrol), want_enrol);
+        assert_eq!(hex_of(&remove), want_remove);
+        assert_eq!(
+            hex_of(&challenge_of(&enrol)),
+            "f8ee642f95ecc077375a44c8b2d398a758df5932a9da6ccc582a70d3cad8f0ce"
+        );
+        assert_eq!(
+            hex_of(&challenge_of(&remove)),
+            "c1a9cbf465615805dfabdbc696ac8c13f23f94d20d6df9b3b17b804327253506"
+        );
+        // An approval of one kind is not an approval of the other.
+        assert_ne!(challenge_of(&enrol), challenge_of(&remove));
+    }
+
+    #[test]
+    fn passkey_changes_parse_back_to_exactly_what_was_signed() {
+        let fixture = passkey_fixture();
+        let enrol = fixture.enrol("p1", "user:author").canonical_bytes();
+        let approved = ApprovedChange::parse(&enrol).unwrap();
+        assert_eq!(approved.kind.name(), CUSTODY_PASSKEY_ENROL);
+        assert!(matches!(approved.kind, ChangeKind::PasskeyEnrol(ref c) if *c == fixture));
+        let remove = fixture.remove("p1", "user:author").canonical_bytes();
+        let approved = ApprovedChange::parse(&remove).unwrap();
+        assert_eq!(approved.kind.name(), CUSTODY_PASSKEY_REMOVE);
+        assert!(matches!(approved.kind, ChangeKind::PasskeyRemove(ref c) if *c == fixture));
+    }
+
+    #[test]
+    fn passkey_fields_are_checked_strictly() {
+        let fixture = passkey_fixture();
+        let good_id = hex_of(&fixture.credential_id);
+        let other = Uuid::from_u128(0xab).to_string();
+        let cases: [(&str, String); 11] = [
+            ("credential_id", hex_of(&[0xab; 16]).to_uppercase()),
+            ("credential_id", good_id[..good_id.len() - 1].to_owned()),
+            ("credential_id", hex_of(&[1; 15])),
+            ("credential_id", hex_of(&[1u8; 1024])),
+            ("credential_id", "zz".repeat(16)),
+            ("public_key_sha256", hex_of(&[0xcd; 32]).to_uppercase()),
+            ("public_key_sha256", hex_of(&[2; 31])),
+            ("public_key_sha256", hex_of(&[2; 33])),
+            ("organization_id", other.to_uppercase()),
+            ("user_id", Uuid::nil().to_string()),
+            ("user_id", format!("{{{other}}}")),
+        ];
+        for (field, value) in cases {
+            let invalid = fixture
+                .enrol("p1", "user:author")
+                .with(field, value.as_bytes())
+                .canonical_bytes();
+            assert_eq!(
+                ApprovedChange::parse(&invalid).err(),
+                Some(ChangeError::Field(field)),
+                "{field} = {value}"
+            );
+        }
+        // Exactly the four fields: one more or one fewer is refused.
+        let extra = fixture
+            .enrol("p1", "user:author")
+            .with("admin", b"yes")
+            .canonical_bytes();
+        assert!(matches!(
+            ApprovedChange::parse(&extra),
+            Err(ChangeError::Field(_))
+        ));
+        let missing = Change::new(CUSTODY_PASSKEY_ENROL, "p1", "user:author")
+            .with("user_id", fixture.user_id.to_string().as_bytes())
+            .canonical_bytes();
+        assert!(matches!(
+            ApprovedChange::parse(&missing),
+            Err(ChangeError::Field(_))
+        ));
+    }
+
+    /// The field set of the A1 usage kind, which existed before the passkey
+    /// kinds, is unchanged (`known_vector` pins the bytes of the encoding).
+    #[test]
+    fn a1_usage_field_set_is_unchanged() {
+        let grant = A1UsageChange {
+            organization_id: Uuid::from_u128(1),
+            user_id: Uuid::from_u128(2),
+            certificate_id: Uuid::from_u128(3),
+            version_id: Uuid::from_u128(4),
+            application_id: "br/ecac".into(),
+            confirmation: A1UsageConfirmation::VerifiedMfa,
+            active: true,
+            base_revision: 4,
+        };
+        let bytes = grant.proposal("p1", "user:author").canonical_bytes();
+        let decoded = decode(&bytes).unwrap();
+        assert_eq!(decoded.kind, CUSTODY_A1_USAGE_SET);
+        let names: Vec<&str> = decoded.fields.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "action",
+                "active",
+                "application_id",
+                "base_revision",
+                "certificate_id",
+                "confirmation",
+                "organization_id",
+                "proposal_id",
+                "proposed_by",
+                "user_id",
+                "version_id"
+            ]
+        );
     }
 }

@@ -13,13 +13,13 @@ use crate::{
     ui,
 };
 
-pub(crate) use crate::release_catalog::{ASSET_ROUTE, configured_cache};
+pub(crate) use crate::release_catalog::ASSET_ROUTE;
 
 pub(crate) async fn index(
     State(state): ConsoleState,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
-    let (session, _) = read_session(&state, &headers)
+    let session = read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
     let catalog = read_catalog(state.release_cache.clone()).await;

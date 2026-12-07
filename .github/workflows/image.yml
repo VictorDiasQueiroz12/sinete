@@ -1,6 +1,7 @@
 # Runtime image (Dockerfile target `runtime`).
 #
-# Pull requests: build and scan, nothing is pushed.
+# Pull requests that touch what goes into the image (the paths below follow
+# .dockerignore): build and scan, nothing is pushed.
 # main and v* tags: build, scan, push to GHCR, then sign (cosign keyless),
 # attach the SBOM and build provenance when GitHub attestations are available.
 name: image
@@ -10,6 +11,19 @@ on:
     branches: [main]
     tags: ["v*"]
   pull_request:
+    paths:
+      - ".github/workflows/image.yml"
+      - "Dockerfile"
+      - ".dockerignore"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".sqlx/**"
+      - "assets/**"
+      - "crates/**"
+      - "proto/**"
+      - "packs/**"
+      - "LICENSES/**"
   merge_group:
 
 permissions: {}

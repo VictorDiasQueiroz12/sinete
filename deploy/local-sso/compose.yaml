@@ -53,8 +53,15 @@ services:
       JAVA_OPTS_KC_HEAP: -Xms128m -Xmx512m
     mem_limit: 1g
     ports:
-      - "127.0.0.1:7443:7443"
       - "127.0.0.1:7444:7444"
+    # The Console and the Vault share this network namespace so that
+    # https://localhost:7444, the issuer, is reachable from both. The gateway
+    # reaches them as keycloak:7443 and keycloak:7445. The Console reaches the
+    # Vault as vault.localhost, which is an alias of this container.
+    networks:
+      default:
+        aliases: [vault.localhost]
+      custody-gateway:
     secrets:
       - keycloak_password
     volumes:
@@ -114,25 +121,85 @@ services:
   vault:
     image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
     command: [--config, /etc/sinete/vault.toml, vault]
-    environment:
-      SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV: "true"
+    # Keycloak's namespace, like the Console: the Vault's own requests to the
+    # provider (login, callback) use the same localhost issuer as the browser.
+    network_mode: service:keycloak
     depends_on:
+      keycloak:
+        condition: service_healthy
       migrate:
         condition: service_completed_successfully
       vault-db:
         condition: service_completed_successfully
-    ports:
-      - "127.0.0.1:7445:7445"
     secrets:
       - vault_db_url
       - vault_wrapping_key
     volumes:
-      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/config.toml:/etc/sinete/vault.toml:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/custody-gateway/vault.toml:/etc/sinete/vault.toml:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/custody-gateway/client-ca.crt:/etc/sinete/vault-client-ca.crt:ro
+      - ./oidc.toml:/etc/sinete/oidc.toml:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/ca.pem:/etc/sinete/ca.pem:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/vault.pem:/etc/sinete/vault.pem:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/vault.key:/etc/sinete/vault.key:ro
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+  # Activates the policy in oidc.toml for the revision the database holds: run
+  # `lab.sh compose run --rm policy` once after the first start (revision 0), and
+  # again after every change to oidc.toml with SINETE_LOCAL_SSO_POLICY_REVISION
+  # set to the revision `policy-status` prints. The Vault serves no sign-in until
+  # its policy is the active one.
+  policy:
+    profiles: [maintenance]
+    image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
+    command:
+      - --config
+      - /etc/sinete/vault.toml
+      - activate-policy
+      - --disable-tls-for-local-dev
+      - --database-url-file
+      - /run/secrets/migration_db_url
+      - --operator
+      - lab
+      - --expected-revision
+      - "${SINETE_LOCAL_SSO_POLICY_REVISION:-0}"
+    # Keycloak's namespace, like the Vault: the issuer is https://localhost:7444.
+    network_mode: service:keycloak
+    depends_on:
+      keycloak:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    secrets:
+      - migration_db_url
+    volumes:
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/custody-gateway/vault.toml:/etc/sinete/vault.toml:ro
+      - ./oidc.toml:/etc/sinete/oidc.toml:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/ca.pem:/etc/sinete/ca.pem:ro
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  gateway:
+    extends:
+      file: ../custody-gateway/gateway.compose.yaml
+      service: gateway
+    depends_on: [console, vault]
+    environment:
+      # The host and the authority of public_origin in console.toml and in the
+      # Vault's generated vault.toml: https://console.localhost:7443.
+      PUBLIC_HOST: console.localhost
+      PUBLIC_AUTHORITY: console.localhost:7443
+      CONSOLE_UPSTREAM: keycloak:7443
+      CONSOLE_TLS_NAME: console.localhost
+      VAULT_UPSTREAM: keycloak:7445
+      VAULT_TLS_NAME: vault.localhost
+    networks: [custody-gateway]
+    ports:
+      - "127.0.0.1:7443:8443"
+    volumes:
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/custody-gateway/gateway:/etc/nginx/tls:ro
 
   console:
     image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
@@ -145,22 +212,18 @@ services:
         condition: service_healthy
       migrate:
         condition: service_completed_successfully
-    environment:
-      SINETE_CONSOLE_OIDC_CONFIG: /etc/sinete/oidc.toml
-      SINETE_CONSOLE_OIDC_CA_FILE: /etc/sinete/ca.pem
-      SINETE_RELEASE_CACHE_DIR: /var/lib/sinete/releases
     secrets:
       - console_db_url
     volumes:
       - ./console.toml:/etc/sinete/console.toml:ro
-      - ./oidc.toml:/etc/sinete/oidc.toml:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/custody-gateway/console:/etc/sinete/custody-gateway:ro
+      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/ca.pem:/etc/sinete/custody-vault-ca.crt:ro
       - type: bind
         source: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/releases
         target: /var/lib/sinete/releases
         read_only: true
         bind:
           create_host_path: false
-      - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/ca.pem:/etc/sinete/ca.pem:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/console.pem:/etc/sinete/console.pem:ro
       - ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/console.key:/etc/sinete/console.key:ro
     read_only: true
@@ -182,6 +245,9 @@ secrets:
     file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/db-url
   vault_wrapping_key:
     file: ${SINETE_LOCAL_SSO_STATE:?Run lab.sh prepare first}/vault/wrapping.key
+
+networks:
+  custody-gateway:
 
 volumes:
   pgdata:

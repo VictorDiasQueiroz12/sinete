@@ -53,8 +53,8 @@ struct A3Record {
 }
 
 async fn index(State(state): ConsoleState, headers: HeaderMap) -> Result<Response, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let session = require_admin(&state, &headers, &mut tx).await?;
     let a1 = sqlx::query_as::<_, A1Record>(
         "SELECT i.id, i.label, i.version_id, i.fingerprint, EXISTS (
              SELECT 1 FROM custody.a1_usage_grants g
@@ -115,8 +115,8 @@ async fn a1_grant(
     headers: HeaderMap,
     Json(request): Json<A1Grant>,
 ) -> Result<Response, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let session = require_admin(&state, &headers, &mut tx).await?;
     if state.vault_origin.is_none() {
         return Err(AuthError::Forbidden);
     }
@@ -148,11 +148,6 @@ async fn a1_grant(
     }
 
     let proof = new_proof()?;
-    let issuer = if session.oidc_registration.is_some() {
-        Some(state.oidc.as_ref().ok_or(AuthError::Unauthorized)?.issuer())
-    } else {
-        None
-    };
     let inserted = sqlx::query(
         "INSERT INTO custody.vault_a1_grants
          (proof_hash, organization_id, actor_user_id, operation, certificate_id, version_id,
@@ -162,8 +157,8 @@ async fn a1_grant(
                 id, $9
          FROM custody.console_sessions
          WHERE id = $8 AND user_id = $3 AND expires_at > clock_timestamp()
-           AND (oidc_registration IS NULL OR
-                (oidc_admin_issued_at IS NOT NULL AND oidc_privileged_until > clock_timestamp()))",
+           AND oidc_registration IS NOT NULL
+           AND oidc_admin_issued_at IS NOT NULL AND oidc_privileged_until > clock_timestamp()",
     )
     .bind(proof_hash(proof.expose_secret())?)
     .bind(session.organization_id)
@@ -173,7 +168,7 @@ async fn a1_grant(
     .bind(version_id)
     .bind(label)
     .bind(session.id)
-    .bind(issuer)
+    .bind(&session.issuer)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() != 1 {
@@ -238,8 +233,8 @@ async fn a3_create(
     headers: HeaderMap,
     Json(request): Json<A3Metadata>,
 ) -> Result<StatusCode, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let session = require_admin(&state, &headers, &mut tx).await?;
     let id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO custody.console_a3_inventory (id, organization_id, label, reference)
@@ -260,8 +255,8 @@ async fn a3_update(
     Path(id): Path<Uuid>,
     Json(request): Json<A3Update>,
 ) -> Result<StatusCode, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let session = require_admin(&state, &headers, &mut tx).await?;
     let updated = sqlx::query(
         "UPDATE custody.console_a3_inventory SET label = $1, reference = $2, updated_at = clock_timestamp()
          WHERE organization_id = $3 AND id = $4 AND extract(epoch FROM updated_at)::text = $5",
@@ -285,8 +280,8 @@ async fn a3_delete(
     Path(id): Path<Uuid>,
     Json(request): Json<A3Delete>,
 ) -> Result<StatusCode, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let session = require_admin(&state, &headers, &mut tx).await?;
     let deleted = sqlx::query(
         "DELETE FROM custody.console_a3_inventory
          WHERE organization_id = $1 AND id = $2 AND extract(epoch FROM updated_at)::text = $3",

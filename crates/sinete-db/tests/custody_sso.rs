@@ -217,9 +217,8 @@ async fn activation_revokes_previous_sessions_grants_and_pending_logins(
 
     sinete_db::migrate_with_custody(&pool).await?;
     assert_eq!(custody_sso::active_revision(&pool).await?, 0);
-    assert_eq!(custody_sso::binding(&pool, &FIRST, false).await?, FIRST);
     assert!(matches!(
-        custody_sso::binding(&pool, &FIRST, true).await,
+        custody_sso::binding(&pool, &FIRST).await,
         Err(Error::Inactive)
     ));
     assert!(vault_authorize(&pool, &actor, legacy_session).await?);
@@ -230,21 +229,21 @@ async fn activation_revokes_previous_sessions_grants_and_pending_logins(
     assert_eq!(activate(&pool, &FIRST, 0, &operator).await?, 1);
     assert_eq!(counts(&pool).await?, (0, 0, 0));
     assert!(!vault_authorize(&pool, &actor, legacy_session).await?);
-    let first = custody_sso::binding(&pool, &FIRST, true).await?;
+    let first = custody_sso::binding(&pool, &FIRST).await?;
     assert_ne!(first, FIRST);
     let first_session = session(&pool, &actor, &first).await?;
     assert!(vault_authorize(&pool, &actor, first_session).await?);
 
     assert_eq!(activate(&pool, &NEXT, 1, &operator).await?, 2);
-    let next = custody_sso::binding(&pool, &NEXT, true).await?;
+    let next = custody_sso::binding(&pool, &NEXT).await?;
     assert_ne!(first, next);
     let next_session = session(&pool, &actor, &next).await?;
     pending(&pool).await?;
     reject_wrong_installation(&pool, &FIRST, 2, &operator).await?;
-    assert_eq!(custody_sso::binding(&pool, &NEXT, true).await?, next);
+    assert_eq!(custody_sso::binding(&pool, &NEXT).await?, next);
     assert!(vault_authorize(&pool, &actor, next_session).await?);
     assert_eq!(activate(&pool, &FIRST, 2, &operator).await?, 3);
-    let restored = custody_sso::binding(&pool, &FIRST, true).await?;
+    let restored = custody_sso::binding(&pool, &FIRST).await?;
     assert_ne!(first, restored);
     assert!(!vault_authorize(&pool, &actor, first_session).await?);
 

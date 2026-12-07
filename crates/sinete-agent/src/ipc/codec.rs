@@ -5,11 +5,11 @@
 //! body is read, so a misbehaving peer cannot make either side allocate an
 //! arbitrary amount of memory.
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use super::IpcError;
-use super::protocol::{ClientFrame, PROTOCOL_VERSION, ServerFrame};
+use super::protocol::{ClientFrame, ServerFrame};
 
 /// Largest accepted frame body, in bytes.
 pub const MAX_FRAME_LEN: usize = 64 * 1024;
@@ -28,20 +28,9 @@ pub fn encode<T: Serialize>(message: &T) -> Result<Vec<u8>, IpcError> {
     Ok(body)
 }
 
-/// Only the version field, read before the full frame so that a frame from
-/// another protocol version gets a precise error.
-#[derive(Deserialize)]
-struct VersionProbe {
-    version: u16,
-}
-
-fn decode_versioned<T: DeserializeOwned>(body: &[u8]) -> Result<T, IpcError> {
+fn decode_body<T: DeserializeOwned>(body: &[u8]) -> Result<T, IpcError> {
     if body.len() > MAX_FRAME_LEN {
         return Err(IpcError::FrameTooLarge(body.len()));
-    }
-    let probe: VersionProbe = serde_json::from_slice(body)?;
-    if probe.version != PROTOCOL_VERSION {
-        return Err(IpcError::UnsupportedVersion(probe.version));
     }
     Ok(serde_json::from_slice(body)?)
 }
@@ -50,10 +39,10 @@ fn decode_versioned<T: DeserializeOwned>(body: &[u8]) -> Result<T, IpcError> {
 ///
 /// # Errors
 ///
-/// [`IpcError::FrameTooLarge`], [`IpcError::UnsupportedVersion`], or
+/// [`IpcError::FrameTooLarge`] or
 /// [`IpcError::Json`] for malformed JSON and unknown fields.
 pub fn decode_client(body: &[u8]) -> Result<ClientFrame, IpcError> {
-    decode_versioned(body)
+    decode_body(body)
 }
 
 /// Decodes a frame body sent by the service.
@@ -62,7 +51,7 @@ pub fn decode_client(body: &[u8]) -> Result<ClientFrame, IpcError> {
 ///
 /// Same as [`decode_client`].
 pub fn decode_server(body: &[u8]) -> Result<ServerFrame, IpcError> {
-    decode_versioned(body)
+    decode_body(body)
 }
 
 /// Reads one frame body. Returns `Ok(None)` on a clean end of stream
@@ -279,17 +268,17 @@ mod tests {
         let body = encode(&ClientFrame::new(9, Request::SetPaused { paused: false })).unwrap();
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
-            r#"{"version":2,"id":9,"request":{"type":"set_paused","data":{"paused":false}}}"#
+            r#"{"id":9,"request":{"type":"set_paused","data":{"paused":false}}}"#
         );
         let body = encode(&ClientFrame::new(1, Request::Status)).unwrap();
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
-            r#"{"version":2,"id":1,"request":{"type":"status"}}"#
+            r#"{"id":1,"request":{"type":"status"}}"#
         );
         let body = encode(&ClientFrame::new(2, Request::OpenPortal)).unwrap();
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
-            r#"{"version":2,"id":2,"request":{"type":"open_portal"}}"#
+            r#"{"id":2,"request":{"type":"open_portal"}}"#
         );
         let body = encode(&ServerFrame::reply(
             3,
@@ -298,7 +287,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
-            r#"{"version":2,"message":{"type":"reply","data":{"id":3,"response":{"type":"portal_opened","data":{"proxy_address":"127.0.0.1:41234","username":"sinete","password":"proxy-password-for-display"}}}}}"#
+            r#"{"message":{"type":"reply","data":{"id":3,"response":{"type":"portal_opened","data":{"proxy_address":"127.0.0.1:41234","username":"sinete","password":"proxy-password-for-display"}}}}}"#
         );
     }
 
@@ -346,21 +335,22 @@ mod tests {
     fn unknown_fields_are_rejected() {
         let cases = [
             // Extra top-level field.
-            r#"{"version":2,"id":1,"request":{"type":"status"},"admin":true}"#,
+            r#"{"id":1,"request":{"type":"status"},"admin":true}"#,
             // Extra field next to the tag.
-            r#"{"version":2,"id":1,"request":{"type":"status","extra":1}}"#,
+            r#"{"id":1,"request":{"type":"status","extra":1}}"#,
             // Extra field inside a struct variant.
-            r#"{"version":2,"id":1,"request":{"type":"set_paused","data":{"paused":true,"x":1}}}"#,
+            r#"{"id":1,"request":{"type":"set_paused","data":{"paused":true,"x":1}}}"#,
             // Extra field inside a newtype payload.
-            r#"{"version":2,"id":1,"request":{"type":"pick_certificate","data":{"request":1,"certificate":null,"x":1}}}"#,
+            r#"{"id":1,"request":{"type":"pick_certificate","data":{"request":1,"certificate":null,"x":1}}}"#,
             // Unknown request type.
-            r#"{"version":2,"id":1,"request":{"type":"export_private_key"}}"#,
+            r#"{"id":1,"request":{"type":"export_private_key"}}"#,
         ];
         for case in cases {
             let err = decode_client(case.as_bytes()).unwrap_err();
             assert!(matches!(err, IpcError::Json(_)), "accepted: {case}");
         }
-        let server = r#"{"version":2,"message":{"type":"reply","data":{"id":1,"response":{"type":"ack"},"x":1}}}"#;
+        let server =
+            r#"{"message":{"type":"reply","data":{"id":1,"response":{"type":"ack"},"x":1}}}"#;
         assert!(matches!(
             decode_server(server.as_bytes()),
             Err(IpcError::Json(_))
@@ -368,12 +358,11 @@ mod tests {
     }
 
     #[test]
-    fn other_versions_are_rejected() {
-        let body = br#"{"version":1,"id":1,"request":{"type":"status"}}"#;
-        assert!(matches!(
-            decode_client(body),
-            Err(IpcError::UnsupportedVersion(1))
-        ));
+    fn a_version_field_is_an_unknown_field() {
+        let client = br#"{"version":2,"id":1,"request":{"type":"status"}}"#;
+        assert!(matches!(decode_client(client), Err(IpcError::Json(_))));
+        let server = br#"{"version":2,"message":{"type":"reply","data":{"id":1,"response":{"type":"ack"}}}}"#;
+        assert!(matches!(decode_server(server), Err(IpcError::Json(_))));
     }
 
     #[test]

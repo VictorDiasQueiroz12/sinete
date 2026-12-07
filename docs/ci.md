@@ -16,7 +16,10 @@ All workflows share these rules, enforced by the `zizmor` workflow:
 - Every job has `timeout-minutes`; every workflow has a concurrency group
   (pull request runs cancel older ones; runs on `main` and tags never do).
 - Rust caches (`Swatinem/rust-cache`) are written only from `main`, and the
-  release workflow uses no cache at all.
+  package and release workflows use no cache at all.
+- Only a version tag reaches `release.yml`, the one workflow that attests
+  and publishes binaries. Pull requests build the same archives through
+  `package.yml`, which never holds more than `contents: read`.
 
 Run the same checks locally with `just ci` (server crates), `just pc`
 (PC-side crates) and `just zizmor`, or inside the dev container:
@@ -34,12 +37,14 @@ advisories) and on demand.
 | `fmt` | `cargo fmt --all --check` (`rustfmt.toml`) |
 | `clippy` | `cargo clippy --all-targets -- -D warnings` on the server crates (workspace `default-members`) |
 | `test` | `cargo nextest run` plus doctests, against a `postgres:18` service; `DATABASE_URL` is set for `#[sqlx::test]` |
+| `upgrade` | the previous release's site and database tests (merge base with `main`; on `main`, the first parent) run against the current `crates/sinete-db/migrations`, with a `postgres:18` service. Guards the expand step of an expand/contract migration (plan 0003, 4.4) |
 | `docs` | `cargo doc --no-deps --document-private-items` with `RUSTDOCFLAGS=-D warnings` |
 | `msrv` | `cargo check --all-targets` on the `rust-version` from `Cargo.toml` (e.g. `1.98` → `1.98.0`) |
 | `deny` | `cargo deny check` (`deny.toml`: advisories, licenses, bans incl. `openssl`/`ring`, sources) |
 | `typos` | spell check (`typos.toml`) |
-| `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
-| `pc (windows)` | clippy and tests for the PC-side crates on Windows, plus a release build of the KSP and PKCS#11 DLLs |
+| `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, the test support crates `sinete-agent-testkit` and `sinete-agent-fake-browser`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
+| `pc (windows)` | clippy and tests for the PC-side crates on Windows (the tunnel, the loopback proxy and the browser launch run end to end against fakes on loopback; the fake browser is a Rust program, not a script), plus a release build of the KSP and PKCS#11 DLLs |
+| `smoke (end to end)` | `crates/sinete-agent/tests/portal-smoke.mjs`: the Vault (login, passkeys, device pairing, A1 upload), the Console, the Edge, a real NGINX from `deploy/custody-gateway` and the real agent, on one public origin, against a disposable `postgres:18` |
 | `ci-ok` | passes only when every job above passed; the one check to require |
 
 Notes:
@@ -47,6 +52,16 @@ Notes:
 - `SQLX_OFFLINE=true` everywhere: compiling never needs a database. If the
   sqlx query macros are used, commit the `.sqlx/` directory
   (`cargo sqlx prepare --workspace`); CI fails when it is stale or missing.
+- `smoke` builds `sinete` and `sinete-agent` (debug, `--locked`), appends
+  `127.0.0.1 console.localhost idp.localhost` to `/etc/hosts` (the agent and
+  the Vault resolve names with the system resolver), starts `postgres:18` on
+  `127.0.0.1:35432` and runs the script. The gateway is the image pinned in
+  `deploy/custody-gateway/gateway.compose.yaml`, started with `docker run` on the
+  host network because its template fixes TCP 8443 and 8444. Everything runs on
+  the runner: the identity provider, the portal and the Postgres are local
+  fixtures, and every key is generated per run. To run it by hand, read the
+  header of the script: it needs Docker, `psql`, OpenSSL 3, Node.js 20 and those
+  two names in `/etc/hosts`. Nothing of it is skipped on the runner.
 - The Postgres service image is pinned by digest in `ci.yml`. Dependabot does
   not update service containers; bump it by hand together with
   `compose.yaml`.
@@ -57,8 +72,10 @@ Notes:
 
 ### `image.yml`: runtime container image
 
-Runs on pull requests (build and scan only, nothing pushed), on pushes to
-`main` and on `v*` tags.
+Runs on pull requests that touch what goes into the image (build and scan
+only, nothing pushed), on pushes to `main` and on `v*` tags. Its checks are
+absent on other pull requests, so `ci-ok` is the only check a branch
+protection rule should require.
 
 1. `build and scan`: Buildx builds the `runtime` target, Trivy scans it and
    **fails on fixable HIGH or CRITICAL** vulnerabilities, Syft writes an SPDX
@@ -85,14 +102,29 @@ gh attestation verify oci://ghcr.io/ryro-hq/sinete@sha256:<digest> \
   --repo ryro-hq/sinete --signer-workflow ryro-hq/sinete/.github/workflows/image.yml
 ```
 
+### `package.yml`: the archives a release ships
+
+Runs on pull requests that touch the packaging or the PC-side crates, on
+every push to `main` and `v2`, and on demand. `release.yml` calls it for a
+tag. Outside a release it keeps the archives for seven days as workflow
+artifacts and publishes nothing.
+
+- `server`: `cargo auditable build --release --locked -p sinete` for
+  `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl` (static);
+  tarballs with the binary, `LICENSE`, `LICENSES/`, `README.md`,
+  `SECURITY.md`. No caches.
+- `desktop preview`: the macOS and Windows archives of the agent (skipped
+  for a tag that is not a prerelease). The Windows job unpacks the ZIP and
+  runs what it ships.
+
+A server-only pull request does not run it: a change that breaks the release
+build of the server shows on the push to `main` or `v2`.
+
 ### `release.yml`: release binaries
 
-Runs on `v*` tags. The tag must equal `v` + the workspace `version`.
+Runs only on `v*` tags. The tag must equal `v` + the workspace `version`.
 
-1. `build`: `cargo auditable build --release --locked -p sinete` for
-   `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl` (static);
-   tarballs with the binary, `LICENSE`, `LICENSES/`, `README.md`,
-   `SECURITY.md`. No caches.
+1. `package`: calls `package.yml` with the tag.
 2. `attest`: `SHA256SUMS`, an SPDX SBOM of `Cargo.lock`, build provenance
    and SBOM attestations over every tarball; the provenance bundle is kept as
    `sinete-<tag>.intoto.jsonl`.

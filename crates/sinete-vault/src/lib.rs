@@ -23,6 +23,7 @@ pub mod changes;
 pub mod client;
 mod config;
 mod custody;
+pub mod login;
 pub mod pg;
 pub mod policy;
 pub mod server;
@@ -34,7 +35,8 @@ use std::{future::Future, io, net::SocketAddr};
 
 use axum::{Router, http::StatusCode, routing::get};
 pub use config::{
-    ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig, KekConfig, TlsConfig,
+    ApprovalsConfig, Config, ConfigError, DEFAULT_GRPC_PORT, DatabaseConfig, Installation,
+    KekConfig, LoginConfig, TlsConfig, check_public_origin,
 };
 pub use custody::CustodyConfig;
 use tokio::{net::TcpListener, sync::watch};
@@ -66,7 +68,10 @@ pub async fn run(
 ) -> io::Result<()> {
     config.validate().map_err(io::Error::other)?;
     let grpc_is_configured = config.grpc_is_configured();
-    let custody = config.custody.take();
+    let mut custody = config.custody.take();
+    if let Some(custody) = &mut custody {
+        custody.installation = config.installation.clone();
+    }
     if config.custody_rpc_only && custody.is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

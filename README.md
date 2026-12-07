@@ -21,7 +21,8 @@ needs interoperability testing with its own certificate and account.
 See [binary releases](docs/releases.md).
 
 **Install Custody with one public hostname.** A single HTTPS gateway serves the
-SSO console and sends A1 uploads to a private Vault listener over mTLS. The
+console, sends sign-in (SSO) and A1 uploads to the Vault, and the console reads
+who is signed in from the Vault over private mTLS. The
 gateway can read the PFX and its password during import. Use the
 [Compose deployment](deploy/custody-gateway/) or the
 [Kubernetes chart](deploy/helm/sinete-custody/). This profile requires a build
@@ -33,9 +34,9 @@ Three processes from one binary:
 
 | Process | Role | Holds keys |
 |---|---|---|
-| `sinete vault` | Keys, Cedar policies, signing; records its own events | yes, only one |
+| `sinete vault` | Keys, Cedar policies, signing; SSO sign-in, sessions and the SSO policy; records its own events | yes, only one |
 | `sinete edge` | TLS proxy to portals, token relay, signing API; the only process exposed to PCs | no |
-| `sinete console` | Custody console: SSO login, admin UI, client downloads. Starts only when `[console]` is configured | no |
+| `sinete console` | Custody console: admin UI and client downloads. It holds no login code and learns who is signed in by asking the Vault. Starts only when `[console]` is configured | no |
 
 All state lives in **Postgres** (including the insert-only, hash-chained
 ledger) and **S3** with Object Lock (session content, checkpoints, backups).
@@ -47,6 +48,38 @@ portal. The optional browser mode uses an isolated Chromium profile.
 
 See [docs/architecture.md](docs/architecture.md) and the decisions in
 [docs/adr](docs/adr).
+
+## Configuration
+
+One file, `sinete.toml`, named by `--config` or `SINETE_CONFIG` (a named file
+must exist; without either, `sinete.toml` in the working directory is read if it
+exists). The keys that more than one process reads are at the top level, once:
+
+- `public_origin`, the installation's one public HTTPS origin. The WebAuthn
+  relying party id is its host.
+- `[login]`, the OIDC policy file (`policy_file`) and the identity provider's CA
+  bundle (`ca_file`).
+- `[unsafe]`, every switch that weakens a security property:
+  `database_tls_disabled` and `private_idp_addresses`.
+  All are off, and each one that is on is logged as a warning at start.
+
+`[vault]`, `[edge]` and `[console]` hold only what their process reads. A key
+that is not listed is refused as an unknown field, and so is a key that an
+earlier release had. The binary reads three environment
+variables, `SINETE_CONFIG`, `SINETE_LOG_FORMAT` (`text` or `json`) and
+`RUST_LOG`; none carries a path or switches a behaviour. The doc comments of
+the configuration types and of
+[`crates/sinete-vault/src/config.rs`](crates/sinete-vault/src/config.rs) are the
+reference.
+
+## Upgrading
+
+[docs/upgrade.md](docs/upgrade.md) is the operator guide for the upgrade that
+moves login into the Vault: the order of operations, what to check before and
+after, what stops working, the rollback limits, and the one table of every key,
+variable and chart value that was removed or renamed. An old key is refused as an
+unknown key. The upgrade tables of the chart, gateway, Vault and lab READMEs list
+only their own entries.
 
 ## Development
 
@@ -74,15 +107,20 @@ in `rust-toolchain.toml`, and the same `just` recipes work.
 ```
 crates/
   sinete-core      shared types, audit events, ledger chain   Apache-2.0
+  sinete-proto     internal gRPC contracts                    Apache-2.0
   sinete-db        migrations, roles, ledger store            AGPL-3.0-only
-  sinete-proto     internal gRPC contracts                    AGPL-3.0-only
-  sinete-vault     vault process                              AGPL-3.0-only
+  sinete-packs     country packs, application registry        AGPL-3.0-only
+  sinete-keys      the only server crate that uses private keys AGPL-3.0-only
+  sinete-vault     vault process (keys, sign-in, sessions)    AGPL-3.0-only
   sinete-portal    edge process                               AGPL-3.0-only
-  sinete-site      console process (SSO custody console)      AGPL-3.0-only
-  sinete-rc2-ffi   legacy PKCS#12 decryption in the vault     AGPL-3.0-only
+  sinete-site      console process (pages, no login code)     AGPL-3.0-only
+  sinete-tasks     background tasks (not run by a process yet) AGPL-3.0-only
+  sinete-rc2-ffi   legacy PKCS#12 decryption                  AGPL-3.0-only
   sinete           the binary                                 AGPL-3.0-only
-  sinete-agent     device agent and paired portal CLI          Apache-2.0
+  sinete-agent     device agent and paired portal CLI         Apache-2.0
   sinete-agent-ui  agent app, iced (phase 4)                  Apache-2.0
+  sinete-agent-testkit, sinete-agent-fake-browser
+                   test support for the agent                 Apache-2.0
   sinete-ksp       Windows KSP (phase 4)                      Apache-2.0
   sinete-pkcs11    PKCS#11 module (phase 4)                   Apache-2.0
 proto/             internal gRPC contracts between processes

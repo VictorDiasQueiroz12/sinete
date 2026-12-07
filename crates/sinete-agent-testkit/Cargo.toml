@@ -1,0 +1,33 @@
+[package]
+name = "sinete-agent-testkit"
+description = "Test support for the PC-side crates: PKI, fake Console, fake Edge, fake portal and fake browser"
+license = "Apache-2.0"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+homepage.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# Only the dev-dependencies of the PC-side crates use this crate. It never
+# depends on a Sinete crate (boundaries.rs): the agent's own constants (the
+# Edge ALPN, the token prefix) are passed in by the tests.
+[dependencies]
+aws-lc-rs.workspace = true
+base64.workspace = true
+bytes.workspace = true
+http-body-util.workspace = true
+hyper = { workspace = true, features = ["server", "http1"] }
+hyper-util = { workspace = true, features = ["tokio"] }
+rcgen.workspace = true
+rustls.workspace = true
+rustls-pki-types.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["rt", "net", "io-util", "sync", "time", "macros"] }
+tokio-rustls.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+x509-cert.workspace = true

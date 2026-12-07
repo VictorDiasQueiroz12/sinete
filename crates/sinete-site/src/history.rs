@@ -13,8 +13,8 @@ use sinete_db::history::{self, Action, Entry, Outcome, Page, UseContext};
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, CookieKind},
-    http::{ConsoleState, can_step_up, read_session_in_tx, required_cookie},
+    auth::AuthError,
+    http::{ConsoleState, can_step_up, read_session, required_cookie},
     inventory::short_fingerprint,
     store::{audit, user_event},
     ui::{WorkspacePage, workspace},
@@ -42,18 +42,17 @@ pub(crate) async fn index(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Result<Response, AuthError> {
-    let _ = required_cookie(&state.origin, &headers, CookieKind::Session)?;
-    let mut tx = state.pool.begin().await?;
-    let (session, _) = read_session_in_tx(&state, &headers, &mut tx)
+    let _ = required_cookie(&state.origin, &headers)?;
+    let session = read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
     if !session.can_read_history() {
-        tx.rollback().await?;
-        if can_step_up(&state, &session, false).await? {
+        if can_step_up(&state, &headers, false).await? {
             return Err(AuthError::AssuranceRequired);
         }
         return Err(AuthError::Forbidden);
     }
+    let mut tx = state.pool.begin().await?;
 
     let before = parse_before(query.as_deref())?;
     let page = history::load(&mut tx, session.organization_id, before).await?;

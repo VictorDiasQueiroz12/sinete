@@ -32,7 +32,6 @@ use rustls_pki_types::CertificateDer;
 use rustls_pki_types::pem::PemObject;
 use secrecy::SecretString;
 use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
-use sinete_core::webauthn::RelyingParty;
 use sinete_db::{Db, DbConfig, Process, Tls};
 use time::{OffsetDateTime, UtcOffset};
 use tokio::net::TcpListener;
@@ -183,7 +182,7 @@ impl<V: SessionVerifier> ProductionDeps<V> {
     /// Missing settings, unreadable files or an unreachable database.
     pub async fn production(config: &Config, sessions: V) -> Result<Self, ServeError> {
         config.validate()?;
-        let tls = if config.database.disable_tls_for_local_dev {
+        let tls = if config.installation.database_tls_disabled {
             Tls::DisabledForLocalDev
         } else {
             Tls::VerifyFull {
@@ -243,9 +242,9 @@ impl<V: SessionVerifier> ProductionDeps<V> {
 /// Which service a request goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
-    /// `sinete.v1.Vault`.
+    /// `sinete.Vault`.
     Vault,
-    /// `sinete.v1.VaultAdmin`.
+    /// `sinete.VaultAdmin`.
     Admin,
 }
 
@@ -259,10 +258,10 @@ pub enum Target {
 pub fn authorize(path: &str, peer: Identity) -> Result<Target, Status> {
     use Identity::{Console, Edge, Operator};
     let (target, allowed): (Target, &[Identity]) = match path {
-        "/sinete.v1.Vault/Sign" => (Target::Vault, &[Edge]),
-        "/sinete.v1.Vault/ListAllowedCertificates" => (Target::Vault, &[Edge, Console]),
-        "/sinete.v1.Vault/ApplySignedChange" => (Target::Vault, &[Console]),
-        p if p.starts_with("/sinete.v1.VaultAdmin/") => (Target::Admin, &[Operator]),
+        "/sinete.Vault/Sign" => (Target::Vault, &[Edge]),
+        "/sinete.Vault/ListAllowedCertificates" => (Target::Vault, &[Edge, Console]),
+        "/sinete.Vault/ApplySignedChange" => (Target::Vault, &[Console]),
+        p if p.starts_with("/sinete.VaultAdmin/") => (Target::Admin, &[Operator]),
         _ => return Err(Status::unimplemented("unknown method")),
     };
     if allowed.contains(&peer) {
@@ -408,10 +407,7 @@ impl VaultServer {
             .map_err(|_| ConfigError::Invalid("utc_offset_minutes"))?;
         let approvals = ApprovalSettings {
             org: config.organization.clone(),
-            rp: RelyingParty {
-                id: config.approvals.rp_id.clone(),
-                origins: config.approvals.origins.clone(),
-            },
+            rp: config.relying_party(),
             required: config.approvals.required,
         };
 
@@ -632,7 +628,7 @@ mod tests {
     #[test]
     fn rpcs_are_allowed_only_for_their_peers() {
         use Identity::{Console, Edge, Operator, Vault};
-        let sign = "/sinete.v1.Vault/Sign";
+        let sign = "/sinete.Vault/Sign";
         assert_eq!(authorize(sign, Edge).unwrap(), Target::Vault);
         for peer in [Console, Operator, Vault] {
             assert_eq!(
@@ -640,10 +636,10 @@ mod tests {
                 tonic::Code::PermissionDenied
             );
         }
-        let apply = "/sinete.v1.Vault/ApplySignedChange";
+        let apply = "/sinete.Vault/ApplySignedChange";
         assert!(authorize(apply, Console).is_ok());
         assert!(authorize(apply, Edge).is_err());
-        let unseal = "/sinete.v1.VaultAdmin/Unseal";
+        let unseal = "/sinete.VaultAdmin/Unseal";
         assert_eq!(authorize(unseal, Operator).unwrap(), Target::Admin);
         for peer in [Console, Edge, Vault] {
             assert!(authorize(unseal, peer).is_err());

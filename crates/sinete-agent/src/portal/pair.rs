@@ -23,13 +23,15 @@ use super::{
     event::{self, EventSender, PairingCode, PortalEvent},
 };
 
+/// What every device session token starts with.
+pub const TOKEN_PREFIX: &str = "sat.";
 const PAIR_WINDOW: Duration = Duration::from_secs(300);
 const SESSION_LIMIT: u64 = 8 * 60 * 60;
 const MAX_RESPONSE: usize = 4096;
 
 /// A device session issued by the Console after pairing.
 ///
-/// The `sat1` token stays inside: it is only sent to the Edge, never shown
+/// The `sat` token stays inside: it is only sent to the Edge, never shown
 /// by `Debug`, and zeroized when the last clone is dropped.
 #[derive(Clone)]
 pub struct Session {
@@ -249,7 +251,7 @@ fn session(issued: Issued) -> Result<Session, Error> {
     let valid = issued
         .token
         .expose_secret()
-        .strip_prefix("sat1.")
+        .strip_prefix(TOKEN_PREFIX)
         .is_some_and(|encoded| {
             let mut bytes = Zeroizing::new([0; 33]);
             encoded.len() == 43 && URL_SAFE_NO_PAD.decode_slice(encoded, &mut bytes[..]) == Ok(32)
@@ -309,7 +311,7 @@ mod tests {
     #[test]
     fn accepts_only_unexpired_canonical_device_tokens() {
         let encoded = URL_SAFE_NO_PAD.encode([42; 32]);
-        let token = format!("sat1.{encoded}");
+        let token = format!("sat.{encoded}");
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()

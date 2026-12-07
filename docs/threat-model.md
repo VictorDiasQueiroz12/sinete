@@ -21,7 +21,7 @@ integration and the Custody OIDC policy introduced in alpha.3.
  admins (browser) ──HTTPS (ingress)──▶ console ──mTLS───┼───────────────┘
                                          │              │
                                          ▼              ▼
-              S3 (Object Lock), TSA, OTLP, OIDC    Postgres (per-process roles)
+                S3 (Object Lock), TSA, OTLP        Postgres (per-process roles)
 ```
 
 - **PC ↔ edge**: untrusted network, untrusted PC.
@@ -29,10 +29,15 @@ integration and the Custody OIDC policy introduced in alpha.3.
   per-process identity, and each RPC is allowed only for some identities.
 - **processes ↔ Postgres**: verified TLS, one role per process, ledger and
   evidence tables insert-only.
-- **console ↔ outside services**: S3, the TSA, OTLP collectors and the OIDC
-  provider are third parties; nothing they return is trusted without
-  verification (TSA tokens, ID tokens) or they only receive data (S3,
-  OTLP).
+- **console ↔ outside services**: S3, the TSA and OTLP collectors are third
+  parties; nothing they return is trusted without verification (TSA tokens) or
+  they only receive data (S3, OTLP).
+- **vault ↔ OIDC provider**: the Vault is the only process that contacts the
+  identity provider (discovery, JWKS, token endpoint) and verifies ID tokens. Its
+  requests go through a guard that refuses loopback, private, link-local and
+  other internal addresses unless the operator sets `[unsafe]
+  private_idp_addresses` (T-ssrf-1 in `threat-model-v2.md`). The Console has no
+  network path to the provider.
 
 ### Custody with a single browser origin
 
@@ -43,9 +48,13 @@ of TLS termination, HTML, JavaScript and deployment as custody privileges.
 Keep body logging, tracing of request data, disk buffering and TLS interception
 out of this path, including any load balancer placed in front of the gateway.
 
-The gateway strips browser cookies from traffic to the Vault. The Vault
-checks an exact Origin, authenticated service identity, one-use grant and
-current administrative privilege. The Console sends deletion grants directly
+The gateway strips browser cookies from traffic to the Vault on the upload
+path. On the login routes (sign-in, callback, step-up, sign-out, user disable,
+passkey registration and device approval) it forwards `Cookie`,
+`Sec-Fetch-Site` and `Accept` to the Vault with a fixed header set, and the
+Vault's `Set-Cookie` reaches the browser; the agent's pairing calls carry no
+cookie at all. The Vault checks an exact Origin, authenticated service identity,
+one-use grant and current administrative privilege. The Console sends deletion grants directly
 over its own mTLS channel. Only the Vault receives the wrapping key. Keeping
 separate public origins remains an option when browser isolation and TLS
 termination at the Vault are required. Custody derives its short-lived
@@ -58,7 +67,7 @@ compromise scenarios below use the Workspace passkey and quorum controls.
 |---|---|---|
 | User's PC | Use that user's sessions, within that user's rules and hours | The key is never on the PC. Device certificate plus session token, both revocable; periodic reauthentication; full history |
 | Edge | Request signatures for users with active sessions, within what rules allow; read and alter proxied traffic in clear | The vault verifies every user token itself. The edge holds no certificate keys; its role cannot read keys or policies |
-| Console | See configuration, metadata and history the console role allows; register a passkey for an administrator (see residual risks) | No keys; the vault applies changes only with a quorum of admin passkey signatures it verifies itself |
+| Console | See configuration, metadata and history the console role allows; insert a passkey row for an administrator, which does not count toward a quorum (see residual risks) | No keys; the vault applies changes only with a quorum of admin passkey signatures it verifies itself |
 | SSO provider | Log in to the console as an employee | The Sinete passkey is still required to administer; group claims never grant the admin role |
 | Database or bucket copy | Nothing usable | Keys and content encrypted; KEKs live outside the database |
 | Malicious admin | Propose a rule for themselves | Quorum approval, immediate alert (`SineteRuleChanged`), ledger record |
@@ -130,13 +139,25 @@ from a session that it created before revocation.
 | D | Floods of tunnels or large bodies | Body limits (413), vault timeouts, `Sign` never retried; HPA | No per-user rate limit on the edge yet |
 | E | A PC reaches portals outside the policy | Only listed hosts are tunneled with a certificate; observation mode records unlisted hosts without one | Observation mode tunnels unlisted hosts of the observed domains (no certificate) |
 
-### Console: browser security, OIDC and quorum (`sinete_site`)
+### Console: browser security, OIDC and quorum (`sinete_site`, `sinete_vault`)
 
 Server-side sessions (`__Host-` cookie, strict CSP), exact `Origin` and
 `Sec-Fetch-Site` checks on browser writes, OIDC with PKCE and MFA verified
 from the signed identity token (policy in the next section). Approval of A1
 usage proposals needs a quorum of administrators' passkey assertions over the
 canonical change bytes; the vault verifies them again.
+
+The console holds no login code (plan 0003, slice L11). Sign-in, the callback,
+step-up, sign-out, user disabling, passkey registration and device pairing are
+served by the Vault, and the console has no route for them or for the removed
+local passkey login (`/claim`, `/auth/enroll/*`, `/auth/login/*`,
+`/admin/invites*`). `local_login_disabled_when_sso_only` is therefore a
+statement about the router, not a setting: the test
+`the_moved_and_removed_paths_have_no_route_in_the_console` asserts that no such
+route exists, and `crates/sinete/tests/boundaries.rs` asserts that the console
+names no JWT library and builds no OIDC client. The console reads sessions from
+the Vault; it still holds a database role that can write the login tables until
+the contract release.
 
 The workspace console (`sinete_console`) was removed (ADR 0015). Its CSRF
 synchronizer token, idle session timeout, password and TOTP login with the
@@ -150,13 +171,13 @@ console submits them.
 | S | Phished credentials; rogue IdP | No password login. Require MFA from the configured issuer. Bind approval passkeys to the console origin | The custody console has no login rate limit of its own; it relies on the IdP |
 | T | A change altered between approval and application | Approvals sign SHA-256 of the canonical bytes; the vault re-verifies the quorum and the base version | — |
 | R | An admin denies approving | Each approval is a WebAuthn signature stored and recorded | — |
-| I | Session theft, XSS, cross-site writes | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script, exact `Origin` and `Sec-Fetch-Site` checks (`crates/sinete-site/src/http.rs`, `auth.rs`) | No CSRF synchronizer token and no idle session timeout: a session lives until its absolute expiry |
+| I | Session theft, XSS, cross-site writes | `HttpOnly`/`Secure`/`SameSite=Strict`, session id hashed at rest, CSP without inline script, exact `Origin` and `Sec-Fetch-Site` checks (`crates/sinete-site/src/http.rs`, `auth.rs`; the cookie is set by `crates/sinete-vault/src/login/session.rs`) | No CSRF synchronizer token and no idle session timeout: a session lives until its absolute expiry |
 | D | Login brute force locks users out | Sign-in is delegated to the OIDC provider | The old per-account window is gone |
-| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | **The console registers the approval passkeys that the vault reads.** A console compromise with its database role can add a passkey to an admin account and so manufacture approvals. The ledger records registrations, but nothing requires a quorum for them yet. Local admin groups (`20261128000030_vault_reads_console_admins.sql`) are still read by the vault, but only the removed console managed them |
+| E | A compromised console grants itself admin power | The vault checks admin membership and passkeys itself | The Vault, not the console, registers approval passkeys, and a registered passkey counts toward a quorum only after an applied quorum change (plan 0003, slice L10). Until the contract release the console's database role can still write the login and registry tables, so a console compromise with that role can add a passkey row; it does not count without the quorum change. Local admin groups (`20261128000030_vault_reads_console_admins.sql`) are read by the vault and managed by `sinete quorum-member` under the owner credential; until the contract release the console's database role can still edit group membership, set `admin` on a group and set `enabled` on a user at the SQL level, so a console compromise can change who counts among holders of counting passkeys (`threat-model-v2.md`, T-sso-3) |
 
 ### Custody Console: OIDC policy (`sinete_site`)
 
-In alpha.3, a Custody installation can activate a v1 policy for one OIDC
+In alpha.3, a Custody installation can activate a policy for one OIDC
 client. The IdP is inside the authorization trust boundary for user identity,
 admission, administrator and auditor role claims, and MFA evidence. The
 deployment operator and database schema owner are inside the policy
@@ -169,10 +190,10 @@ quorum for rule publication keep their independent checks.
 | | Threat | Mitigation | Residual |
 |---|---|---|---|
 | S | Rogue issuer, callback injection or account substitution | Verified HTTPS discovery with exact issuer and same-origin endpoints, Authorization Code with PKCE S256, browser-bound state, nonce and ID token verification. Reauthentication must return the signed-in issuer and subject | A compromised IdP can assert allowed claims and impersonate subjects |
-| T | File replacement, stale Console replica or policy rollback | Runtime binds to the active database registration. Activation advances the revision and revokes sessions, dependent grants and pending logins atomically. Vault checks the active registration when authorizing A1 mutations | An operator with schema-owner credentials can change policy or the database. Disaster recovery from an old backup also restores the older database state |
+| T | File replacement, stale Vault replica or policy rollback | The Vault binds to the active database registration when it builds its OIDC client and keeps it, so a replica that started before an activation serves no login until restarted. Activation advances the revision and revokes sessions, dependent grants and pending logins atomically. Vault checks the active registration when authorizing A1 mutations | An operator with schema-owner credentials can change policy or the database. Disaster recovery from an old backup also restores the older database state |
 | R | An operator denies changing the active policy | Activation and its ledger record commit together | Operator attribution comes from the operator identity supplied at activation and the controls on access to migration credentials |
-| D | Discovery failure, wrong organization name or invalid claim mapping blocks sign-in | Keep the exact stored organization name and a known-good policy. Activate recovered policy at a higher revision and recreate Console | New sign-ins and reauthentication depend on IdP availability and correct configuration |
-| E | A provider session or forged MFA class unlocks protected actions | Separate admission and role mappings. First administrator bootstrap and protected role use require a signed accepted `acr` and recent `auth_time`. Privilege expires and the Vault rechecks it for inventory writes | The IdP must reserve each accepted `acr` for real MFA. The alpha.2 static profile keeps its configured assurance behavior at revision zero |
+| D | Discovery failure, wrong organization name or invalid claim mapping blocks sign-in | Keep the exact stored organization name and a known-good policy. Activate recovered policy at a higher revision and restart the Vault | New sign-ins and reauthentication depend on IdP availability and correct configuration |
+| E | A provider session or forged MFA class unlocks protected actions | Separate admission and role mappings. First administrator bootstrap and protected role use require a signed accepted `acr` and recent `auth_time`. Privilege expires and the Vault rechecks it for inventory writes | The IdP must reserve each accepted `acr` for real MFA. At revision zero no policy is active and there is no sign-in |
 
 ### Ledger checkpoints with TSA and S3 Object Lock (`sinete_tasks::checkpoint`, `verify`)
 
@@ -223,10 +244,12 @@ yet).
 
 ## Residual risks to resolve before 1.0
 
-1. **Console-managed admin identities.** Passkey registration (and admin
-   group membership, which only the removed console managed) need the same quorum as rule changes, or a vault-side
-   registry of admin keys, so a console compromise cannot manufacture
-   approvals.
+1. **Console-managed admin identities.** Passkey enrolment now needs the
+   existing quorum or the owner (plan 0003, slice L10), so a console compromise
+   cannot make a new passkey count. Until the contract release the console's
+   database role can still edit admin group membership and `enabled`, and so
+   change who counts among holders of counting passkeys; that closes with the
+   contract migrations (K2).
 2. **Checkpoint key in console memory.** Move the signer to the vault or an
    HSM/KMS (`CheckpointSigner` is already a trait).
 3. **Company CA key in the edge.** Move leaf issuance to the vault or an HSM

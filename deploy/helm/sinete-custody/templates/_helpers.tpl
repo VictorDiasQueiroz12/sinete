@@ -12,6 +12,20 @@ app.kubernetes.io/instance: {{ .root.Release.Name | quote }}
 app.kubernetes.io/component: {{ .component | quote }}
 {{- end -}}
 
+{{- /* The installation's one public origin. Every configuration file writes it as public_origin, and the gateway's PUBLIC_HOST and PUBLIC_AUTHORITY are derived from this same string, so they cannot disagree. */ -}}
+{{- define "sinete-custody.publicOrigin" -}}
+{{- printf "https://%s" .Values.publicHost -}}
+{{- end -}}
+
+{{- /* The public origin is https://<publicHost> on port 443, so the gateway's authority and host are the host itself. */ -}}
+{{- define "sinete-custody.publicAuthority" -}}
+{{- .Values.publicHost -}}
+{{- end -}}
+
+{{- define "sinete-custody.publicHostName" -}}
+{{- .Values.publicHost -}}
+{{- end -}}
+
 {{- define "sinete-custody.serviceHost" -}}
 {{- printf "%s-%s.%s.svc.%s" (include "sinete-custody.fullname" .root) .component .root.Release.Namespace .root.Values.clusterDomain -}}
 {{- end -}}
@@ -59,7 +73,8 @@ securityContext:
 {{- fail "set exactly one of postgres.cidrs or postgres.podSelector" -}}
 {{- end -}}
 {{- $s := .Values.secrets -}}
-{{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.consoleOidc $s.consoleOidcCa $s.consoleOidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
+{{- /* Values the chart does not have, including the ones earlier releases had, are refused by values.schema.json. */ -}}
+{{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.oidcPolicy $s.oidcCa $s.oidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
 {{- if and .Values.agent.enabled (eq .Values.stage "runtime") -}}
 {{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeAuditKey $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa -}}
 {{- if ne (len (compact $extra)) (len $extra) -}}
@@ -78,6 +93,12 @@ securityContext:
 {{- end -}}
 {{- end -}}
 {{- if eq .Values.stage "runtime" -}}
+{{- if not (kindIs "bool" .Values.unsafe.privateIdpAddresses) -}}
+{{- fail "unsafe.privateIdpAddresses must be true or false" -}}
+{{- end -}}
+{{- if not (regexMatch "^([1-9][0-9]?|100)$" (.Values.vault.databaseMaxConnections | toString)) -}}
+{{- fail "vault.databaseMaxConnections must be an integer between 1 and 100" -}}
+{{- end -}}
 {{- if not (regexMatch "^[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$" .Values.vault.kekId) -}}
 {{- fail "vault.kekId must be the wrapping key UUID" -}}
 {{- end -}}

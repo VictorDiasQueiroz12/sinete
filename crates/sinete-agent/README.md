@@ -34,7 +34,7 @@ portal_url = "https://portal.example.com/"
 the isolated browser; without it the app looks in a few standard install
 locations. The `portal` command ignores it and uses `--browser`.
 
-The Edge connection uses device mTLS and ALPN `sinete-edge/1`. An installation
+The Edge connection uses device mTLS and ALPN `sinete-edge`. An installation
 that uses a dedicated Edge address can configure it in `edge_address`. The
 Console uses ordinary HTTPS. When present, `console_ca` supplies its trust
 anchors in place of the operating system's roots.
@@ -115,15 +115,21 @@ opens the simulated UI otherwise (see the
 
 ## Local integration test
 
-The portal smoke test runs a synthetic OIDC issuer, a TLS portal that verifies
-the client certificate fingerprint, and the three Sinete processes on
-loopback. It registers two software WebAuthn authenticators through the
-Console, applies rules through the Vault, and runs the agent CLI. No corporate
+The portal smoke test (`tests/portal-smoke.mjs`) runs in CI, in the job `smoke`,
+and can be run by hand. It starts the layout of one public origin behind the
+gateway: a synthetic OIDC issuer, the Vault (which serves sign-in, passkey
+registration, device pairing and the A1 upload), the Console (which asks the
+Vault who the person is over mutual TLS), the Edge, a real NGINX built from
+`deploy/custody-gateway`, the real agent CLI and a TLS portal that verifies the
+client certificate fingerprint. It registers two software WebAuthn
+authenticators through the Vault and applies rules by Vault quorum. No corporate
 SSO account or certificate is needed.
 
-On macOS or Linux, use Node.js, OpenSSL with `req -addext`, `psql` and the
-two binaries built from the same checkout. The name `console.localhost`
-must resolve to loopback for the agent.
+You need Docker (the gateway image of `deploy/custody-gateway`), OpenSSL 3, Node.js
+20 or later, `psql` and the two binaries built from the same checkout. The names
+`console.localhost` and `idp.localhost` must resolve to `127.0.0.1` (add
+`127.0.0.1 console.localhost idp.localhost` to `/etc/hosts`), and TCP 8443 and
+8444 must be free, because the gateway template fixes them.
 
 Start an isolated PostgreSQL 18 fixture with a port other than 5432:
 
@@ -141,12 +147,87 @@ docker stop sinete-agent-test-db
 
 The test connects only to loopback, checks for the dedicated
 `a3_agent_fixture` database, and creates its own disposable database and
-runtime roles. It uses an ephemeral CA and encrypted PFX created at run
-time. The script verifies that an unpublished or withdrawn rule blocks
-use, the normal SSO session can use a published A1, recent MFA is required
-only under the matching rule, and replacing the A1 does not carry forward
-an old permission until a rule for the new version is published. Each
-certificate-use event in the ledger must name the user, certificate, A1
-version, portal, device and rule revision. Revoking the device in
-**Computadores** makes the agent report an invalid session, and no new use
-is recorded.
+runtime roles. It uses an ephemeral CA, ephemeral keys and an encrypted PFX
+created at run time, and its failure output redacts tokens and cookies. It
+verifies that sign-in through the gateway reaches the Vault (a refused identity,
+the first administrator's MFA, sign-out), that the person pairs a device by
+typing the code and confirming on a `POST`, that an unpublished or withdrawn
+rule blocks use, that the normal SSO session can use a published A1, that
+recent MFA is required only under the matching rule, and that replacing the A1
+does not carry forward an old permission until a rule for the new version is
+published. Each certificate-use event in the ledger must name the user,
+certificate, A1 version, portal, device and rule revision. Revoking the device
+in **Computadores**, or disabling the user, makes the agent report an invalid
+session, and no new use is recorded.
+
+## Windows
+
+Windows x64 is a preview. The release ZIP `sinete-windows-x86_64-preview.zip`
+holds `sinete-agent.exe`, the desktop app `sinete-agent-ui.exe`, a launcher
+for each mode, `agent.sample.toml`, `verify.ps1` and a `SHA256SUMS` of its
+files. Extract it before running anything.
+
+- **Profile.** The desktop app reads `%APPDATA%\Sinete\agent.toml`
+  (`C:\Users\<you>\AppData\Roaming\Sinete\agent.toml`) unless started
+  with `--config <path>`. `sinete-agent.exe portal` always needs
+  `--config <path>`. Copy `agent.sample.toml` there and uncomment what you
+  need; every key in it is commented out.
+- **Path escaping.** TOML strings in single quotes are literal, so write
+  `device_key = 'C:\Sinete\device-key.pem'`. In double quotes every
+  backslash must be doubled: `device_key = "C:\\Sinete\\device-key.pem"`.
+  Forward slashes (`C:/Sinete/device-key.pem`) work in both. A relative path
+  resolves from the profile's folder in the app and from the current folder
+  in `portal`.
+- **Browser.** The app's isolated browser is the profile's `browser`, or else
+  the first existing of: Chrome in `%ProgramFiles%`,
+  `%ProgramFiles(x86)%` and `%LOCALAPPDATA%` (the per-user install), then Edge
+  in the same three places. If none of those exists, the app asks the
+  `App Paths` registry keys of `chrome.exe` and `msedge.exe` (HKLM, HKLM
+  WOW6432Node, HKCU) by running `reg.exe query`. To use another
+  Chromium-based browser, set `browser = 'C:\Path\To\browser.exe'`. For
+  `sinete-agent.exe portal` pass `--browser <path>`.
+- **Start.** `Sinete Preview - Demo.cmd` starts the simulated UI.
+  `Sinete Preview - Real.cmd` starts the app on the real profile; extra
+  arguments go to the app (`"Sinete Preview - Real.cmd" --config D:\agent.toml`).
+  Without a profile the window shows the first-run message that names the file
+  to create.
+- **Pairing page.** The pairing page opens through
+  `rundll32.exe url.dll,FileProtocolHandler <https url>`, the same way from
+  the CLI and from the app. Use `--manual-pairing` to open it yourself.
+- **Log.** The app has no console window. Its log is
+  `%LOCALAPPDATA%\Sinete\agent-ui.log` (the previous one is
+  `agent-ui.log.1`); open it when the window does not appear or closes. The
+  log holds the version, the start mode, the profile path and setup errors,
+  never keys, tokens or the proxy password. `RUST_LOG` sets the level of
+  the app's own messages; in the file, other crates stay at `info` or below
+  whatever it says. `sinete-agent.exe` prints to its console.
+- **Unsigned.** The executables carry no Authenticode signature. SmartScreen
+  warns on the first start ("Windows protected your PC"): check the
+  checksum with `verify.ps1`, then choose **More info** and **Run anyway**.
+  Signing needs the publisher's code-signing certificate and is not part of
+  this build.
+- **Check the download.** `.\verify.ps1 -Archive sinete-windows-x86_64-preview.zip -Checksums SHA256SUMS`
+  compares the archive with the release's `SHA256SUMS`, the files with the
+  bundled list and confirms both executables are x64.
+- **Tested.** CI runs on a `windows-2025` runner. The engine's and the
+  app's test suites pass, with fakes for the Console, the Edge and the
+  portal. The `package` workflow unpacks the shipped ZIP and runs its
+  executables: the version, the refusal of a missing profile, and the app
+  alive with a top-level window in demo mode and in real mode (real mode on
+  a missing profile, which shows the first-run message). Real Chrome and
+  Edge, installed on the runner and started headless, load a portal page
+  through the agent's proxy with the pinned portal CA, refuse a portal CA
+  that is not pinned, are refused for hosts outside the portal, and when the
+  session becomes invalid the whole browser process tree ends and the
+  temporary profile is removed.
+- **Not tested.** SmartScreen and antivirus behaviour (the executables are
+  unsigned), a browser profile with enterprise policies, a Windows that is
+  not in English, and a person typing the proxy password into the browser's
+  prompt (the tests answer it over the DevTools protocol). Real use from end
+  to end is not proven either: it needs a deployed Edge and a device
+  certificate, which today is an operator-provisioned PEM file with no
+  issuance tool and no key protection at rest.
+- **Not supported on Windows.** The background service and its local channel
+  (`sinete-agent.exe --demo` is Linux and macOS only; the app runs the engine
+  in its own process), and token mode (`sinete-ksp`, `sinete-pkcs11` are not
+  functional yet).

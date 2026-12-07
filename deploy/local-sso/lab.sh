@@ -70,7 +70,7 @@ EOF
 
 prepare_vault() (
     local destination=$1
-    if [[ -f $destination/vault/config.toml ]]; then return; fi
+    if [[ -f $destination/vault/kek-id ]]; then return; fi
     local staging vault_password vault_key_id
     staging=$(mktemp -d "$destination/.sinete-vault.XXXXXX")
     trap 'find "$staging" -depth -delete' EXIT
@@ -92,21 +92,8 @@ END
 GRANT sinete_vault TO sinete_vault_app;
 GRANT CONNECT ON DATABASE sinete TO sinete_vault_app;
 EOF
-    cat > "$staging/config.toml" <<EOF
-[vault]
-listen = "0.0.0.0:7445"
-
-[vault.custody]
-disable_database_tls_for_local_dev = true
-database_url_file = "/run/secrets/vault_db_url"
-kek_path = "/run/secrets/vault_wrapping_key"
-kek_id = "$vault_key_id"
-cert_path = "/etc/sinete/vault.pem"
-key_path = "/etc/sinete/vault.key"
-console_origin = "https://console.localhost:7443"
-public_origin = "https://vault.localhost:7445"
-EOF
-    chmod 0444 "$staging"/{ca.pem,vault.pem,vault.key,wrapping.key,db-url,setup.sql,config.toml}
+    printf '%s\n' "$vault_key_id" > "$staging/kek-id"
+    chmod 0444 "$staging"/{ca.pem,vault.pem,vault.key,wrapping.key,db-url,setup.sql,kek-id}
     python3 - "$staging" "$destination/vault" <<'PY'
 import os
 import sys
@@ -115,6 +102,95 @@ os.rename(sys.argv[1], sys.argv[2])
 PY
     trap - EXIT
 )
+
+# The gateway layout: the Console and the Vault share one public origin behind
+# the NGINX gateway, which sends the login routes to the Vault. Creates the
+# gateway's certificates once and rewrites the Vault's configuration every time.
+prepare_gateway() (
+    local destination=$1
+    local target=$destination/custody-gateway
+    if [[ ! -d $target ]]; then
+        local staging
+        staging=$(mktemp -d "$destination/.sinete-custody-gateway.XXXXXX")
+        trap 'find "$staging" -depth -delete' EXIT
+        mkdir -m 0755 "$staging/gateway" "$staging/console"
+        gateway_ca public-ca 'Sinete Local Custody Public CA'
+        gateway_leaf public-ca gateway/public console.localhost serverAuth
+        gateway_ca client-ca 'Sinete Local Custody Client CA'
+        gateway_leaf client-ca gateway/vault-client sinete-custody-gateway clientAuth
+        gateway_leaf client-ca console/client sinete-custody-console clientAuth
+        rm -- "$staging"/{public-ca.key,client-ca.key,leaf.cnf,leaf.csr}
+        cp -- "$destination/ca.pem" "$staging/gateway/console-ca.crt"
+        cp -- "$destination/vault/ca.pem" "$staging/gateway/vault-ca.crt"
+        # The host state directory is private; containers read only their mounts.
+        chmod a=r "$staging/gateway/"* "$staging/console/"* "$staging/"*.crt
+        python3 - "$staging" "$target" <<'PY'
+import os
+import sys
+
+os.rename(sys.argv[1], sys.argv[2])
+PY
+        trap - EXIT
+    fi
+    # The Vault's configuration, written every time from the one origin of the
+    # lab and the state's key id. The lab's identity provider is on a private
+    # address (localhost) and its database does not use TLS, so the two
+    # [unsafe] switches are on.
+    local kek_id
+    kek_id=$(<"$destination/vault/kek-id")
+    local staged
+    staged=$(mktemp "$target/.vault.toml.XXXXXX")
+    cat > "$staged" <<EOF
+public_origin = "https://console.localhost:7443"
+
+[login]
+policy_file = "/etc/sinete/oidc.toml"
+ca_file = "/etc/sinete/ca.pem"
+
+[unsafe]
+database_tls_disabled = true
+private_idp_addresses = true
+
+[vault]
+listen = "0.0.0.0:7445"
+
+[vault.custody]
+database_url_file = "/run/secrets/vault_db_url"
+kek_path = "/run/secrets/vault_wrapping_key"
+kek_id = "$kek_id"
+cert_path = "/etc/sinete/vault.pem"
+key_path = "/etc/sinete/vault.key"
+gateway_client_ca = "/etc/sinete/vault-client-ca.crt"
+EOF
+    chmod 0444 "$staged"
+    mv -f -- "$staged" "$target/vault.toml"
+)
+
+gateway_ca() {
+    local name=$1 common_name=$2
+    openssl genrsa -out "$staging/$name.key" 2048
+    openssl req -new -x509 -sha256 -days 365 \
+        -key "$staging/$name.key" -subj "/CN=$common_name" \
+        -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+        -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+        -out "$staging/$name.crt"
+}
+
+gateway_leaf() {
+    local ca=$1 leaf=$2 host=$3 usage=$4
+    cat > "$staging/leaf.cnf" <<CONFIG
+[leaf]
+basicConstraints=critical,CA:FALSE
+keyUsage=critical,digitalSignature
+extendedKeyUsage=$usage
+subjectAltName=DNS:$host
+CONFIG
+    openssl genrsa -out "$staging/$leaf.key" 2048
+    openssl req -new -key "$staging/$leaf.key" -subj "/CN=$host" -out "$staging/leaf.csr"
+    openssl x509 -req -sha256 -days 365 -in "$staging/leaf.csr" \
+        -CA "$staging/$ca.crt" -CAkey "$staging/$ca.key" -set_serial "0x$(openssl rand -hex 16)" \
+        -extfile "$staging/leaf.cnf" -extensions leaf -out "$staging/$leaf.crt"
+}
 
 prepare() {
     local generate=false
@@ -129,6 +205,7 @@ prepare() {
     fi
     if [[ -f $state_dir/.prepared ]]; then
         prepare_vault "$state_dir"
+        prepare_gateway "$state_dir"
         mkdir -p -m 0755 "$state_dir/releases"
         printf 'Local SSO files are already prepared in %s\n' "$state_dir"
         return
@@ -196,6 +273,7 @@ PY
     # individually bind-mounted into them by Compose.
     chmod 0444 "$staging"/{ca.pem,console.pem,console.key,keycloak.pem,keycloak.key,postgres.password,keycloak-admin.password,postgres-init.sql,sinete-local-realm.json,migration-db-url,console-db-url}
     prepare_vault "$staging"
+    prepare_gateway "$staging"
     mkdir -m 0755 "$staging/releases"
     touch "$staging/.prepared"
     # Keep a completed installation intact when another prepare runs concurrently.
@@ -211,7 +289,7 @@ PY
 }
 
 require_state() {
-    if [[ ! -f $state_dir/.prepared || ! -f $state_dir/vault/config.toml ]]; then
+    if [[ ! -f $state_dir/.prepared || ! -f $state_dir/vault/kek-id || ! -f $state_dir/custody-gateway/vault.toml ]]; then
         printf 'Run %s prepare before starting the lab.\n' "$0" >&2
         exit 2
     fi
@@ -277,16 +355,15 @@ certificate_pin() {
 
 open_browser() {
     if [[ $(uname -s) != Darwin ]]; then
-        printf 'Open https://console.localhost:7443 in a browser that trusts %s/ca.pem and %s/vault/ca.pem.\n' "$state_dir" "$state_dir"
+        printf 'Open https://console.localhost:7443 in a browser that trusts %s/custody-gateway/public-ca.crt and %s/ca.pem.\n' "$state_dir" "$state_dir"
         return 2
     fi
-    local console_pin keycloak_pin vault_pin
-    console_pin=$(certificate_pin "$state_dir/console.pem")
+    local console_pin keycloak_pin
+    console_pin=$(certificate_pin "$state_dir/custody-gateway/gateway/public.crt")
     keycloak_pin=$(certificate_pin "$state_dir/keycloak.pem")
-    vault_pin=$(certificate_pin "$state_dir/vault/vault.pem")
     open -na 'Google Chrome' --args --user-data-dir="$state_dir/chrome-profile-vault" \
         --no-first-run --no-default-browser-check \
-        --ignore-certificate-errors-spki-list="$console_pin,$keycloak_pin,$vault_pin" \
+        --ignore-certificate-errors-spki-list="$console_pin,$keycloak_pin" \
         https://console.localhost:7443
 }
 
@@ -303,6 +380,7 @@ case ${1:-} in
         shift
         require_state
         export SINETE_LOCAL_SSO_STATE="$state_dir"
+        export SINETE_GATEWAY_CONFIG_DIR="$repo_dir/deploy/custody-gateway"
         if [[ ${1:-} == up ]]; then
             mkdir -p -m 0755 "$state_dir/releases"
             if ! sync_releases; then

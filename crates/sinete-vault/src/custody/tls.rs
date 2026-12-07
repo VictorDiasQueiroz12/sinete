@@ -47,7 +47,7 @@ impl Peer {
 pub(super) fn load(
     cert_path: &Path,
     key_path: &Path,
-    gateway_client_ca: Option<&Path>,
+    gateway_client_ca: &Path,
 ) -> io::Result<RustlsConfig> {
     let certificate = fs::read(cert_path)
         .map_err(|_| io::Error::other("unable to read custody HTTPS certificate"))?;
@@ -63,25 +63,21 @@ pub(super) fn load(
     let config = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_safe_default_protocol_versions()
         .map_err(|_| io::Error::other("unable to configure custody HTTPS protocols"))?;
-    let config = if let Some(path) = gateway_client_ca {
-        let pem = fs::read(path)
-            .map_err(|_| io::Error::other("unable to read custody gateway client CA"))?;
-        let mut roots = RootCertStore::empty();
-        for certificate in CertificateDer::pem_slice_iter(&pem) {
-            let certificate =
-                certificate.map_err(|_| io::Error::other("invalid custody gateway client CA"))?;
-            roots
-                .add(certificate)
-                .map_err(|_| io::Error::other("invalid custody gateway client CA"))?;
-        }
-        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
-            .build()
-            .map_err(|_| io::Error::other("unable to configure custody gateway client CA"))?;
-        config.with_client_cert_verifier(verifier)
-    } else {
-        config.with_no_client_auth()
-    };
+    let pem = fs::read(gateway_client_ca)
+        .map_err(|_| io::Error::other("unable to read custody gateway client CA"))?;
+    let mut roots = RootCertStore::empty();
+    for certificate in CertificateDer::pem_slice_iter(&pem) {
+        let certificate =
+            certificate.map_err(|_| io::Error::other("invalid custody gateway client CA"))?;
+        roots
+            .add(certificate)
+            .map_err(|_| io::Error::other("invalid custody gateway client CA"))?;
+    }
+    let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), provider)
+        .build()
+        .map_err(|_| io::Error::other("unable to configure custody gateway client CA"))?;
     let mut config = config
+        .with_client_cert_verifier(verifier)
         .with_single_cert(chain, key)
         .map_err(|_| io::Error::other("incompatible custody HTTPS certificate and key"))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];

@@ -6,8 +6,9 @@
 //! `id`) or an unsolicited [`Event`].
 //!
 //! All types reject unknown fields, so a frame produced by a different
-//! protocol version or crafted by another program fails loudly instead of
-//! being half understood.
+//! build or crafted by another program fails loudly instead of being half
+//! understood. The frames carry no version: both ends ship in the same
+//! archive and speak one current shape.
 //!
 //! The device session token and the device key never leave the service.
 //! The device-flow user code shown during login is meant to be read by the
@@ -22,21 +23,10 @@ use std::fmt;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize, Serializer};
 
-/// Version of the protocol spoken by this build. Bumped on any
-/// incompatible change; both sides refuse frames with another version.
-///
-/// Version 2 added [`Request::OpenPortal`], [`Response::PortalOpened`],
-/// [`Event::SessionEnded`], [`Event::AssuranceRequired`] and
-/// [`StatusInfo::session`], and made [`Event::LoginCompleted`] carry a
-/// [`SessionInfo`].
-pub const PROTOCOL_VERSION: u16 = 2;
-
 /// A frame sent by the desktop app to the service.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClientFrame {
-    /// Protocol version, always [`PROTOCOL_VERSION`].
-    pub version: u16,
     /// Request identifier chosen by the app, echoed in the reply.
     pub id: u64,
     /// What the app asks for.
@@ -44,14 +34,10 @@ pub struct ClientFrame {
 }
 
 impl ClientFrame {
-    /// Builds a frame for `request` with the current protocol version.
+    /// Builds a frame for `request`.
     #[must_use]
     pub fn new(id: u64, request: Request) -> Self {
-        Self {
-            version: PROTOCOL_VERSION,
-            id,
-            request,
-        }
+        Self { id, request }
     }
 }
 
@@ -59,8 +45,6 @@ impl ClientFrame {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ServerFrame {
-    /// Protocol version, always [`PROTOCOL_VERSION`].
-    pub version: u16,
     /// Reply or event.
     pub message: ServerMessage,
 }
@@ -70,7 +54,6 @@ impl ServerFrame {
     #[must_use]
     pub fn reply(id: u64, response: Response) -> Self {
         Self {
-            version: PROTOCOL_VERSION,
             message: ServerMessage::Reply { id, response },
         }
     }
@@ -79,7 +62,6 @@ impl ServerFrame {
     #[must_use]
     pub fn event(event: Event) -> Self {
         Self {
-            version: PROTOCOL_VERSION,
             message: ServerMessage::Event { event },
         }
     }

@@ -548,8 +548,9 @@ async fn seed_console(pool: &PgPool) -> TestResult {
         .await?;
         sqlx::query(
             "INSERT INTO console_webauthn_credentials \
-             (credential_id, user_id, public_key_cose, public_key_sec1, sign_count, aaguid, label) \
-             VALUES ($1, $2, $3, $4, 7, $5, 'key')",
+             (credential_id, user_id, public_key_cose, public_key_sec1, sign_count, aaguid, label, \
+              counts) \
+             VALUES ($1, $2, $3, $4, 7, $5, 'key', true)",
         )
         .bind(vec![n; 16])
         .bind(user)

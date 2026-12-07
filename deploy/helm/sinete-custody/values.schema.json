@@ -1,0 +1,425 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "sinete-custody values",
+  "description": "Every level refuses a value it does not list, so a misspelled or removed value fails the render. The only maps that list no keys are the ones whose keys the operator chooses: annotations and label selectors.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "stage": {
+      "enum": [
+        "runtime",
+        "migration",
+        "policy"
+      ]
+    },
+    "policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "operator": {
+          "type": "string"
+        },
+        "expectedRevision": {
+          "type": "string"
+        }
+      }
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "reference": {
+          "type": "string"
+        },
+        "pullPolicy": {
+          "enum": [
+            "Always",
+            "IfNotPresent",
+            "Never"
+          ]
+        }
+      }
+    },
+    "imagePullSecrets": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "publicHost": {
+      "type": "string",
+      "description": "A lowercase DNS host name without a scheme or a port; the public origin is always https://<publicHost> on port 443. Empty only for stage=migration.",
+      "maxLength": 253,
+      "pattern": "^$|^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$"
+    },
+    "clusterDomain": {
+      "type": "string"
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": {
+          "type": "string"
+        },
+        "secretRevision": {
+          "type": "string"
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "serviceAnnotations": {
+          "type": "object",
+          "description": "Service annotations. Every value is a string; quote numbers and booleans.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "loadBalancerClass": {
+          "type": "string"
+        },
+        "allocateLoadBalancerNodePorts": {
+          "type": "boolean"
+        },
+        "externalTrafficPolicy": {
+          "enum": [
+            "Local",
+            "Cluster"
+          ]
+        },
+        "sourceCidrs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        }
+      }
+    },
+    "console": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "releaseCacheClaim": {
+          "type": "string"
+        },
+        "secretRevision": {
+          "type": "string"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        }
+      }
+    },
+    "vault": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "secretRevision": {
+          "type": "string"
+        },
+        "kekId": {
+          "type": "string"
+        },
+        "databaseMaxConnections": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        }
+      }
+    },
+    "unsafe": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "privateIdpAddresses": {
+          "type": "boolean"
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "appPackConfigMap": {
+          "type": "string"
+        },
+        "packRevision": {
+          "type": "string"
+        },
+        "applications": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "organization": {
+          "type": "string"
+        },
+        "approvalQuorum": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10
+        },
+        "replicas": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "secretRevision": {
+          "type": "string"
+        },
+        "resources": {
+          "$ref": "#/definitions/resources"
+        }
+      }
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "gatewayPublicTls": {
+          "type": "string"
+        },
+        "gatewayConsoleCa": {
+          "type": "string"
+        },
+        "gatewayVaultClient": {
+          "type": "string"
+        },
+        "consoleTls": {
+          "type": "string"
+        },
+        "consoleVaultClient": {
+          "type": "string"
+        },
+        "consoleDatabase": {
+          "type": "string"
+        },
+        "oidcPolicy": {
+          "type": "string"
+        },
+        "oidcCa": {
+          "type": "string"
+        },
+        "oidcClientSecret": {
+          "type": "string"
+        },
+        "vaultTls": {
+          "type": "string"
+        },
+        "vaultClientCa": {
+          "type": "string"
+        },
+        "vaultDatabase": {
+          "type": "string"
+        },
+        "vaultKek": {
+          "type": "string"
+        },
+        "vaultGrpcTls": {
+          "type": "string"
+        },
+        "consoleGrpcIdentity": {
+          "type": "string"
+        },
+        "edgeDatabase": {
+          "type": "string"
+        },
+        "edgeGrpcIdentity": {
+          "type": "string"
+        },
+        "edgeAuditKey": {
+          "type": "string"
+        },
+        "edgeListenerTls": {
+          "type": "string"
+        },
+        "edgeDeviceCa": {
+          "type": "string"
+        },
+        "edgeProxyCa": {
+          "type": "string"
+        },
+        "migrationDatabase": {
+          "type": "string"
+        },
+        "postgresCa": {
+          "type": "string"
+        }
+      }
+    },
+    "postgres": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "cidrs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "podSelector": {
+          "type": "object",
+          "description": "Pod labels to match. Every value is a string; quote numbers and booleans.",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dns": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "cidrs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "namespace": {
+              "type": "string"
+            },
+            "podSelector": {
+              "type": "object",
+              "description": "Pod labels to match. Every value is a string; quote numbers and booleans.",
+              "additionalProperties": {
+                "type": "string"
+              }
+            },
+            "port": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 65535
+            }
+          }
+        },
+        "oidcEgress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cidrs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "podSelector": {
+                "type": "object",
+                "description": "Pod labels to match. Every value is a string; quote numbers and booleans.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            }
+          }
+        },
+        "portalEgress": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "cidrs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "namespace": {
+                "type": "string"
+              },
+              "podSelector": {
+                "type": "object",
+                "description": "Pod labels to match. Every value is a string; quote numbers and booleans.",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "ports": {
+                "type": "array",
+                "items": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 65535
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "resourceList": {
+      "type": "object",
+      "description": "Quantities by resource name, such as cpu, memory or ephemeral-storage. Each quantity is a string (\"100m\", \"128Mi\") or a number (0.5).",
+      "additionalProperties": {
+        "type": [
+          "string",
+          "number"
+        ]
+      }
+    },
+    "resources": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "requests": {
+          "$ref": "#/definitions/resourceList"
+        },
+        "limits": {
+          "$ref": "#/definitions/resourceList"
+        }
+      }
+    }
+  }
+}

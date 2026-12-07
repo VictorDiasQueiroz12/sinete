@@ -1,7 +1,7 @@
-//! Verify and store a Custody administrator's assertion over exact A1 usage
-//! bytes. The Vault independently verifies it again before applying.
+//! Store a Custody administrator's assertion over exact proposal bytes after
+//! the Vault verified it and advanced the passkey's counter. The Vault
+//! independently verifies it again before applying.
 
-use aws_lc_rs::constant_time::verify_slices_are_equal;
 use axum::{
     Json,
     extract::{Path, State},
@@ -10,17 +10,17 @@ use axum::{
 use serde::Deserialize;
 use sinete_core::{
     audit::EventKind,
-    change::{ApprovedChange, ChangeKind, challenge_of},
+    change::{A1UsageChange, ApprovedChange, ChangeKind, PasskeyChange, challenge_of},
 };
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
-    approval_keys::{Approver, decode_field, relying_party, scope},
+    approval_keys::{Approver, approver, decode_field, scope},
     auth::AuthError,
-    http::{Console, ConsoleState},
+    http::{ConsoleState, require_admin, required_cookie},
     store::{Session, audit, user_event},
-    webauthn::{Assertion, Challenge, verify_assertion},
+    webauthn::Assertion,
 };
 
 use super::apply;
@@ -70,9 +70,11 @@ async fn open_proposal(
     sqlx::query_as(
         "SELECT p.proposed_by, p.required, p.change_plain, p.change_sha256
          FROM public.console_proposals AS p
-         JOIN custody.a1_usage_proposals AS mapped ON mapped.proposal_id = p.id
+         LEFT JOIN custody.a1_usage_proposals AS a1 ON a1.proposal_id = p.id
+         LEFT JOIN custody.passkey_proposals AS pk ON pk.proposal_id = p.id
          JOIN public.console_users AS proposer ON proposer.id = p.proposed_by
          WHERE p.id = $1 AND proposer.org_id = $2 AND p.status = 'pending'
+           AND (a1.proposal_id IS NOT NULL OR pk.proposal_id IS NOT NULL)
            AND p.kind = 'rule-change' AND p.applies_in = 'vault' AND p.change_plain IS NOT NULL
          FOR UPDATE OF p",
     )
@@ -83,61 +85,68 @@ async fn open_proposal(
     .ok_or(AuthError::Conflict)
 }
 
+/// What a stored proposal asks the quorum to approve, checked against the
+/// bytes the approvals sign.
+pub(super) enum Reviewed {
+    /// Publish or withdraw an A1 usage grant.
+    Usage(A1UsageChange),
+    /// Let one passkey count toward the quorum, or stop it counting.
+    Passkey {
+        /// True to enrol, false to remove.
+        enrol: bool,
+        /// The exact passkey.
+        change: PasskeyChange,
+    },
+}
+
+/// The change in `canonical`, if it is exactly what proposal `proposal` by
+/// `proposed_by` was stored with (same hash) and belongs to `organization`.
+pub(super) fn reviewed(
+    canonical: &[u8],
+    digest: &[u8],
+    proposed_by: &str,
+    proposal: Uuid,
+    organization: Uuid,
+) -> Option<Reviewed> {
+    let approved = ApprovedChange::parse(canonical).ok()?;
+    if approved.proposal_id != proposal.to_string()
+        || approved.proposed_by != proposed_by
+        || challenge_of(canonical).as_slice() != digest
+    {
+        return None;
+    }
+    match approved.kind {
+        ChangeKind::CustodyA1Usage(usage) if usage.organization_id == organization => {
+            Some(Reviewed::Usage(usage))
+        }
+        ChangeKind::PasskeyEnrol(change) if change.organization_id == organization => {
+            Some(Reviewed::Passkey {
+                enrol: true,
+                change,
+            })
+        }
+        ChangeKind::PasskeyRemove(change) if change.organization_id == organization => {
+            Some(Reviewed::Passkey {
+                enrol: false,
+                change,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
 pub(super) fn scope_matches(
     canonical: &[u8],
     digest: &[u8],
     proposed_by: &str,
     proposal: Uuid,
     organization: Uuid,
-) -> Option<sinete_core::change::A1UsageChange> {
-    let approved = ApprovedChange::parse(canonical).ok()?;
-    let ChangeKind::CustodyA1Usage(usage) = approved.kind else {
-        return None;
-    };
-    (approved.proposal_id == proposal.to_string()
-        && approved.proposed_by == proposed_by
-        && usage.organization_id == organization
-        && challenge_of(canonical).as_slice() == digest)
-        .then_some(usage)
-}
-
-async fn advance_credential(
-    state: &Console,
-    tx: &mut Transaction<'_, Postgres>,
-    approver: &Approver,
-    challenge: &Challenge,
-    assertion: &Assertion,
-) -> Result<(), AuthError> {
-    if assertion
-        .user_handle
-        .as_ref()
-        .is_some_and(|handle| verify_slices_are_equal(handle, &approver.user_handle).is_err())
-    {
-        return Err(AuthError::Forbidden);
+) -> Option<A1UsageChange> {
+    match reviewed(canonical, digest, proposed_by, proposal, organization)? {
+        Reviewed::Usage(usage) => Some(usage),
+        Reviewed::Passkey { .. } => None,
     }
-    let (key, old_counter): (Vec<u8>, i64) = sqlx::query_as(
-        "SELECT public_key_sec1, sign_count FROM public.console_webauthn_credentials
-         WHERE credential_id = $1 AND user_id = $2 FOR UPDATE",
-    )
-    .bind(&assertion.credential_id)
-    .bind(&approver.primary_id)
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or(AuthError::Forbidden)?;
-    let counter = u32::try_from(old_counter).map_err(|_| AuthError::Data)?;
-    let verified = verify_assertion(&relying_party(state), challenge, assertion, &key, counter)
-        .map_err(|_| AuthError::Forbidden)?;
-    sqlx::query(
-        "UPDATE public.console_webauthn_credentials
-         SET sign_count = $3, last_used_at = clock_timestamp()
-         WHERE credential_id = $1 AND user_id = $2",
-    )
-    .bind(&assertion.credential_id)
-    .bind(&approver.primary_id)
-    .bind(i64::from(verified))
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
 }
 
 async fn record(
@@ -204,7 +213,7 @@ pub(super) async fn approve(
     if candidate.proposed_by == actor.primary_id {
         return Err(AuthError::Forbidden);
     }
-    if scope_matches(
+    if reviewed(
         &candidate.change_plain,
         &candidate.change_sha256,
         &candidate.proposed_by,
@@ -215,8 +224,22 @@ pub(super) async fn approve(
     {
         return Err(AuthError::Data);
     }
-    let challenge = Challenge::for_change(&candidate.change_plain);
-    advance_credential(&state, &mut tx, &actor, &challenge, &assertion).await?;
+    let challenge = challenge_of(&candidate.change_plain);
+    // The Vault verifies the assertion against the stored counter and commits
+    // the counter before this transaction records the approval. If the insert
+    // below fails, the counter has moved and the same assertion cannot be
+    // replayed; the approver signs again.
+    //
+    // This transaction holds the proposal row (`open_proposal`, FOR UPDATE)
+    // across the call, because the challenge is computed from that row and the
+    // approval must be recorded against the same bytes. The hold is bounded by
+    // the Vault client's 2-second total timeout (`VAULT_TIMEOUT`, no retry); a
+    // timeout answers 503 and the transaction rolls back with the lock.
+    let proof = required_cookie(&state.origin, &headers)?;
+    state
+        .sessions
+        .approve(&proof, &challenge, &assertion, &actor.primary_id)
+        .await?;
     let quorum = record(
         &mut tx,
         &session,
@@ -238,8 +261,9 @@ pub(super) async fn retry(
     headers: HeaderMap,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, AuthError> {
+    let session = require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
-    let (session, actor) = scope(&state, &headers, &mut tx).await?;
+    let actor = approver(&session, &mut tx).await?;
     tx.commit().await?;
     apply::ready_proposal(&state, id, &actor.org_id, &session).await?;
     Ok(StatusCode::NO_CONTENT)

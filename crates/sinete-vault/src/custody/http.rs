@@ -6,7 +6,7 @@ use axum::{
     body::Body,
     extract::{Request, State},
     http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header},
-    middleware::{Next, from_fn_with_state},
+    middleware::{Next, from_fn, from_fn_with_state},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -16,7 +16,7 @@ use secrecy::SecretString;
 use uuid::Uuid;
 use zeroize::{Zeroize as _, Zeroizing};
 
-use super::{Custody, store, tls::Peer};
+use super::{Custody, login_http, login_pairing_http, login_passkeys_http, store, tls::Peer};
 use sinete_keys::a1::{A1Error, CertificateContext};
 
 const MAX_BUNDLE: usize = 1024 * 1024;
@@ -82,23 +82,47 @@ pub(super) fn router(state: Arc<Custody>) -> Router {
         .route("/a1/upload", get(upload))
         .route("/a1/upload.css", get(upload_css))
         .route("/a1/upload.js", get(upload_script));
-    let routes = if state.gateway_mode {
-        health
-            .route_layer(from_fn_with_state(None::<Peer>, authorize_peer))
+    let routes = health
+        .route_layer(from_fn_with_state(None::<Peer>, authorize_peer))
+        .merge(
+            uploads
+                .route("/a1", post(submit))
+                .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
+        )
+        .merge(
+            Router::new()
+                .route("/a1/delete", post(remove))
+                .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
+        )
+        // The console's session and readiness lookups (plan 0003, L3). The
+        // headers wrap the peer check, so its refusals carry them too.
+        .merge(
+            login_http::internal_routes()
+                .merge(login_pairing_http::internal_routes())
+                .merge(login_passkeys_http::internal_routes())
+                .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer))
+                .layer(from_fn(login_http::no_store)),
+        );
+    // The login routes exist only when the operator configured a policy.
+    let routes = if state.login.is_some() {
+        routes
             .merge(
-                uploads
-                    .route("/a1", post(submit))
-                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer)),
+                login_http::browser_routes(&state)
+                    .merge(login_passkeys_http::browser_routes(&state))
+                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
+                    .layer(from_fn(login_http::harden)),
             )
+            // Device pairing (plan 0003, L9): the agent's machine endpoints and
+            // the page's form, for the same peer and with the same headers.
             .merge(
-                Router::new()
-                    .route("/a1/delete", post(remove))
-                    .route_layer(from_fn_with_state(Some(Peer::Console), authorize_peer)),
+                login_pairing_http::routes(&state)
+                    .route_layer(from_fn_with_state(Some(Peer::Gateway), authorize_peer))
+                    .layer(from_fn(login_http::harden))
+                    // Outside `harden`: the confirmation page has a form.
+                    .layer(from_fn(login_pairing_http::form_headers)),
             )
     } else {
-        health
-            .merge(uploads)
-            .route("/a1", post(submit).options(preflight))
+        routes
     };
     routes.with_state(state)
 }
@@ -124,11 +148,11 @@ async fn authorize_peer(
 }
 
 async fn upload(State(state): State<Arc<Custody>>) -> Response {
-    let Ok(console_origin) = state.console_origin.to_str() else {
+    let Ok(origin) = state.origin.to_str() else {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     // The configured HTTPS origin was canonicalized and validated at startup.
-    let page = include_str!("upload.html").replace("__SINETE_CONSOLE_ORIGIN__", console_origin);
+    let page = include_str!("upload.html").replace("__SINETE_CONSOLE_ORIGIN__", origin);
     private_response(Html(page).into_response())
 }
 
@@ -177,39 +201,16 @@ async fn ready(State(state): State<Arc<Custody>>) -> StatusCode {
     super::health::status(&state.db, &state.vault, state.agent_mode).await
 }
 
-async fn preflight(State(state): State<Arc<Custody>>, headers: HeaderMap) -> Response {
-    if !allows_origin(&headers, &state.console_origin)
-        || single_header(&headers, header::ACCESS_CONTROL_REQUEST_METHOD)
-            .is_none_or(|method| method != "POST")
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let mut response = cors(StatusCode::NO_CONTENT, &state.console_origin);
-    let headers = response.headers_mut();
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("POST"),
-    );
-    headers.insert(
-        header::ACCESS_CONTROL_ALLOW_HEADERS,
-        HeaderValue::from_static("authorization, content-type"),
-    );
-    response
-}
-
 async fn submit(State(state): State<Arc<Custody>>, request: Request) -> Response {
-    if allows_origin(request.headers(), &state.vault_origin) {
+    if allows_origin(request.headers(), &state.origin) {
         private_response(mutation_response(state, request, Operation::Import).await)
-    } else if !state.gateway_mode && allows_origin(request.headers(), &state.console_origin) {
-        let response = mutation_response(Arc::clone(&state), request, Operation::Delete).await;
-        cors(response, &state.console_origin)
     } else {
         StatusCode::FORBIDDEN.into_response()
     }
 }
 
 async fn remove(State(state): State<Arc<Custody>>, request: Request) -> Response {
-    if !allows_origin(request.headers(), &state.console_origin) {
+    if !allows_origin(request.headers(), &state.origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
     private_response(mutation_response(state, request, Operation::Delete).await)
@@ -296,7 +297,10 @@ async fn mutate(
     Ok(())
 }
 
-async fn read_body(body: &mut Body, limit: usize) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
+pub(super) async fn read_body(
+    body: &mut Body,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, StatusCode> {
     let mut raw = Zeroizing::new(Vec::with_capacity(limit));
     while let Some(frame) = body.frame().await {
         let frame = frame.map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -375,15 +379,6 @@ fn allows_origin(headers: &HeaderMap, origin: &HeaderValue) -> bool {
     single_header(headers, header::ORIGIN).is_some_and(|value| value == origin)
 }
 
-fn cors(response: impl IntoResponse, origin: &HeaderValue) -> Response {
-    let mut response = response.into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
-    headers.insert(header::VARY, HeaderValue::from_static("Origin"));
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -398,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_exact_single_console_origin_is_allowed() {
+    fn only_the_exact_single_public_origin_is_allowed() {
         let expected = HeaderValue::from_static("https://console.example.test");
         let mut headers = HeaderMap::new();
         headers.insert(

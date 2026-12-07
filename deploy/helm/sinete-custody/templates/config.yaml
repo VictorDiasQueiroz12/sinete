@@ -1,7 +1,27 @@
+{{- define "sinete-custody.loginConfig" -}}
+[login]
+policy_file = "/run/secrets/sinete/oidc/config.toml"
+{{- if .Values.secrets.oidcCa }}
+ca_file = "/run/secrets/sinete/oidc/ca.crt"
+{{- end }}
+{{- end -}}
+
+{{- define "sinete-custody.unsafeConfig" -}}
+{{- if .Values.unsafe.privateIdpAddresses }}
+
+[unsafe]
+private_idp_addresses = true
+{{- end }}
+{{- end -}}
+
 {{- define "sinete-custody.consoleConfig" -}}
+public_origin = {{ include "sinete-custody.publicOrigin" . | toJson }}
+
 [console]
 listen = "0.0.0.0:7403"
-{{ include "sinete-custody.consoleOriginConfig" . }}
+{{- if .Values.console.releaseCacheClaim }}
+release_cache_dir = "/var/lib/sinete/releases"
+{{- end }}
 {{- if .Values.agent.enabled }}
 approval_vault_endpoint = {{ printf "https://%s:7411" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
 usage_approval_quorum = {{ int .Values.agent.approvalQuorum }}
@@ -20,6 +40,7 @@ key_path = "/run/secrets/sinete/server/tls.key"
 
 [console.custody_gateway]
 delete_url = {{ printf "https://%s:7445/a1/delete" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
+session_url = {{ printf "https://%s:7445/internal/login/session" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
 ca_path = "/run/secrets/sinete/vault/ca.crt"
 cert_path = "/run/secrets/sinete/vault/tls.crt"
 key_path = "/run/secrets/sinete/vault/tls.key"
@@ -31,12 +52,12 @@ ca_file = "/run/secrets/sinete/db/ca.crt"
 {{- end }}
 {{- end -}}
 
-{{- define "sinete-custody.consoleOriginConfig" -}}
-origin = {{ printf "https://%s" .Values.publicHost | toJson }}
-sso_only = true
-{{- end -}}
-
 {{- define "sinete-custody.vaultConfig" -}}
+public_origin = {{ include "sinete-custody.publicOrigin" . | toJson }}
+
+{{ include "sinete-custody.loginConfig" . }}
+{{- include "sinete-custody.unsafeConfig" . }}
+
 [vault]
 {{- if .Values.agent.enabled }}
 listen = "127.0.0.1:7412"
@@ -57,8 +78,6 @@ ca_cert = "/run/secrets/sinete/db/ca.crt"
 
 [vault.approvals]
 required = {{ int .Values.agent.approvalQuorum }}
-rp_id = {{ .Values.publicHost | toJson }}
-origins = [{{ printf "https://%s" .Values.publicHost | toJson }}]
 {{- else }}
 listen = "0.0.0.0:7445"
 {{- end }}
@@ -76,12 +95,10 @@ database_ca_cert = "/run/secrets/sinete/db/ca.crt"
 {{- end }}
 kek_path = "/run/secrets/sinete/kek/key"
 kek_id = {{ .Values.vault.kekId | toJson }}
+database_max_connections = {{ int .Values.vault.databaseMaxConnections }}
 cert_path = "/run/secrets/sinete/server/tls.crt"
 key_path = "/run/secrets/sinete/server/tls.key"
 gateway_client_ca = "/run/secrets/sinete/clients/ca.crt"
-{{- $origin := printf "https://%s" .Values.publicHost | toJson }}
-console_origin = {{ $origin }}
-public_origin = {{ $origin }}
 {{- end -}}
 
 {{- define "sinete-custody.edgeConfig" -}}
@@ -159,6 +176,8 @@ metadata:
     {{- include "sinete-custody.selector" (dict "root" $ "component" "policy") | nindent 4 }}
 data:
   sinete.toml: |
-    [console]
-    {{- include "sinete-custody.consoleOriginConfig" . | nindent 4 }}
+    public_origin = {{ include "sinete-custody.publicOrigin" . | toJson }}
+
+    {{- include "sinete-custody.loginConfig" . | nindent 4 }}
+    {{- include "sinete-custody.unsafeConfig" . | nindent 4 }}
 {{- end }}

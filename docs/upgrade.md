@@ -1,0 +1,244 @@
+# Upgrading to the release that moves login into the Vault
+
+This document is for an operator who runs a Custody installation (the Helm
+chart in `deploy/helm/sinete-custody` or the Compose files in
+`deploy/custody-gateway`) and upgrades from the previous release to the first
+release that carries `v2`. It is the one place that lists every removed or
+renamed key. The READMEs of the chart, the gateway, the Vault and the lab keep
+short tables of their own entries and point here.
+
+It describes what the code on `v2` does, plus what nobody has verified outside
+CI. Where a step has not been run on a real installation it says so.
+
+## What changes
+
+- The Vault serves sign-in, the OIDC callback, step-up, sign-out, user
+  disabling, passkey registration and device pairing. The gateway sends those
+  routes to the Vault. The Console has no handler for them.
+- The Console reads who the person is from the Vault, over the private mTLS
+  channel it already uses for deletion. It no longer reads the OIDC policy file
+  and has no network path to the identity provider.
+- The OIDC policy file, its CA and its client secret are mounted on the Vault
+  only (and on the policy Job).
+- A passkey registered through a session no longer counts toward a quorum until
+  the existing quorum approves it, or the operator marks it with
+  `sinete quorum-member`.
+- The configuration files, the chart values and the internal and agent wire
+  names changed shape, with no compatibility path (decision record parts P8 and
+  P9). An old key is refused as an unknown key. The table below lists them.
+- The database changes are additive. The Console's database role keeps every
+  grant it had. The revokes that make the Console unable to write login tables
+  ship in the following release.
+
+## Before you start
+
+1. Take a protected database backup, keep the wrapping key and its UUID, and
+   rehearse on an isolated restore. This is the requirement of the existing
+   install procedure (chart README, "Install or upgrade").
+2. Read the active policy revision with `sinete policy-status` (Console database
+   URL and CA files), or `SELECT revision FROM custody.sso_policy WHERE singleton;`.
+   It must be 1 or higher. Revision 0 means no policy was ever activated: this
+   release has no sign-in at revision 0 (`custody_sso::binding` finds no active
+   fingerprint, `crates/sinete-db/src/custody_sso.rs:59-72`), and the only way
+   out is `activate-policy`, which revokes every session.
+3. Convert the OIDC policy file to the one format: `[oidc]`, `[admission]`,
+   `[roles]`, `[assurance]`, `client_secret_file` for a confidential client, and
+   no `version` line. A file in the old static `[provider]` format, or one that
+   still has the `version` line, is refused. The registration fingerprint of the
+   same policy content is unchanged
+   (golden vectors in `crates/sinete-vault/src/login/oidc.rs`), so an active
+   registration should stay valid. The way to know is step 3 of the order below.
+4. Rewrite every configuration file and values file with the table below. The
+   processes refuse to start on a key they do not know, so a leftover shows up at
+   the first start.
+5. Use one public origin. Two-hostname mode (`console.vault_origin`) is gone: the
+   `__Host-` session cookie belongs to one host, and the Vault now answers the
+   login routes on that host through the gateway. The origin must be a lowercase
+   DNS name with a dot, with no port in the chart and Compose profiles.
+6. Plan to update the agents. The agent token prefix and the TLS ALPN name
+   changed. Agents built before this release do not reach the Edge, and every
+   issued agent token stops validating.
+7. Make the Vault able to reach the identity provider: in the chart set
+   `networkPolicy.oidcEgress` (it now applies to the Vault and the policy Job,
+   not the Console). The policy file Secrets are `secrets.oidcPolicy`,
+   `secrets.oidcCa`, `secrets.oidcClientSecret` (renamed, the Secrets
+   themselves are unchanged). In Compose the Vault mounts the policy file.
+8. With an identity provider on a private or loopback address, set
+   `[unsafe] private_idp_addresses = true` (chart: `unsafe.privateIdpAddresses`).
+   Link-local addresses stay refused (`crates/sinete-vault/src/login/fetch.rs:118-125`).
+
+## Order of operations
+
+The Vault, the Console, the Edge and the gateway are released together. The
+gateway template of the previous release sends the login routes to the Console,
+which no longer has handlers for them, so an old gateway with a new Vault gets
+`404` on sign-in. The chart carries the gateway template in the same release; in
+Compose, recreate the gateway container.
+
+1. Stop old writers and drain in-flight uploads (existing requirement).
+2. Migrate: the chart's `stage=migration` release, or the Compose `migrate`
+   service. It runs `sinete database migrate` with the schema-owner login. Three
+   migrations are new, all expand steps:
+   `20261206000001_vault_login_grants.sql` (grants to `sinete_vault`),
+   `20261206000008_vault_passkey_functions.sql` (two functions executable by the
+   Vault only, and a table no application role can touch) and
+   `20261206000010_passkey_counts.sql` (the `counts` column and its backfill).
+   The backfill marks only passkeys that counted before: an enabled user of the
+   organization who is a local member of one of its admin groups. Passkeys of
+   former administrators, disabled users and non-members start as not counting.
+3. Check the policy before starting the runtime. With the new image, run
+   `check-policy` with the Vault's own database login
+   (`--database-url-file`, `--database-ca-file`; the command connects as the
+   Vault role, `crates/sinete/src/admin.rs:258`). It validates the file,
+   contacts the provider, prints the active revision when the mounted file is
+   the active one, and fails otherwise. If it succeeds, there is nothing to
+   activate. If it fails, or `policy-status` reported 0, run `activate-policy`
+   (chart `stage=policy`, Compose command in the gateway README) with the
+   revision `policy-status` reported. Activation revokes all sessions, their A1
+   grants and pending logins. People sign in again.
+4. Start the runtime: the chart's `stage=runtime` release, or `docker compose up -d`
+   (recreate the gateway too). The Console's `/readyz` answers `200` only after
+   the Vault's `GET /internal/login/ready` does, so a new Console stays unready
+   until a Vault pod carries the login routes. During the chart's rolling update an
+   old Vault pod can still answer a login request, and the old Vault has no such
+   route: sign-in is reliable once every Vault pod is new.
+5. After any later `activate-policy`, restart the Vault (chart: change
+   `vault.secretRevision`). The Vault binds the active registration when it
+   builds its OIDC client and keeps it. Until restarted its login routes and
+   the session endpoint answer `503`.
+
+## Check after
+
+- `sinete policy-status` reports 1 or higher. `check-policy` with the Vault's
+  database login succeeds.
+- `GET /readyz` of the Console answers `200`. Through the public hostname, sign
+  in, reauthenticate as an administrator with fresh MFA, sign out, and open
+  `/admin/sso`: it shows the active policy as the Vault reports it.
+- `sinete ledger verify` passes.
+- Pair a device from `/devices` and run the agent against an approved portal with
+  a synthetic A1. The agent tokens are new: expect one new pairing per device.
+- Run `sinete quorum-member` for each administrator (see "Quorum members" below)
+  and confirm in the output which passkeys count.
+- `POST /a1/delete`, `GET /readyz` and unknown routes return `404` through the
+  public hostname.
+
+## What stops working at the upgrade
+
+- **Agent tokens.** The Vault stores the SHA-256 of the whole token, prefix
+  included, and accepts only the new prefix. Every agent pairs again. A session
+  lasts 8 hours at most.
+- **The agent's TLS ALPN name.** An agent that offers the old name is not routed
+  to the Edge. Update agents and server together.
+- **Sign-ins in flight.** The pending-login sealing label and associated data
+  changed, so a login begun before the restart cannot be completed. The person
+  starts again. This is intended (decision record part P8).
+- **The previous gateway template.** See above. It must be replaced together
+  with the Vault.
+- **Any configuration file or values file that still has an old key.** The
+  process refuses to start, or the chart refuses to render.
+- **Passkeys that did not count before.** They still do not count. A passkey
+  registered after the upgrade does not count until the quorum approves it or
+  `sinete quorum-member` marks it.
+- **Rolling upgrade of the Vault.** The `counts` protection holds only once every
+  Vault replica runs this release. An older Vault replica's quorum query ignores
+  the mark, so while one serves, a passkey registered through a session counts at
+  once.
+- **Rate limits.** Login budgets are in each Vault process's memory. With two
+  Vault replicas a client that spreads its requests gets up to twice the budget
+  the code states. Moving the budgets to the database (plan 0003, slice L12) is
+  not part of this release.
+- **Database pool.** The Vault's custody pool is 10 connections by default
+  (`[vault.custody] database_max_connections`, chart `vault.databaseMaxConnections`,
+  1 to 100) and serves every Console page lookup. 10 is not measured.
+
+## Quorum members
+
+`sinete quorum-member` marks nothing unless told which passkeys. First member:
+grant the membership, the person registers a passkey at `/account`, run the
+command again with `--passkey <credential id>` copied from the previous output
+(or `--all-passkeys`), after checking the fingerprint with the person. With
+`--revoke` it removes the membership and clears the mark on every passkey of the
+account. Later passkeys of a current member count when the existing quorum
+approves them at `/approvals`. With one required approval and a single
+administrator the quorum cannot enrol that person's second passkey: use the
+command.
+
+## Configuration, before and after
+
+A key, variable or value in the "Was" column that is still in your files fails as
+an unknown key or value, with no hint of what replaced it.
+
+| Was | Now |
+|---|---|
+| `console.origin`, `vault.custody.console_origin`, `vault.custody.public_origin` | top-level `public_origin` (the chart writes it from `publicHost`, Compose from `SINETE_CUSTODY_HOST`) |
+| `console.vault_origin` and the two-hostname mode | removed; the Vault is served on `public_origin` |
+| `vault.approvals.rp_id`, `vault.approvals.origins` | removed; the relying party id is the host of `public_origin`, its only origin is `public_origin` |
+| `vault.custody.oidc_config_file`, `vault.custody.oidc_ca_file` | top-level `[login]` `policy_file`, `ca_file` |
+| env `SINETE_VAULT_OIDC_CONFIG`, `SINETE_VAULT_OIDC_CA_FILE` | removed; use `[login]` |
+| env `SINETE_CONSOLE_OIDC_CONFIG`, `SINETE_CONSOLE_OIDC_CA_FILE` | `[login]` of the Vault's configuration; the Console no longer reads or mounts them |
+| `vault.custody.allow_private_addresses`, chart value `vault.oidcAllowPrivateAddresses` | `[unsafe] private_idp_addresses`, chart value `unsafe.privateIdpAddresses` |
+| `database.disable_tls_for_local_dev`, `vault.database.disable_tls_for_local_dev`, `vault.custody.disable_database_tls_for_local_dev` | `[unsafe] database_tls_disabled` (the `--disable-tls-for-local-dev` option of the owner commands stays) |
+| env `SINETE_VAULT_CUSTODY_DB_DISABLE_TLS_FOR_LOCAL_DEV` | `[unsafe] database_tls_disabled` |
+| `console.allow_insecure_loopback` | removed; the console serves only HTTPS |
+| env `SINETE_RELEASE_CACHE_DIR` | `console.release_cache_dir` (an absolute path to an existing directory; the chart writes it with `console.releaseCacheClaim`; Compose sets `/run/sinete/releases`, create `console/releases/` in its state directory) |
+| env `SINETE_DATABASE_URL_FILE` | removed; pass `--database-url-file` |
+| `vault.custody.gateway_client_ca` (optional) | required: the custody listener serves the one origin behind the gateway and requires mTLS |
+| `console.custody_gateway.session_url` (optional) | required; it must end in `/internal/login/session` |
+| `console_services.kek_file` | removed; the console has no audit key |
+| `edge.proxy.apps[].legacy_tls` | removed; no connector exists for TLS renegotiation |
+| the hidden `sinete init` command | removed |
+| OIDC policy file `version = 1` | removed; delete the line (the fingerprint of the same content is unchanged) |
+| OIDC `[provider]` file (static endpoints, `trusted_acr`, inline `client_secret`) | removed; use `[oidc]`, `[admission]`, `[roles]` and `[assurance]`, with `client_secret_file` for a confidential client |
+| sample `oidc-v1.toml` | `oidc.toml` |
+| `console.sso_only`, `console.session_source` | removed |
+| chart value `console.sessionSource`, chart value `gateway.loginUpstream`, gateway variable `LOGIN_UPSTREAM`, Compose variable `SINETE_CUSTODY_LOGIN_UPSTREAM` (and `SINETE_LOCAL_SSO_LOGIN_UPSTREAM` in the lab) | removed; the gateway always sends the login, passkey, user-disable and pairing routes to the Vault, and the chart refuses to render if you set them |
+| chart `secrets.consoleOidc`, `secrets.consoleOidcCa`, `secrets.consoleOidcClientSecret` | `secrets.oidcPolicy`, `secrets.oidcCa`, `secrets.oidcClientSecret` (the Secrets themselves are unchanged) |
+| `/internal/login/v1/session`, `/internal/login/v1/ready`, `/internal/login/v1/approval`, `/internal/login/v1/devices` | `/internal/login/session`, `/internal/login/ready`, `/internal/login/approval`, `/internal/login/devices`. Internal between the Console and the Vault, which are released together |
+| gRPC package `sinete.v1` (`/sinete.v1.Vault/Sign` and the other service paths) | package `sinete` (`/sinete.Vault/Sign`). Internal between the Edge, the Console and the Vault |
+| TLS ALPN `sinete-edge/1` (agent, Edge, gateway stream routing in `agent-routing.conf.template`) | `sinete-edge`; the chart and the Compose files ship the template |
+| agent token prefix `sat1.` | `sat.`; every token issued before the upgrade stops validating and its agent pairs again |
+| `SINETE_LOG_FORMAT` other than `text` or `json` | refused at start |
+| `--config` or `SINETE_CONFIG` naming a missing file | refused at start (it used to mean defaults) |
+| a `public_origin` that is not a lowercase DNS name with a dot (an IP address, `localhost`, a single label, uppercase letters) | refused at start; `*.localhost` names still pass |
+| `vault.approvals.required` or `console.usage_approval_quorum` above 10, or the two different when one file holds both (the Vault's default, 2, counts when its table does not set it) | refused at start |
+| `vault.database.max_connections` or `vault.custody.database_max_connections` of 0 or above 100 | refused at start |
+| `application_ids` (console or Vault) that names an application the pack does not have, or repeats one | refused at start |
+| `console.release_cache_dir` that is relative or names a directory that does not exist | refused at start |
+| `publicHost` (chart) with a port, uppercase letters, an address or a single label | fails the render, also by `values.schema.json` (`additionalProperties: false` at every level, so a misspelled value fails too) |
+| an installation whose active policy revision is 0 | has no sign-in until `activate-policy` runs; there is no configuration that works at revision 0 |
+
+The server crates read three environment variables: `RUST_LOG`,
+`SINETE_CONFIG` and `SINETE_LOG_FORMAT`. None carries a path or switches a
+behaviour (`crates/sinete/tests/boundaries.rs` enforces the list).
+
+## Rollback
+
+Migrations are forward only. There is no down migration.
+
+- **Binaries and files.** Rolling back means installing the previous release: its
+  binaries, its configuration files, its values and its gateway template. The
+  database stays migrated, and the active policy revision stays where it is. The
+  previous release's site and database tests run against these migrations in the
+  CI job `upgrade`, which is what supports this; nobody has done it on a real
+  installation.
+- **What a rollback costs.** Sign-ins in flight start again. Agent tokens issued
+  by this release have the new prefix and are not accepted by the previous
+  release, so agents pair again. The previous release's Vault ignores `counts`:
+  while it serves, a passkey registered through a session counts at once.
+- **Expand then contract (decision D5).** This release carries only expand
+  migrations. The following release carries the contract migrations that revoke
+  the Console database role's writes on the login tables, the registry and the
+  Workspace identity tables, and later its `SELECT` on tables it no longer reads
+  (plan 0003, K1 to K3). Rolling a contract step back means shipping a forward
+  migration that re-grants, then rolling the Console. Rolling back from the
+  contract release to this release's binaries is safe only because this release's
+  Console does not write those tables. Rolling back to the previous release after
+  a contract step needs the re-grant first, because the previous Console writes
+  them.
+- **Until the contract release.** The Console's database role keeps every grant it
+  had. A compromise of that credential can still edit group membership, set
+  `enabled` on users, and insert sessions, links and pairings at the SQL level.
+  It cannot set `counts` on a passkey (`docs/threat-model-v2.md`, T-sso-3).
+- **After an activation.** An ordinary rollback leaves the revision in place. If
+  the previous release's file computes another fingerprint, activate again with
+  the revision `policy-status` reports. That revokes sessions.

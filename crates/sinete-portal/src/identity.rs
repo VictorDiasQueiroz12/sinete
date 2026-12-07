@@ -209,7 +209,7 @@ impl ClientAuth {
             .with_safe_default_protocol_versions()?
             .with_client_cert_verifier(verifier)
             .with_single_cert(server_chain, server_key)?;
-        config.alpn_protocols = vec![b"sinete-edge/1".to_vec(), b"http/1.1".to_vec()];
+        config.alpn_protocols = vec![b"sinete-edge".to_vec(), b"http/1.1".to_vec()];
         Ok(Self::Mtls {
             config: Arc::new(config),
             attested_policy,

@@ -1100,10 +1100,18 @@ fn remember(
 mod tests {
     use super::*;
     use crate::client::CallFuture;
-    use crate::fake_console;
     use sinete_agent::ipc::protocol::{
         CertificateKind, CertificateSummary, ErrorInfo, NoticeLevel, PickRequestId, ProgramInfo,
         UserInfo,
+    };
+    use sinete_agent::portal::{EDGE_ALPN, PROXY_USER, TOKEN_PREFIX};
+    use sinete_agent_testkit::{
+        browser_client,
+        console::USER_CODE,
+        lab::{self, Lab, LabSpec},
+        logs,
+        pki::DEVICE_ID,
+        secrets,
     };
 
     /// An agent that is never reached in these tests: update is tested by
@@ -2096,13 +2104,21 @@ mod tests {
         );
     }
 
+    /// A lab whose `agent.toml` has relative paths, as an operator would
+    /// ship it.
+    fn lab_spec() -> LabSpec {
+        let mut spec = LabSpec::new(EDGE_ALPN, TOKEN_PREFIX);
+        spec.relative_paths = true;
+        spec
+    }
+
     #[tokio::test]
     async fn real_mode_with_unreachable_console_shows_the_error_and_no_demo_data() {
-        let pki = fake_console::pki();
-        let origin = fake_console::closed_origin().await;
-        let profile = fake_console::profile(&pki, &origin);
-        let engine = setup::start_with(&profile.path, &[]);
-        let mut app = App::live(Some(profile.path.clone()), engine, Lang::PtBr);
+        let mut spec = lab_spec();
+        spec.console_origin = Some(lab::closed_origin().await);
+        let lab = Lab::start(spec).await;
+        let engine = setup::start_with(&lab.config, &[]);
+        let mut app = App::live(Some(lab.config.clone()), engine, Lang::PtBr);
         assert!(app.setup.is_none(), "{:?}", app.setup);
         let _ = app.update(Message::Navigate(Screen::Login));
         let _ = app.update(Message::StartLogin);
@@ -2125,13 +2141,12 @@ mod tests {
     async fn in_process_agent_pairs_with_a_loopback_console_and_the_event_reaches_the_app() {
         use iced::futures::StreamExt;
 
-        let pki = fake_console::pki();
-        let origin = fake_console::console(&pki).await;
-        let profile = fake_console::profile(&pki, &origin);
-        let engine = setup::start_with(&profile.path, &[]).unwrap();
+        let lab = Lab::start(lab_spec()).await;
+        let origin = lab.console.origin().to_owned();
+        let engine = setup::start_with(&lab.config, &[]).unwrap();
         // What the app's subscription runs.
         let mut events = Box::pin(client::events(&engine.feed));
-        let mut app = App::live(Some(profile.path.clone()), Ok(engine), Lang::PtBr);
+        let mut app = App::live(Some(lab.config.clone()), Ok(engine), Lang::PtBr);
         let _ = app.update(Message::Navigate(Screen::Login));
         let _ = app.update(Message::StartLogin);
 
@@ -2142,7 +2157,7 @@ mod tests {
         let Login::Waiting(code) = &app.login else {
             panic!("expected the pairing code, got {:?}", app.login);
         };
-        assert_eq!(code.user_code, fake_console::USER_CODE);
+        assert_eq!(code.user_code, USER_CODE);
         assert_eq!(code.verification_uri, format!("{origin}/devices"));
 
         // The Console approves at the first poll; the engine's event is
@@ -2154,12 +2169,95 @@ mod tests {
         assert!(matches!(event, Event::LoginCompleted(_)), "{event:?}");
         let _ = app.update(Message::Agent(event));
         assert_eq!(app.screen, Screen::Status);
-        assert_eq!(app.session.unwrap().device_id, fake_console::DEVICE_ID);
+        assert_eq!(app.session.unwrap().device_id, DEVICE_ID);
 
         let answer = client.call(Request::Status).await;
         let Ok(Response::Status(status)) = answer else {
             panic!("expected the status, got {answer:?}");
         };
-        assert_eq!(status.session.unwrap().device_id, fake_console::DEVICE_ID);
+        assert_eq!(status.session.unwrap().device_id, DEVICE_ID);
+    }
+
+    /// The path the Windows app takes, with the real engine in process:
+    /// pair, open the portal (the proxy credentials reach the screen), read
+    /// the page through the proxy and the Edge tunnel with those
+    /// credentials, then close the browser and see the session end.
+    #[tokio::test]
+    async fn in_process_agent_runs_the_whole_portal_path_and_the_app_shows_each_step() {
+        use iced::futures::StreamExt;
+
+        let logs = logs::capture();
+        let lab = Lab::start(lab_spec()).await;
+        let engine = setup::start_with(&lab.config, &[]).unwrap();
+        let mut events = Box::pin(client::events(&engine.feed));
+        let mut app = App::live(Some(lab.config.clone()), Ok(engine), Lang::PtBr);
+        let client = app.client.clone().unwrap();
+
+        // Pair.
+        let _ = app.update(Message::Navigate(Screen::Login));
+        let _ = app.update(Message::StartLogin);
+        let answer = client.call(Request::StartLogin).await;
+        let _ = app.update(Message::Replied(Call::StartLogin, answer));
+        let event = tokio::time::timeout(Duration::from_secs(60), events.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, Event::LoginCompleted(_)), "{event:?}");
+        let _ = app.update(Message::Agent(event));
+        assert!(app.session.is_some());
+
+        // Open the portal: the answer carries the proxy credentials.
+        let _ = app.update(Message::OpenPortal);
+        assert!(matches!(app.portal, PortalView::Opening));
+        let answer = client.call(Request::OpenPortal).await;
+        let _ = app.update(Message::Replied(Call::OpenPortal, answer));
+        let PortalView::Open(open) = &app.portal else {
+            panic!("expected the open portal, got {:?}", app.portal);
+        };
+        assert_eq!(open.username, PROXY_USER);
+        assert!(open.proxy_address.starts_with("127.0.0.1:"));
+        let password = open.password_groups().concat();
+        assert_eq!(password.len(), 16);
+        let started = lab.browser.started().await;
+        assert!(started.profile().is_dir() && lab.browser.is_running());
+
+        // What the browser does with them: read the portal's page.
+        let page = browser_client::fetch_page(
+            &open.proxy_address,
+            Some((&open.username, &password)),
+            lab.pki.portal_ca_pem(),
+        )
+        .await
+        .unwrap_or_else(|reply| panic!("the proxy refused: {}", reply.head));
+        assert_eq!(page.status, 200);
+        assert_eq!(page.body, lab.portal.body());
+        assert_eq!(lab.edge.seen().len(), 1);
+        assert_eq!(lab.portal.connections(), 1);
+
+        // The user closes the browser: the session stays, the proxy goes.
+        let profile = started.profile();
+        lab.browser.quit(0);
+        let event = tokio::time::timeout(Duration::from_secs(60), events.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            event,
+            Event::SessionEnded {
+                reason: SessionEndReason::BrowserClosed
+            }
+        );
+        let _ = app.update(Message::Agent(event));
+        assert!(matches!(app.portal, PortalView::Closed));
+        assert_eq!(app.ended, Some(SessionEndReason::BrowserClosed));
+        assert!(app.session.is_some());
+        assert!(!profile.exists());
+
+        // None of the secrets is on any text the app shows or logs.
+        let mut secrets = lab.secrets();
+        secrets.push(password);
+        let shown = format!("{:?}{:?}", app.live_texts(), app.portal);
+        secrets::assert_absent("the app's texts", &shown, &secrets);
+        secrets::assert_absent("the captured log lines", &logs.text(), &secrets);
     }
 }

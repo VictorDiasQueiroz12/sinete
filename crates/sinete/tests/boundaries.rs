@@ -9,6 +9,13 @@
 //!
 //! 3. A source scan: in non-test code, certificate private-key types appear
 //!    only in `sinete-keys` and `sinete-core` (see [`scan_source`]).
+//! 4. A second source scan: the login code of the vault never names the KEK
+//!    slot or the KEK provider trait (see [`scan_login_source`]).
+//! 5. A third source scan: only `login/fetch.rs` builds an HTTP client in the
+//!    vault (see [`scan_vault_client_source`]).
+//! 6. A fourth source scan: the server crates read exactly three environment
+//!    variables, `SINETE_CONFIG`, `SINETE_LOG_FORMAT` and `RUST_LOG` (see
+//!    [`environment_reads`]).
 //!
 //! All dependency kinds count the same: normal, build and dev. Today no
 //! workspace crate has a build or dev dependency on another workspace crate,
@@ -34,7 +41,9 @@ const ALLOWED_EDGES: &[(&str, &str)] = &[
     ("sinete", "sinete-portal"),
     ("sinete", "sinete-site"),
     ("sinete", "sinete-vault"),
+    ("sinete-agent", "sinete-agent-testkit"),
     ("sinete-agent-ui", "sinete-agent"),
+    ("sinete-agent-ui", "sinete-agent-testkit"),
     ("sinete-db", "sinete-core"),
     ("sinete-keys", "sinete-core"),
     ("sinete-keys", "sinete-rc2-ffi"),
@@ -456,5 +465,570 @@ fn listed_exceptions_pass() {
     assert_eq!(
         scan_source("crates/sinete-portal/src/other.rs", src).len(),
         1
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Rule 4: what the login code of the vault may not name.
+// ---------------------------------------------------------------------------
+
+/// The directory of the vault's login code.
+const LOGIN_DIR: &str = "crates/sinete-vault/src/login/";
+
+/// Whole words the login code must not use: the KEK slot and the provider
+/// trait. It receives a `LoginPendingKey` from `sinete-keys` and nothing else.
+const LOGIN_FORBIDDEN_WORDS: &[&str] = &["LocalA1Vault", "KekProvider"];
+
+/// Returns one message per use of a [`LOGIN_FORBIDDEN_WORDS`] word in
+/// `contents`, the text of the file at `path` (relative to the repository
+/// root, `/` separated). Empty when the file is outside [`LOGIN_DIR`], is test
+/// code, or has no such use. Comments and `#[cfg(test)]` items are skipped as
+/// in [`scan_source`].
+fn scan_login_source(path: &str, contents: &str) -> Vec<String> {
+    if !path.starts_with(LOGIN_DIR) || is_test_file(path) {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for (n, line) in non_test_lines(contents).into_iter().enumerate() {
+        if let Some(word) = LOGIN_FORBIDDEN_WORDS.iter().find(|w| has_word(line, w)) {
+            problems.push(format!(
+                "{path}: `{word}` in the login code (kept-line {})",
+                n + 1
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn login_code_never_names_the_kek_slot() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root");
+    let mut files = Vec::new();
+    rust_files(&root.join(LOGIN_DIR), &mut files).expect("walk the login directory");
+    assert!(!files.is_empty(), "no source files found under {LOGIN_DIR}");
+    let mut problems = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("read source");
+        problems.extend(scan_login_source(&rel, &contents));
+    }
+    assert!(
+        problems.is_empty(),
+        "the login code names the KEK slot:\n- {}",
+        problems.join("\n- ")
+    );
+}
+
+#[test]
+fn kek_slot_and_provider_in_the_login_code_fail() {
+    let src = "use sinete_keys::a1::LocalA1Vault;\nfn f(_: &dyn KekProvider) {}\n";
+    let problems = scan_login_source("crates/sinete-vault/src/login/oidc.rs", src);
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(problems[0].contains("LocalA1Vault"));
+    assert!(problems[1].contains("KekProvider"));
+    let nested = scan_login_source("crates/sinete-vault/src/login/oidc/settings.rs", src);
+    assert_eq!(nested.len(), 2, "{nested:?}");
+}
+
+#[test]
+fn kek_slot_outside_the_login_code_or_in_tests_and_comments_passes() {
+    let src = "use sinete_keys::a1::LocalA1Vault;\n";
+    assert!(scan_login_source("crates/sinete-vault/src/custody.rs", src).is_empty());
+    assert!(scan_login_source("crates/sinete-vault/src/loginx/a.rs", src).is_empty());
+    assert!(scan_login_source("crates/sinete-vault/src/login/tests.rs", src).is_empty());
+    assert!(scan_login_source("crates/sinete-vault/tests/login.rs", src).is_empty());
+    let comment = "/// Never holds a `LocalA1Vault`.\n//! Nor a KekProvider.\n";
+    assert!(scan_login_source("crates/sinete-vault/src/login/mod.rs", comment).is_empty());
+    let module =
+        "fn real() {}\n\n#[cfg(test)]\nmod tests {\n    use sinete_keys::a1::LocalA1Vault;\n}\n";
+    assert!(scan_login_source("crates/sinete-vault/src/login/oidc.rs", module).is_empty());
+    let after = "#[cfg(test)]\nmod tests {\n}\nfn f(_: LocalA1Vault) {}\n";
+    assert_eq!(
+        scan_login_source("crates/sinete-vault/src/login/oidc.rs", after).len(),
+        1
+    );
+}
+
+#[test]
+fn names_that_merely_contain_a_login_word_pass() {
+    let src = "struct MyLocalA1Vault;\nfn f(_: KekProviderId) {}\n";
+    assert!(scan_login_source("crates/sinete-vault/src/login/oidc.rs", src).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Rule 5: one place builds an HTTP client in the vault.
+// ---------------------------------------------------------------------------
+
+/// The vault's source tree.
+const VAULT_SRC: &str = "crates/sinete-vault/src/";
+
+/// The only file of the vault that may build a `reqwest` client: it applies the
+/// outbound-fetch guard to every client it builds.
+const VAULT_CLIENT_FILE: &str = "crates/sinete-vault/src/login/fetch.rs";
+
+/// Text fragments that mark building a `reqwest` client.
+const CLIENT_MARKERS: &[&str] = &["reqwest::Client", "Client::builder", "ClientBuilder"];
+
+/// Returns one message per line of non-test code that builds a `reqwest`
+/// client in a vault file other than [`VAULT_CLIENT_FILE`]. A line that names
+/// `reqwest` and the whole word `Client` (for example `use reqwest::{Client}`)
+/// counts too.
+fn scan_vault_client_source(path: &str, contents: &str) -> Vec<String> {
+    if !path.starts_with(VAULT_SRC) || path == VAULT_CLIENT_FILE || is_test_file(path) {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for (n, line) in non_test_lines(contents).into_iter().enumerate() {
+        let hit = CLIENT_MARKERS.iter().find(|m| line.contains(**m)).copied();
+        let hit = hit
+            .or_else(|| (line.contains("reqwest") && has_word(line, "Client")).then_some("Client"));
+        if let Some(what) = hit {
+            problems.push(format!(
+                "{path}: `{what}` outside {VAULT_CLIENT_FILE} (kept-line {})",
+                n + 1
+            ));
+        }
+    }
+    problems
+}
+
+#[test]
+fn only_the_fetch_guard_builds_an_http_client_in_the_vault() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root");
+    let mut files = Vec::new();
+    rust_files(&root.join(VAULT_SRC), &mut files).expect("walk the vault sources");
+    assert!(!files.is_empty(), "no source files found under {VAULT_SRC}");
+    let mut problems = Vec::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("read source");
+        problems.extend(scan_vault_client_source(&rel, &contents));
+    }
+    assert!(
+        problems.is_empty(),
+        "an HTTP client is built outside the fetch guard:\n- {}",
+        problems.join("\n- ")
+    );
+}
+
+#[test]
+fn building_a_reqwest_client_outside_the_fetch_guard_fails() {
+    for src in [
+        "let c = reqwest::Client::new();\n",
+        "let c = Client::builder().build();\n",
+        "fn f(_: ClientBuilder) {}\n",
+        "use reqwest::{Client, Url};\n",
+    ] {
+        let problems = scan_vault_client_source("crates/sinete-vault/src/login/oidc.rs", src);
+        assert_eq!(problems.len(), 1, "{src}: {problems:?}");
+    }
+    let elsewhere = scan_vault_client_source(
+        "crates/sinete-vault/src/custody/http.rs",
+        "let c = reqwest::Client::new();\n",
+    );
+    assert_eq!(elsewhere.len(), 1, "{elsewhere:?}");
+}
+
+#[test]
+fn the_fetch_guard_tests_comments_and_other_clients_pass() {
+    let src = "let c = reqwest::Client::builder();\n";
+    assert!(scan_vault_client_source(VAULT_CLIENT_FILE, src).is_empty());
+    assert!(scan_vault_client_source("crates/sinete-vault/tests/x.rs", src).is_empty());
+    assert!(scan_vault_client_source("crates/sinete-portal/src/x.rs", src).is_empty());
+    let comment = "/// A reqwest::Client note.\n";
+    assert!(scan_vault_client_source("crates/sinete-vault/src/login/oidc.rs", comment).is_empty());
+    let module = "#[cfg(test)]\nmod tests {\n    use reqwest::Client;\n}\n";
+    assert!(scan_vault_client_source("crates/sinete-vault/src/login/oidc.rs", module).is_empty());
+    // The gRPC client and a guarded client are not reqwest clients.
+    let other = "use crate::client::VaultClient;\nfn f(_: GuardedClient) {}\n";
+    assert!(scan_vault_client_source("crates/sinete-vault/src/login/oidc.rs", other).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Rule 6: the console holds no login code (plan 0003, slice L11).
+// ---------------------------------------------------------------------------
+
+/// The console's source tree.
+const SITE_SRC: &str = "crates/sinete-site/src/";
+
+/// Whole words the console's non-test code must not use: the JWT library, the
+/// OIDC client and the provider's discovery document. The Vault is the only
+/// process that reads the policy file and talks to the identity provider.
+const SITE_FORBIDDEN_WORDS: &[&str] = &["jsonwebtoken", "OidcClient", "openid-configuration"];
+
+/// Returns one message per use of a [`SITE_FORBIDDEN_WORDS`] word in
+/// `contents`, the text of the file at `path` (relative to the repository root,
+/// `/` separated). Empty when the file is outside [`SITE_SRC`], is test code,
+/// or has no such use.
+fn scan_site_source(path: &str, contents: &str) -> Vec<String> {
+    if !path.starts_with(SITE_SRC) || is_test_file(path) {
+        return Vec::new();
+    }
+    let mut problems = Vec::new();
+    for (n, line) in non_test_lines(contents).into_iter().enumerate() {
+        if let Some(word) = SITE_FORBIDDEN_WORDS.iter().find(|w| has_word(line, w)) {
+            problems.push(format!(
+                "{path}: `{word}` in the console (kept-line {})",
+                n + 1
+            ));
+        }
+    }
+    problems
+}
+
+#[allow(
+    clippy::expect_used,
+    reason = "a test helper: a missing repository root must fail the test"
+)]
+fn repository_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root")
+}
+
+#[test]
+fn the_console_names_no_jwt_library_and_builds_no_oidc_client() {
+    let root = repository_root();
+    let mut files = Vec::new();
+    rust_files(&root.join(SITE_SRC), &mut files).expect("walk the console directory");
+    assert!(!files.is_empty(), "the scan found no console source");
+    let mut problems = Vec::new();
+    for file in files {
+        let relative = file
+            .strip_prefix(&root)
+            .expect("under the root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("readable source");
+        problems.extend(scan_site_source(&relative, &contents));
+    }
+    assert!(
+        problems.is_empty(),
+        "login code is back in the console:\n- {}",
+        problems.join("\n- ")
+    );
+    let manifest =
+        std::fs::read_to_string(root.join("crates/sinete-site/Cargo.toml")).expect("manifest");
+    for name in ["jsonwebtoken", "passki"] {
+        assert!(
+            !manifest.contains(name),
+            "crates/sinete-site/Cargo.toml depends on {name}"
+        );
+    }
+}
+
+#[test]
+fn a_jwt_library_or_an_oidc_client_in_the_console_fails() {
+    for src in [
+        "use jsonwebtoken::decode;\n",
+        "fn f(_: &OidcClient) {}\n",
+        "let url = \"/.well-known/openid-configuration\";\n",
+    ] {
+        let problems = scan_site_source("crates/sinete-site/src/http.rs", src);
+        assert_eq!(problems.len(), 1, "{src}: {problems:?}");
+    }
+    assert!(
+        scan_site_source(
+            "crates/sinete-vault/src/login/oidc.rs",
+            "use jsonwebtoken::decode;\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        scan_site_source(
+            "crates/sinete-site/tests/x.rs",
+            "use jsonwebtoken::decode;\n"
+        )
+        .is_empty()
+    );
+    assert!(
+        scan_site_source(
+            "crates/sinete-site/src/http.rs",
+            "/// An OidcClient note.\n"
+        )
+        .is_empty()
+    );
+    let module = "#[cfg(test)]\nmod tests {\n    use jsonwebtoken::decode;\n}\n";
+    assert!(scan_site_source("crates/sinete-site/src/http.rs", module).is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Rule 6: the environment the server processes read.
+// ---------------------------------------------------------------------------
+
+/// The PC-side crates and their test support. They read the desktop's
+/// environment (`XDG_RUNTIME_DIR`, `TMPDIR`, browser profile locations, the
+/// `CARGO` of the build that runs the tests) and are not server processes.
+const PC_CRATES: &[&str] = &[
+    "crates/sinete-agent/",
+    "crates/sinete-agent-fake-browser/",
+    "crates/sinete-agent-testkit/",
+    "crates/sinete-agent-ui/",
+    "crates/sinete-ksp/",
+    "crates/sinete-pkcs11/",
+];
+
+/// The environment variables non-test code of the server crates may read, and
+/// the only ones. No variable carries a path or switches a behaviour: the file
+/// is named by `SINETE_CONFIG`, the log format is `SINETE_LOG_FORMAT`
+/// (`text` or `json`, validated) and `RUST_LOG` filters the logs. Adding a name
+/// here is a review decision; everything else belongs in `sinete.toml`.
+const ALLOWED_ENVIRONMENT: &[&str] = &["RUST_LOG", "SINETE_CONFIG", "SINETE_LOG_FORMAT"];
+
+/// The name a string literal at the start of `text` holds.
+fn literal_at_start(text: &str) -> Option<String> {
+    let rest = text.trim_start().strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
+}
+
+/// The functions of `std::env` that read the process's environment.
+const ENV_FUNCTIONS: &[&str] = &["var", "var_os", "vars", "vars_os"];
+
+/// The ways non-test code can name the environment functions: the names the
+/// `std::env` module has in the file (`env`, or an alias such as `e` from
+/// `use std::env as e`) and the functions imported by name (`var` from `use
+/// std::env::{var, var_os}`, or an alias such as `read` from `use std::env::var
+/// as read`).
+struct EnvNames {
+    modules: Vec<String>,
+    functions: Vec<String>,
+}
+
+/// Reads the `use std::...` statements of `lines` for the names of
+/// [`EnvNames`].
+fn env_names(lines: &[&str]) -> EnvNames {
+    let mut names = EnvNames {
+        modules: vec!["env".to_owned()],
+        functions: Vec::new(),
+    };
+    for statement in lines.join("\n").split(';') {
+        let statement = statement.trim_start();
+        if !statement.starts_with("use std::") && !statement.starts_with("pub use std::") {
+            continue;
+        }
+        let tokens: Vec<&str> = statement
+            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+            .filter(|token| !token.is_empty())
+            .collect();
+        let Some(env) = tokens.iter().position(|token| *token == "env") else {
+            continue;
+        };
+        if tokens.get(env + 1) == Some(&"as")
+            && let Some(alias) = tokens.get(env + 2)
+        {
+            names.modules.push((*alias).to_owned());
+        }
+        for (at, token) in tokens.iter().enumerate().skip(env + 1) {
+            if !ENV_FUNCTIONS.contains(token) || tokens[at - 1] == "as" {
+                continue;
+            }
+            let name = match (tokens.get(at + 1), tokens.get(at + 2)) {
+                (Some(&"as"), Some(alias)) => alias,
+                _ => token,
+            };
+            names.functions.push((*name).to_owned());
+        }
+    }
+    names
+}
+
+/// The positions just after the `(` of each call of the bare function `name`
+/// in `line`: not a path segment, a method or a definition.
+fn bare_calls(line: &str, name: &str) -> Vec<usize> {
+    let call = format!("{name}(");
+    line.match_indices(&call)
+        .filter(|(at, _)| {
+            let before = &line[..*at];
+            let last = before.chars().next_back();
+            !last.is_some_and(|c| c.is_alphanumeric() || matches!(c, '_' | ':' | '.'))
+                && !before.trim_end().ends_with("fn")
+        })
+        .map(|(at, _)| at + call.len())
+        .collect()
+}
+
+/// The environment variable names that non-test code in `contents`, the text
+/// of the file at `path` (relative to the repository root, `/` separated),
+/// reads at run time: calls of `env::var`, `env::var_os`, `env::vars` and
+/// `env::vars_os` (through the module, through an alias of the module, or as a
+/// function imported by name), clap's `env = "NAME"`, and the tracing filter's
+/// `try_from_default_env`, `from_env_lossy` (which read `RUST_LOG`),
+/// `EnvFilter::from_env("NAME")`, `EnvFilter::try_from_env("NAME")` and
+/// `with_env_var("NAME")`. The compile-time `env!` and `option_env!` read the
+/// build, not the process, and are not scanned. A call whose argument is not a
+/// string literal reports `<not a literal>`, so a name built at run time
+/// cannot hide. Empty for test code, build scripts, integration tests and the
+/// PC-side crates.
+fn environment_reads(path: &str, contents: &str) -> Vec<String> {
+    const FILTER_CALLS: &[&str] = &[
+        "EnvFilter::from_env(",
+        "EnvFilter::try_from_env(",
+        ".with_env_var(",
+    ];
+    if !path.contains("/src/")
+        || is_test_file(path)
+        || PC_CRATES.iter().any(|prefix| path.starts_with(prefix))
+    {
+        return Vec::new();
+    }
+    let lines = non_test_lines(contents);
+    let env = env_names(&lines);
+    let literal =
+        |text: &str| literal_at_start(text).unwrap_or_else(|| "<not a literal>".to_owned());
+    let mut names = Vec::new();
+    for line in &lines {
+        for module in &env.modules {
+            for function in ENV_FUNCTIONS {
+                let call = format!("{module}::{function}(");
+                for (at, _) in line.match_indices(&call) {
+                    names.push(literal(&line[at + call.len()..]));
+                }
+            }
+        }
+        for function in &env.functions {
+            for after in bare_calls(line, function) {
+                names.push(literal(&line[after..]));
+            }
+        }
+        for call in FILTER_CALLS {
+            for (at, _) in line.match_indices(call) {
+                names.push(literal(&line[at + call.len()..]));
+            }
+        }
+        for (at, marker) in line.match_indices("env = \"") {
+            names.push(literal(&line[at + marker.len() - 1..]));
+        }
+        if line.contains("from_default_env") || line.contains("from_env_lossy") {
+            names.push("RUST_LOG".to_owned());
+        }
+    }
+    names
+}
+
+#[test]
+fn the_server_crates_read_exactly_the_allowed_environment() {
+    let root = repository_root();
+    let mut files = Vec::new();
+    rust_files(&root.join("crates"), &mut files).expect("walk crates/");
+    assert!(!files.is_empty(), "no source files found under crates/");
+    let mut read = std::collections::BTreeSet::new();
+    for file in files {
+        let rel = file
+            .strip_prefix(&root)
+            .expect("under root")
+            .to_string_lossy()
+            .replace('\\', "/");
+        let contents = std::fs::read_to_string(&file).expect("read source");
+        for name in environment_reads(&rel, &contents) {
+            read.insert((name, rel.clone()));
+        }
+    }
+    let unexpected: Vec<String> = read
+        .iter()
+        .filter(|(name, _)| !ALLOWED_ENVIRONMENT.contains(&name.as_str()))
+        .map(|(name, file)| format!("{file}: {name}"))
+        .collect();
+    assert!(
+        unexpected.is_empty(),
+        "the server crates may read only {ALLOWED_ENVIRONMENT:?}; configuration belongs in sinete.toml:\n- {}",
+        unexpected.join("\n- ")
+    );
+    let names: Vec<&str> = read.iter().map(|(name, _)| name.as_str()).collect();
+    for allowed in ALLOWED_ENVIRONMENT {
+        assert!(
+            names.contains(allowed),
+            "{allowed} is on the allowed list but nothing reads it; remove it"
+        );
+    }
+}
+
+#[test]
+fn the_environment_scan_finds_every_way_to_read_a_variable() {
+    let reads = |source: &str| environment_reads("crates/sinete-vault/src/x.rs", source);
+    assert_eq!(reads("let a = std::env::var(\"A\");\n"), ["A"]);
+    assert_eq!(reads("let a = env::var_os(\"B\");\n"), ["B"]);
+    assert_eq!(reads("for v in std::env::vars() {}\n"), ["<not a literal>"]);
+    assert_eq!(reads("let a = env::var(NAME);\n"), ["<not a literal>"]);
+    // Compile-time macros read the build, not the process.
+    assert!(reads("let a = env!(\"CARGO_PKG_VERSION\");\n").is_empty());
+    assert!(reads("let a = option_env!(\"OUT_DIR\");\n").is_empty());
+    assert_eq!(reads("#[arg(long, env = \"E\", global = true)]\n"), ["E"]);
+    assert_eq!(
+        reads("EnvFilter::try_from_default_env().unwrap();\n"),
+        ["RUST_LOG"]
+    );
+    // A function imported by name, alone, in a group, aliased or over lines.
+    assert_eq!(
+        reads("use std::env::var;\nfn f() { let _ = var(\"C\"); }\n"),
+        ["C"]
+    );
+    assert_eq!(
+        reads("use std::env::{var, var_os};\nfn f() { var_os(\"D\"); var(\"E\"); }\n"),
+        ["E", "D"]
+    );
+    assert_eq!(
+        reads("use std::env::var as read;\nfn f() { read(\"F\"); }\n"),
+        ["F"]
+    );
+    assert_eq!(
+        reads(
+            "use std::{\n    env::{\n        var_os,\n    },\n    io,\n};\nfn f() { var_os(NAME); }\n"
+        ),
+        ["<not a literal>"]
+    );
+    // A module alias.
+    assert_eq!(
+        reads("use std::env as e;\nfn f() { e::var(\"G\"); e::vars(); }\n"),
+        ["G", "<not a literal>"]
+    );
+    assert_eq!(
+        reads("use std::{env as e, io};\nfn f() { e::var_os(\"H\"); }\n"),
+        ["H"]
+    );
+    // The tracing filter, by name and by default.
+    assert_eq!(reads("let f = EnvFilter::from_env(\"I\");\n"), ["I"]);
+    assert_eq!(reads("let f = EnvFilter::try_from_env(\"J\");\n"), ["J"]);
+    assert_eq!(
+        reads("let f = EnvFilter::builder().with_env_var(\"K\").from_env_lossy();\n"),
+        ["K", "RUST_LOG"]
+    );
+    // Names that only look like the functions are not reads.
+    assert!(
+        reads("fn var(name: &str) {}\nfn f() { other::var(\"A\"); x.var(\"B\"); }\n").is_empty()
+    );
+    assert!(reads("use std::env::var;\nfn f() { module::var(\"A\"); x.var(\"B\"); }\n").is_empty());
+}
+
+#[test]
+fn the_environment_scan_skips_tests_comments_build_scripts_and_the_pc_side() {
+    let source = "let a = std::env::var(\"A\");\n";
+    assert!(environment_reads("crates/sinete-vault/tests/x.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-vault/src/tests.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-db/build.rs", source).is_empty());
+    assert!(environment_reads("crates/sinete-agent/src/x.rs", source).is_empty());
+    assert!(
+        environment_reads("crates/sinete-vault/src/x.rs", "// std::env::var(\"A\")\n").is_empty()
+    );
+    let module = "#[cfg(test)]\nmod tests {\n    fn t() { std::env::var(\"A\"); }\n}\n";
+    assert!(environment_reads("crates/sinete-vault/src/x.rs", module).is_empty());
+    assert_eq!(
+        environment_reads("crates/sinete-vault/src/x.rs", source),
+        ["A"]
     );
 }

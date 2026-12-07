@@ -207,11 +207,11 @@ async fn user(
 }
 
 async fn index(state: &Console, headers: &HeaderMap, scope: Scope) -> Result<Response, AuthError> {
+    let admin = require_admin(state, headers).await?;
     let mut tx = state.pool.begin().await?;
-    let admin = require_admin(state, headers, &mut tx).await?;
     let page = store::load(&mut tx, admin.organization_id, scope).await?;
-    let can_submit = if let (Some(_), Some(client)) = (state.usage_approval_quorum, &state.oidc) {
-        store::proposer(&mut tx, &admin, client.issuer())
+    let can_submit = if state.usage_approval_quorum.is_some() {
+        store::proposer(&mut tx, &admin, &admin.issuer)
             .await?
             .is_some()
     } else {
@@ -250,8 +250,8 @@ async fn save(
     scope: Scope,
     change: Change,
 ) -> Result<StatusCode, AuthError> {
+    let admin = require_admin(state, headers).await?;
     let mut tx = state.pool.begin().await?;
-    let admin = require_admin(state, headers, &mut tx).await?;
     match change {
         Change::Add {
             version_id,
@@ -296,8 +296,7 @@ async fn save(
         Change::Publish { draft_id } | Change::Withdraw { draft_id } => {
             let publish = matches!(change, Change::Publish { .. });
             let quorum = state.usage_approval_quorum.ok_or(AuthError::Forbidden)?;
-            let issuer = state.oidc.as_ref().ok_or(AuthError::Forbidden)?.issuer();
-            let author = store::proposer(&mut tx, &admin, issuer)
+            let author = store::proposer(&mut tx, &admin, &admin.issuer)
                 .await?
                 .ok_or(AuthError::Forbidden)?;
             store::submit(
@@ -307,7 +306,7 @@ async fn save(
                 draft_id,
                 publish,
                 store::Submission {
-                    issuer,
+                    issuer: &admin.issuer,
                     author: &author,
                     quorum,
                     applications: &state.applications,

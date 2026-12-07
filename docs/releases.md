@@ -1,21 +1,44 @@
 # Binary releases
 
-The release workflow builds Linux x86_64 server archives for glibc and musl.
+A release ships Linux x86_64 server archives for glibc and musl.
 A published preview release can also offer these desktop archives.
 
 | Platform | Asset | How to start |
 | --- | --- | --- |
 | macOS Apple Silicon | `sinete-macos-arm64-preview.zip` | Extract the archive and open **Sinete Preview.app**. |
-| Windows x64 | `sinete-windows-x86_64-preview.zip` | Extract the archive and run **Sinete Preview.cmd** from the extracted folder. |
+| Windows x64 | `sinete-windows-x86_64-preview.zip` | Extract the archive and run **Sinete Preview - Demo.cmd** (simulated UI) or **Sinete Preview - Real.cmd** (your agent profile) from the extracted folder. |
 
-The desktop launcher shows the simulated UI. Starting with alpha.3, both ZIPs
+The macOS launcher shows the simulated UI. Starting with alpha.3, both ZIPs
 also contain `sinete-agent portal` and its operator instructions. With the
 agent profile enabled on the server, members can pair their provisioned device
 in the Console and use an approved A1 on a configured TLS portal. See the
 [agent setup](../crates/sinete-agent/README.md). Starting with alpha.5, the
 macOS launcher also opens the app on a real agent profile when started with
-`--real`; without it the launcher still shows the simulated UI. The desktop
-archives ship without publisher signing or macOS notarization.
+`--real`; without it the launcher still shows the simulated UI. The Windows
+archive has had a separate launcher for each mode since the first release
+after alpha.5. It also contains a sample `agent.sample.toml`, a `SHA256SUMS`
+of its files and `verify.ps1`, which checks the archive against the
+release's `SHA256SUMS`, the files against the bundled list and that the
+executables are x64:
+
+```powershell
+.\verify.ps1 -Archive sinete-windows-x86_64-preview.zip -Checksums SHA256SUMS
+```
+
+The desktop archives ship without publisher signing or macOS notarization.
+Windows SmartScreen therefore warns on the first start of the unsigned
+executables ("Windows protected your PC": choose **More info**, then **Run
+anyway**, after verifying the checksum). Signing needs the publisher's
+code-signing certificate and is not part of the preview. The package workflow
+unpacks the Windows ZIP on a Windows runner and runs what it ships (the CLI's
+version and refusal of a missing profile, and the app in both modes with a
+window). SmartScreen, antivirus and a browser profile with enterprise policies
+are not tested. What CI covers and what it does not is listed in the
+[agent's Windows notes](../crates/sinete-agent/README.md#windows).
+
+An operator upgrading a Custody installation follows [upgrade.md](upgrade.md):
+the order of operations, the keys that changed and the rollback limits. Each
+release that changes configuration or the database adds its steps there.
 
 A pull request that touches a build input or a manual run of the **release**
 workflow validates and uploads the archives to that workflow run.

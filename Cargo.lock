@@ -3938,21 +3938,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "passki"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "45b7a07f2b31cb306ffe0424d1c2d5494b883a8126731a1bff95e96f3f3661b4"
-dependencies = [
- "aws-lc-rs",
- "base64ct",
- "ciborium",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "x509-cert",
-]
-
-[[package]]
 name = "pastey"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5265,6 +5250,7 @@ dependencies = [
  "secrecy",
  "serde",
  "serde_json",
+ "sinete-agent-testkit",
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
@@ -5278,18 +5264,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "sinete-agent-fake-browser"
+version = "0.1.0-alpha.5"
+
+[[package]]
+name = "sinete-agent-testkit"
+version = "0.1.0-alpha.5"
+dependencies = [
+ "aws-lc-rs",
+ "base64 0.23.1",
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "rustls-pki-types",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
+ "x509-cert",
+]
+
+[[package]]
 name = "sinete-agent-ui"
 version = "0.1.0-alpha.5"
 dependencies = [
  "iced",
  "png",
- "rcgen",
- "rustls",
  "secrecy",
  "sinete-agent",
+ "sinete-agent-testkit",
  "thiserror 2.0.21",
  "tokio",
- "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "tray-icon",
@@ -5435,11 +5444,8 @@ dependencies = [
  "axum",
  "axum-server",
  "base64 0.23.1",
- "ciborium",
  "http-body-util",
- "jsonwebtoken",
  "maud",
- "passki",
  "reqwest",
  "rustls",
  "secrecy",
@@ -5503,16 +5509,22 @@ dependencies = [
  "aws-lc-rs",
  "axum",
  "axum-server",
+ "base64 0.23.1",
+ "ciborium",
  "der 0.8.3",
  "http",
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jsonwebtoken",
+ "maud",
  "rcgen",
+ "reqwest",
  "rustls",
  "rustls-pki-types",
  "secrecy",
  "serde",
+ "serde_json",
  "sinete-core",
  "sinete-db",
  "sinete-keys",
@@ -5527,6 +5539,7 @@ dependencies = [
  "tonic",
  "tower",
  "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "x509-cert",
