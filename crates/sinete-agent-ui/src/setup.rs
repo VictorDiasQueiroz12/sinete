@@ -292,7 +292,10 @@ fn native_installer() -> Option<Arc<dyn Installer>> {
 /// this system when it has one. The agent's record of installed
 /// certificates lives in the data folder `profile`.
 fn launch(portal: Portal, profile: &Path) -> Engine {
-    build(portal, native_installer().map(|installer| (installer, profile)))
+    build(
+        portal,
+        native_installer().map(|installer| (installer, profile)),
+    )
 }
 
 /// Builds the engine around an opened `portal` with native use off.
