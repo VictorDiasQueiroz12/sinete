@@ -125,7 +125,6 @@ configs:
       vault_endpoint = "https://vault:7411"
 
       [edge_services.identity]
-      kek_file = "/run/sinete/audit.key"
       ca_file = "/run/sinete/grpc/ca.crt"
       certificate_file = "/run/sinete/grpc/tls.crt"
       private_key_file = "/run/sinete/grpc/tls.key"
