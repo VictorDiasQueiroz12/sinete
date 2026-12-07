@@ -85,6 +85,11 @@ struct Active {
 
 struct State {
     generation: u64,
+    /// The owner's id of the session that is open, if it was begun with
+    /// [`Native::begin_session`].
+    owner: Option<u64>,
+    /// Owner ids below this were ended: they cannot begin any more.
+    first_open_owner: u64,
     active: Option<Active>,
     task: Option<AbortHandle>,
     info: NativeInfo,
@@ -185,6 +190,8 @@ impl Native {
             timing,
             state: Mutex::new(State {
                 generation: 0,
+                owner: None,
+                first_open_owner: 0,
                 active: None,
                 task: None,
                 info: off(),
@@ -237,6 +244,57 @@ impl Native {
         // What is left of a store that refuses stays in the record; the new
         // session's first list removes what it does not want.
         let _ = self.finish(&mut state);
+        state.owner = None;
+        self.start(&mut state, vault, on_end);
+    }
+
+    /// As [`Native::begin`] for the session of the owner `session`, an id
+    /// that grows with every pairing. It refuses (`false`) when
+    /// [`Native::end_session`] already ended that id: a pairing that
+    /// finishes after the person signed out must not turn the engine back
+    /// on. The start and the end of a session are bound to its id and run
+    /// under one lock, so they cannot interleave.
+    pub fn begin_session(
+        self: &Arc<Self>,
+        session: u64,
+        vault: Arc<dyn NativeVault>,
+        on_end: EndCallback,
+    ) -> bool {
+        let Some(mut state) = self.lock() else {
+            return false;
+        };
+        if session < state.first_open_owner {
+            return false;
+        }
+        let _ = self.finish(&mut state);
+        state.owner = Some(session);
+        self.start(&mut state, vault, on_end);
+        true
+    }
+
+    /// Ends the session of owner `through` and every earlier one, and
+    /// refuses their later [`Native::begin_session`]. A session of a later
+    /// owner is left alone (an old session's expiry cannot end the new
+    /// one). Returns how many certificates were removed.
+    ///
+    /// # Errors
+    ///
+    /// As [`Native::end`].
+    pub fn end_session(&self, through: u64) -> Result<usize, InstallError> {
+        let mut state = self.lock().ok_or(InstallError::Change)?;
+        state.first_open_owner = state.first_open_owner.max(through.saturating_add(1));
+        if state.owner.is_some_and(|owner| owner > through) {
+            return Ok(0);
+        }
+        self.finish(&mut state)
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        state: &mut State,
+        vault: Arc<dyn NativeVault>,
+        on_end: EndCallback,
+    ) {
         state.generation += 1;
         state.active = Some(Active {
             generation: state.generation,
@@ -458,6 +516,7 @@ impl Native {
     fn finish(&self, state: &mut State) -> Result<usize, InstallError> {
         state.generation += 1;
         state.active = None;
+        state.owner = None;
         if let Some(task) = state.task.take() {
             task.abort();
         }

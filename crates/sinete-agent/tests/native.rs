@@ -906,6 +906,48 @@ async fn a_new_pairing_inherits_no_window_and_no_certificate_of_the_old_one() {
 }
 
 #[tokio::test]
+async fn a_pairing_that_finishes_after_sign_out_never_turns_the_engine_on() {
+    let dir = TempDir::new("native-owner");
+    let installer = Arc::new(MemoryInstaller::new());
+    let (events, _received) = broadcast::channel(64);
+    let native = Native::new(
+        Arc::clone(&installer) as Arc<dyn Installer>,
+        dir.path(),
+        events,
+    );
+    let vault = FakeVault::new(list(true, vec![cert("cert-1", "ACME", true)]));
+    let on_end: EndCallback = Arc::new(|_| {});
+    // The person signs out while pairing 5 is about to finish.
+    assert_eq!(native.end_session(5), Ok(0));
+    assert!(!native.begin_session(
+        5,
+        Arc::clone(&vault) as Arc<dyn NativeVault>,
+        Arc::clone(&on_end)
+    ));
+    assert_eq!(native.sync_now().await, Err(SyncError::NoSession));
+    assert!(installer.ids().is_empty());
+    assert_eq!(native.info().state, NativeState::Off);
+
+    // A later pairing starts, and an older session's end does not touch it.
+    assert!(native.begin_session(
+        6,
+        Arc::clone(&vault) as Arc<dyn NativeVault>,
+        Arc::clone(&on_end)
+    ));
+    wait::until("the certificate to be installed", || {
+        installer.ids() == ids(&["cert-1"])
+    })
+    .await;
+    assert_eq!(native.end_session(3), Ok(0));
+    assert_eq!(installer.ids(), ids(&["cert-1"]));
+    assert_eq!(native.info().state, NativeState::Ready);
+    // Its own end does, and then nothing of it can start again.
+    assert_eq!(native.end_session(6), Ok(1));
+    assert!(installer.ids().is_empty());
+    assert!(!native.begin_session(6, vault as Arc<dyn NativeVault>, on_end));
+}
+
+#[tokio::test]
 async fn only_a_verified_browser_shares_the_window_and_every_other_program_asks_each_time() {
     let harness = Harness::start(list(true, vec![cert("cert-1", "ACME", true)])).await;
     let (asked, answerer) = harness.answer_confirmations(true);
