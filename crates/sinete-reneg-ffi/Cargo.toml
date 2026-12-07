@@ -32,3 +32,6 @@ todo = "warn"
 # that aws-lc-rs and rustls use, so no second crypto library is linked.
 aws-lc-sys = { workspace = true, features = ["all-bindings", "ssl"] }
 tokio.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true

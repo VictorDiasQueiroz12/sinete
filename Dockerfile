@@ -6,9 +6,10 @@
 FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS base
 # aws-lc-sys builds AWS-LC (libcrypto and, for the Edge's renegotiating
 # connector, libssl) with the system compiler and CMake, and generates the
-# libssl bindings with bindgen, which needs libclang.
+# libssl bindings with bindgen, which needs libclang and clang's own headers
+# (stddef.h).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends cmake perl g++ libclang-dev \
+ && apt-get install -y --no-install-recommends cmake perl g++ clang libclang-dev \
  && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rustfmt clippy
 

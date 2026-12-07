@@ -5488,6 +5488,7 @@ name = "sinete-reneg-ffi"
 version = "0.1.0-alpha.7"
 dependencies = [
  "aws-lc-sys",
+ "rcgen",
  "tokio",
 ]
 
