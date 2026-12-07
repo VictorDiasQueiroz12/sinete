@@ -368,7 +368,7 @@ async fn locked_rule(
          WHERE g.organization_id = $1 AND g.certificate_id = $3
            AND g.active AND g.revision > 0
            AND (g.user_id = $2 OR g.user_id IS NULL) ",
-        grant_preference!("$4", "pg_catalog.clock_timestamp()"),
+        grant_preference!(),
         " LIMIT 1"
     ))
     .bind(session.organization_id)

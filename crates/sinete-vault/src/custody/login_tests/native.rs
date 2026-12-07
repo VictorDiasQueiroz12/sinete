@@ -745,6 +745,21 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_personal_grant_wins_even_when_only_the_organization_grant_is_ready(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "verified_mfa").await;
+    f.grant(f.cert, None, "provider_session").await;
+
+    let listing = f.list().await.json();
+    let certificate = &listing["certificates"][0];
+    assert_eq!(certificate["ready"], false);
+    let id = certificate["id"].as_str().unwrap();
+    let reply = f.sign(id, "rsa-pss-sha256", &sha256_of(b"personal grant")).await;
+    assert_eq!(denied_reason(&reply), "confirmation_required");
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_refuses_a_replayed_or_stale_proof(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

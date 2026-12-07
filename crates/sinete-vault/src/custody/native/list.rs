@@ -204,8 +204,7 @@ async fn list_certificates(
                 grant_row.ready
          FROM custody.vault_a1_inventory AS cert
          JOIN LATERAL (
-             -- The person's own grant or the organization's (user_id NULL): the
-             -- one that is ready now, the person's own first.
+             -- The person's own grant takes precedence over the organization's.
              SELECT g.revision,
                     (g.confirmation = 'provider_session'
                      OR COALESCE($3 > pg_catalog.transaction_timestamp(), FALSE)) AS ready
@@ -214,7 +213,7 @@ async fn list_certificates(
                AND g.active AND g.revision > 0
                AND (g.user_id = $2 OR g.user_id IS NULL)
              ",
-        grant_preference!("$3", "pg_catalog.transaction_timestamp()"),
+        grant_preference!(),
         "
              LIMIT 1
          ) AS grant_row ON TRUE

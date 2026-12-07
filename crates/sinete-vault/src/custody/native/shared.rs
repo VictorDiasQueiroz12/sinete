@@ -38,21 +38,10 @@ pub(super) fn now_seconds() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
-/// The `ORDER BY` that picks which grant covers a certificate for a person: a
-/// grant that is ready now first, then the person's own before the
-/// organization's, then the newest revision. The list and the signature share
-/// it, so they always name the same grant. `$until` is the placeholder of the
-/// end of the person's recent identity confirmation and `$now` the clock the
-/// caller compares it with.
+/// The person's own grant takes precedence over the organization's.
 macro_rules! grant_preference {
-    ($until:literal, $now:literal) => {
-        concat!(
-            "ORDER BY (g.confirmation = 'provider_session' OR COALESCE(",
-            $until,
-            " > ",
-            $now,
-            ", FALSE)) DESC, (g.user_id IS NOT NULL) DESC, g.revision DESC"
-        )
+    () => {
+        "ORDER BY (g.user_id IS NOT NULL) DESC"
     };
 }
 pub(super) use grant_preference;
