@@ -313,6 +313,33 @@ jobs:
         run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
       - run: cargo doc --locked --no-deps $PC_CRATES
 
+  # The browser's control pipe (descriptors 3 and 4 behind /bin/sh) on the
+  # first target system, with the fake browser and a real Chrome. The
+  # system libraries of the desktop app are not needed for these tests.
+  pc-macos:
+    name: pc (macos)
+    runs-on: macos-15
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Installed Chrome
+        run: |
+          ls -l "/Applications/Google Chrome.app/Contents/MacOS/" || true
+          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version || true
+      - name: Browser mode with the fake browser
+        run: cargo test --locked -p sinete-agent --test browser_mode --test portal_handler
+      - name: Real Chrome through the agent's proxy
+        run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
+
   pc-windows:
     name: pc (windows)
     runs-on: windows-2025
@@ -409,7 +436,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, typos, pc-linux, pc-windows, smoke]
+    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, typos, pc-linux, pc-macos, pc-windows, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
