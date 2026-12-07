@@ -63,13 +63,17 @@ EXC='<key>com.apple.security.temporary-exception.files.absolute-path.read-only</
 GROUP='<key>com.apple.security.application-groups</key><array><string>group.dev.ryro.sinete.s0</string></array>'
 KC='<key>keychain-access-groups</key><array><string>dev.ryro.sinete.s0</string><string>com.apple.token</string></array>'
 KC1='<key>keychain-access-groups</key><array><string>dev.ryro.sinete.s0</string></array>'
+AID='<key>com.apple.application-identifier</key><string>ABCDE12345.dev.ryro.sinete.s0.token</string><key>com.apple.developer.team-identifier</key><string>ABCDE12345</string>'
+AIDAPP='<key>com.apple.application-identifier</key><string>ABCDE12345.dev.ryro.sinete.s0</string><key>com.apple.developer.team-identifier</key><string>ABCDE12345</string>'
 wrap() { printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>\n%s\n</dict></plist>\n' "$1"; }
 SB='<key>com.apple.security.app-sandbox</key><true/>'
 case "$VARIANT" in
   plan) wrap "$SB $GROUP $KC $EXC" > "$BUILD/ext.ent"; wrap "$GROUP $KC" > "$BUILD/app.ent" ;;
   group-only) wrap "$SB $GROUP $EXC" > "$BUILD/ext.ent"; wrap "$GROUP" > "$BUILD/app.ent" ;;
-  sandbox-min) wrap "$SB $EXC" > "$BUILD/ext.ent"; wrap "" > "$BUILD/app.ent" ;;
+  sandbox-min|control) wrap "$SB $EXC" > "$BUILD/ext.ent"; wrap "" > "$BUILD/app.ent" ;;
   ext-kc) wrap "$SB $KC1 $EXC" > "$BUILD/ext.ent"; wrap "" > "$BUILD/app.ent" ;;
+  ext-appid) wrap "$SB $AID $EXC" > "$BUILD/ext.ent"; wrap "" > "$BUILD/app.ent" ;;
+  appid-both) wrap "$SB $AID $EXC" > "$BUILD/ext.ent"; wrap "$AIDAPP" > "$BUILD/app.ent" ;;
   kc-own) wrap "$SB $KC1 $EXC" > "$BUILD/ext.ent"; wrap "$KC1" > "$BUILD/app.ent" ;;
 esac
 cat "$BUILD/ext.ent" "$BUILD/app.ent" | tee -a "$OUT/summary.txt" >/dev/null
@@ -88,6 +92,14 @@ LOGPID=$!
 PEERPID=$!
 sleep 3
 
+if [ "$VARIANT" = control ]; then
+  sec "control: the same identity imported into the login keychain (no token)"
+  PW=$(openssl rand -hex 12)
+  "$OSSL" pkcs12 -export -inkey "$W/leaf.key" -in "$W/leaf.pem" -certfile "$W/inter.pem" -out "$W/leaf.p12" -passout "pass:$PW" 2>&1
+  security import "$W/leaf.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$PW" -A 2>&1 | tee -a "$OUT/summary.txt"
+  security import "$W/inter.pem" -k "$HOME/Library/Keychains/login.keychain-db" -A 2>&1 | tee -a "$OUT/summary.txt"
+  security find-identity -v 2>&1 | tee -a "$OUT/summary.txt"
+else
 sec "register: install, launch the host app, pluginkit"
 mkdir -p "$HOME/Applications"
 rm -rf "$HOME/Applications/SinetePOC.app"
@@ -110,6 +122,8 @@ security list-smartcards 2>&1 | tee -a "$OUT/smartcards.txt" | tee -a "$OUT/summ
 security find-identity -v 2>&1 | tee -a "$OUT/summary.txt"
 security list-keychains 2>&1 | tee -a "$OUT/summary.txt"
 ps aux | grep -E 'ctkd|SinetePOC' | grep -v grep | tee -a "$OUT/summary.txt"
+
+fi
 
 sec "SecItemCopyMatching + signatures"
 "$BUILD/s0probe" "$W/probe" 2>&1 | tee "$OUT/probe.txt" | tee -a "$OUT/summary.txt"
