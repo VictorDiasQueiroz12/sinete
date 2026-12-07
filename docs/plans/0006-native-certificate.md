@@ -139,7 +139,7 @@ What the ledger records (new event kind `CertificateUsedNative`): organization, 
 
 How the agent learns what to install, and when to remove it. The agent polls `POST /agent/native/certificates` every 60 seconds with jitter, at start, on wake and after any refused signature. The answer is the whole truth: what is in the answer is installed (added or replaced), what is installed and not in the answer is removed. That covers: rule withdrawn (gone from the list), certificate deleted (gone), certificate renewed (a new version id replaces the old one, the rule follows it, G12), device revoked or session ended (`401` or `released: false`: remove everything), sign out (remove everything), agent quit (remove everything, best effort), organization switches native use off (empty list). A crash leaves certificates behind for at most the time the agent is down; a sign request then fails because nothing answers (the extension and DLL return an error with a message), and the next start removes whatever is no longer in the list. Push is not available without the tunnel that was deferred (plan 0005); a 60 second delay for a withdrawal is the stated cost, and the Vault refuses the signature immediately regardless (the grant is checked at signing).
 
-The public chain reaches the store as described in 4.2 and 4.3. The Vault already stores the leaf and intermediates (`certificate_intermediates` in `SealedA1`, `vault.rs:100-108`).
+The public chain reaches the store as described in 4.2 and 4.3. The Vault already stores the leaf and intermediates (`certificate_intermediates` in `SealedA1`, `crates/sinete-keys/src/a1/vault.rs`).
 
 ### 4.5 The policy gap, stated plainly
 
