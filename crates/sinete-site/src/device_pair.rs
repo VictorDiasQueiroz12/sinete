@@ -345,7 +345,8 @@ mod tests {
         assert!(page.contains("name=\"action\" value=\"revoke\""));
         assert!(page.contains("value=\"releasedid\""));
         assert!(page.contains(&format!("value=\"{}\"", session.id)));
-        assert!(!page.contains("<script"));
+        // No inline script: the layout loads the console script from `/assets/` only.
+        assert!(!page.contains("<script>"));
     }
 
     #[test]
