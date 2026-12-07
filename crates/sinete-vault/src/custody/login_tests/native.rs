@@ -186,7 +186,15 @@ impl Fixture {
     /// The list as the agent would ask it, with a proof by `PC-1`.
     async fn list(&self) -> Reply {
         let body = list_body(&self.token, "PC-1", "PC-1", unix_now(), &new_nonce());
-        machine(&self.h, &self.app, CERTIFICATES, &body).await
+        let request = call(
+            "POST",
+            CERTIFICATES,
+            Some(&self.h.gateway),
+            &[("content-type", "application/json")],
+            &body.to_string(),
+        );
+        // The 3 MiB DER limit allows a little over 4 MiB of JSON.
+        self.app.send_with_limit(request, 5 << 20).await
     }
 
     /// One signature as the agent would ask it, with a proof by `PC-1`.
