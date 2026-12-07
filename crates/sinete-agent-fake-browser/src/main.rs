@@ -15,7 +15,11 @@
 //! `pid` (its process id, written last, so that its presence means the
 //! helper is up) and `late` (written by the late writer: `written` or `failed`). It holds an
 //! exclusive lock on `alive` for as long as it runs, which is how a test
-//! tells that it is running on every system without `unsafe` code. It stops
+//! tells that it is running on every system without `unsafe` code.
+//!
+//! On Unix it also answers the agent's `--remote-debugging-pipe` (see
+//! `pipe`) and leaves `proxy-credential` (user name and password, one per
+//! line) or `proxy-error` next to the executable. It stops
 //! by itself after three minutes so that a failed test leaves nothing behind.
 
 use std::ffi::OsString;
@@ -24,6 +28,9 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, io, thread};
+
+#[cfg(unix)]
+mod pipe;
 
 /// First argument of the process that writes into the profile late.
 const LATE_WRITER: &str = "--sinete-late-writer";
@@ -105,10 +112,14 @@ fn run() -> io::Result<u8> {
         .map(|argument| argument.to_string_lossy().into_owned())
         .collect();
     publish(&dir.join("argv"), lines.join("\n").as_bytes())?;
-    publish(&dir.join("pid"), process::id().to_string().as_bytes())?;
     if has("exit") {
+        publish(&dir.join("pid"), process::id().to_string().as_bytes())?;
         return Ok(0);
     }
+    // The agent's control channel, where the system has one (see `pipe`).
+    #[cfg(unix)]
+    pipe::start(&dir, &lines);
+    publish(&dir.join("pid"), process::id().to_string().as_bytes())?;
     let started = Instant::now();
     while started.elapsed() < LIFETIME {
         if let Ok(status) = fs::read_to_string(dir.join("quit")) {

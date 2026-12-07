@@ -21,14 +21,14 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use secrecy::ExposeSecret;
 use tokio::io;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::process::Command;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 use tokio::task::JoinSet;
 use tokio::time::{self, Instant};
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::event::{self, EventSender, PortalEvent, ProxyCredentials};
+use super::cdp::{self, Proxy};
+use super::event::{self, EventSender, PortalEvent};
 use super::pair;
 use super::{Edge, Error};
 
@@ -43,6 +43,8 @@ const PROFILE_SETTLE: Duration = Duration::from_millis(500);
 const TREE_KILL: Duration = Duration::from_secs(5);
 /// How often [`Profile::remove`] looks at the profile.
 const PROFILE_POLL: Duration = Duration::from_millis(50);
+/// How long the control channel has to open the portal in the browser.
+const CONTROL_SETUP: Duration = Duration::from_secs(30);
 /// User name of the loopback proxy's Basic credentials.
 pub const PROXY_USER: &str = "sinete";
 
@@ -61,7 +63,7 @@ struct Notify {
 
 /// What [`serve`] starts.
 pub(super) struct Launch<'a> {
-    /// The page the browser opens.
+    /// The page the control channel opens in the browser's first page.
     pub(super) url: &'a Url,
     /// The Console's confirmation page, for [`PortalEvent::AssuranceRequired`].
     pub(super) reauth: &'a Url,
@@ -89,15 +91,18 @@ pub(super) async fn serve(
         .await
         .map_err(|_| Error::Browser)?;
     let address = listener.local_addr().map_err(|_| Error::Browser)?;
-    event::emit(
-        events,
-        PortalEvent::ProxyCredentials(ProxyCredentials { address, password }),
-    );
     let mut browser = start(
         &executable,
-        arguments(&profile.0, address, launch.url, launch.spki_pins),
+        arguments(&profile.0, address, launch.spki_pins),
     )?;
+    // The browser's end of the control channel: it reads what the agent
+    // writes to its standard input and writes to its standard output.
+    let (Some(to_browser), Some(from_browser)) = (browser.stdin.take(), browser.stdout.take())
+    else {
+        return Err(Error::Browser);
+    };
     let mut tree = Tree(browser.id());
+    event::emit(events, PortalEvent::BrowserStarted);
     let until = edge.session.until;
     let edge = Arc::new(edge);
     let auth = Arc::new(auth);
@@ -131,6 +136,16 @@ pub(super) async fn serve(
         }
         result = shutdown => result,
         result = relay(&listener, edge, auth, notify, cancelled) => result,
+        // Ends only when the control channel fails; it answers the proxy's
+        // challenge with the password, which never leaves this function
+        // except over the pipe.
+        error = cdp::drive(
+            from_browser,
+            to_browser,
+            Proxy { address, password: &password },
+            launch.url,
+            CONTROL_SETUP,
+        ) => Err(error),
     };
     drop(cancel);
     tree.stop().await;
@@ -275,7 +290,13 @@ impl Drop for Profile {
 }
 
 /// The browser's command line: the temporary `profile`, every request
-/// (loopback included) through the proxy at `proxy`, and `url`.
+/// (loopback included) through the proxy at `proxy`, the control channel on
+/// the pipe (the browser reads and writes the descriptors [`start`]
+/// provides) and a blank page. The control channel navigates the first page
+/// to the portal once it listens for the proxy's challenge, so that no
+/// request reaches the proxy before then.
+///
+/// Nothing secret is on the command line: any local user can read it.
 ///
 /// With `spki_pins`, this browser process (and no other) skips certificate
 /// verification for any chain the server presents that contains a
@@ -284,12 +305,7 @@ impl Drop for Profile {
 /// proxy sends every connection through the tunnel the agent authenticated
 /// to the Edge, and the Edge presents the chain. The generic
 /// `--ignore-certificate-errors` is never passed.
-fn arguments(
-    profile: &Path,
-    proxy: SocketAddr,
-    url: &Url,
-    spki_pins: Option<&str>,
-) -> Vec<OsString> {
+fn arguments(profile: &Path, proxy: SocketAddr, spki_pins: Option<&str>) -> Vec<OsString> {
     let mut profile_flag = OsString::from("--user-data-dir=");
     profile_flag.push(profile);
     let mut arguments = vec![
@@ -299,23 +315,56 @@ fn arguments(
         "--disable-quic".into(),
         "--proxy-bypass-list=<-loopback>".into(),
         format!("--proxy-server=http://{proxy}").into(),
+        "--remote-debugging-pipe".into(),
     ];
     if let Some(pins) = spki_pins {
         arguments.push(format!("{SPKI_LIST_SWITCH}{pins}").into());
     }
-    arguments.push(url.as_str().into());
+    arguments.push(cdp::BLANK_PAGE.into());
     arguments
 }
 
+/// What `/bin/sh` runs to give the browser its pipe: Chromium's
+/// `--remote-debugging-pipe` reads descriptor 3 and writes descriptor 4
+/// (`devtools_pipe_handler.cc`), and `std::process::Command` cannot place a
+/// descriptor there, but it can pipe the standard input and output. The
+/// shell moves the child's piped standard input to 3 and its piped standard
+/// output to 4, gives the browser nothing on 0 and 1, and replaces itself
+/// with the browser (`exec`), so the browser is the very process the agent
+/// started. Descriptors 3 and 4 stay open across `exec`. The browser's path
+/// and arguments are the shell's positional parameters, never part of the
+/// script, so none of them is interpreted.
+#[cfg(unix)]
+const PIPE_SCRIPT: &str = r#"exec "$@" 3<&0 4>&1 0</dev/null 1>/dev/null"#;
+
+/// Starts the browser with its control channel: the child's standard input
+/// carries what the agent writes to it, its standard output what it writes
+/// back (see [`PIPE_SCRIPT`]).
+#[cfg(unix)]
 fn start(executable: &Path, arguments: Vec<OsString>) -> Result<tokio::process::Child, Error> {
-    Command::new(executable)
+    tokio::process::Command::new("/bin/sh")
+        .arg("-c")
+        .arg(PIPE_SCRIPT)
+        .arg("sinete-browser")
+        .arg(executable)
         .args(arguments)
         .kill_on_drop(true)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| Error::Browser)
+}
+
+/// Windows does not start a browser yet: Chrome takes its pipe there as two
+/// inheritable handles in `--remote-debugging-io-pipes`, and whether the
+/// standard library's pipes can be handed over that way is the open
+/// question of the Windows spike. Without a control channel the proxy's
+/// password could not be answered, and it is not shown to a person, so the
+/// browser is not started at all.
+#[cfg(not(unix))]
+fn start(_executable: &Path, _arguments: Vec<OsString>) -> Result<tokio::process::Child, Error> {
+    Err(Error::Browser)
 }
 
 struct ProxyAuth {
@@ -472,12 +521,14 @@ fn response(status: StatusCode) -> Response<Empty<Bytes>> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use sinete_agent_testkit::{
         browser::{Behavior, FakeBrowser},
         tempdir::TempDir,
     };
 
     use super::*;
+    #[cfg(unix)]
     use crate::portal::Session;
 
     #[cfg(windows)]
@@ -561,16 +612,15 @@ mod tests {
     fn launch_arguments_carry_the_spki_list_only_when_a_ca_is_pinned() {
         let profile = std::env::temp_dir().join("sinete-browser-test");
         let proxy = SocketAddr::from((Ipv4Addr::LOCALHOST, 41000));
-        let url = Url::parse("https://portal.example.test/start").unwrap();
         let text = |arguments: Vec<OsString>| {
             arguments
                 .into_iter()
                 .map(|argument| argument.into_string().unwrap())
                 .collect::<Vec<_>>()
         };
-        let plain = text(arguments(&profile, proxy, &url, None));
+        let plain = text(arguments(&profile, proxy, None));
         let pin = "4eF4sDFL/+J42katuww0N467F6Dn8UBaBIjFGvRpGdU=,V9toma+DRweD8P5BoZm9ki0pi9alCmYwxyN9io9VnBM=";
-        let pinned = text(arguments(&profile, proxy, &url, Some(pin)));
+        let pinned = text(arguments(&profile, proxy, Some(pin)));
         for arguments in [&plain, &pinned] {
             assert_eq!(
                 arguments[0],
@@ -578,7 +628,9 @@ mod tests {
             );
             assert!(arguments.contains(&"--proxy-server=http://127.0.0.1:41000".to_owned()));
             assert!(arguments.contains(&"--proxy-bypass-list=<-loopback>".to_owned()));
-            assert_eq!(arguments.last().unwrap(), url.as_str());
+            // The control channel, not the command line, opens the portal.
+            assert!(arguments.contains(&"--remote-debugging-pipe".to_owned()));
+            assert_eq!(arguments.last().unwrap(), "about:blank");
             // Never the switch that disables verification for every chain.
             assert!(
                 arguments
@@ -605,10 +657,10 @@ mod tests {
         assert_eq!(pinned.len(), plain.len() + 1);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn browser_mode_hands_the_proxy_credentials_to_the_caller_without_a_terminal() {
-        // A helper executable that exits at once stands in for the browser;
-        // it is a Rust program, so this runs the same on every system.
+    async fn browser_mode_reports_the_browser_starting_and_closing_and_no_credential() {
+        // A helper executable that exits at once stands in for the browser.
         let dir = TempDir::new("browser-unit");
         let fake = FakeBrowser::install(
             dir.path(),
@@ -647,18 +699,14 @@ mod tests {
         };
         let result = serve(edge, launch, &events, std::future::pending()).await;
         assert!(result.is_ok(), "{result:?}");
-        let Some(PortalEvent::ProxyCredentials(credentials)) = received.recv().await else {
-            panic!("expected the proxy credentials first");
-        };
-        assert_eq!(credentials.username(), PROXY_USER);
-        assert!(credentials.address().ip().is_loopback());
-        let password = credentials.password().expose_secret();
-        assert_eq!(password.len(), 16);
-        let shown = format!("{credentials:?}");
-        assert!(!shown.contains(password) && !shown.contains(token));
+        assert!(matches!(
+            received.recv().await,
+            Some(PortalEvent::BrowserStarted)
+        ));
         assert!(matches!(
             received.recv().await,
             Some(PortalEvent::BrowserClosed)
         ));
+        assert!(received.try_recv().is_err(), "an event nobody expected");
     }
 }

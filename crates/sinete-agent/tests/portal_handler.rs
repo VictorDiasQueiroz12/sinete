@@ -2,6 +2,8 @@
 //! loopback, on every operating system.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
+// What only the browser test uses is unused where it is not built (Windows).
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 mod common;
 
@@ -88,6 +90,9 @@ const REFUSALS: [Refusal; 3] = [
     Refusal::SessionInvalid,
 ];
 
+// Unix only until the Windows browser pipe exists: the engine starts no
+// browser on Windows.
+#[cfg(unix)]
 #[tokio::test]
 async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_browser() {
     let mut spec = spec();
@@ -102,7 +107,7 @@ async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_br
     let (handler, mut received) = handler(&lab);
 
     login(&handler, &mut received).await;
-    let proxy = open(&handler).await;
+    let proxy = open(&handler, &lab.browser).await;
     let started = lab.browser.started().await;
     // The browser accepts the configured CA's key, in its own profile only.
     let pin = format!(
@@ -129,7 +134,7 @@ async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_br
     // both times and the session stays open. The challenge is the first
     // event, so the refusal before it emitted none.
     for _ in 0..2 {
-        let reply = browser_client::connect(&proxy.proxy_address, basic, &target).await;
+        let reply = browser_client::connect(&proxy.address, basic, &target).await;
         assert_eq!(reply.status_line, "HTTP/1.1 403 Forbidden");
     }
     let event = next(&mut received).await;
@@ -146,7 +151,7 @@ async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_br
 
     // The marked refusal ends the session: the browser is closed and its
     // profile removed before the app hears of it, and it hears once.
-    let reply = browser_client::connect(&proxy.proxy_address, basic, &target).await;
+    let reply = browser_client::connect(&proxy.address, basic, &target).await;
     assert_eq!(reply.status_line, "HTTP/1.1 403 Forbidden");
     assert_eq!(
         next(&mut received).await,

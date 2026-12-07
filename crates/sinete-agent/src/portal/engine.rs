@@ -182,15 +182,18 @@ impl Portal {
     /// With `browser_portal_ca` configured, the browser is told to accept
     /// chains that contain that CA's key; only that browser process is.
     ///
-    /// Emits [`PortalEvent::ProxyCredentials`] before the browser starts,
-    /// then [`PortalEvent::AssuranceRequired`] or [`PortalEvent::Denied`]
-    /// for refused tunnels, which leave the browser open. It ends, closing
+    /// Emits [`PortalEvent::BrowserStarted`] once the browser runs, then
+    /// [`PortalEvent::AssuranceRequired`] or [`PortalEvent::Denied`] for
+    /// refused tunnels, which leave the browser open. It ends, closing
     /// the browser and removing its profile, when the browser exits
     /// ([`PortalEvent::BrowserClosed`]), the session expires
     /// ([`PortalEvent::SessionExpired`]), the Edge marks a refused tunnel as
     /// an invalid device session ([`PortalEvent::SessionInvalid`], once,
     /// however many tunnels it refuses) or `shutdown` completes.
-    /// The proxy listens on loopback only and needs no terminal.
+    /// The proxy listens on loopback only and needs no terminal: the engine
+    /// answers its password challenge over the browser's control channel.
+    /// On Windows the browser is not started yet and this returns
+    /// [`Error::Browser`].
     ///
     /// # Errors
     ///
