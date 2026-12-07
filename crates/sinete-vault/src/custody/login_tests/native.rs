@@ -1159,7 +1159,13 @@ async fn native_sign_refuses_a_replayed_or_stale_proof(pool: PgPool) {
             0 => body["digest"] = json!(URL_SAFE_NO_PAD.encode(&other_digest)),
             1 => body["algorithm"] = json!("rsa-pkcs1-sha256"),
             2 => body["certificate_id"] = json!(f.id_at(2).await),
-            _ => body["program"] = json!({"path": "/bin/other", "sha256": "", "publisher": ""}),
+            _ => {
+                body["program"] = json!({
+                    "path": "/bin/other",
+                    "sha256": hex(&other_digest),
+                    "publisher": "",
+                });
+            }
         }
         let reply = machine(&f.h, &f.app, SIGN, &body).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "tamper {tamper}");
