@@ -159,7 +159,7 @@ const PREVIOUS_RELEASE: [(i64, &str); 24] = [
 
 /// This release's migrations, in the order they must apply, all after the
 /// previous release's last one.
-const THIS_RELEASE: [i64; 8] = [
+const THIS_RELEASE: [i64; 9] = [
     20_261_206_000_001,
     20_261_206_000_008,
     20_261_206_000_010,
@@ -168,6 +168,7 @@ const THIS_RELEASE: [i64; 8] = [
     20_261_207_200_001,
     20_261_207_200_002,
     20_261_207_200_003,
+    20_261_207_300_001,
 ];
 
 fn hex(bytes: &[u8]) -> String {

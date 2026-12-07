@@ -283,8 +283,9 @@ The identity provider's redirect URI is unchanged
 The gateway routes `POST /admin/users/{id}/disable`,
 `POST /account/passkeys/start`, `POST /account/passkeys` and `POST /devices` (the
 pages stay with the Console) and the agent's `POST /agent/pair/start` and
-`POST /agent/pair/token`. The agent keeps the same URLs, so agents in the field
-need no change. The gateway never forwards `Cookie` on the pairing calls and answers
+`POST /agent/pair/token`, and the native routes `POST /agent/native/certificates`
+and `POST /agent/native/sign`. The agent keeps the same URLs, so agents in the
+field need no change. The gateway never forwards `Cookie` on the pairing calls and answers
 `403` to a request that carries one.
 
 The kubelet probes the Console over HTTPS and the Vault over HTTP on a

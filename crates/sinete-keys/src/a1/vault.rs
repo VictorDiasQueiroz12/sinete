@@ -138,14 +138,24 @@ impl LocalA1Vault {
             return Err(A1Error::Denied);
         }
 
+        // The length is checked before the key is opened: a digest of another
+        // length is a caller error, never a reason to touch the envelope.
+        if request.digest.len() != request.scheme.digest_len() {
+            return Err(A1Error::Crypto);
+        }
         let key = self.reopen(request.context, fingerprint, envelope)?;
         pkcs12::validate_leaf(certificate_der, &key)?;
-        let digest = digest::Digest::import_less_safe(request.digest, &digest::SHA256)
-            .map_err(|_| A1Error::Crypto)?;
-        let padding: &dyn signature::RsaEncoding = match request.scheme {
-            SignatureScheme::RsaPkcs1Sha256 => &signature::RSA_PKCS1_SHA256,
-            SignatureScheme::RsaPssSha256 => &signature::RSA_PSS_SHA256,
-        };
+        let (hash, padding): (&'static digest::Algorithm, &dyn signature::RsaEncoding) =
+            match request.scheme {
+                SignatureScheme::RsaPkcs1Sha256 => (&digest::SHA256, &signature::RSA_PKCS1_SHA256),
+                SignatureScheme::RsaPkcs1Sha384 => (&digest::SHA384, &signature::RSA_PKCS1_SHA384),
+                SignatureScheme::RsaPkcs1Sha512 => (&digest::SHA512, &signature::RSA_PKCS1_SHA512),
+                SignatureScheme::RsaPssSha256 => (&digest::SHA256, &signature::RSA_PSS_SHA256),
+                SignatureScheme::RsaPssSha384 => (&digest::SHA384, &signature::RSA_PSS_SHA384),
+                SignatureScheme::RsaPssSha512 => (&digest::SHA512, &signature::RSA_PSS_SHA512),
+            };
+        let digest =
+            digest::Digest::import_less_safe(request.digest, hash).map_err(|_| A1Error::Crypto)?;
         let mut signature = vec![0; key.public_modulus_len()];
         key.sign_digest(padding, &digest, &mut signature)
             .map_err(|_| A1Error::Crypto)?;

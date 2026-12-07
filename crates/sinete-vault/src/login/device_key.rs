@@ -10,6 +10,7 @@
 
 use aws_lc_rs::agreement;
 use aws_lc_rs::digest;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
@@ -25,6 +26,12 @@ const P256_SPKI_PREFIX: [u8; 26] = [
 pub(crate) const SPKI_LEN: usize = 91;
 /// Length of the padded standard base64 form of a P-256 `SubjectPublicKeyInfo`.
 const ENCODED_LEN: usize = 124;
+/// The first field of every message a device signs to prove a native request.
+/// A fixed label that keeps the signature from meaning anything else, not a
+/// version.
+const PROOF_LABEL: &[u8] = b"sinete.native.proof";
+/// Length of the fixed-size ECDSA signature of a P-256 key: `r` then `s`.
+pub(crate) const PROOF_SIGNATURE_LEN: usize = 64;
 /// Alphabet of RFC 4648 base32, in lower case.
 const BASE32: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 
@@ -115,6 +122,30 @@ impl DeviceKey {
     pub(crate) fn id(&self) -> &str {
         &self.id
     }
+
+    /// Whether `signature` is this key's ECDSA P-256 signature, in the fixed
+    /// 64-byte form (`r` then `s`, big endian), over `message` hashed with
+    /// SHA-256. `message` is what [`proof_message`] builds.
+    pub(crate) fn verifies(&self, message: &[u8], signature: &[u8]) -> bool {
+        signature.len() == PROOF_SIGNATURE_LEN
+            && UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, self.point())
+                .verify(message, signature)
+                .is_ok()
+    }
+}
+
+/// The bytes a device signs to prove one native request: the proof label,
+/// then each of `fields` in order, every one preceded by its length as four
+/// bytes, big endian. Length prefixes mean no two lists of fields give the same
+/// message. Which fields a route signs is the route's contract
+/// (`docs/protocol/protocol.md`).
+pub(crate) fn proof_message(fields: &[&[u8]]) -> Vec<u8> {
+    let mut message = Vec::new();
+    for field in std::iter::once(PROOF_LABEL).chain(fields.iter().copied()) {
+        message.extend_from_slice(&u32::try_from(field.len()).unwrap_or(u32::MAX).to_be_bytes());
+        message.extend_from_slice(field);
+    }
+    message
 }
 
 /// RFC 4648 base32 in lower case, without padding.
@@ -145,12 +176,22 @@ fn base32_lower(bytes: &[u8]) -> String {
 pub(crate) mod testing {
     #![allow(clippy::unwrap_used, reason = "test code")]
 
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
     use aws_lc_rs::rand;
     use aws_lc_rs::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair as _};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
 
     use super::DeviceKey;
+
+    /// The PKCS#8 of every key `fresh_key` made in this run, by device id, so a
+    /// test that paired a computer can sign as it.
+    fn private_keys() -> &'static Mutex<HashMap<String, Vec<u8>>> {
+        static KEYS: OnceLock<Mutex<HashMap<String, Vec<u8>>>> = OnceLock::new();
+        KEYS.get_or_init(Mutex::default)
+    }
 
     /// A fresh key, generated for the run: the base64 the agent would send
     /// and the parsed key.
@@ -164,7 +205,28 @@ pub(crate) mod testing {
             EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
         let mut spki = super::P256_SPKI_PREFIX.to_vec();
         spki.extend_from_slice(pair.public_key().as_ref());
-        (STANDARD.encode(&spki), DeviceKey::from_der(&spki).unwrap())
+        let key = DeviceKey::from_der(&spki).unwrap();
+        private_keys()
+            .lock()
+            .unwrap()
+            .insert(key.id().to_owned(), pkcs8.as_ref().to_vec());
+        (STANDARD.encode(&spki), key)
+    }
+
+    /// The fixed-size signature the device `device_id`, made by `fresh_key`,
+    /// gives over `message`.
+    pub(crate) fn sign_as(device_id: &str, message: &[u8]) -> Vec<u8> {
+        let pkcs8 = private_keys()
+            .lock()
+            .unwrap()
+            .get(device_id)
+            .unwrap()
+            .clone();
+        let pair = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &pkcs8).unwrap();
+        pair.sign(&rand::SystemRandom::new(), message)
+            .unwrap()
+            .as_ref()
+            .to_vec()
     }
 }
 
@@ -225,6 +287,40 @@ mod tests {
         for bad in [other_curve, compressed, off_curve, vec![0; SPKI_LEN]] {
             assert_eq!(DeviceKey::from_der(&bad), Err(DeviceKeyError::NotP256));
         }
+    }
+
+    #[test]
+    fn a_proof_verifies_only_for_its_key_message_and_form() {
+        let (_, key) = fresh_key();
+        let (_, other) = fresh_key();
+        let message = proof_message(&[b"/agent/native/sign", key.id().as_bytes(), b"42"]);
+        let signature = super::testing::sign_as(key.id(), &message);
+        assert_eq!(signature.len(), PROOF_SIGNATURE_LEN);
+        assert!(key.verifies(&message, &signature));
+        // Another key, another message, a field moved to its neighbour, a
+        // signature of another length and a flipped bit are all refused.
+        assert!(!other.verifies(&message, &signature));
+        let changed = proof_message(&[b"/agent/native/sign", key.id().as_bytes(), b"43"]);
+        assert!(!key.verifies(&changed, &signature));
+        let shifted = proof_message(&[b"/agent/native/sig", b"n", key.id().as_bytes(), b"42"]);
+        assert!(!key.verifies(&shifted, &signature));
+        assert!(!key.verifies(&message, &signature[..63]));
+        let mut flipped = signature.clone();
+        flipped[10] ^= 1;
+        assert!(!key.verifies(&message, &flipped));
+    }
+
+    #[test]
+    fn the_proof_message_prefixes_every_field_with_its_length() {
+        let message = proof_message(&[b"ab", b""]);
+        let mut expected = Vec::new();
+        expected.extend_from_slice(&19_u32.to_be_bytes());
+        expected.extend_from_slice(b"sinete.native.proof");
+        expected.extend_from_slice(&2_u32.to_be_bytes());
+        expected.extend_from_slice(b"ab");
+        expected.extend_from_slice(&0_u32.to_be_bytes());
+        assert_eq!(message, expected);
+        assert_ne!(proof_message(&[b"ab", b"c"]), proof_message(&[b"a", b"bc"]));
     }
 
     #[test]

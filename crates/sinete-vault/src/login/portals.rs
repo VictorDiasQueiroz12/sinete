@@ -12,14 +12,13 @@
 
 use aws_lc_rs::digest;
 use sqlx::{Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::pairing::{self, PairingError, TOKEN_PREFIX};
 
-/// What a token and a device id come to. Nothing calls it since the portal
-/// list went; the native routes of plan 0006 (slice V) check the session with
-/// it.
-#[allow(dead_code, reason = "the native routes of plan 0006 call it")]
+/// What a token and a device id come to. The native routes of plan 0006 check
+/// the session with it.
 pub(crate) enum Access {
     /// A live session on a released device.
     Released {
@@ -27,6 +26,11 @@ pub(crate) enum Access {
         user: Uuid,
         /// Their organization.
         organization: Uuid,
+        /// The browser session the agent session hangs from.
+        session: Uuid,
+        /// Until when the person's recent identity confirmation counts, if
+        /// they gave one.
+        use_confirmed_until: Option<OffsetDateTime>,
     },
     /// A live session on a device nobody released yet.
     NotReleased,
@@ -39,7 +43,6 @@ pub(crate) enum Access {
 ///
 /// # Errors
 /// Storage errors.
-#[allow(dead_code, reason = "the native routes of plan 0006 call it")]
 pub(crate) async fn access(
     tx: &mut Transaction<'_, Postgres>,
     token: &str,
@@ -49,14 +52,21 @@ pub(crate) async fn access(
         return Ok(Access::Invalid);
     }
     let hash = digest::digest(&digest::SHA256, token.as_bytes());
-    let session: Option<(Uuid, Uuid)> =
-        sqlx::query_as("SELECT user_id, organization_id FROM custody.agent_session($1, $2)")
-            .bind(hash.as_ref())
-            .bind(device)
-            .fetch_optional(&mut **tx)
-            .await?;
-    if let Some((user, organization)) = session {
-        return Ok(Access::Released { user, organization });
+    let session: Option<(Uuid, Uuid, Uuid, Option<OffsetDateTime>)> = sqlx::query_as(
+        "SELECT user_id, organization_id, session_id, use_confirmed_until
+         FROM custody.agent_session($1, $2)",
+    )
+    .bind(hash.as_ref())
+    .bind(device)
+    .fetch_optional(&mut **tx)
+    .await?;
+    if let Some((user, organization, session, use_confirmed_until)) = session {
+        return Ok(Access::Released {
+            user,
+            organization,
+            session,
+            use_confirmed_until,
+        });
     }
     let refusal: Option<String> =
         sqlx::query_scalar("SELECT custody.agent_session_refusal($1, $2)")
@@ -71,7 +81,7 @@ pub(crate) async fn access(
 }
 
 /// The shape of a token: the `sat.` prefix and 43 characters of base64url.
-fn well_formed(token: &str) -> bool {
+pub(crate) fn well_formed(token: &str) -> bool {
     token.strip_prefix(TOKEN_PREFIX).is_some_and(|rest| {
         rest.len() == 43
             && rest

@@ -17,6 +17,7 @@
 //! In the live mode the app holds, in memory only, the paired session's
 //! device id and expiry. The session token stays inside the engine.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,8 +25,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Subscription, Task, Theme, window};
 use sinete_agent::ipc::protocol::{
-    CertificateId, DeviceFlowInfo, ErrorInfo, Event, Notice, PickCertificateResponse, PickRequest,
-    Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
+    CertificateId, ConfirmRequest, ConfirmUseAnswer, DeviceFlowInfo, ErrorInfo, Event, NativeInfo,
+    Notice, PickCertificateResponse, PickRequest, Request, Response, SessionEndReason, SessionInfo,
+    StatusInfo, UsageReport,
 };
 
 use crate::browser;
@@ -120,6 +122,12 @@ pub(crate) enum Call {
     Usage,
     /// [`Request::SetPaused`].
     SetPaused,
+    /// [`Request::NativeStatus`].
+    Native,
+    /// [`Request::ConfirmUse`].
+    Confirm,
+    /// [`Request::SignOut`].
+    SignOut,
 }
 
 /// Everything that can happen in the app.
@@ -159,6 +167,13 @@ pub(crate) enum Message {
     DeclinePick,
     /// Pause or resume the agent.
     TogglePause,
+    /// "Sair": end the session and take the certificates out of the
+    /// system.
+    SignOut,
+    /// "Permitir": open the window for the certificate asked about.
+    AllowUse,
+    /// "Recusar": refuse the use asked about.
+    DenyUse,
     /// Change the UI language.
     SetLanguage(Lang),
     /// Hide the error banner.
@@ -190,6 +205,9 @@ impl Message {
                 | Self::RetrySetup
                 | Self::AddressChanged(_)
                 | Self::SubmitAddress
+                | Self::SignOut
+                | Self::AllowUse
+                | Self::DenyUse
         )
     }
 }
@@ -220,6 +238,11 @@ pub(crate) struct App {
     pub(crate) address_problem: Option<AddressProblem>,
     /// Live mode: the paired device session.
     pub(crate) session: Option<Paired>,
+    /// Live mode: what the native store holds, as last reported.
+    pub(crate) native: Option<NativeInfo>,
+    /// Live mode: uses a program asked for and the person has not answered;
+    /// the first is on screen.
+    pub(crate) confirms: VecDeque<ConfirmRequest>,
     /// Live mode: how the last pairing or session ended.
     pub(crate) ended: Option<SessionEndReason>,
     pub(crate) connection: Connection,
@@ -289,6 +312,8 @@ impl App {
             address: String::new(),
             address_problem: None,
             session: None,
+            native: None,
+            confirms: VecDeque::new(),
             ended: None,
             connection: Connection::Connecting,
             screen: Screen::Status,
@@ -383,6 +408,9 @@ impl App {
     /// has no notices, usage or pause: only its status is asked for.
     fn refresh(&self) -> Task<Message> {
         let mut tasks = vec![self.call(Call::Status, Request::Status)];
+        if self.is_live() && self.session.is_some() {
+            tasks.push(self.call(Call::Native, Request::NativeStatus));
+        }
         if self.is_demo() {
             match self.screen {
                 Screen::Notices => tasks.push(self.call(Call::Notices, Request::ListNotices)),
@@ -460,6 +488,9 @@ impl App {
                 }
                 _ => Task::none(),
             },
+            Message::SignOut => self.call(Call::SignOut, Request::SignOut),
+            Message::AllowUse => self.answer_confirm(true),
+            Message::DenyUse => self.answer_confirm(false),
             Message::SetLanguage(lang) => {
                 self.lang = lang;
                 self.sync_tray();
@@ -526,19 +557,36 @@ impl App {
                 if self.screen == Screen::Login {
                     self.screen = Screen::Status;
                 }
-                // The user approved in the browser: bring the app back.
-                self.update(Message::ShowWindow)
+                // The user approved in the browser: bring the app back, and
+                // ask what the native store holds.
+                Task::batch([
+                    self.update(Message::ShowWindow),
+                    self.call(Call::Native, Request::NativeStatus),
+                ])
             }
             Event::SessionEnded { reason } => self.session_ended(reason),
+            Event::NativeChanged(info) => {
+                if self.session.is_some() {
+                    self.native = Some(info);
+                }
+                Task::none()
+            }
+            Event::ConfirmUse(request) => {
+                if self.session.is_none() || self.confirms.iter().any(|c| c.id == request.id) {
+                    return Task::none();
+                }
+                self.confirms.push_back(request);
+                self.update(Message::ShowWindow)
+            }
+            Event::ConfirmUseClosed { request } => {
+                self.confirms.retain(|c| c.id != request);
+                Task::none()
+            }
             // The live agent has no certificate choices, notices or pause;
-            // the status poll carries them for other agents. The native
-            // store's events are shown by the screens of the native slice.
-            Event::PickCertificate(_)
-            | Event::Notice(_)
-            | Event::PausedChanged { .. }
-            | Event::NativeChanged(_)
-            | Event::ConfirmUse(_)
-            | Event::ConfirmUseClosed { .. } => Task::none(),
+            // the status poll carries them for other agents.
+            Event::PickCertificate(_) | Event::Notice(_) | Event::PausedChanged { .. } => {
+                Task::none()
+            }
         }
     }
 
@@ -552,11 +600,28 @@ impl App {
             }
             SessionEndReason::Expired | SessionEndReason::Invalid | SessionEndReason::SignedOut => {
                 self.session = None;
+                self.native = None;
+                self.confirms.clear();
                 self.login = Login::Idle;
                 self.login_deadline = None;
                 self.screen = Screen::Login;
                 self.update(Message::ShowWindow)
             }
+        }
+    }
+
+    /// The person answered the use on screen. The question is taken off at
+    /// once, so a second press cannot answer the next one by mistake.
+    fn answer_confirm(&mut self, allow: bool) -> Task<Message> {
+        match self.confirms.pop_front() {
+            Some(request) => self.call(
+                Call::Confirm,
+                Request::ConfirmUse(ConfirmUseAnswer {
+                    request: request.id,
+                    allow,
+                }),
+            ),
+            None => Task::none(),
         }
     }
 
@@ -811,6 +876,17 @@ impl App {
                 self.call(Call::Status, Request::Status)
             }
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
+            (Call::Native, Response::Native(info)) => {
+                if self.session.is_some() {
+                    self.native = Some(info);
+                }
+                Task::none()
+            }
+            // The agent also sends the end of the session as an event; this
+            // is the same end, taken once.
+            (Call::SignOut, Response::Ack) if self.session.is_some() => {
+                self.session_ended(SessionEndReason::SignedOut)
+            }
             // An unsolicited answer is dropped.
             (_, Response::Native(_) | Response::Ack) => Task::none(),
             (call, Response::Error(error)) => self.on_call_error(call, &error),
@@ -837,7 +913,14 @@ impl App {
                 self.clear_pick();
                 error.message.clone()
             }
-            Call::Status | Call::Notices | Call::Usage | Call::SetPaused => error.message.clone(),
+            // The window closed or was answered elsewhere; nothing to tell.
+            Call::Confirm => return Task::none(),
+            Call::Status
+            | Call::Notices
+            | Call::Usage
+            | Call::SetPaused
+            | Call::Native
+            | Call::SignOut => error.message.clone(),
         };
         self.error = Some(message);
         Task::none()
@@ -1068,8 +1151,8 @@ mod tests {
     use super::*;
     use crate::client::CallFuture;
     use sinete_agent::ipc::protocol::{
-        CertificateKind, CertificateSummary, ErrorCode, NoticeLevel, PickRequestId, ProgramInfo,
-        UserInfo,
+        CertificateKind, CertificateSummary, ConfirmRequest, ErrorCode, NativeCertificateInfo,
+        NativeState, NoticeLevel, PickRequestId, ProgramInfo, UserInfo,
     };
     use sinete_agent::portal::{self, Portal, TOKEN_PREFIX};
     use sinete_agent_testkit::{
@@ -2176,5 +2259,266 @@ mod tests {
             panic!("expected the status, got {answer:?}");
         };
         assert_eq!(status.session.unwrap().device_id, DEVICE_ID);
+    }
+
+    // ----- native screens ---------------------------------------------------
+
+    fn native_cert(id: &str, label: &str, ready: bool, installed: bool) -> NativeCertificateInfo {
+        NativeCertificateInfo {
+            id: CertificateId(id.into()),
+            label: label.into(),
+            // 2026-12-31 12:00 UTC.
+            not_after_unix: 1_798_718_400,
+            ready,
+            installed,
+        }
+    }
+
+    fn native_info(state: NativeState, certificates: Vec<NativeCertificateInfo>) -> NativeInfo {
+        NativeInfo {
+            state,
+            certificates,
+        }
+    }
+
+    /// A paired live app that knows the person and holds `info`.
+    fn released_app(info: NativeInfo) -> App {
+        let mut app = paired_app();
+        app.address = "sinete.example.com".into();
+        let _ = app.update(reply(
+            Call::Status,
+            Response::Status(status(false, None, Some(user()))),
+        ));
+        let _ = app.update(reply(Call::Native, Response::Native(info)));
+        app
+    }
+
+    #[test]
+    fn screen_released_shows_organization_person_state_certificates_and_expiry() {
+        let app = released_app(native_info(
+            NativeState::Ready,
+            vec![
+                native_cert("a", "Matriz e-CNPJ", true, true),
+                native_cert("b", "Filial e-CNPJ", true, false),
+                native_cert("c", "Contador e-CPF", false, false),
+            ],
+        ));
+        let s = Lang::PtBr.strings();
+        let page = app.released(Instant::now());
+        assert_eq!(page.address, "sinete.example.com");
+        assert_eq!(page.organization.as_deref(), Some("Org"));
+        assert_eq!(page.person.as_deref(), Some("Conectado como Ana Lima"));
+        assert_eq!(page.computer.0, s.native_state_ready);
+        let lines: Vec<_> = page
+            .certificates
+            .iter()
+            .map(|c| (c.label.as_str(), c.expires.as_str()))
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                ("Matriz e-CNPJ", "válido até 31/12/2026"),
+                ("Filial e-CNPJ", "válido até 31/12/2026"),
+                ("Contador e-CPF", "válido até 31/12/2026"),
+            ]
+        );
+        let statuses: Vec<_> = page
+            .certificates
+            .iter()
+            .filter_map(|c| c.status.as_ref().map(|(text, _)| text.as_str()))
+            .collect();
+        assert_eq!(
+            statuses,
+            [
+                s.native_cert_installed,
+                s.native_cert_installing,
+                s.native_cert_confirm
+            ]
+        );
+        assert!(page.empty.is_none());
+        let _ = app.view();
+        // The same page in the other languages, and without certificates.
+        for lang in Lang::ALL {
+            let mut app = released_app(native_info(NativeState::Ready, Vec::new()));
+            let _ = app.update(Message::SetLanguage(lang));
+            let page = app.released(Instant::now());
+            assert_eq!(page.empty, Some(lang.strings().native_certs_none));
+            let _ = app.view();
+        }
+    }
+
+    #[test]
+    fn screen_waiting_revoked_provider_missing() {
+        let s = Lang::PtBr.strings();
+        // Waiting for an administrator: no list, a line that says so.
+        let app = released_app(native_info(NativeState::NotReleased, Vec::new()));
+        let page = app.released(Instant::now());
+        assert_eq!(page.computer.0, s.native_state_waiting);
+        assert_eq!(page.hint, Some(s.native_waiting_hint));
+        assert!(!page.lists_certificates);
+        let _ = app.view();
+        // The Sinete cannot be reached: what is installed stays on the list.
+        let app = released_app(native_info(
+            NativeState::Unreachable,
+            vec![native_cert("a", "Matriz e-CNPJ", true, true)],
+        ));
+        let page = app.released(Instant::now());
+        assert_eq!(page.computer.0, s.native_state_unreachable);
+        assert_eq!(page.hint, Some(s.native_unreachable_hint));
+        assert_eq!(page.certificates.len(), 1);
+        // Native use off: nothing is listed.
+        let app = released_app(native_info(NativeState::Off, Vec::new()));
+        assert_eq!(app.released(Instant::now()).hint, Some(s.native_off_hint));
+        // Revoked: the certificates are gone and the person can pair again.
+        let mut app = released_app(native_info(
+            NativeState::Ready,
+            vec![native_cert("a", "Matriz e-CNPJ", true, true)],
+        ));
+        let _ = app.update(ended(SessionEndReason::Invalid));
+        assert!(app.session.is_none() && app.native.is_none());
+        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(app.ended_text(), Some(s.ended_invalid));
+        assert!(s.ended_invalid.contains("certificados"));
+        let _ = app.view();
+    }
+
+    /// An agent whose sign-out empties a real native engine before it
+    /// answers, as the live handler does.
+    struct SigningOut {
+        native: Arc<sinete_agent::native::Native>,
+    }
+
+    impl AgentClient for SigningOut {
+        fn call(&self, request: Request) -> CallFuture {
+            let native = Arc::clone(&self.native);
+            Box::pin(async move {
+                match request {
+                    Request::SignOut => {
+                        let _ = native.end();
+                        Ok(Response::Ack)
+                    }
+                    _ => Ok(Response::Error(ErrorInfo::new(ErrorCode::Internal, "no"))),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn sign_out_removes_certificates_then_shows_sign_in() {
+        use sinete_agent::native::{Certificate, MemoryInstaller, Native};
+        let held = |id: &str| Certificate {
+            id: id.into(),
+            label: id.into(),
+            not_after: 1_798_718_400,
+            chain: vec![vec![1]],
+        };
+        let installer = Arc::new(MemoryInstaller::holding(vec![held("a"), held("b")]));
+        let dir = std::env::temp_dir().join(format!("sinete-ui-signout-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (events, _keep) = tokio::sync::broadcast::channel(8);
+        let native = Native::new(installer.clone(), &dir, events);
+        let client = SigningOut { native };
+
+        let mut app = released_app(native_info(
+            NativeState::Ready,
+            vec![
+                native_cert("a", "A", true, true),
+                native_cert("b", "B", true, true),
+            ],
+        ));
+        assert_eq!(installer.ids(), ["a", "b"]);
+        let answer = client.call(Request::SignOut).await;
+        // The system's store is empty before the app shows anything else.
+        assert!(installer.ids().is_empty());
+        let _ = app.update(Message::Replied(Call::SignOut, answer));
+        assert!(app.session.is_none() && app.native.is_none());
+        assert_eq!(app.screen, Screen::Login);
+        assert_eq!(app.ended, Some(SessionEndReason::SignedOut));
+        let _ = app.view();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn confirm_request(id: u64, program: Option<&str>) -> ConfirmRequest {
+        ConfirmRequest {
+            id: sinete_agent::ipc::protocol::ConfirmRequestId(id),
+            certificate: "Matriz e-CNPJ".into(),
+            program: program.map(|name| ProgramInfo {
+                name: name.into(),
+                path: format!("/usr/bin/{name}"),
+                publisher: Some("Acme".into()),
+            }),
+            window_secs: 600,
+        }
+    }
+
+    #[test]
+    fn the_confirmation_asks_with_the_program_and_the_certificate() {
+        let mut app = released_app(native_info(NativeState::Ready, Vec::new()));
+        let _ = app.update(event(Event::ConfirmUse(confirm_request(1, Some("chrome")))));
+        let _ = app.update(event(Event::ConfirmUse(confirm_request(2, None))));
+        // The first waits on screen; the second is queued.
+        assert_eq!(app.confirms.len(), 2);
+        let first = app.confirms[0].clone();
+        assert_eq!(
+            app.confirm_question(&first),
+            "Permitir que chrome use o certificado Matriz e-CNPJ pelos próximos 10 minutos?"
+        );
+        let second = app.confirms[1].clone();
+        assert_eq!(
+            app.confirm_question(&second),
+            crate::strings::fill_all(
+                Lang::PtBr.strings().confirm_question,
+                &[
+                    ("program", Lang::PtBr.strings().confirm_unknown_program),
+                    ("certificate", "Matriz e-CNPJ"),
+                    ("minutes", "10"),
+                ]
+            )
+        );
+        let _ = app.view();
+        // Answering takes the first off; the agent closing the second does too.
+        let _ = app.update(Message::AllowUse);
+        assert_eq!(app.confirms.len(), 1);
+        let _ = app.update(event(Event::ConfirmUseClosed {
+            request: sinete_agent::ipc::protocol::ConfirmRequestId(2),
+        }));
+        assert!(app.confirms.is_empty());
+        // Nothing is asked once the session ended.
+        let _ = app.update(ended(SessionEndReason::SignedOut));
+        let _ = app.update(event(Event::ConfirmUse(confirm_request(3, None))));
+        assert!(app.confirms.is_empty());
+    }
+
+    #[test]
+    fn a_name_that_looks_like_a_placeholder_is_shown_as_it_is() {
+        let app = app();
+        let mut request = confirm_request(1, Some("{certificate}"));
+        request.certificate = "{minutes}".into();
+        let question = app.confirm_question(&request);
+        assert!(question.contains("{certificate}") && question.contains("{minutes}"));
+    }
+
+    #[test]
+    fn nothing_on_the_released_page_is_a_secret() {
+        let app = released_app(native_info(
+            NativeState::Ready,
+            vec![native_cert("vault-cert-id-1", "Matriz", true, true)],
+        ));
+        let shown = app
+            .released(Instant::now())
+            .texts()
+            .join(" ")
+            .to_lowercase();
+        // The page has names and dates: no id, token, key or digest.
+        for word in [
+            "sat.",
+            "vault-cert-id-1",
+            "token",
+            "private",
+            "senha",
+            "password",
+        ] {
+            assert!(!shown.contains(word), "{word} in {shown}");
+        }
     }
 }

@@ -36,6 +36,7 @@ the version your SIEM uses.
 | `event.name` | OCSF class (uid) | `activity_id` | `status_id` | Specific fields |
 |---|---|---|---|---|
 | `sinete.certificate.used` | Authentication (3002) or Authorize Session (3003), see below | see below | 1 Success | see below |
+| `sinete.certificate.used_native` | Authorize Session (3003) | 1 Assign Privileges | 1 Success | `user.uid` = actor, `device.uid` = `device`, `unmapped.scheme`, `unmapped.digest_sha256`; no `dst_endpoint`: the native path never learns a host |
 | `sinete.policy.denied` | same class as `sinete.certificate.used` | see below | 2 Failure | `status_detail` = `sinete.event.reason`; `severity_id` 3 (Medium) |
 | `sinete.session.opened` (`phase = opened`) | Network Activity (4001) | 1 Open | 1 | `dst_endpoint.hostname` = `host`, `app_name` = `app` |
 | `sinete.session.opened` (`phase = closed`), `sinete.session.closed` | Network Activity (4001) | 2 Close | 1 | `traffic.packets`/`unmapped.requests` = `requests` |
