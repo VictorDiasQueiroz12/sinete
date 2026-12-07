@@ -57,4 +57,4 @@ tokio = { workspace = true, features = ["rt", "net"] }
 rcgen.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
-tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "macros", "time"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "io-util", "macros", "sync", "time"] }
