@@ -7,6 +7,7 @@ use hyper::body::Incoming;
 use sinete_packs::apps::{AppError, Application};
 
 use super::block::BlockReason;
+use super::meter::OutcomeWrites;
 use super::response;
 use super::response::ProxyBody;
 use super::server::{Client, Proxy};
@@ -120,6 +121,7 @@ pub(super) async fn handle_connect(
         asks: tokio::sync::Mutex::new(None),
         allowed: tokio::sync::Mutex::new(verified.allowed),
         recording: None,
+        outcomes: OutcomeWrites::default(),
     };
     tokio::spawn(async move {
         match hyper::upgrade::on(req).await {

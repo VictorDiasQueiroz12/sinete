@@ -16,12 +16,16 @@ use tokio_rustls::TlsAcceptor;
 
 use super::block::{BlockPage, BlockReason};
 use super::chooser::ChoiceKey;
+use super::meter::OutcomeWrites;
 use super::request;
 use super::resolve::ClientCertificate;
 use super::response::ProxyBody;
 use super::server::{HEADER_READ_TIMEOUT, State};
 use crate::recorder::{self, SessionInfo, SessionRecorder, SessionSummary};
 use crate::signer::{AllowedCertificate, SigningContext};
+/// Longest the tunnel waits for outcome writes before it records its close.
+const OUTCOME_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Serves the one leaf certificate of a tunnel, and refuses a client hello
 /// whose SNI names another host.
 struct TunnelCert {
@@ -61,6 +65,8 @@ pub(super) struct Tunnel {
     pub(super) allowed: tokio::sync::Mutex<Option<Vec<AllowedCertificate>>>,
     /// The session's recording; `None` if it could not be opened.
     pub(super) recording: Option<Arc<dyn SessionRecorder>>,
+    /// Exchange outcome writes still running; awaited before the close.
+    pub(super) outcomes: OutcomeWrites,
 }
 impl Tunnel {
     pub(super) fn choice_key(&self) -> ChoiceKey {
@@ -177,6 +183,13 @@ pub(super) async fn run_tunnel(
         .header_read_timeout(HEADER_READ_TIMEOUT);
     let served = builder.serve_connection(TokioIo::new(tls), service).await;
     if let Some(recording) = &tunnel.recording {
+        // Every exchange outcome goes into the ledger before the close.
+        if tokio::time::timeout(OUTCOME_DRAIN_TIMEOUT, tunnel.outcomes.drained())
+            .await
+            .is_err()
+        {
+            tracing::warn!(app = %tunnel.app.id, "exchange outcomes still pending at close");
+        }
         let summary = SessionSummary {
             requests: tunnel.next_sequence.load(Ordering::Relaxed),
         };

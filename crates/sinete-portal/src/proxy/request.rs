@@ -270,7 +270,13 @@ pub(super) async fn handle_request(
     };
     let (mut parts, body) = response.into_parts();
     strip_hop_by_hop(&mut parts.headers);
-    let body = ResponseMeter::new(body, Arc::clone(recording), exchange, parts.status.as_u16());
+    let body = ResponseMeter::new(
+        body,
+        Arc::clone(recording),
+        exchange,
+        parts.status.as_u16(),
+        tunnel.outcomes.clone(),
+    );
     Response::from_parts(parts, body.boxed())
 }
 

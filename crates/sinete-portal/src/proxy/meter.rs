@@ -13,12 +13,13 @@
 
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Instant;
 
 use bytes::Bytes;
 use hyper::body::{Body, Frame, SizeHint};
+use tokio::sync::Notify;
 
 use crate::recorder::{self, ExchangeRecord, SessionId, SessionRecorder};
 
@@ -129,27 +130,66 @@ where
     }
 }
 
+/// The outcome writes of one tunnel that are still running. The tunnel waits
+/// for them before it records its own close, so the ledger shows every
+/// exchange outcome before the session `closed` event.
+#[derive(Clone, Debug, Default)]
+pub(super) struct OutcomeWrites(Arc<OutcomeInner>);
+
+#[derive(Debug, Default)]
+struct OutcomeInner {
+    running: AtomicUsize,
+    idle: Notify,
+}
+
+impl OutcomeWrites {
+    fn started(&self) {
+        self.0.running.fetch_add(1, Ordering::SeqCst);
+    }
+
+    fn finished(&self) {
+        if self.0.running.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+
+    /// Waits until every write started so far has ended.
+    pub(super) async fn drained(&self) {
+        loop {
+            let notified = self.0.idle.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.0.running.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 struct Pending {
     recorder: Arc<dyn SessionRecorder>,
     exchange: Exchange,
     status: u16,
+    writes: OutcomeWrites,
 }
 
 /// Streams a response body unchanged, counts it, and records the exchange's
 /// outcome once the body is done.
-pub(super) struct ResponseMeter<B> {
+pub(super) struct ResponseMeter<B: Body> {
     inner: B,
     total: u64,
     pending: Option<Pending>,
 }
 
-impl<B> ResponseMeter<B> {
+impl<B: Body> ResponseMeter<B> {
     /// Meters `inner`, the response with `status` to `exchange`.
     pub(super) fn new(
         inner: B,
         recorder: Arc<dyn SessionRecorder>,
         exchange: Exchange,
         status: u16,
+        writes: OutcomeWrites,
     ) -> Self {
         Self {
             inner,
@@ -158,6 +198,7 @@ impl<B> ResponseMeter<B> {
                 recorder,
                 exchange,
                 status,
+                writes,
             }),
         }
     }
@@ -170,11 +211,14 @@ impl<B> ResponseMeter<B> {
             .exchange
             .outcome(pending.status, self.total, complete);
         let recorder = pending.recorder;
+        let writes = pending.writes;
         if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            writes.started();
             handle.spawn(async move {
                 if let Err(e) = recorder.record_exchange(record).await {
                     tracing::error!(error = %e, "exchange outcome not recorded");
                 }
+                writes.finished();
             });
         } else {
             tracing::error!("exchange outcome not recorded: no runtime");
@@ -226,10 +270,12 @@ where
     }
 }
 
-impl<B> Drop for ResponseMeter<B> {
+impl<B: Body> Drop for ResponseMeter<B> {
     fn drop(&mut self) {
-        // Ended without being read to the end: record what went through.
-        self.finish(false);
+        // A body that was already at its end (HEAD, 204, 304) was complete
+        // from the start; any other ended without being read to the end.
+        let complete = self.inner.is_end_stream();
+        self.finish(complete);
     }
 }
 
@@ -304,6 +350,7 @@ mod tests {
             s,
             exchange,
             201,
+            OutcomeWrites::default(),
         );
         let out = meter.collect().await.unwrap().to_bytes();
         assert_eq!(&out[..], b"hello wonderful world");
@@ -321,10 +368,66 @@ mod tests {
             s,
             exchange,
             200,
+            OutcomeWrites::default(),
         ));
         let e = wait_for_exchange(&recorder).await;
         assert!(!e.complete);
         assert_eq!(e.response_bytes, 0);
         assert_eq!(recorder.exchanges().len(), 1);
+    }
+
+    /// A body that is at its end from the start, like a 204 or a HEAD reply.
+    struct Empty;
+
+    impl Body for Empty {
+        type Data = Bytes;
+        type Error = std::convert::Infallible;
+
+        fn poll_frame(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+            Poll::Ready(None)
+        }
+
+        fn is_end_stream(&self) -> bool {
+            true
+        }
+    }
+
+    #[tokio::test]
+    async fn an_empty_body_is_recorded_as_complete_even_if_never_polled() {
+        let (recorder, s, exchange) = session().await;
+        // hyper does not poll a body that says it is at its end (204, 304,
+        // HEAD): it just drops it.
+        drop(ResponseMeter::new(
+            Empty,
+            s,
+            exchange,
+            204,
+            OutcomeWrites::default(),
+        ));
+        let e = wait_for_exchange(&recorder).await;
+        assert_eq!((e.status, e.response_bytes), (204, 0));
+        assert!(e.complete);
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_writes_orders_the_outcome_before_what_follows() {
+        let (recorder, s, exchange) = session().await;
+        let writes = OutcomeWrites::default();
+        drop(ResponseMeter::new(
+            chunks(&[b"x"]),
+            s,
+            exchange,
+            200,
+            writes.clone(),
+        ));
+        // No yield between the drop and the wait: only the tracker, not
+        // scheduling luck, makes the outcome visible.
+        writes.drained().await;
+        assert_eq!(recorder.exchanges().len(), 1);
+        // Nothing running: returns at once.
+        writes.drained().await;
     }
 }
