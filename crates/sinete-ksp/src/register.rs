@@ -8,6 +8,7 @@
 //! sequence that works.
 #![allow(unsafe_code)]
 
+use std::ffi::c_void;
 use std::ptr;
 
 use thiserror::Error;
@@ -55,35 +56,63 @@ struct ProviderReg {
     kernel_mode: *mut ImageReg,
 }
 
-#[link(name = "bcrypt")]
+#[link(name = "kernel32")]
 unsafe extern "system" {
-    fn BCryptRegisterProvider(
-        provider: *const u16,
-        flags: u32,
-        registration: *const ProviderReg,
-    ) -> i32;
-    fn BCryptUnregisterProvider(provider: *const u16) -> i32;
-    fn BCryptAddContextFunctionProvider(
-        table: u32,
-        context: *const u16,
-        interface: u32,
-        function: *const u16,
-        provider: *const u16,
-        position: u32,
-    ) -> i32;
-    fn BCryptRemoveContextFunctionProvider(
-        table: u32,
-        context: *const u16,
-        interface: u32,
-        function: *const u16,
-        provider: *const u16,
-    ) -> i32;
+    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
+}
+
+type RegisterFn = unsafe extern "system" fn(*const u16, u32, *const ProviderReg) -> i32;
+type UnregisterFn = unsafe extern "system" fn(*const u16) -> i32;
+type AddFn = unsafe extern "system" fn(u32, *const u16, u32, *const u16, *const u16, u32) -> i32;
+type RemoveFn = unsafe extern "system" fn(u32, *const u16, u32, *const u16, *const u16) -> i32;
+
+/// The registration functions. They are not in the import library of
+/// `bcrypt.dll` that the linker has, so they are looked up by name.
+struct Bcrypt {
+    register: RegisterFn,
+    unregister: UnregisterFn,
+    add: AddFn,
+    remove: RemoveFn,
+}
+
+impl Bcrypt {
+    fn load() -> Option<Self> {
+        let library = ffi::wide("bcrypt.dll");
+        // SAFETY: `library` is NUL-terminated; a null result is handled.
+        let module = unsafe { LoadLibraryW(library.as_ptr()) };
+        if module.is_null() {
+            return None;
+        }
+        let find = |name: &'static [u8]| -> Option<*mut c_void> {
+            // SAFETY: `module` is a loaded module and `name` is NUL-terminated.
+            let found = unsafe { GetProcAddress(module, name.as_ptr()) };
+            (!found.is_null()).then_some(found)
+        };
+        let register = find(b"BCryptRegisterProvider\0")?;
+        let unregister = find(b"BCryptUnregisterProvider\0")?;
+        let add = find(b"BCryptAddContextFunctionProvider\0")?;
+        let remove = find(b"BCryptRemoveContextFunctionProvider\0")?;
+        // SAFETY: each address is the exported function of that name, whose
+        // signature in `bcrypt.h` is the one of the type it is cast to.
+        unsafe {
+            Some(Self {
+                register: std::mem::transmute::<*mut c_void, RegisterFn>(register),
+                unregister: std::mem::transmute::<*mut c_void, UnregisterFn>(unregister),
+                add: std::mem::transmute::<*mut c_void, AddFn>(add),
+                remove: std::mem::transmute::<*mut c_void, RemoveFn>(remove),
+            })
+        }
+    }
 }
 
 /// Why registration or its undoing failed, with the `NTSTATUS`.
 #[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RegisterError {
+    /// `bcrypt.dll` does not export the registration functions.
+    #[error("the registration functions are not available")]
+    Unavailable,
     /// `BCryptRegisterProvider` failed.
     #[error("registering the provider failed: {0:#010x}")]
     Register(u32),
@@ -108,6 +137,7 @@ fn code(status: i32) -> u32 {
 ///
 /// [`RegisterError`] with the status the system returned.
 pub fn register_provider() -> Result<(), RegisterError> {
+    let bcrypt = Bcrypt::load().ok_or(RegisterError::Unavailable)?;
     let name = ffi::wide(PROVIDER_NAME);
     let mut image_name = ffi::wide(PROVIDER_IMAGE);
     let mut function = ffi::wide(KEY_STORAGE);
@@ -134,14 +164,14 @@ pub fn register_provider() -> Result<(), RegisterError> {
     // structures above, which hold only pointers to the buffers declared
     // before them and outlive the call.
     let status =
-        unsafe { BCryptRegisterProvider(name.as_ptr(), CRYPT_OVERWRITE, &raw const registration) };
+        unsafe { (bcrypt.register)(name.as_ptr(), CRYPT_OVERWRITE, &raw const registration) };
     if status != 0 {
         return Err(RegisterError::Register(code(status)));
     }
     // SAFETY: all strings are NUL-terminated and live through the call; a
     // null context is the default one.
     let status = unsafe {
-        BCryptAddContextFunctionProvider(
+        (bcrypt.add)(
             CRYPT_LOCAL,
             ptr::null(),
             NCRYPT_KEY_STORAGE_INTERFACE,
@@ -163,13 +193,14 @@ pub fn register_provider() -> Result<(), RegisterError> {
 ///
 /// [`RegisterError::Unregister`] if the system refuses.
 pub fn unregister_provider() -> Result<(), RegisterError> {
+    let bcrypt = Bcrypt::load().ok_or(RegisterError::Unavailable)?;
     let name = ffi::wide(PROVIDER_NAME);
     let function = ffi::wide(KEY_STORAGE);
     // SAFETY: all strings are NUL-terminated and live through the call. A
     // failure here (the function was never added) does not stop the
     // unregistration.
     unsafe {
-        BCryptRemoveContextFunctionProvider(
+        (bcrypt.remove)(
             CRYPT_LOCAL,
             ptr::null(),
             NCRYPT_KEY_STORAGE_INTERFACE,
@@ -178,7 +209,7 @@ pub fn unregister_provider() -> Result<(), RegisterError> {
         );
     }
     // SAFETY: `name` is NUL-terminated and lives through the call.
-    let status = unsafe { BCryptUnregisterProvider(name.as_ptr()) };
+    let status = unsafe { (bcrypt.unregister)(name.as_ptr()) };
     // `STATUS_NOT_FOUND` (0xc0000225): nothing to remove.
     if status != 0 && code(status) != 0xc000_0225 {
         return Err(RegisterError::Unregister(code(status)));
