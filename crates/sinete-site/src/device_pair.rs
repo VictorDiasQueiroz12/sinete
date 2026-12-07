@@ -36,6 +36,8 @@ pub(crate) fn routes() -> Router<Arc<Console>> {
 
 const NOTICE_APPROVED: &str = "Pareamento autorizado. Volte ao agente para concluir.";
 const NOTICE_REVOKED: &str = "Acesso do dispositivo revogado.";
+const NOTICE_REVOKED_OWN: &str =
+    "Seu acesso a este computador foi encerrado. Só um administrador o revoga para todos.";
 const NOTICE_RELEASED: &str = "Computador liberado. Ele já pode abrir o portal.";
 const NOTICE_INVALID: &str = "Código inválido ou expirado.";
 
@@ -48,6 +50,7 @@ fn page_notice(query: Option<&str>) -> Option<&'static str> {
         match (&*name, &*value) {
             ("notice", "approved") => notice = Some(NOTICE_APPROVED),
             ("notice", "revoked") => notice = Some(NOTICE_REVOKED),
+            ("notice", "revoked_own") => notice = Some(NOTICE_REVOKED_OWN),
             ("notice", "released") => notice = Some(NOTICE_RELEASED),
             ("notice", "invalid") => notice = Some(NOTICE_INVALID),
             _ => {}
@@ -259,6 +262,10 @@ mod tests {
     fn the_page_query_carries_a_notice_and_never_a_code() {
         assert_eq!(page_notice(Some("notice=approved")), Some(NOTICE_APPROVED));
         assert_eq!(page_notice(Some("notice=revoked")), Some(NOTICE_REVOKED));
+        assert_eq!(
+            page_notice(Some("notice=revoked_own")),
+            Some(NOTICE_REVOKED_OWN)
+        );
         assert_eq!(page_notice(Some("notice=released")), Some(NOTICE_RELEASED));
         assert_eq!(page_notice(Some("notice=invalid")), Some(NOTICE_INVALID));
         assert_eq!(page_notice(Some("notice=other")), None);

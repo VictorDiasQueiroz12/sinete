@@ -138,6 +138,7 @@ fn load_agent(config: &CustodyConfig) -> io::Result<Option<AgentState>> {
         ca: DeviceCa::load(
             &agent.device_ca_cert,
             &agent.device_ca_key,
+            agent.device_ca_key_group_readable,
             time::OffsetDateTime::now_utc(),
         )
         .map_err(|error| invalid(&error))?,

@@ -220,6 +220,7 @@ mod tests {
             portal_url: "https://portal.example.test/".to_owned(),
             device_ca_cert: "/nonexistent/device-ca.crt".into(),
             device_ca_key: "/nonexistent/device-ca.key".into(),
+            device_ca_key_group_readable: false,
         };
         // A file that is missing, and a path that is not a file.
         let missing = config("/nonexistent/edge-ca.crt", "/nonexistent/portal-ca.crt");

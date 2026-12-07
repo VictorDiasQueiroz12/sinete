@@ -1275,8 +1275,8 @@ try {
   check(revoking?.session_id, 'the paired computer is listed with a revoke form');
   const revocation = await member.send('/devices', { method: 'POST', form: revoking });
   status(revocation, 303, 'the operator revokes the computer');
-  same(revocation.headers.location, '/devices?notice=revoked', 'the revocation redirects with a fixed notice');
-  check((await member.send(revocation.headers.location)).body.includes('Acesso do dispositivo revogado.'), 'the page words the revocation');
+  same(revocation.headers.location, '/devices?notice=revoked_own', 'the revocation redirects with a fixed notice');
+  check((await member.send(revocation.headers.location)).body.includes('Seu acesso a este computador foi encerrado.'), 'the page words the revocation');
   same(sql('SELECT count(*) FROM custody.agent_sessions WHERE device_id = ' + quote(revokedDevice) + ' AND revoked_at IS NULL'), '0',
     'no session of the computer remains active');
   relay.release();

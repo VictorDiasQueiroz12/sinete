@@ -15,6 +15,7 @@
 //! The handlers are ports of the console's (`sinete-site`, `oidc_routes.rs` and
 //! `http.rs`). The gateway does not route to them yet.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -64,6 +65,9 @@ const MAX_INTERNAL_BODY: usize = 4 * 1024;
 const AUTH_WINDOW: Duration = Duration::from_secs(60);
 /// Requests of the budget per window, per process.
 const AUTH_REQUESTS: u16 = 120;
+/// Most client keys a [`KeyedBudget`] tracks at once. Past it, a new key shares
+/// one overflow window, so memory stays bounded whoever sends the keys.
+const MAX_BUDGET_KEYS: usize = 4096;
 /// Time between attempts to build the OIDC client until one succeeds.
 const SETUP_RETRY: Duration = Duration::from_secs(30);
 
@@ -92,6 +96,13 @@ impl AuthBudget {
         }
     }
 
+    fn started_at(now: Instant) -> Self {
+        Self {
+            started: now,
+            remaining: AUTH_REQUESTS,
+        }
+    }
+
     pub(super) fn take(&mut self, now: Instant) -> bool {
         if now.duration_since(self.started) >= AUTH_WINDOW {
             self.started = now;
@@ -102,6 +113,52 @@ impl AuthBudget {
         };
         self.remaining = remaining;
         true
+    }
+}
+
+/// One [`AuthBudget`] window per client key (an address, a session hash, a
+/// device id), so that one client spending its requests does not take another's.
+///
+/// At most [`MAX_BUDGET_KEYS`] keys are tracked. When the map is full, windows
+/// that have ended are dropped; if it is still full, a key not yet tracked
+/// shares one overflow window with every other such key, so a flood of new keys
+/// can slow other new keys but never grows memory and never touches a tracked
+/// client.
+pub(super) struct KeyedBudget {
+    windows: HashMap<Vec<u8>, AuthBudget>,
+    overflow: AuthBudget,
+}
+
+impl KeyedBudget {
+    pub(super) fn new() -> Self {
+        Self {
+            windows: HashMap::new(),
+            overflow: AuthBudget::new(),
+        }
+    }
+
+    /// Takes one request from the window of `key`.
+    pub(super) fn take(&mut self, key: &[u8], now: Instant) -> bool {
+        if !self.windows.contains_key(key) {
+            if self.windows.len() >= MAX_BUDGET_KEYS {
+                self.windows
+                    .retain(|_, window| now.duration_since(window.started) < AUTH_WINDOW);
+            }
+            if self.windows.len() >= MAX_BUDGET_KEYS {
+                return self.overflow.take(now);
+            }
+            self.windows
+                .insert(key.to_vec(), AuthBudget::started_at(now));
+        }
+        self.windows
+            .get_mut(key)
+            .is_some_and(|window| window.take(now))
+    }
+
+    /// How many keys are tracked.
+    #[cfg(test)]
+    fn tracked(&self) -> usize {
+        self.windows.len()
     }
 }
 
@@ -1214,6 +1271,46 @@ mod tests {
         }
         assert!(!budget.take(start));
         assert!(budget.take(start + AUTH_WINDOW));
+    }
+
+    #[test]
+    fn a_keyed_budget_keeps_one_window_per_client() {
+        let mut budget = KeyedBudget::new();
+        let now = Instant::now();
+        for _ in 0..AUTH_REQUESTS {
+            assert!(budget.take(b"203.0.113.1", now));
+        }
+        assert!(
+            !budget.take(b"203.0.113.1", now),
+            "the first client is spent"
+        );
+        assert!(budget.take(b"203.0.113.2", now), "another client is not");
+        assert!(
+            budget.take(b"203.0.113.1", now + AUTH_WINDOW),
+            "the window renews"
+        );
+    }
+
+    #[test]
+    fn a_keyed_budget_tracks_a_bounded_number_of_keys() {
+        let mut budget = KeyedBudget::new();
+        let now = Instant::now();
+        for index in 0..MAX_BUDGET_KEYS + 500 {
+            let _ = budget.take(&index.to_be_bytes(), now);
+        }
+        assert_eq!(budget.tracked(), MAX_BUDGET_KEYS);
+        // A tracked client keeps its own window while the map is full.
+        assert!(budget.take(&0_usize.to_be_bytes(), now));
+        // Keys the map has no room for share the overflow window, which runs out.
+        let mut refused = false;
+        for _ in 0..=AUTH_REQUESTS {
+            refused |= !budget.take(b"late arrival", now);
+        }
+        assert!(refused);
+        assert_eq!(budget.tracked(), MAX_BUDGET_KEYS);
+        // Once the windows end, room is made and new keys are tracked again.
+        assert!(budget.take(b"late arrival", now + AUTH_WINDOW));
+        assert!(budget.tracked() < MAX_BUDGET_KEYS);
     }
 
     #[tokio::test]

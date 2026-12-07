@@ -659,7 +659,7 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
     );
     let revoked = form(&h, &app, &person.cookie, &revoke).await;
     assert_eq!(revoked.status, StatusCode::SEE_OTHER);
-    assert_eq!(location(&revoked), format!("{DEVICES}?notice=revoked"));
+    assert_eq!(location(&revoked), format!("{DEVICES}?notice=revoked_own"));
     assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_none());
     form(&h, &app, &person.cookie, &revoke).await;
     assert_eq!(device_events(&h, "console.device.revoked").await, 1);
@@ -950,7 +950,7 @@ async fn revoking_touches_only_the_signed_in_persons_devices(pool: PgPool) {
         dev("PC-1")
     );
     let reply = form(&h, &app, &second.cookie, &revoke).await;
-    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
     assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_some());
     assert_eq!(device_events(&h, "console.device.revoked").await, 0);
 
@@ -2197,4 +2197,375 @@ async fn discovery_is_public_static_and_cached(pool: PgPool) {
             .status,
         StatusCode::NOT_FOUND
     );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_administrator_with_a_lapsed_lease_cannot_revoke_and_is_told_to_confirm_again(
+    pool: PgPool,
+) {
+    // Privileged access needs MFA here, so a lapsed lease can be renewed.
+    let h = Harness::new_with(pool, true, "verified_mfa").await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let lapsed = h
+        .seed(&Seed {
+            session_role: Held::Admin,
+            link_role: Held::Admin,
+            lease: "-1 minute",
+            ..Seed::new()
+        })
+        .await;
+    let token = pair(&h, &app, &person, "PC-1").await;
+
+    for action in ["revoke", "release"] {
+        let reply = device_form(&h, &app, &lapsed, action, "PC-1").await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{action}");
+        assert!(
+            reply.body.contains("Confirm your identity again"),
+            "{action}"
+        );
+        assert!(reply.headers.get(header::LOCATION).is_none(), "{action}");
+    }
+    // Nothing was revoked, not even as the lapsed administrator's own access.
+    assert_eq!(device_row(&h, "PC-1").await, (true, false));
+    assert!(
+        agent(&h.vault, &token_hash(&token), &dev("PC-1"))
+            .await
+            .is_some()
+    );
+    assert_eq!(device_events(&h, "console.device.revoked").await, 0);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_non_administrator_revokes_only_their_own_device_and_the_notice_says_so(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let owner = h.seed(&Seed::new()).await;
+    let other = h.seed(&Seed::new()).await;
+    let token = pair(&h, &app, &owner, "PC-1").await;
+    let hash = token_hash(&token);
+
+    // Someone else's device: refused, nothing changes, nothing is recorded.
+    let reply = device_form(&h, &app, &other, "revoke", "PC-1").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_some());
+    assert_eq!(device_events(&h, "console.device.revoked").await, 0);
+
+    // Their own: it ends their access, says "own", and leaves the device
+    // record alone, because only an administrator ends it for everyone.
+    let reply = device_form(&h, &app, &owner, "revoke", "PC-1").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(location(&reply), format!("{DEVICES}?notice=revoked_own"));
+    assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_none());
+    assert_eq!(device_row(&h, "PC-1").await, (true, false));
+    assert_eq!(device_events(&h, "console.device.revoked").await, 1);
+}
+
+/// A machine request through the gateway that names the address it saw.
+async fn machine_from(h: &Harness, app: &Replica, path: &str, address: &str) -> Reply {
+    app.send(call(
+        "POST",
+        path,
+        Some(&h.gateway),
+        &[("x-sinete-client-address", address)],
+        "{}",
+    ))
+    .await
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn one_address_spending_a_machine_budget_does_not_block_another(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    for path in [START, TOKEN, PORTALS] {
+        for _ in 0..120 {
+            let reply = machine_from(&h, &app, path, "203.0.113.1").await;
+            assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        }
+        let reply = machine_from(&h, &app, path, "203.0.113.1").await;
+        assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        // Another client, and one that names no address, are not affected.
+        let other = machine_from(&h, &app, path, "203.0.113.2").await;
+        assert_ne!(other.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        let unnamed = app
+            .send(call("POST", path, Some(&h.gateway), &[], "{}"))
+            .await;
+        assert_ne!(unnamed.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+    }
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn anonymous_form_traffic_cannot_exhaust_a_sessions_budget(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let other = h.seed(&Seed::new()).await;
+    let admin = administrator(&h).await;
+    pair(&h, &app, &person, "PC-1").await;
+
+    // Anyone can send the public origin and no cookie, or a cookie nobody
+    // holds: that spends the budget of their address, not of any session.
+    let unknown = format!("{SESSION_COOKIE}={}", new_proof().unwrap().expose_secret());
+    let flood = |cookie: Option<&str>| {
+        let mut headers = vec![
+            ("origin", ORIGIN),
+            ("sec-fetch-site", "same-origin"),
+            ("content-type", FORM),
+        ];
+        headers.extend(cookie.map(|cookie| ("cookie", cookie)));
+        app.send(call(
+            "POST",
+            DEVICES,
+            Some(&h.gateway),
+            &headers,
+            "action=review",
+        ))
+    };
+    for _ in 0..120 {
+        assert_ne!(flood(None).await.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    assert_eq!(flood(None).await.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        flood(Some(&unknown)).await.status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "a cookie nobody holds gets no key of its own"
+    );
+
+    // The administrator's revoke still goes through, and so does another
+    // person's form.
+    let reply = device_form(&h, &app, &admin, "revoke", "PC-1").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(location(&reply), format!("{DEVICES}?notice=revoked"));
+    assert_eq!(device_row(&h, "PC-1").await, (true, true));
+    let reply = form(
+        &h,
+        &app,
+        &other.cookie,
+        &format!("action=review&session_id={}", other.id),
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+
+    // One session spending its own budget does not block another's.
+    let spender = h.seed(&Seed::new()).await;
+    let cookie = format!("{SESSION_COOKIE}={}", spender.cookie);
+    for _ in 0..120 {
+        let reply = app
+            .send(call(
+                "POST",
+                DEVICES,
+                Some(&h.gateway),
+                &[
+                    ("origin", ORIGIN),
+                    ("sec-fetch-site", "same-origin"),
+                    ("cookie", cookie.as_str()),
+                ],
+                "",
+            ))
+            .await;
+        assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    }
+    let reply = form(&h, &app, &spender.cookie, "").await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    let reply = form(
+        &h,
+        &app,
+        &admin.cookie,
+        &format!("action=review&session_id={}", admin.id),
+    )
+    .await;
+    assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_portal_list_has_a_budget_per_device(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let first = pair(&h, &app, &person, "PC-1").await;
+    let second = pair(&h, &app, &person, "PC-2").await;
+
+    // Each request names a different address, so only the device's budget runs
+    // out; a wrong token never reaches it.
+    let ask = |device: &str, token: &str, address: String| {
+        let body = json!({"device_id": dev(device), "token": token});
+        app.send(call(
+            "POST",
+            PORTALS,
+            Some(&h.gateway),
+            &[
+                ("content-type", "application/json"),
+                ("x-sinete-client-address", address.as_str()),
+            ],
+            &body.to_string(),
+        ))
+    };
+    for index in 0..120 {
+        let reply = ask("PC-1", &first, format!("198.51.100.{index}")).await;
+        assert_eq!(reply.status, StatusCode::OK, "{index}");
+    }
+    let reply = ask("PC-1", &first, "198.51.100.200".to_owned()).await;
+    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(reply.headers[header::RETRY_AFTER], "60");
+    // Another device is not affected, and a wrong token still answers 401.
+    let reply = ask("PC-2", &second, "198.51.100.201".to_owned()).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let reply = ask("PC-2", &first, "198.51.100.202".to_owned()).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn one_person_cannot_leave_more_than_five_computers_waiting(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let other = h.seed(&Seed::new()).await;
+    for index in 1..=5 {
+        pair_unreleased(&h, &app, &person, &format!("PC-{index}")).await;
+    }
+
+    // The sixth is refused with a reason, and nothing of it is kept: not the
+    // device, not the event, and the pairing stays unconfirmed.
+    let sixth = begin_pairing(&h, &app, "PC-6").await;
+    let reply = approve(&h, &app, &person, &sixth).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert!(reply.body.contains("Too many of your computers"));
+    assert_eq!(h.count("custody.devices").await, 5);
+    assert_eq!(device_events(&h, "console.device.approved").await, 5);
+    assert_eq!(
+        redeem(&h, &app, &sixth.id, &sixth.verifier).await.status,
+        StatusCode::ACCEPTED,
+        "the pairing was not bound to the session"
+    );
+
+    // A computer already waiting can be confirmed again at the limit.
+    let again = begin_pairing(&h, &app, "PC-1").await;
+    assert_eq!(
+        approve(&h, &app, &person, &again).await.status,
+        StatusCode::SEE_OTHER
+    );
+    // Another person has their own allowance.
+    pair_unreleased(&h, &app, &other, "PC-7").await;
+    // Releasing one makes room.
+    release(&h, "PC-2").await;
+    let reply = approve(&h, &app, &person, &sixth).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER);
+    assert_eq!(h.count("custody.devices").await, 7);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn confirming_an_old_computer_again_does_not_reorder_the_waiting_list(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let admin = administrator(&h).await;
+    for label in ["PC-1", "PC-2", "PC-3"] {
+        pair_unreleased(&h, &app, &person, label).await;
+    }
+    let waiting = || async {
+        let body = devices_reply(&h, &app, &admin.cookie).await.json();
+        body["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["device_id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let expected = vec![dev("PC-3"), dev("PC-2"), dev("PC-1")];
+    assert_eq!(waiting().await, expected, "newest first");
+
+    // The oldest computer is confirmed again: its confirmation time moves, its
+    // place does not.
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    assert_eq!(
+        approve(&h, &app, &person, &pairing).await.status,
+        StatusCode::SEE_OTHER
+    );
+    assert_eq!(waiting().await, expected);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_record_of_the_same_device_id_with_another_key_is_not_refreshed(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    pair_unreleased(&h, &app, &person, "PC-1").await;
+    // Make the stored record belong to another key.
+    sqlx::query("UPDATE custody.devices SET public_key_sha256 = $1, name = 'Original'")
+        .bind(&random32()[..])
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    let again = begin_pairing(&h, &app, "PC-1").await;
+    let reply = approve(&h, &app, &person, &again).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let name: String = sqlx::query_scalar("SELECT name FROM custody.devices")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(name, "Original", "the record was not refreshed");
+    assert_eq!(
+        redeem(&h, &app, &again.id, &again.verifier).await.status,
+        StatusCode::ACCEPTED,
+        "the pairing was not bound"
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn another_organizations_revocation_of_the_same_key_does_not_revoke_this_pairing(
+    pool: PgPool,
+) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let sha256 = digest(&SHA256, &computer("PC-1").1).as_ref().to_vec();
+
+    // Another organization holds a revoked record of the same key.
+    let organization = Uuid::now_v7();
+    let user = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO custody.console_organizations (id, name, origin)
+         VALUES ($1, 'Other', 'https://other.example.test')",
+    )
+    .bind(organization)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
+         VALUES ($1, $2, 'other', 'Other', FALSE)",
+    )
+    .bind(user)
+    .bind(organization)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO custody.devices
+            (organization_id, device_id, public_key_sha256, name, os, first_paired_by,
+             revoked_at, revoked_by)
+         VALUES ($1, $2, $3, 'Elsewhere', 'OS', $4, clock_timestamp(), $4)",
+    )
+    .bind(organization)
+    .bind(dev("PC-1"))
+    .bind(&sha256)
+    .bind(user)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    // The person confirms the code, then stops qualifying, so the token is not
+    // issued. The answer is "unknown", not "revoked": nothing here was revoked.
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    assert_eq!(
+        approve(&h, &app, &person, &pairing).await.status,
+        StatusCode::SEE_OTHER
+    );
+    sqlx::query("UPDATE custody.console_oidc_links SET last_oidc_admitted = FALSE")
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let reply = redeem(&h, &app, &pairing.id, &pairing.verifier).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }

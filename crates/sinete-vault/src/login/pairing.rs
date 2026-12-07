@@ -36,6 +36,10 @@ use super::{LoginError, devices, store};
 
 /// Prefix of an agent session token.
 pub(crate) const TOKEN_PREFIX: &str = "sat.";
+/// Most computers one person may have confirmed that nobody released or revoked
+/// yet. Past it a further confirmation is refused until an administrator
+/// releases or revokes one, so one account cannot fill the administrators' list.
+pub(crate) const MAX_WAITING_PER_USER: i64 = 5;
 /// The characters of a user code: no `0`, `1`, `I` or `O`.
 const PAIRING_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
@@ -54,6 +58,10 @@ pub(crate) enum PairingError {
     /// The device certificate could not be signed.
     #[error("could not issue the device certificate")]
     Certificate,
+    /// The person already has [`MAX_WAITING_PER_USER`] computers waiting for
+    /// release.
+    #[error("too many computers wait for release")]
+    TooManyWaiting,
     /// The login storage or the ledger refused the operation.
     #[error(transparent)]
     Login(#[from] LoginError),
@@ -285,11 +293,13 @@ pub(crate) async fn redeem(
     let issued = issue(&mut tx, pair_id, session, binding, token_hash.as_ref()).await?;
     let Some((device, user, organization, expires_at)) = issued else {
         // The pairing is gone, no longer qualifies, or its device was revoked.
-        return Ok(if devices::is_revoked(&mut tx, key.sha256()).await? {
-            Redeemed::Revoked
-        } else {
-            Redeemed::Unknown
-        });
+        return Ok(
+            if devices::is_revoked(&mut tx, session, key.sha256()).await? {
+                Redeemed::Revoked
+            } else {
+                Redeemed::Unknown
+            },
+        );
     };
     if device != key.id() {
         return Ok(Redeemed::Unknown);
@@ -416,7 +426,10 @@ pub(crate) async fn review(
 /// longer qualifies.
 ///
 /// # Errors
-/// [`PairingError::Input`] for a malformed code; storage and audit errors.
+/// [`PairingError::Input`] for a malformed code;
+/// [`PairingError::TooManyWaiting`] when the person already has
+/// [`MAX_WAITING_PER_USER`] other computers waiting for release (the caller
+/// must roll back); storage and audit errors.
 pub(crate) async fn approve(
     tx: &mut Transaction<'_, Postgres>,
     browser: Browser,
@@ -465,6 +478,8 @@ pub(crate) async fn approve(
     if key.id() != device {
         return Err(PairingError::Input);
     }
+    // Refusing here rolls the binding above back with the caller's transaction.
+    devices::require_room_to_wait(tx, browser.organization, browser.user, &device).await?;
     devices::record_pairing(
         tx,
         browser.organization,
@@ -531,6 +546,37 @@ pub(crate) async fn revoke(
         .await?;
     }
     Ok(())
+}
+
+/// Whether `device` is one of `user`'s own: the person has or had an agent
+/// session or an approved pairing for it, or confirmed its code first.
+///
+/// # Errors
+/// [`PairingError::Input`] for a malformed device id; storage errors.
+pub(crate) async fn owns_device(
+    tx: &mut Transaction<'_, Postgres>,
+    browser: Browser,
+    device: &str,
+) -> Result<bool, PairingError> {
+    if !valid_device_id(device) {
+        return Err(PairingError::Input);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM custody.agent_sessions AS a
+                        JOIN custody.console_sessions AS s ON s.id = a.session_id
+                        WHERE s.user_id = $1 AND a.device_id = $2)
+             OR EXISTS (SELECT 1 FROM custody.agent_pairings AS p
+                        JOIN custody.console_sessions AS s ON s.id = p.session_id
+                        WHERE s.user_id = $1 AND p.device_id = $2)
+             OR EXISTS (SELECT 1 FROM custody.devices AS d
+                        WHERE d.organization_id = $3 AND d.device_id = $2
+                          AND d.first_paired_by = $1)",
+    )
+    .bind(browser.user)
+    .bind(device)
+    .bind(browser.organization)
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 /// The devices of `user` under `registration`, as the console's page lists

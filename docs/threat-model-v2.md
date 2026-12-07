@@ -229,7 +229,7 @@ on that instance (Residual risk 2).
 | SSO provider | Log in to a tenant as any person it asserts, including admin under SSO-only assurance; during setup, whoever controls the configured issuer becomes the first admin | Quorum for changes; passkey enrolment needs the existing quorum (B7); MFA `acr` and `max_age` | Policy v1 exists (`docs/adr/0006-login.md`, from the code survey, not re-read beyond lines 12-22). B7 is new. T-sso-1, T-setup-1 |
 | Database or bucket copy | Nothing usable without KEKs. Recorded bodies are readable only with the content private key (B3) | Envelope encryption; KEK outside the database; tenant id in AAD | Envelope exists (`crates/sinete-vault/src/a1/envelope.rs`, from the code survey, not re-read). Tenant id in AAD: new |
 | Database superuser | Edit history, bypass RLS (owner role) | Chain breaks; checkpoints in S3 Object Lock expose it | **No process runs the checkpointer today**: `sinete-tasks` is a workspace member (`Cargo.toml:15,35`) and no crate's `Cargo.toml` depends on it |
-| Malicious admin or auditor in one tenant | Propose a rule for themselves; read others' sessions | Quorum for passkey and policy changes; second person for content; ledger; alert | Quorum exists. Content-access quorum exists in `sinete-console` only (from the code survey, not re-read). **Usage rules have no second approver (G11):** one administrator can publish a rule for themselves or for the whole organization (G10); the ledger names the administrator and says no second approver was involved; an administrator with a live lease is the control |
+| Malicious admin or auditor in one tenant | Propose a rule for themselves; read others' sessions | Quorum for passkey and policy changes; second person for content; ledger; alert | Quorum exists. Content-access quorum exists in `sinete-console` only (from the code survey, not re-read). **Usage rules have no second approver (G11):** one administrator can publish a rule for themselves or for the whole organization (G10); the ledger names the administrator and says no second approver was involved; an administrator with a live lease is the control. **Known residual risk (alpha.8 review, L3):** publishing a rule trusts the caller identity the console passes to the Vault, so a compromised console process can publish a rule as any administrator; accepted under G11, not changed |
 | Kubernetes namespace admin | Read Secrets, exec into Pods, port-forward | Pod Security `restricted`; KMS instead of a mounted file | Unchanged. In same-Pod mode one Pod holds both parts' Secrets |
 
 ## Decision record part B: control or restated risk
@@ -508,6 +508,17 @@ administrator who releases a computer on the strength of a name the agent
 chose is trusting display text (the page escapes it); one administrator is
 enough, by decision. The release page's own wording and the fresh-login
 requirement of B9 are not part of this step.
+
+**Residual, device-code phishing (alpha.8 review, L6):** the flow is a device
+code flow, so an attacker who starts a pairing and persuades a person to type
+its code gets a device that waits for release. What limits it: the device is
+useless until an administrator releases it, each person may leave at most five
+computers waiting, and names are filtered of control, format and separator
+characters. The administrator sees the computer's address as the gateway saw
+it; the Vault does not store the address of the browser that confirmed the
+code (the gateway does not send it on `/devices`), so the two cannot be shown
+side by side. A release on the strength of a name the agent chose stays a
+judgement of the administrator.
 
 Residual: a person who types a code a caller dictated, and approves a
 device whose reported name looks right, still creates a session. The

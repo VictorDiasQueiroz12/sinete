@@ -1278,7 +1278,7 @@ pairings too), and by any other person ends that person's own sessions for it.
 One administrator is enough. Each is one ledger event
 (`console.device.released`, `console.device.revoked` with `scope=administrator`)
 written in the transaction that changes the row. The answer is a `303` to
-`/devices?notice=released`, `revoked` or `invalid`.
+`/devices?notice=released`, `revoked`, `revoked_own` or `invalid`.
 
 `POST /agent/portals` (JSON, at most 1 KiB): `{device_id, token}`. Answer
 `{released, portals: [{id, name, url, authorities}]}`: `released` is `false`, with no

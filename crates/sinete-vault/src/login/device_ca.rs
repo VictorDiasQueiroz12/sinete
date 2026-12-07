@@ -24,6 +24,8 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use rcgen::string::{Ia5String, PrintableString};
 use rcgen::{
     CertificateParams, DistinguishedName, DnType, DnValue, ExtendedKeyUsagePurpose, Issuer,
@@ -65,6 +67,14 @@ pub(crate) enum DeviceCaError {
         path: PathBuf,
         /// Why.
         source: std::io::Error,
+    },
+    /// The key file can be read by others, or by its group when the operator
+    /// did not allow that. Fix the file's mode (`0600`, or `0640` with
+    /// `device_ca_key_group_readable`).
+    #[error("{} is readable by more than its owner", .path.display())]
+    KeyPermissions {
+        /// The file.
+        path: PathBuf,
     },
     /// A file is larger than a CA file can be.
     #[error("{} is too large for a CA file", .path.display())]
@@ -131,27 +141,39 @@ impl PublicKeyData for Subject<'_> {
 
 impl DeviceCa {
     /// Reads the CA certificate and key from their files and checks them (see
-    /// the module docs).
+    /// the module docs). On Unix the key file must not be readable by others,
+    /// nor by its group unless `group_readable` (a Kubernetes Secret volume
+    /// with `fsGroup` is).
     ///
     /// # Errors
     /// Any of [`DeviceCaError`]; the Vault must not start.
     pub(crate) fn load(
         certificate: &Path,
         key: &Path,
+        group_readable: bool,
         now: OffsetDateTime,
     ) -> Result<Self, DeviceCaError> {
         let certificate = read_text(certificate)?;
-        let key = read_text(key)?;
-        Self::from_pem(&certificate, &key, now)
+        let key = read_key(key, group_readable)?;
+        Self::from_key_bytes(&certificate, &key, now)
     }
 
     /// As [`load`](Self::load), from the PEM text.
     ///
     /// # Errors
     /// As [`load`](Self::load), without the file errors.
+    #[cfg(test)]
     pub(crate) fn from_pem(
         certificate_pem: &str,
         key_pem: &str,
+        now: OffsetDateTime,
+    ) -> Result<Self, DeviceCaError> {
+        Self::from_key_bytes(certificate_pem, key_pem.as_bytes(), now)
+    }
+
+    fn from_key_bytes(
+        certificate_pem: &str,
+        key_pem: &[u8],
         now: OffsetDateTime,
     ) -> Result<Self, DeviceCaError> {
         let certificates = CertificateDer::pem_slice_iter(certificate_pem.as_bytes())
@@ -172,7 +194,10 @@ impl DeviceCa {
         if !(from..until).contains(&seconds) {
             return Err(DeviceCaError::Validity);
         }
-        let key = KeyPair::from_pem(key_pem).map_err(|_| DeviceCaError::Key)?;
+        // The DER copy of the key lives in memory that is cleared when dropped.
+        let der = key_der(key_pem)?;
+        let key = KeyPair::try_from(&der[..]).map_err(|_| DeviceCaError::Key)?;
+        drop(der);
         let public = tbs
             .subject_public_key_info()
             .to_der()
@@ -284,6 +309,71 @@ fn read_text(path: &Path) -> Result<Zeroizing<String>, DeviceCaError> {
         });
     }
     Ok(text)
+}
+
+/// Reads the key file into a buffer sized once, so that no growth leaves a copy
+/// of the key behind, and cleared when dropped. On Unix the file's mode is read
+/// from the open file: nothing of `others`, and nothing of the group unless
+/// `group_readable` (then only its read bit).
+fn read_key(path: &Path, group_readable: bool) -> Result<Zeroizing<Vec<u8>>, DeviceCaError> {
+    let read = |source| DeviceCaError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    let file = fs::File::open(path).map_err(read)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = file.metadata().map_err(read)?.permissions().mode();
+        let allowed = if group_readable { 0o640 } else { 0o600 };
+        if mode & 0o777 & !allowed != 0 {
+            return Err(DeviceCaError::KeyPermissions {
+                path: path.to_owned(),
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = group_readable;
+    let capacity = usize::try_from(MAX_FILE + 1).map_err(|_| DeviceCaError::Key)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(capacity));
+    file.take(MAX_FILE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(read)?;
+    if !u64::try_from(bytes.len()).is_ok_and(|length| length <= MAX_FILE) {
+        return Err(DeviceCaError::TooLarge {
+            path: path.to_owned(),
+        });
+    }
+    Ok(bytes)
+}
+
+/// The DER of the single PKCS#8 `PRIVATE KEY` PEM block in `pem`, in memory
+/// that is cleared when dropped, with the intermediate base64 text too.
+fn key_der(pem: &[u8]) -> Result<Zeroizing<Vec<u8>>, DeviceCaError> {
+    const BEGIN: &str = "-----BEGIN PRIVATE KEY-----";
+    const END: &str = "-----END PRIVATE KEY-----";
+    let text = std::str::from_utf8(pem).map_err(|_| DeviceCaError::Key)?;
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    if lines.next() != Some(BEGIN) {
+        return Err(DeviceCaError::Key);
+    }
+    let mut body = Zeroizing::new(String::with_capacity(text.len()));
+    let mut ended = false;
+    for line in lines.by_ref() {
+        if line == END {
+            ended = true;
+            break;
+        }
+        body.push_str(line);
+    }
+    if !ended || lines.next().is_some() {
+        return Err(DeviceCaError::Key);
+    }
+    let mut der = Zeroizing::new(Vec::with_capacity(body.len()));
+    STANDARD
+        .decode_vec(body.as_bytes(), &mut der)
+        .map_err(|_| DeviceCaError::Key)?;
+    Ok(der)
 }
 
 /// The CA's subject as `rcgen` writes it. A name made of single-valued
@@ -433,6 +523,78 @@ mod tests {
         let again = ca.issue(&key, now).unwrap();
         assert_ne!(issued.serial, again.serial);
         assert_eq!(issued.serial.len(), SERIAL_LEN * 2);
+    }
+
+    /// Writes the CA's files into a fresh directory, the key with `mode`.
+    #[cfg(unix)]
+    fn written(mode: u32) -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+        let (certificate, key, _) = fresh_ca();
+        let dir = std::env::temp_dir().join(format!("sinete-device-ca-{}", uuid::Uuid::now_v7()));
+        fs::create_dir(&dir).unwrap();
+        let (cert_path, key_path) = (dir.join("ca.crt"), dir.join("ca.key"));
+        fs::write(&cert_path, certificate).unwrap();
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&key_path)
+            .unwrap()
+            .write_all(key.as_bytes())
+            .unwrap();
+        fs::set_permissions(&key_path, fs::Permissions::from_mode(mode)).unwrap();
+        (dir, cert_path, key_path)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_file_others_or_the_group_can_read_is_refused() {
+        let now = OffsetDateTime::now_utc();
+        for (mode, group_readable, loads) in [
+            (0o600, false, true),
+            (0o400, false, true),
+            (0o640, true, true),
+            (0o640, false, false),
+            (0o644, false, false),
+            (0o644, true, false),
+            (0o604, true, false),
+            (0o660, true, false),
+            (0o700, false, false),
+        ] {
+            let (dir, certificate, key) = written(mode);
+            let result = DeviceCa::load(&certificate, &key, group_readable, now);
+            assert_eq!(
+                result.is_ok(),
+                loads,
+                "mode {mode:o}, group readable {group_readable}"
+            );
+            if !loads {
+                assert!(
+                    matches!(result, Err(DeviceCaError::KeyPermissions { .. })),
+                    "mode {mode:o}"
+                );
+            }
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn the_key_is_decoded_from_one_pkcs8_block_only() {
+        let (_, key, _) = fresh_ca();
+        assert!(key_der(key.as_bytes()).is_ok());
+        let padded = format!("\n{key}\n");
+        assert!(key_der(padded.as_bytes()).is_ok());
+        for bad in [
+            String::new(),
+            "not a key".to_owned(),
+            format!("{key}{key}"),
+            key.replace("BEGIN PRIVATE KEY", "BEGIN EC PRIVATE KEY"),
+            key.replace("-----END PRIVATE KEY-----", ""),
+            key.replace('\n', "\n!"),
+        ] {
+            assert!(key_der(bad.as_bytes()).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

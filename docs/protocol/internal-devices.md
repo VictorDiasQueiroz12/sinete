@@ -74,14 +74,15 @@ The Vault resolves the session, checks the registration and reads the lists in o
 `POST /devices` is served by the Vault from slice L9, with the page's existing form fields (`action` of `review`, `approve` or `revoke`, `session_id`, `code`, `pair_id`, `device_id`).
 
 - `review` with the typed code: `200` with an HTML confirmation page rendered by the Vault (the computer's name, system, address as the server saw it and the time of the request, then the device id, the code, a Confirm form that posts `approve` with the pairing id and the session id back to `/devices`, and a Cancel link). It is the answer to that `POST` and nothing else, so the code and the pairing id are in no address, no history entry and no `Location` header. The page carries `Content-Security-Policy` with `form-action 'self'` and `Referrer-Policy: same-origin`, the only Vault page that does. A code that names no live pairing answers `303` to `/devices?notice=invalid`.
-- `release` with `device_id` (administrators only): releases a computer that waits for it. One administrator is enough, and may release the computer they confirmed. A session that is not an administrator's is `403`. Answers `303` with `notice=released`, or `notice=invalid` when the computer is unknown, already released or revoked.
-- `revoke` with `device_id`: for an administrator it ends the computer for the whole organization (the device record, its sessions and its unredeemed pairings) in one transaction with the ledger event; for anyone else it ends their own sessions and pairings for that id, as before.
+- `release` with `device_id` (administrators only): releases a computer that waits for it. One administrator is enough, and may release the computer they confirmed. A session that is not an administrator's is `403`, and so is an administrator whose privileged lease has lapsed, with a body that asks them to confirm their identity again. Answers `303` with `notice=released`, or `notice=invalid` when the computer is unknown, already released or revoked.
+- `revoke` with `device_id`: for an administrator it ends the computer for the whole organization (the device record, its sessions and its unredeemed pairings) in one transaction with the ledger event; for anyone else it ends their own sessions and pairings for that id, and only for a computer of theirs (one they confirmed or hold a session or approved pairing for): any other computer is `403` and nothing changes. An administrator whose lease has lapsed is `403`, as for `release`; the Vault does not treat them as another person.
 - `approve`, `revoke` and `release` answer `303 See Other` to `/devices` with one constant query parameter, and the page words it:
 
 | Query | Meaning |
 |---|---|
 | `notice=approved` | the pairing was approved; the page tells the person to go back to the agent |
-| `notice=revoked` | the device's access was revoked |
+| `notice=revoked` | an administrator ended the computer for the whole organization |
+| `notice=revoked_own` | a person who is not an administrator ended their own access to their computer; the computer stays released for the organization |
 | `notice=released` | an administrator released the computer |
 | `notice=invalid` | the code names no live pairing, approval was refused, or the computer to release is unknown or already released or revoked |
 

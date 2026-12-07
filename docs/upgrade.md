@@ -93,6 +93,7 @@ deployment.
 |---|---|
 | (none) | Vault table `[vault.agent]` with `edge_address` (`host:port`, the host of `public_origin`), `edge_ca`, `portal_ca`, `portal_url`, `device_ca_cert`, `device_ca_key`. Without it discovery answers 404 and pairing cannot be redeemed |
 | chart: no agent values | `agent.portalUrl` (required, https), `agent.edgePort` (public TCP port of the Edge, default 443) |
+| device CA key file readable by group or others | the Vault refuses to start. Use mode `0600`; `[vault.agent] device_ca_key_group_readable = true` allows `0640` only (the chart sets it, because a Secret volume with `fsGroup` is group readable) |
 | chart: `edgeDeviceCa` only | add `secrets.vaultDeviceCa` (`ca.crt`, `ca.key`; only the Vault mounts it; `ca.crt` is the certificate `edgeDeviceCa` holds) and `secrets.vaultDiscovery` (`edge-ca.crt`, `portal-ca.crt`, public) |
 | Compose: no agent directory | `agent/` in the state directory, mounted only on the Vault at `/run/sinete-agent`: `device-ca.crt`, `device-ca.key`, `edge-ca.crt`, `portal-ca.crt`; variables `SINETE_CUSTODY_PORTAL_URL` (required) and `SINETE_CUSTODY_EDGE_PORT` (default 443) |
 | gateway template without discovery | the template of this release adds `GET /.well-known/sinete`, `POST /agent/portals`, the 3 KiB body limit on the machine routes, the `X-Sinete-Client-Address` header the gateway sets, and `notice=released` on `/devices`. Replace it with the Vault (the chart carries it; recreate the gateway in Compose). Behind a load balancer that hides the client address, that header is the balancer's |
