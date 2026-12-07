@@ -556,7 +556,7 @@ mod tests {
                  (proof_hash, id, user_id, expires_at, oidc_registration, oidc_admin_issued_at,
                   oidc_privileged_until)
              VALUES (sha256(uuid_send($1)), $1, $2, clock_timestamp() + interval '1 hour',
-                     decode(repeat('01', 32), 'hex'), 1, clock_timestamp() + interval '1 hour')",
+                     decode(repeat('01', 32), 'hex'), 1, clock_timestamp() + interval '30 minutes')",
         )
         .bind(local.actor.id)
         .bind(local.actor.user_id)

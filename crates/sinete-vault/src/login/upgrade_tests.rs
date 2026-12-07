@@ -159,7 +159,14 @@ const PREVIOUS_RELEASE: [(i64, &str); 24] = [
 
 /// This release's migrations, in the order they must apply, all after the
 /// previous release's last one.
-const THIS_RELEASE: [i64; 3] = [20_261_206_000_001, 20_261_206_000_008, 20_261_206_000_010];
+const THIS_RELEASE: [i64; 6] = [
+    20_261_206_000_001,
+    20_261_206_000_008,
+    20_261_206_000_010,
+    20_261_207_200_001,
+    20_261_207_200_002,
+    20_261_207_200_003,
+];
 
 fn hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
