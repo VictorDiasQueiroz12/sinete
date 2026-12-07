@@ -35,6 +35,7 @@ pub struct Portal {
     site: Url,
     site_tls: Arc<ClientConfig>,
     target: String,
+    authorities: Vec<String>,
     reauth: Url,
     browser_pins: Option<String>,
 }
@@ -84,9 +85,25 @@ impl Portal {
             site: endpoints.portal,
             site_tls: device.portal,
             target,
+            authorities: Vec::new(),
             reauth,
             browser_pins,
         })
+    }
+
+    /// Sets the other `host:port` authorities of the application that the
+    /// browser may tunnel to through the Edge: its other hosts and its
+    /// third-party resource hosts. The portal's own address is always allowed
+    /// and need not be listed. The list comes from the Console's portal list
+    /// (`authorities` of each entry).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if an entry is not a bare `host:443` authority (a
+    /// DNS name, port 443, no user information, no wildcard) or is repeated.
+    pub fn with_authorities(mut self, authorities: &[String]) -> Result<Self, Error> {
+        self.authorities = checked_authorities(&self.target, authorities)?;
+        Ok(self)
     }
 
     /// Reads the configuration at `path` and builds the portal from it.
@@ -225,7 +242,82 @@ impl Portal {
             name: self.edge_name.clone(),
             tls: Arc::clone(&self.edge_tls),
             target: self.target.clone(),
+            authorities: self.authorities.clone(),
             session: session.clone(),
         }
+    }
+}
+
+/// Normalizes the application's other authorities: bare `host:443` DNS names,
+/// lowercase, none repeated and none equal to the portal's own `target`.
+fn checked_authorities(target: &str, authorities: &[String]) -> Result<Vec<String>, Error> {
+    let mut checked: Vec<String> = Vec::with_capacity(authorities.len());
+    for authority in authorities {
+        let parsed = authority
+            .parse::<http::uri::Authority>()
+            .map_err(|_| Error::Config)?;
+        let name = parsed.host();
+        let dns = name.contains('.')
+            && name.split('.').all(|label| {
+                !label.is_empty()
+                    && label.len() <= 63
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            })
+            && !name.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        if !dns || parsed.port_u16() != Some(443) || authority.contains('@') {
+            return Err(Error::Config);
+        }
+        let canonical = format!("{}:443", name.to_ascii_lowercase());
+        if canonical.eq_ignore_ascii_case(target) || checked.contains(&canonical) {
+            return Err(Error::Config);
+        }
+        checked.push(canonical);
+    }
+    Ok(checked)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn list(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| (*item).to_owned()).collect()
+    }
+
+    #[test]
+    fn authorities_are_bare_dns_hosts_on_443_without_repeats() {
+        let ok = checked_authorities(
+            "portal.example.test:443",
+            &list(&["SSO.example.test:443", "captcha.third.test:443"]),
+        )
+        .unwrap();
+        assert_eq!(ok, ["sso.example.test:443", "captcha.third.test:443"]);
+        assert!(checked_authorities("portal.example.test:443", &[]).unwrap().is_empty());
+        for bad in [
+            "sso.example.test",
+            "sso.example.test:8443",
+            "*.example.test:443",
+            "127.0.0.1:443",
+            "user@sso.example.test:443",
+            "localhost:443",
+            "https://sso.example.test:443",
+            "portal.example.test:443",
+        ] {
+            assert!(
+                checked_authorities("portal.example.test:443", &list(&[bad])).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(
+            checked_authorities(
+                "portal.example.test:443",
+                &list(&["a.example.test:443", "A.example.test:443"]),
+            )
+            .is_err()
+        );
     }
 }
