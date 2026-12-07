@@ -61,7 +61,11 @@ const AGREED: &[(&str, &str, bool)] = &[
     ("br/sp-nfse", "nfe.prefeitura.sp.gov.br", false),
     // The ids that were merged into br/ecac no longer expose anything.
     ("br/govbr", "sso.acesso.gov.br", false),
-    ("br/govbr-certificado", "certificado.sso.acesso.gov.br", false),
+    (
+        "br/govbr-certificado",
+        "certificado.sso.acesso.gov.br",
+        false,
+    ),
     // Absent hosts.
     ("br/ecac", "example.org", false),
     ("br/ecac", "receita.fazenda.gov.br", false),

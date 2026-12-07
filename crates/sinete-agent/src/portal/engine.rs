@@ -296,7 +296,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(ok, ["sso.example.test:443", "captcha.third.test:443"]);
-        assert!(checked_authorities("portal.example.test:443", &[]).unwrap().is_empty());
+        assert!(
+            checked_authorities("portal.example.test:443", &[])
+                .unwrap()
+                .is_empty()
+        );
         for bad in [
             "sso.example.test",
             "sso.example.test:8443",

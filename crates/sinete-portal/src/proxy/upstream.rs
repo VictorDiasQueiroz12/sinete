@@ -88,10 +88,7 @@ pub trait UpstreamConnector: Send + Sync + 'static {
     /// asks for one in the handshake: then it stops before answering and
     /// reports [`Probe::AsksForCertificate`]. Connectors that cannot tell
     /// answer `AsksForCertificate`, which keeps the certificate path.
-    fn probe<'a>(
-        &'a self,
-        app: &'a Application,
-    ) -> BoxFuture<'a, Result<Probe, UpstreamError>> {
+    fn probe<'a>(&'a self, app: &'a Application) -> BoxFuture<'a, Result<Probe, UpstreamError>> {
         let _ = app;
         Box::pin(async { Ok(Probe::AsksForCertificate) })
     }
@@ -293,10 +290,7 @@ impl AsyncWrite for AbortWhenAsked {
 }
 
 impl UpstreamConnector for RustlsConnector {
-    fn probe<'a>(
-        &'a self,
-        app: &'a Application,
-    ) -> BoxFuture<'a, Result<Probe, UpstreamError>> {
+    fn probe<'a>(&'a self, app: &'a Application) -> BoxFuture<'a, Result<Probe, UpstreamError>> {
         Box::pin(async move {
             let detector = AskDetector::default();
             let asked = Arc::clone(&detector.asked);

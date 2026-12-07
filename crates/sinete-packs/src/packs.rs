@@ -329,10 +329,9 @@ impl Pack {
                     self.invalid(format!("{}: invalid passthrough host {host:?}", app.id))
                 })?;
                 if !hosts.insert(normalized) {
-                    return Err(self.invalid(format!(
-                        "{}: duplicate passthrough host {host:?}",
-                        app.id
-                    )));
+                    return Err(
+                        self.invalid(format!("{}: duplicate passthrough host {host:?}", app.id))
+                    );
                 }
             }
             for domain in &app.observe_domains {
@@ -698,7 +697,10 @@ mod tests {
         for (what, extra) in [
             ("wildcard", "passthrough_hosts = [\"*.third.example\"]"),
             ("address", "passthrough_hosts = [\"127.0.0.1\"]"),
-            ("duplicate of a host", "passthrough_hosts = [\"login.example\"]"),
+            (
+                "duplicate of a host",
+                "passthrough_hosts = [\"login.example\"]",
+            ),
             (
                 "duplicate inside the list",
                 "passthrough_hosts = [\"c.third.example\", \"C.third.example.\"]",
@@ -710,14 +712,26 @@ mod tests {
             assert!(Pack::parse(&text).is_err(), "{what}");
         }
         let other_app = "id = \"xx\"\nname = \"T\"\n[[application]]\nid = \"xx/a\"\nname = \"A\"\nhosts = [\"a.example\"]\npassthrough_hosts = [\"b.example\"]\nstatus = \"draft\"\n[[application]]\nid = \"xx/b\"\nname = \"B\"\nhosts = [\"b.example\"]\nstatus = \"draft\"\n";
-        assert!(Pack::parse(other_app).is_err(), "host of another application");
+        assert!(
+            Pack::parse(other_app).is_err(),
+            "host of another application"
+        );
     }
 
     #[test]
     fn upstream_trust_must_hold_pem_certificates() {
         let ok = "id = \"xx\"\nname = \"T\"\n[upstream_trust]\nintermediates = []\n";
-        assert!(Pack::parse(ok).unwrap().upstream_intermediates().unwrap().is_empty());
-        for bad in ["not pem", "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----"] {
+        assert!(
+            Pack::parse(ok)
+                .unwrap()
+                .upstream_intermediates()
+                .unwrap()
+                .is_empty()
+        );
+        for bad in [
+            "not pem",
+            "-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----",
+        ] {
             let text = format!(
                 "id = \"xx\"\nname = \"T\"\n[upstream_trust]\nintermediates = [\"\"\"{bad}\"\"\"]\n"
             );
