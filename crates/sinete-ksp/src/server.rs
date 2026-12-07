@@ -109,18 +109,67 @@ impl PipeServer {
         self.next.connect().await?;
         let ready = instance(&self.name, &self.sid, false)?;
         let connected = std::mem::replace(&mut self.next, ready);
-        let handle = connected.as_raw_handle() as usize;
-        // Hashing and checking a signature are blocking work.
-        let identity = tokio::task::spawn_blocking(move || {
-            let pipe = ptr::with_exposed_provenance_mut::<c_void>(handle);
-            // SAFETY: `connected` owns the pipe instance and is held by the
-            // async fn, which is suspended at this await until the blocking
-            // task finishes, so the handle stays open for the call.
-            unsafe { identity::identify_client(pipe) }
+        identify_connected(connected, |stream| {
+            // SAFETY: the blocking task owns this connected server stream
+            // and the borrow keeps its handle open through the lookup.
+            unsafe { identity::identify_client(stream.as_raw_handle()) }
         })
         .await
-        .map_err(io::Error::other)?
-        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
+    }
+}
+
+async fn identify_connected(
+    connected: NamedPipeServer,
+    identify: impl FnOnce(&NamedPipeServer) -> Result<ClientIdentity, identity::IdentityError>
+    + Send
+    + 'static,
+) -> io::Result<(NamedPipeServer, ClientIdentity)> {
+    // Cancelling the await detaches the task, which still owns the pipe.
+    tokio::task::spawn_blocking(move || {
+        let identity = identify(&connected)
+            .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))?;
         Ok((connected, identity))
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::OpenOptions;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn cancellation_keeps_the_connected_pipe_open_until_identity_finishes() {
+        let sid = ffi::current_user_sid().unwrap();
+        let path = format!(r"\\.\pipe\sinete-cancel-test-{}", std::process::id());
+        let server = instance(&path, &sid, true).unwrap();
+        let _client = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        server.connect().await.unwrap();
+        let (entered, started) = tokio::sync::oneshot::channel();
+        let (release, released) = mpsc::channel();
+        let (finished, done) = tokio::sync::oneshot::channel();
+        let task = tokio::spawn(identify_connected(server, move |stream| {
+            entered.send(()).unwrap();
+            released.recv().unwrap();
+            // SAFETY: the task still owns the connected instance and the
+            // client stays open until this test observes the result.
+            let result = unsafe { identity::identify_client(stream.as_raw_handle()) };
+            finished
+                .send(result.as_ref().map(|peer| peer.pid).ok())
+                .unwrap();
+            result
+        }));
+        started.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        release.send(()).unwrap();
+        assert_eq!(done.await.unwrap(), Some(std::process::id()));
     }
 }
