@@ -43,6 +43,7 @@ pub(super) fn vault_block(error: SignError) -> (BlockReason, StatusCode) {
         SignError::Denied(denial) => (BlockReason::Denied(denial), StatusCode::FORBIDDEN),
         SignError::SessionRejected => (BlockReason::SessionInvalid, StatusCode::FORBIDDEN),
         SignError::AssuranceRequired => (BlockReason::AssuranceRequired, StatusCode::FORBIDDEN),
+        SignError::DeviceNotReleased => (BlockReason::DeviceNotReleased, StatusCode::FORBIDDEN),
         SignError::UnknownCertificate => (BlockReason::NoCertificate, StatusCode::FORBIDDEN),
         e => {
             tracing::warn!(error = %e, "vault unavailable");

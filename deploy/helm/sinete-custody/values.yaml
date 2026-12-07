@@ -76,6 +76,11 @@ agent:
   # Primary organization ID, normally the UUID assigned at Custody bootstrap.
   organization: ""
   approvalQuorum: 2
+  # What the discovery document tells an agent (plan 0005). The Edge is on
+  # publicHost; the port is the public TCP port the agent connects to.
+  edgePort: 443
+  # The portal an agent opens by default, an https URL.
+  portalUrl: ""
   replicas: 1
   secretRevision: ""
   resources:
@@ -104,6 +109,15 @@ secrets:
   edgeGrpcIdentity: sinete-custody-edge-grpc-identity
   edgeListenerTls: sinete-custody-edge-listener-tls
   edgeDeviceCa: sinete-custody-edge-device-ca
+  # The device CA as the Vault uses it to sign device certificates: `ca.crt`
+  # (the same certificate edgeDeviceCa holds) and `ca.key` (its private key).
+  # Only the Vault mounts it. Required when the agent is enabled.
+  vaultDeviceCa: sinete-custody-vault-device-ca
+  # Public files the Vault serves to agents at /.well-known/sinete:
+  # `edge-ca.crt` (the CA of the Edge listener's certificate) and `portal-ca.crt`
+  # (the CA the Edge signs portal hosts with, the public half of edgeProxyCa).
+  # No private key belongs in it: the Vault stops if one is there.
+  vaultDiscovery: sinete-custody-vault-discovery
   edgeProxyCa: sinete-custody-edge-proxy-ca
   migrationDatabase: sinete-custody-migration-db
   postgresCa: ""
