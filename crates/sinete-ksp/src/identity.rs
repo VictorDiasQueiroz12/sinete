@@ -16,14 +16,12 @@
 //! check does not look at revocation: it must not touch the network.
 #![allow(unsafe_code)]
 
-use std::collections::HashMap;
 use std::ffi::c_void;
-use std::io::Read;
-use std::os::windows::io::RawHandle;
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsRawHandle, RawHandle};
 use std::ptr;
-use std::sync::Mutex;
-use std::time::SystemTime;
 
 use aws_lc_rs::digest::{Context, SHA256};
 use thiserror::Error;
@@ -186,38 +184,17 @@ pub(crate) fn identify_pid(pid: u32) -> Result<ClientIdentity, IdentityError> {
     })
 }
 
-/// What was learned about an executable, keyed by what identifies the file
-/// content cheaply: path, size and modification time. A signature check
-/// costs tens of milliseconds and a browser connects for every handshake.
-type Facts = (String, Option<String>);
-type Key = (String, u64, Option<SystemTime>);
-
-/// How many executables the cache remembers.
-const CACHE_LIMIT: usize = 64;
-
-fn cache() -> &'static Mutex<HashMap<Key, Facts>> {
-    static CACHE: std::sync::OnceLock<Mutex<HashMap<Key, Facts>>> = std::sync::OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-fn file_facts(path: &str) -> Option<Facts> {
-    let metadata = std::fs::metadata(path).ok()?;
-    let key = (path.to_owned(), metadata.len(), metadata.modified().ok());
-    if let Some(found) = cache()
-        .lock()
-        .ok()
-        .and_then(|cache| cache.get(&key).cloned())
-    {
-        return Some(found);
-    }
-    let facts = (sha256_hex(Path::new(path))?, publisher(path));
-    if let Ok(mut cache) = cache().lock() {
-        if cache.len() >= CACHE_LIMIT {
-            cache.clear();
-        }
-        cache.insert(key, facts.clone());
-    }
-    Some(facts)
+fn file_facts(path: &str) -> Option<(String, Option<String>)> {
+    // FILE_SHARE_READ: no other opener may write, rename or delete the
+    // image while its bytes and embedded signature are being checked.
+    let mut file = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(path)
+        .ok()?;
+    let sha256 = sha256_hex(&mut file)?;
+    file.rewind().ok()?;
+    Some((sha256, publisher(path, &file)))
 }
 
 /// Lower case hexadecimal.
@@ -231,8 +208,7 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 
-fn sha256_hex(path: &Path) -> Option<String> {
-    let mut file = std::fs::File::open(path).ok()?;
+fn sha256_hex(file: &mut File) -> Option<String> {
     let mut context = Context::new(&SHA256);
     let mut buffer = vec![0_u8; 64 * 1024];
     loop {
@@ -249,12 +225,12 @@ fn sha256_hex(path: &Path) -> Option<String> {
 /// The signer's name when the file's Authenticode signature is valid and
 /// chains to a trusted root; `None` for an unsigned file, a signature that
 /// does not verify or no name.
-fn publisher(path: &str) -> Option<String> {
+fn publisher(path: &str, image: &File) -> Option<String> {
     let path = ffi::wide(path);
     let mut file = WintrustFileInfo {
         size: u32::try_from(size_of::<WintrustFileInfo>()).ok()?,
         file_path: path.as_ptr(),
-        file: ptr::null_mut(),
+        file: image.as_raw_handle(),
         known_subject: ptr::null(),
     };
     let mut data = WintrustData {
@@ -342,4 +318,33 @@ fn signer_name(state: *mut c_void) -> Option<String> {
     // The count includes the terminating NUL; one means an empty name.
     let units = name.get(..usize::try_from(written).ok()?.checked_sub(1)?)?;
     (!units.is_empty()).then(|| String::from_utf16_lossy(units))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn changed_bytes_with_the_same_path_size_and_timestamp_get_a_new_hash() {
+        let mut nonce = [0_u8; 16];
+        aws_lc_rs::rand::fill(&mut nonce).unwrap();
+        let path = std::env::temp_dir().join(format!("sinete-image-{}.exe", hex(&nonce)));
+        std::fs::write(&path, b"one").unwrap();
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        let name = path.to_str().unwrap();
+        let original = file_facts(name).unwrap();
+        std::fs::write(&path, b"two").unwrap();
+        File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().modified().unwrap(),
+            modified
+        );
+        assert_ne!(file_facts(name).unwrap().0, original.0);
+        std::fs::remove_file(path).unwrap();
+    }
 }
