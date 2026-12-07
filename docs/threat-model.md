@@ -275,6 +275,14 @@ yet).
    operators should treat the ledger as holding what the portal puts in URLs.
    Events of a third-party pass-through host carry `passthrough_for`, so the
    audit can tell a captcha host from the application's own host.
+10. **The agent forgets the Edge CA on `UnknownIssuer`.** When the Edge's
+   certificate no longer chains to the CA stored at pairing (or its signature
+   fails), the agent reports that the Sinete changed its security settings
+   and deletes the stored settings, so the next pairing starts again. It does
+   not refetch the CA itself: that needs the discovery document over verified
+   HTTPS and a new pairing approved by the user, and a silent refetch would
+   let whoever can present a certificate replace the pin. The cost is one
+   re-pairing after a legitimate CA rotation, which the product accepts.
 
 ## Out of scope for 1.0
 
