@@ -114,3 +114,83 @@ fn pass_through_hosts_are_served_by_the_edge_and_never_exposed_by_the_vault() {
         assert!(!edge_allows("br/esocial", host), "edge: other app {host}");
     }
 }
+
+/// A pack with one `active` application whose own host, third-party host and
+/// port are given.
+fn inline_pack(host: &str, passthrough: &str, port: &str) -> String {
+    format!(
+        "id = \"xx\"\nname = \"T\"\n[[application]]\nid = \"xx/app\"\nname = \"A\"\n\
+         hosts = [\"{host}\"]\npassthrough_hosts = [\"{passthrough}\"]\n{port}\nstatus = \"active\"\n"
+    )
+}
+
+#[test]
+fn both_parsers_refuse_the_same_host_spellings() {
+    for host in [
+        "portal.0x1f",
+        "portal.0X1F",
+        "portal.0xdeadbeef",
+        "portal.0x",
+        "portal.123",
+        "127.0.0.1",
+        "*.example.test",
+        "localhost",
+        "-a.example.test",
+        "a_b.example.test",
+    ] {
+        for text in [
+            inline_pack(host, "third.example.test", ""),
+            inline_pack("portal.example.test", host, ""),
+        ] {
+            assert!(Pack::parse(&text).is_err(), "edge accepted {host}");
+            assert!(
+                PortalHosts::parse(&text, None).is_err(),
+                "vault accepted {host}"
+            );
+        }
+    }
+    // A last label that only starts like a hex number is a name.
+    for host in ["portal.0xzz", "portal.x0x1f", "portal.example.test"] {
+        let text = inline_pack(host, "third.example.test", "");
+        assert!(Pack::parse(&text).is_ok(), "edge refused {host}");
+        assert!(
+            PortalHosts::parse(&text, None).is_ok(),
+            "vault refused {host}"
+        );
+    }
+}
+
+#[test]
+fn both_parsers_use_the_applications_port() {
+    let pack = |port: &str| inline_pack("portal.example.test", "third.example.test", port);
+    for (line, port) in [("", 443u16), ("port = 443", 443), ("port = 8443", 8443)] {
+        let text = pack(line);
+        let parsed = Pack::parse(&text).unwrap();
+        let selection = PackRef {
+            path: PathBuf::from("pack.toml"),
+            applications: vec!["xx/app".to_owned()],
+            include_draft: false,
+            observation: Vec::new(),
+        };
+        let registry = AppRegistry::new(parsed.app_configs(&selection).unwrap()).unwrap();
+        for host in ["portal.example.test", "third.example.test"] {
+            assert!(registry.resolve(host, port).is_ok(), "edge: {host}:{port}");
+        }
+        let hosts = PortalHosts::parse(&text, None).unwrap();
+        assert_eq!(
+            hosts.applications()[0].authorities,
+            [
+                format!("portal.example.test:{port}"),
+                format!("third.example.test:{port}")
+            ]
+        );
+    }
+    for bad in ["port = 0", "port = 65536", "port = -1", "port = \"443\""] {
+        let text = pack(bad);
+        assert!(Pack::parse(&text).is_err(), "edge accepted {bad}");
+        assert!(
+            PortalHosts::parse(&text, None).is_err(),
+            "vault accepted {bad}"
+        );
+    }
+}

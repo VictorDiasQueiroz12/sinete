@@ -1286,10 +1286,12 @@ portals, until the device is released; then the pack's applications for which
 the person has an active usage rule, in the pack's order, at most 64 and under
 16 KiB. `id` is the application id with `/` written as `.`, `[A-Za-z0-9._-]{1,64}`;
 `name` is printable and at most 128 characters; `url` is `https://<host>/`.
-`authorities` is required: at most 32 distinct `host:443` pairs, each a
-lower-case DNS name with no wildcard, address, user information or path, at
-most 257 characters. It lists the `host:443` of every listed host of the
-application, in the pack's order, then of its `passthrough_hosts` (third-party
+`authorities` is required: at most 32 distinct `host:port` pairs, each a
+lower-case DNS name with no wildcard, address, user information or path, and
+a port from 1 to 65535 in plain digits (no sign, no leading zero), at most 259
+characters. It lists the `host:port` of every listed host of the
+application, with the application's own port (443 when the pack names none),
+in the pack's order, then of its `passthrough_hosts` (third-party
 hosts the portal loads resources from, such as a captcha), read from the pack
 the Edge reads, so the two agree. The agent's browser proxy allows `CONNECT`
 only to the portal's own address and to these authorities, and the Edge still

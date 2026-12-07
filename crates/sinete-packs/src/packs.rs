@@ -228,7 +228,11 @@ fn valid_metadata(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
-fn normalize_pack_host(host: &str) -> Option<String> {
+/// The one host validator of pack files, used by the edge parser and the
+/// vault's: a lower-case DNS name with at least two labels of letters,
+/// digits and hyphens, a last label that is not all digits or `0x` and hex
+/// digits (which some resolvers read as a number), and nothing else.
+pub(crate) fn normalize_pack_host(host: &str) -> Option<String> {
     let host = apps::normalize_host(host)?;
     let (_, last_label) = host.rsplit_once('.')?;
     if host.len() > 253
