@@ -4,18 +4,35 @@
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// The configuration file cannot be read.
-    #[error("cannot read the agent configuration")]
-    ConfigRead,
-    /// The configuration is malformed or names an unacceptable endpoint.
+    /// The typed Sinete address is not an address this agent accepts.
+    #[error("the Sinete address is not valid")]
+    Address,
+    /// The address does not answer as a Sinete: no discovery document, or
+    /// one that is invalid, from another host, or served without HTTPS.
+    #[error("this address does not answer as a Sinete")]
+    NotASinete,
+    /// The address cannot be reached at all.
+    #[error("no connection to Sinete")]
+    NoNetwork,
+    /// The agent's data folder for this Sinete cannot be read or written.
+    #[error("cannot read or write the agent's data folder")]
+    Store,
+    /// The settings stored for this Sinete are not valid.
+    #[error("the stored settings of this Sinete are not valid")]
+    StoredSettings,
+    /// This computer holds no device certificate yet: pair it first.
+    #[error("this computer is not paired with Sinete yet")]
+    NotPaired,
+    /// An internal configuration value (such as a portal address) is not
+    /// acceptable.
     #[error("invalid agent configuration")]
     Config,
-    /// A configured CA file cannot be loaded.
-    #[error("cannot load a configured TLS CA")]
+    /// A CA the Sinete publishes cannot be loaded.
+    #[error("cannot load a TLS CA of this Sinete")]
     Certificate,
-    /// `browser_portal_ca` cannot be read or is not a PEM file of valid
+    /// The portal CA cannot be used for the browser: not PEM, or not valid
     /// X.509 certificates.
-    #[error("cannot load browser_portal_ca: expected a PEM file of X.509 certificates")]
+    #[error("cannot use the portal CA for the browser: expected X.509 certificates")]
     BrowserPortalCa,
     /// The device certificate, its key or its device-id SAN is invalid.
     #[error("cannot load the device identity or its device-id URI SAN")]
@@ -35,6 +52,14 @@ pub enum Error {
     /// The device session expired.
     #[error("the Sinete device session expired")]
     Expired,
+    /// The Edge knows this computer but an administrator has not released
+    /// it yet.
+    #[error("an administrator has not released this computer yet")]
+    DeviceNotReleased,
+    /// The Sinete's certificates no longer match what this computer stored
+    /// when it was paired: pair it again.
+    #[error("this Sinete changed its security settings; pair this computer again")]
+    SecurityChanged,
     /// The Edge no longer accepts the device session: pair the device
     /// again. The Edge does not say why (for example, the device was
     /// revoked in the Console).

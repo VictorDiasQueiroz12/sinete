@@ -4,7 +4,9 @@
 //! The pieces build a small Sinete deployment on loopback, in process:
 //!
 //! - [`pki::Pki`]: every key and certificate, generated per run;
-//! - [`console::Console`]: the Console's two pairing endpoints;
+//! - [`console::Console`]: the Sinete's discovery document, its two
+//!   pairing endpoints (key-based, with the device certificate returned at
+//!   redeem) and the portal list;
 //! - [`edge::Edge`]: a full Edge that checks the device certificate, the
 //!   ALPN and the bearer token, then tunnels to a [`portal::FakePortal`];
 //! - [`browser::FakeBrowser`]: a stand-in for the isolated browser that
@@ -13,7 +15,9 @@
 //!   run headless through the agent's own launch code, and what it takes to
 //!   drive it;
 //! - [`browser_client`]: what the browser does with the loopback proxy;
-//! - [`lab::Lab`]: all of the above wired together with an `agent.toml`;
+//! - [`lab::Lab`]: all of the above wired together, with the address, data
+//!   folder and CA (or the hidden command-line flags) that point the agent
+//!   at them;
 //! - [`logs`] and [`secrets`]: log capture and the "no secret leaked" check.
 //!
 //! Nothing here binds a fixed port or needs more than loopback.

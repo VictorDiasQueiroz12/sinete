@@ -15,10 +15,10 @@ mod common;
 
 use std::{env, time::Duration};
 
-use common::{basic, handler, login, next, open, open_portal, spec, status};
+use common::{basic, engine, handler, login, next, open, open_portal, spec, status};
 use sinete_agent::{
     ipc::protocol::{Event, Request, Response, SessionEndReason},
-    portal::{PROXY_USER, Portal, PortalEvent},
+    portal::{Availability, PROXY_USER, PortalEvent},
     service::Handler,
 };
 use sinete_agent_testkit::{
@@ -42,9 +42,11 @@ fn assert_no_more_events(received: &mut broadcast::Receiver<Event>) {
     );
 }
 
-async fn launch_arguments(pin: bool) {
+/// `own_ca` false: the discovery document names a portal CA that did not
+/// sign the portal's certificate, which the browser is told to pin.
+async fn launch_arguments(own_ca: bool) {
     let mut spec = spec();
-    spec.pin_browser_ca = pin;
+    spec.wrong_portal_ca = !own_ca;
     let lab = Lab::start(spec).await;
     let (handler, mut received) = handler(&lab);
     login(&handler, &mut received).await;
@@ -73,12 +75,14 @@ async fn launch_arguments(pin: bool) {
         format!("--proxy-server=http://{}", proxy.address),
         "--remote-debugging-pipe".to_owned(),
     ];
-    if pin {
-        expected.push(format!(
-            "--ignore-certificate-errors-spki-list={}",
+    expected.push(format!(
+        "--ignore-certificate-errors-spki-list={}",
+        if own_ca {
             lab.pki.portal_ca_pin()
-        ));
-    }
+        } else {
+            lab.pki.other_portal_ca_pin()
+        }
+    ));
     let (last, rest) = started.arguments.split_last().unwrap();
     // The control channel opens the portal, once it can answer the proxy.
     assert_eq!(*last, "about:blank", "a blank page comes last");
@@ -97,12 +101,11 @@ async fn launch_arguments(pin: bool) {
         &started.arguments.join("\n"),
         &secrets,
     );
-    assert_eq!(
+    assert!(
         started
             .arguments
             .iter()
-            .any(|argument| argument.starts_with("--ignore-certificate-errors")),
-        pin
+            .any(|argument| argument.starts_with("--ignore-certificate-errors-spki-list="))
     );
     assert!(started.arguments.iter().all(|argument| {
         argument != "--ignore-certificate-errors" && !argument.starts_with("--proxy-pac")
@@ -116,7 +119,7 @@ async fn the_launch_arguments_are_exactly_the_expected_set_with_the_ca_pinned() 
 }
 
 #[tokio::test]
-async fn the_launch_arguments_carry_no_pin_when_no_browser_portal_ca_is_set() {
+async fn the_launch_arguments_pin_the_portal_ca_the_discovery_document_names() {
     launch_arguments(false).await;
 }
 
@@ -418,14 +421,17 @@ async fn the_proxy_password_the_token_and_the_verifier_appear_in_no_debug_event_
 #[tokio::test]
 async fn the_portal_engine_reports_the_browser_starting_and_closing_and_never_the_credential() {
     let lab = Lab::start(spec()).await;
-    let portal = Portal::load(&lab.config).unwrap();
+    let portal = engine(&lab);
     let (events, mut received) = mpsc::unbounded_channel();
     let pairing = portal.start_pairing(&events).await.unwrap();
     let session = pairing.complete(&events).await.unwrap();
+    let Availability::Portals(portals) = portal.portals(&session, &events).await.unwrap() else {
+        panic!("the lab offers a portal");
+    };
     while received.try_recv().is_ok() {}
 
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let browse = portal.browse(&session, lab.browser.path(), &events, async {
+    let browse = portal.browse(&session, &portals[0], lab.browser.path(), &events, async {
         let _ = stopped.await;
         Ok(())
     });

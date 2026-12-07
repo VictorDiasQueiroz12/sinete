@@ -1,12 +1,14 @@
-//! How the app starts: the launch mode, the agent profile and the browser.
+//! How the app starts: the launch mode, the data folder and the browser.
 //!
 //! The app runs in one of two explicit modes ([`Launch`]): the
 //! demonstration (`--demo`, simulated data) or the real device flow, the
 //! default. In the real mode the app runs the agent's portal engine in
-//! process ([`start`]): it reads the user's `agent.toml` (`--config <path>`
-//! or the per-user default from [`default_profile`]) and finds a
-//! Chromium-compatible browser (the profile's `browser` key, or the first of
-//! [`browser_candidates`] that exists).
+//! process ([`start`]): it opens the Sinete this computer was paired with,
+//! from the agent's data folder (`--data-dir <dir>` or the per-user default
+//! from [`default_data_dir`]; there is no configuration file), and finds a
+//! Chromium-compatible browser (the first of [`browser_candidates`] that
+//! exists). The app never reads an extra CA: that is for the `portal`
+//! command of labs.
 //!
 //! Path rules are pure functions of the operating system and the
 //! environment, so every platform's rules are tested on any platform.
@@ -14,67 +16,67 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use sinete_agent::portal::{self, Config, Portal};
+use sinete_agent::portal::{self, Portal};
 
 use crate::client::{EventFeed, LocalAgent};
-
-/// File name of the agent profile.
-pub(crate) const PROFILE_FILE: &str = "agent.toml";
 
 /// How the app was asked to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Launch {
     /// `--demo`: simulated data, no sign-in and no portal.
     Demo,
-    /// The real device flow with the profile at `config`, or the default
-    /// profile when `None`.
+    /// The real device flow with the data folder `data_dir`, or the
+    /// default folder when `None`.
     Live {
-        /// The `--config` path, if given.
-        config: Option<PathBuf>,
+        /// The `--data-dir` path, if given.
+        data_dir: Option<PathBuf>,
     },
 }
 
 /// Parses the command line (without the program name).
 ///
-/// Accepts `--demo`, `--config <path>` and `--config=<path>`; the two modes
-/// exclude each other. macOS process serial numbers (`-psn_…`), which older
+/// Accepts `--demo`, `--data-dir <path>` and `--data-dir=<path>`; the two
+/// modes exclude each other. macOS process serial numbers (`-psn_…`), which older
 /// Finder versions add, are ignored.
 pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> Result<Launch, String> {
     let mut demo = false;
-    let mut config: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let text = arg.to_string_lossy();
         if text == "--demo" {
             demo = true;
-        } else if text == "--config" {
+        } else if text == "--data-dir" {
             let value = args
                 .next()
-                .ok_or_else(|| String::from("--config needs a file path"))?;
-            set_config(&mut config, PathBuf::from(value))?;
-        } else if let Some(value) = arg.to_str().and_then(|text| text.strip_prefix("--config=")) {
-            set_config(&mut config, PathBuf::from(value))?;
+                .ok_or_else(|| String::from("--data-dir needs a folder path"))?;
+            set_data_dir(&mut data_dir, PathBuf::from(value))?;
+        } else if let Some(value) = arg
+            .to_str()
+            .and_then(|text| text.strip_prefix("--data-dir="))
+        {
+            set_data_dir(&mut data_dir, PathBuf::from(value))?;
         } else if text.starts_with("-psn_") {
             // Added by the Finder on older macOS versions.
         } else {
             return Err(format!(
-                "unknown argument {text:?}; use --demo or --config <file>"
+                "unknown argument {text:?}; use --demo or --data-dir <folder>"
             ));
         }
     }
-    match (demo, config) {
-        (true, Some(_)) => Err(String::from("--demo and --config exclude each other")),
+    match (demo, data_dir) {
+        (true, Some(_)) => Err(String::from("--demo and --data-dir exclude each other")),
         (true, None) => Ok(Launch::Demo),
-        (false, config) => Ok(Launch::Live { config }),
+        (false, data_dir) => Ok(Launch::Live { data_dir }),
     }
 }
 
-fn set_config(config: &mut Option<PathBuf>, value: PathBuf) -> Result<(), String> {
+fn set_data_dir(data_dir: &mut Option<PathBuf>, value: PathBuf) -> Result<(), String> {
     if value.as_os_str().is_empty() {
-        return Err(String::from("--config needs a file path"));
+        return Err(String::from("--data-dir needs a folder path"));
     }
-    if config.replace(value).is_some() {
-        return Err(String::from("--config was given more than once"));
+    if data_dir.replace(value).is_some() {
+        return Err(String::from("--data-dir was given more than once"));
     }
     Ok(())
 }
@@ -108,31 +110,31 @@ fn non_empty(var: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<PathB
         .map(PathBuf::from)
 }
 
-/// An absolute Unix path from the environment (`HOME`, `XDG_CONFIG_HOME`).
+/// An absolute Unix path from the environment (`HOME`, `XDG_DATA_HOME`).
 fn absolute(var: &dyn Fn(&str) -> Option<OsString>, name: &str) -> Option<PathBuf> {
     non_empty(var, name).filter(|path| path.has_root())
 }
 
-/// The per-user default location of the agent profile:
+/// The per-user default folder of the agent's data (one folder per Sinete
+/// address inside it):
 ///
-/// - macOS: `$HOME/Library/Application Support/Sinete/agent.toml`
-/// - Windows: `%APPDATA%\Sinete\agent.toml`
-/// - Linux: `$XDG_CONFIG_HOME/sinete/agent.toml` when that is an absolute
-///   path, else `$HOME/.config/sinete/agent.toml`
+/// - macOS: `$HOME/Library/Application Support/Sinete`
+/// - Windows: `%APPDATA%\Sinete`
+/// - Linux: `$XDG_DATA_HOME/sinete` when that is an absolute path, else
+///   `$HOME/.local/share/sinete`
 ///
 /// `None` when the variables it needs are unset.
-pub(crate) fn default_profile(os: Os, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    let dir = match os {
+pub(crate) fn default_data_dir(os: Os, var: &dyn Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    Some(match os {
         Os::Mac => absolute(var, "HOME")?
             .join("Library")
             .join("Application Support")
             .join("Sinete"),
         Os::Windows => non_empty(var, "APPDATA")?.join("Sinete"),
-        Os::Linux => absolute(var, "XDG_CONFIG_HOME")
-            .or_else(|| absolute(var, "HOME").map(|home| home.join(".config")))?
+        Os::Linux => absolute(var, "XDG_DATA_HOME")
+            .or_else(|| absolute(var, "HOME").map(|home| home.join(".local").join("share")))?
             .join("sinete"),
-    };
-    Some(dir.join(PROFILE_FILE))
+    })
 }
 
 /// Where the app looks for a Chromium-compatible browser when the profile
@@ -364,16 +366,16 @@ pub(crate) struct Engine {
     pub(crate) feed: EventFeed,
 }
 
-/// The profile path for `launch` (real mode only): `--config`, else the
-/// default location for this system.
-pub(crate) fn profile_path(config: Option<PathBuf>) -> Result<PathBuf, SetupError> {
-    config
-        .or_else(|| default_profile(Os::CURRENT, &|name| std::env::var_os(name)))
+/// The data folder for the real mode: `--data-dir`, else the default
+/// location for this system.
+pub(crate) fn profile_path(data_dir: Option<PathBuf>) -> Result<PathBuf, SetupError> {
+    data_dir
+        .or_else(|| default_data_dir(Os::CURRENT, &|name| std::env::var_os(name)))
         .ok_or(SetupError::NoProfileLocation)
 }
 
-/// Loads the profile at `profile`, builds the portal engine and finds the
-/// browser. Relative paths in the profile resolve from its directory.
+/// Opens the Sinete this computer was paired with, from the data folder
+/// `profile`, builds the portal engine and finds the browser.
 pub(crate) fn start(profile: &Path) -> Result<Engine, SetupError> {
     let var = |name: &str| std::env::var_os(name);
     let mut candidates = browser_candidates(Os::CURRENT, &var);
@@ -386,23 +388,32 @@ pub(crate) fn start(profile: &Path) -> Result<Engine, SetupError> {
 
 /// [`start`] with an explicit list of browser locations.
 pub(crate) fn start_with(profile: &Path, candidates: &[PathBuf]) -> Result<Engine, SetupError> {
+    let addresses = portal::stored_sinetes(profile);
+    let Some(address) = addresses.first() else {
+        // Nothing paired yet: the first run, where the person types the
+        // address of their Sinete.
+        return Err(SetupError::ProfileMissing(profile.to_path_buf()));
+    };
+    let portal =
+        Portal::open(address, profile, None).map_err(|error| setup_error(profile, &error))?;
+    start_portal(portal, profile, candidates)
+}
+
+/// Builds the engine around an opened `portal` and finds the browser.
+pub(crate) fn start_portal(
+    portal: Portal,
+    profile: &Path,
+    candidates: &[PathBuf],
+) -> Result<Engine, SetupError> {
     let owned = || profile.to_path_buf();
-    if !profile.is_file() {
-        return Err(SetupError::ProfileMissing(owned()));
-    }
-    let config =
-        Config::load_relative_to_file(profile).map_err(|error| setup_error(profile, &error))?;
-    let portal = Portal::new(&config).map_err(|error| setup_error(profile, &error))?;
     let browser =
-        find_browser(config.browser(), candidates, Path::is_file).map_err(
-            |problem| match problem {
-                BrowserProblem::ConfiguredMissing(browser) => SetupError::BrowserMissing {
-                    profile: owned(),
-                    browser,
-                },
-                BrowserProblem::NoneFound => SetupError::NoBrowser(owned()),
+        find_browser(None, candidates, Path::is_file).map_err(|problem| match problem {
+            BrowserProblem::ConfiguredMissing(browser) => SetupError::BrowserMissing {
+                profile: owned(),
+                browser,
             },
-        )?;
+            BrowserProblem::NoneFound => SetupError::NoBrowser(owned()),
+        })?;
     let (client, feed) = LocalAgent::start(portal, browser);
     Ok(Engine { client, feed })
 }
@@ -410,8 +421,8 @@ pub(crate) fn start_with(profile: &Path, candidates: &[PathBuf]) -> Result<Engin
 fn setup_error(profile: &Path, error: &portal::Error) -> SetupError {
     let path = profile.to_path_buf();
     match error {
-        portal::Error::ConfigRead => SetupError::ProfileUnreadable(path),
-        portal::Error::Config => SetupError::ProfileInvalid(path),
+        portal::Error::Store | portal::Error::StoredSettings => SetupError::ProfileUnreadable(path),
+        portal::Error::Address | portal::Error::NotASinete => SetupError::ProfileInvalid(path),
         portal::Error::Certificate => SetupError::Certificate(path),
         portal::Error::BrowserPortalCa => SetupError::BrowserPortalCa(path),
         portal::Error::DeviceIdentity => SetupError::DeviceIdentity(path),
@@ -446,70 +457,76 @@ mod tests {
 
     #[test]
     fn modes_are_explicit_and_real_is_the_default() {
-        assert_eq!(parse_args(args(&[])), Ok(Launch::Live { config: None }));
+        assert_eq!(parse_args(args(&[])), Ok(Launch::Live { data_dir: None }));
         assert_eq!(parse_args(args(&["--demo"])), Ok(Launch::Demo));
         assert_eq!(
-            parse_args(args(&["--config", "/etc/a.toml"])),
+            parse_args(args(&["--data-dir", "/var/sinete"])),
             Ok(Launch::Live {
-                config: Some(PathBuf::from("/etc/a.toml"))
+                data_dir: Some(PathBuf::from("/var/sinete"))
             })
         );
         assert_eq!(
-            parse_args(args(&["-psn_0_1234", "--config=b.toml"])),
+            parse_args(args(&["-psn_0_1234", "--data-dir=b"])),
             Ok(Launch::Live {
-                config: Some(PathBuf::from("b.toml"))
+                data_dir: Some(PathBuf::from("b"))
             })
         );
         for bad in [
-            &["--demo", "--config", "a.toml"][..],
-            &["--config"][..],
-            &["--config="][..],
-            &["--config", "a", "--config", "b"][..],
+            &["--demo", "--data-dir", "a"][..],
+            &["--data-dir"][..],
+            &["--data-dir="][..],
+            &["--data-dir", "a", "--data-dir", "b"][..],
             &["--browser", "x"][..],
             &["portal"][..],
+            // The app has no configuration file any more, and never takes a
+            // CA, a second Sinete address or a Sinete's address on its
+            // command line: those are for the `portal` command of labs.
+            &["--config", "agent.toml"][..],
+            &["--extra-ca", "ca.pem"][..],
+            &["--sinete", "sinete.example.test"][..],
         ] {
             assert!(parse_args(args(bad)).is_err(), "{bad:?}");
         }
     }
 
     #[test]
-    fn default_profile_follows_each_system() {
+    fn default_data_dir_follows_each_system() {
         let home = "/Users/ana";
         assert_eq!(
-            default_profile(Os::Mac, &env(&[("HOME", home)])),
+            default_data_dir(Os::Mac, &env(&[("HOME", home)])),
             Some(PathBuf::from(
-                "/Users/ana/Library/Application Support/Sinete/agent.toml"
+                "/Users/ana/Library/Application Support/Sinete"
             ))
         );
         assert_eq!(
-            default_profile(Os::Linux, &env(&[("HOME", "/home/ana")])),
-            Some(PathBuf::from("/home/ana/.config/sinete/agent.toml"))
+            default_data_dir(Os::Linux, &env(&[("HOME", "/home/ana")])),
+            Some(PathBuf::from("/home/ana/.local/share/sinete"))
         );
         assert_eq!(
-            default_profile(
+            default_data_dir(
                 Os::Linux,
-                &env(&[("HOME", "/home/ana"), ("XDG_CONFIG_HOME", "/cfg")])
+                &env(&[("HOME", "/home/ana"), ("XDG_DATA_HOME", "/data")])
             ),
-            Some(PathBuf::from("/cfg/sinete/agent.toml"))
+            Some(PathBuf::from("/data/sinete"))
         );
-        // A relative XDG_CONFIG_HOME is invalid and ignored.
+        // A relative XDG_DATA_HOME is invalid and ignored.
         assert_eq!(
-            default_profile(
+            default_data_dir(
                 Os::Linux,
-                &env(&[("HOME", "/home/ana"), ("XDG_CONFIG_HOME", "cfg")])
+                &env(&[("HOME", "/home/ana"), ("XDG_DATA_HOME", "data")])
             ),
-            Some(PathBuf::from("/home/ana/.config/sinete/agent.toml"))
+            Some(PathBuf::from("/home/ana/.local/share/sinete"))
         );
         let appdata = r"C:\Users\ana\AppData\Roaming";
         assert_eq!(
-            default_profile(Os::Windows, &env(&[("APPDATA", appdata), ("HOME", home)])),
-            Some(PathBuf::from(appdata).join("Sinete").join("agent.toml"))
+            default_data_dir(Os::Windows, &env(&[("APPDATA", appdata), ("HOME", home)])),
+            Some(PathBuf::from(appdata).join("Sinete"))
         );
         // Missing, empty or relative variables give no default.
-        assert_eq!(default_profile(Os::Mac, &env(&[])), None);
-        assert_eq!(default_profile(Os::Mac, &env(&[("HOME", "")])), None);
-        assert_eq!(default_profile(Os::Linux, &env(&[("HOME", "ana")])), None);
-        assert_eq!(default_profile(Os::Windows, &env(&[("HOME", home)])), None);
+        assert_eq!(default_data_dir(Os::Mac, &env(&[])), None);
+        assert_eq!(default_data_dir(Os::Mac, &env(&[("HOME", "")])), None);
+        assert_eq!(default_data_dir(Os::Linux, &env(&[("HOME", "ana")])), None);
+        assert_eq!(default_data_dir(Os::Windows, &env(&[("HOME", home)])), None);
     }
 
     #[test]

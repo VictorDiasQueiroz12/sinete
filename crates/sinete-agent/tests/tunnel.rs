@@ -10,9 +10,9 @@ mod common;
 
 use std::{fs, time::Duration};
 
-use common::spec;
+use common::{engine, spec, the_portal};
 use sinete_agent::portal::{
-    EDGE_ALPN, Error, EventSender, Portal, PortalEvent, Session, TOKEN_PREFIX,
+    EDGE_ALPN, Error, EventSender, Portal, PortalEvent, PortalInfo, Session, TOKEN_PREFIX,
 };
 use sinete_agent_testkit::{
     edge::{Outcome, Refusal},
@@ -28,12 +28,13 @@ use tokio::sync::mpsc;
 type Events = mpsc::UnboundedReceiver<PortalEvent>;
 
 /// Pairs the lab's device and returns what a `get` needs.
-async fn pair(lab: &Lab) -> (Portal, Session, EventSender, Events) {
-    let portal = Portal::load(&lab.config).unwrap();
+async fn pair(lab: &Lab) -> (Portal, Session, EventSender, Events, PortalInfo) {
+    let portal = engine(lab);
     let (events, received) = mpsc::unbounded_channel();
     let pairing = portal.start_pairing(&events).await.unwrap();
     let session = pairing.complete(&events).await.unwrap();
-    (portal, session, events, received)
+    let info = the_portal(&portal, &session).await;
+    (portal, session, events, received, info)
 }
 
 /// Everything the engine reported since the last call.
@@ -63,14 +64,17 @@ fn after_pairing(received: &mut Events) {
 #[tokio::test]
 async fn get_returns_the_portal_status_and_writes_the_body_to_a_new_file_only() {
     let lab = Lab::start(spec()).await;
-    let (portal, session, events, mut received) = pair(&lab).await;
+    let (portal, session, events, mut received, info) = pair(&lab).await;
     after_pairing(&mut received);
 
-    let status = portal.get(&session, None, &events).await.unwrap();
+    let status = portal.get(&session, &info, None, &events).await.unwrap();
     assert_eq!(status.as_u16(), 200);
 
     let output = lab.dir().join("page.html");
-    let status = portal.get(&session, Some(&output), &events).await.unwrap();
+    let status = portal
+        .get(&session, &info, Some(&output), &events)
+        .await
+        .unwrap();
     assert_eq!(status.as_u16(), 200);
     assert_eq!(fs::read_to_string(&output).unwrap(), lab.portal.body());
     #[cfg(unix)]
@@ -82,12 +86,12 @@ async fn get_returns_the_portal_status_and_writes_the_body_to_a_new_file_only() 
 
     // An existing file is never overwritten, even if it is the body's own.
     let before = fs::read(&output).unwrap();
-    let again = portal.get(&session, Some(&output), &events).await;
+    let again = portal.get(&session, &info, Some(&output), &events).await;
     assert!(matches!(again, Err(Error::Output)), "{again:?}");
     assert_eq!(fs::read(&output).unwrap(), before);
     let existing = lab.dir().join("existing.html");
     fs::write(&existing, b"keep me").unwrap();
-    let refused = portal.get(&session, Some(&existing), &events).await;
+    let refused = portal.get(&session, &info, Some(&existing), &events).await;
     assert!(matches!(refused, Err(Error::Output)), "{refused:?}");
     assert_eq!(fs::read(&existing).unwrap(), b"keep me");
 
@@ -113,11 +117,11 @@ async fn get_returns_the_portal_status_and_writes_the_body_to_a_new_file_only() 
 #[tokio::test]
 async fn a_portal_error_status_is_reported_and_no_file_is_written() {
     let lab = Lab::start(spec()).await;
-    let (portal, session, events, _received) = pair(&lab).await;
+    let (portal, session, events, _received, info) = pair(&lab).await;
     let output = lab.dir().join("never.html");
     for status in [404, 500] {
         lab.portal.set_status(status);
-        let result = portal.get(&session, Some(&output), &events).await;
+        let result = portal.get(&session, &info, Some(&output), &events).await;
         assert!(
             matches!(result, Err(Error::PortalDenied(code)) if code == status),
             "{result:?}"
@@ -129,7 +133,7 @@ async fn a_portal_error_status_is_reported_and_no_file_is_written() {
 #[tokio::test]
 async fn the_edge_refusals_the_agent_maps_are_reported_and_never_reach_the_portal() {
     let lab = Lab::start(spec()).await;
-    let (portal, session, events, mut received) = pair(&lab).await;
+    let (portal, session, events, mut received, info) = pair(&lab).await;
     after_pairing(&mut received);
     lab.edge.script([
         Refusal::Status(403),
@@ -139,14 +143,14 @@ async fn the_edge_refusals_the_agent_maps_are_reported_and_never_reach_the_porta
         Refusal::Status(407),
     ]);
 
-    let result = portal.get(&session, None, &events).await;
+    let result = portal.get(&session, &info, None, &events).await;
     assert!(matches!(result, Err(Error::EdgeDenied(403))), "{result:?}");
     assert!(matches!(
         drain(&mut received).as_slice(),
         [PortalEvent::Denied { status: 403 }]
     ));
 
-    let result = portal.get(&session, None, &events).await;
+    let result = portal.get(&session, &info, None, &events).await;
     assert!(
         matches!(result, Err(Error::AssuranceRequired)),
         "{result:?}"
@@ -157,7 +161,7 @@ async fn the_edge_refusals_the_agent_maps_are_reported_and_never_reach_the_porta
     };
     assert_eq!(confirmation_uri, portal.confirmation_uri());
 
-    let result = portal.get(&session, None, &events).await;
+    let result = portal.get(&session, &info, None, &events).await;
     assert!(matches!(result, Err(Error::SessionInvalid)), "{result:?}");
     assert!(matches!(
         drain(&mut received).as_slice(),
@@ -165,7 +169,7 @@ async fn the_edge_refusals_the_agent_maps_are_reported_and_never_reach_the_porta
     ));
 
     for status in [503, 407] {
-        let result = portal.get(&session, None, &events).await;
+        let result = portal.get(&session, &info, None, &events).await;
         assert!(
             matches!(result, Err(Error::EdgeDenied(code)) if code == status),
             "{result:?}"
@@ -180,7 +184,7 @@ async fn the_edge_refusals_the_agent_maps_are_reported_and_never_reach_the_porta
 
     // The script is spent: the same session works again, so the refusals
     // above were the Edge's answers and not a broken setup.
-    let status = portal.get(&session, None, &events).await.unwrap();
+    let status = portal.get(&session, &info, None, &events).await.unwrap();
     assert_eq!(status.as_u16(), 200);
     assert_eq!(lab.portal.connections(), 1);
 }
@@ -190,10 +194,10 @@ async fn a_device_certificate_from_another_ca_is_refused_by_the_edge() {
     let mut spec = spec();
     spec.rogue_device = true;
     let lab = Lab::start(spec).await;
-    let (portal, session, events, mut received) = pair(&lab).await;
+    let (portal, session, events, mut received, info) = pair(&lab).await;
     after_pairing(&mut received);
 
-    let result = portal.get(&session, None, &events).await;
+    let result = portal.get(&session, &info, None, &events).await;
     // TLS 1.3 lets the client finish its handshake before the server
     // rejects the certificate, so the agent sees either the failed
     // handshake or the closed connection without a CONNECT answer.
@@ -224,8 +228,8 @@ async fn an_edge_that_does_not_speak_the_agent_alpn_is_refused_by_the_agent() {
 
     for (spec, handshakes) in [(other, 0), (none, 1)] {
         let lab = Lab::start(spec).await;
-        let (portal, session, events, _received) = pair(&lab).await;
-        let result = portal.get(&session, None, &events).await;
+        let (portal, session, events, _received, info) = pair(&lab).await;
+        let result = portal.get(&session, &info, None, &events).await;
         assert!(matches!(result, Err(Error::EdgeConnect)), "{result:?}");
         wait::until("the Edge to see the connection end", || {
             lab.edge.handshakes() + lab.edge.failed_handshakes() == 1
@@ -247,11 +251,11 @@ async fn session_refused_after(register_tokens: bool, change: impl FnOnce(&Token
     let mut spec = spec();
     spec.register_tokens = register_tokens;
     let lab = Lab::start(spec).await;
-    let (portal, session, events, mut received) = pair(&lab).await;
+    let (portal, session, events, mut received, info) = pair(&lab).await;
     after_pairing(&mut received);
     change(&lab.tokens);
 
-    let result = portal.get(&session, None, &events).await;
+    let result = portal.get(&session, &info, None, &events).await;
     assert!(matches!(result, Err(Error::SessionInvalid)), "{result:?}");
     assert!(matches!(
         drain(&mut received).as_slice(),
@@ -283,12 +287,12 @@ async fn an_expired_session_is_reported_without_contacting_the_edge() {
     let mut spec = spec();
     spec.session_ttl = Duration::from_secs(3);
     let lab = Lab::start(spec).await;
-    let (portal, session, events, mut received) = pair(&lab).await;
+    let (portal, session, events, mut received, info) = pair(&lab).await;
     after_pairing(&mut received);
 
     tokio::time::sleep_until(session.expires_at()).await;
     assert!(session.is_expired());
-    let result = portal.get(&session, None, &events).await;
+    let result = portal.get(&session, &info, None, &events).await;
     assert!(matches!(result, Err(Error::Expired)), "{result:?}");
     assert!(matches!(
         drain(&mut received).as_slice(),
@@ -303,7 +307,7 @@ async fn an_expired_session_is_reported_without_contacting_the_edge() {
 async fn the_token_and_the_verifier_appear_in_no_debug_output_event_error_or_log() {
     let logs = logs::capture();
     let lab = Lab::start(spec()).await;
-    let portal = Portal::load(&lab.config).unwrap();
+    let portal = engine(&lab);
     let (events, mut received) = mpsc::unbounded_channel();
     let mut shown = vec![format!("{portal:#?}")];
 
@@ -311,13 +315,14 @@ async fn the_token_and_the_verifier_appear_in_no_debug_output_event_error_or_log
     shown.push(format!("{pairing:?}{pairing:#?}"));
     let session = pairing.complete(&events).await.unwrap();
     shown.push(format!("{session:?}{session:#?}"));
+    let info = the_portal(&portal, &session).await;
 
     let output = lab.dir().join("page.html");
     lab.edge
         .script([Refusal::AssuranceRequired, Refusal::SessionInvalid]);
     let mut errors = Vec::new();
     for output in [None, None, Some(output.as_path()), Some(output.as_path())] {
-        errors.push(portal.get(&session, output, &events).await);
+        errors.push(portal.get(&session, &info, output, &events).await);
     }
     // The first two were refused, the third wrote the page, the fourth
     // refused to overwrite it.

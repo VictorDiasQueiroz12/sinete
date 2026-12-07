@@ -103,7 +103,7 @@ struct Run {
 
 async fn start(real: &RealBrowser, pin: bool) -> Run {
     let mut spec = spec();
-    spec.pin_browser_ca = pin;
+    spec.wrong_portal_ca = !pin;
     let lab = Lab::start(spec).await;
     let dir = TempDir::new("real-browser");
     // Linux runners may forbid the sandbox's namespaces; the fixture only
@@ -140,12 +140,16 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
         ),
         "--remote-debugging-pipe".to_owned(),
     ];
-    if pin {
-        expected.push(format!(
-            "--ignore-certificate-errors-spki-list={}",
+    // The pin is always the portal CA the discovery document names; with
+    // `pin` false that is a CA that did not sign the portal's certificate.
+    expected.push(format!(
+        "--ignore-certificate-errors-spki-list={}",
+        if pin {
             lab.pki.portal_ca_pin()
-        ));
-    }
+        } else {
+            lab.pki.other_portal_ca_pin()
+        }
+    ));
     // Windows: the launcher adds the numbers of the pipe's two handles.
     if cfg!(windows) {
         let pipes = started
@@ -170,10 +174,11 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
     }
     assert_eq!(passed.last(), Some(last));
     assert!(passed.contains(&"--headless=new".to_owned()));
-    assert!(passed.iter().all(|argument| {
-        argument != "--ignore-certificate-errors"
-            && (pin || !argument.starts_with("--ignore-certificate-errors"))
-    }));
+    assert!(
+        passed
+            .iter()
+            .all(|argument| { argument != "--ignore-certificate-errors" })
+    );
     secrets::assert_absent(
         "the browser's arguments",
         &passed.join("\n"),
