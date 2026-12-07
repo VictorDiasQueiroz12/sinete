@@ -72,7 +72,7 @@ pub(crate) fn workspace(session: &Session, current: WorkspacePage, content: &Mar
         WorkspacePage::Devices => "Computadores",
         WorkspacePage::Downloads => "Baixar cliente",
         WorkspacePage::SsoPolicy => "Política de SSO",
-        WorkspacePage::CertificateUsage => "Regras de uso do A1",
+        WorkspacePage::CertificateUsage => "Uso nativo do A1",
         WorkspacePage::UserCertificateUsage => "Uso de certificados",
     };
     let initials: String = session

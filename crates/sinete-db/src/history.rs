@@ -66,6 +66,16 @@ pub enum Action {
     A1UsagePublishedByAdministrator,
     /// An administrator withdrew a usage rule at once, with no second approver.
     A1UsageWithdrawnByAdministrator,
+    /// An administrator turned native use of certificates on for the organization.
+    NativeUseEnabled,
+    /// An administrator turned native use of certificates off for the organization.
+    NativeUseDisabled,
+    /// An administrator gave a person or the organization native use of a certificate.
+    NativeUseGranted,
+    /// An administrator gave native use of a certificate by converting an old portal rule.
+    NativeUseConverted,
+    /// An administrator withdrew native use of a certificate.
+    NativeUseWithdrawn,
     /// The operator granted local rule approval membership.
     CustodyQuorumGranted,
     /// The operator removed local rule approval membership.
@@ -324,6 +334,11 @@ fn rule_change(action: &str) -> Option<Action> {
         "console.a1_usage.withdrawn_by_administrator" => {
             Some(Action::A1UsageWithdrawnByAdministrator)
         }
+        "console.native_use.enabled" => Some(Action::NativeUseEnabled),
+        "console.native_use.disabled" => Some(Action::NativeUseDisabled),
+        "console.native_use.granted" => Some(Action::NativeUseGranted),
+        "console.native_use.converted_from_portal_rule" => Some(Action::NativeUseConverted),
+        "console.native_use.withdrawn" => Some(Action::NativeUseWithdrawn),
         "console.custody_quorum.granted" => Some(Action::CustodyQuorumGranted),
         "console.custody_quorum.revoked" => Some(Action::CustodyQuorumRevoked),
         _ => None,
