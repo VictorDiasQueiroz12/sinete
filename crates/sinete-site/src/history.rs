@@ -289,6 +289,11 @@ fn action_label(action: Action) -> &'static str {
         Action::A1UsageWithdrawnByAdministrator => {
             "Regra de uso retirada por um administrador, sem segunda aprovação"
         }
+        Action::NativeUseEnabled => "Uso nativo ativado para a organização",
+        Action::NativeUseDisabled => "Uso nativo desativado para a organização",
+        Action::NativeUseGranted => "Uso nativo de certificado concedido",
+        Action::NativeUseConverted => "Uso nativo concedido a partir de uma regra antiga de portal",
+        Action::NativeUseWithdrawn => "Uso nativo de certificado retirado",
         Action::CustodyQuorumGranted => "Membro incluído no quórum",
         Action::CustodyQuorumRevoked => "Membro removido do quórum",
         Action::CertificateUsed => "Certificado utilizado",
