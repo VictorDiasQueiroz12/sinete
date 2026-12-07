@@ -644,8 +644,7 @@ impl World {
         //    `approve` (379) and, for the agent session, `issue` (230).
         let admin_session = admin.session.unwrap();
         let redeemed = start_pairing(&console, "pc-redeemed", false).await;
-        let code = random32();
-        approve_pairing(&console, &redeemed, &code, admin_session, &registration).await;
+        approve_pairing(&console, &redeemed, admin_session, &registration).await;
         let agent_token = format!("sat.{}", URL_SAFE_NO_PAD.encode(random32()));
         let agent_hash = sha256(agent_token.as_bytes());
         let agent_device = "pc-redeemed";
