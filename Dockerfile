@@ -4,9 +4,11 @@
 #   docker compose run --rm dev just check       dev toolbox (target "dev")
 
 FROM docker.io/library/rust:1.100.0-slim-trixie@sha256:3b199fd6db7d709274df56565b8f4003f9e30d7bfcff9d53148c86053b7855e2 AS base
-# aws-lc-sys builds its C code with the system compiler.
+# aws-lc-sys builds AWS-LC (libcrypto and, for the Edge's renegotiating
+# connector, libssl) with the system compiler and CMake, and generates the
+# libssl bindings with bindgen, which needs libclang.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends cmake perl \
+ && apt-get install -y --no-install-recommends cmake perl libclang-dev \
  && rm -rf /var/lib/apt/lists/*
 RUN rustup component add rustfmt clippy
 

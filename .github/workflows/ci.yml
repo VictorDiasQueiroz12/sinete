@@ -59,6 +59,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install libclang (bindgen generates the AWS-LC libssl bindings)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
       - run: cargo clippy --locked --all-targets -- -D warnings
 
   test:
@@ -85,6 +89,8 @@ jobs:
     env:
       # `#[sqlx::test]` creates and drops one database per test.
       DATABASE_URL: postgres://sinete:sinete-ci-only@localhost:5432/sinete
+      # The renegotiation tests start this Apache httpd themselves.
+      SINETE_TEST_APACHE: /usr/sbin/apache2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -94,6 +100,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install libclang (bindgen) and the Apache httpd of the renegotiation fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev apache2-bin
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@0.9.151
@@ -218,6 +228,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install libclang (bindgen generates the AWS-LC libssl bindings)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
       - run: cargo doc --locked --no-deps --document-private-items
 
   msrv:
@@ -244,6 +258,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install libclang (bindgen generates the AWS-LC libssl bindings)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
       - name: cargo check on the MSRV
         env:
           RUSTUP_TOOLCHAIN: ${{ steps.msrv.outputs.toolchain }}
@@ -378,6 +396,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install libclang (bindgen generates the AWS-LC libssl bindings)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
       - name: Build the binaries
         run: cargo build --locked -p sinete -p sinete-agent
       - name: Name the smoke hosts on loopback

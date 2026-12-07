@@ -90,6 +90,11 @@ jobs:
           rustup toolchain install
           rustup target add "$TARGET"
 
+      - name: Install libclang (bindgen generates the AWS-LC libssl bindings)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libclang-dev
+
       - name: Install musl tools
         if: endsWith(matrix.target, '-musl')
         run: |
