@@ -115,15 +115,21 @@ opens the simulated UI otherwise (see the
 
 ## Local integration test
 
-The portal smoke test runs a synthetic OIDC issuer, a TLS portal that verifies
-the client certificate fingerprint, and the three Sinete processes on
-loopback. It registers two software WebAuthn authenticators through the
-Console, applies rules through the Vault, and runs the agent CLI. No corporate
+The portal smoke test (`tests/portal-smoke.mjs`) runs in CI, in the job `smoke`,
+and can be run by hand. It starts the layout of one public origin behind the
+gateway: a synthetic OIDC issuer, the Vault (which serves sign-in, passkey
+registration, device pairing and the A1 upload), the Console (which asks the
+Vault who the person is over mutual TLS), the Edge, a real NGINX built from
+`deploy/custody-gateway`, the real agent CLI and a TLS portal that verifies the
+client certificate fingerprint. It registers two software WebAuthn
+authenticators through the Vault and applies rules by Vault quorum. No corporate
 SSO account or certificate is needed.
 
-On macOS or Linux, use Node.js, OpenSSL with `req -addext`, `psql` and the
-two binaries built from the same checkout. The name `console.localhost`
-must resolve to loopback for the agent.
+You need Docker (the gateway image of `deploy/custody-gateway`), OpenSSL 3, Node.js
+20 or later, `psql` and the two binaries built from the same checkout. The names
+`console.localhost` and `idp.localhost` must resolve to `127.0.0.1` (add
+`127.0.0.1 console.localhost idp.localhost` to `/etc/hosts`), and TCP 8443 and
+8444 must be free, because the gateway template fixes them.
 
 Start an isolated PostgreSQL 18 fixture with a port other than 5432:
 
@@ -141,15 +147,18 @@ docker stop sinete-agent-test-db
 
 The test connects only to loopback, checks for the dedicated
 `a3_agent_fixture` database, and creates its own disposable database and
-runtime roles. It uses an ephemeral CA and encrypted PFX created at run
-time. The script verifies that an unpublished or withdrawn rule blocks
-use, the normal SSO session can use a published A1, recent MFA is required
-only under the matching rule, and replacing the A1 does not carry forward
-an old permission until a rule for the new version is published. Each
-certificate-use event in the ledger must name the user, certificate, A1
-version, portal, device and rule revision. Revoking the device in
-**Computadores** makes the agent report an invalid session, and no new use
-is recorded.
+runtime roles. It uses an ephemeral CA, ephemeral keys and an encrypted PFX
+created at run time, and its failure output redacts tokens and cookies. It
+verifies that sign-in through the gateway reaches the Vault (a refused identity,
+the first administrator's MFA, sign-out), that the person pairs a device by
+typing the code and confirming on a `POST`, that an unpublished or withdrawn
+rule blocks use, that the normal SSO session can use a published A1, that
+recent MFA is required only under the matching rule, and that replacing the A1
+does not carry forward an old permission until a rule for the new version is
+published. Each certificate-use event in the ledger must name the user,
+certificate, A1 version, portal, device and rule revision. Revoking the device
+in **Computadores**, or disabling the user, makes the agent report an invalid
+session, and no new use is recorded.
 
 ## Windows
 

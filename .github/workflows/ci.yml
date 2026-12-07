@@ -359,11 +359,57 @@ jobs:
       # The KSP and PKCS#11 modules ship as DLLs; make sure they link.
       - run: cargo build --locked --release -p sinete-ksp -p sinete-pkcs11
 
+  # End to end through the real gateway (docs/ci.md): Postgres, the Vault with
+  # the login in it, the Console, the Edge, NGINX from deploy/custody-gateway
+  # and the real agent, on loopback. The script is the only check that the
+  # processes work together on one public origin.
+  smoke:
+    name: smoke (end to end)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain (rust-toolchain.toml)
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Build the binaries
+        run: cargo build --locked -p sinete -p sinete-agent
+      - name: Name the smoke hosts on loopback
+        # The agent and the Vault resolve these with the system resolver.
+        run: echo '127.0.0.1 console.localhost idp.localhost' | sudo tee -a /etc/hosts
+      - name: Start a disposable PostgreSQL on loopback
+        run: |
+          command -v psql >/dev/null || {
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          }
+          docker run --rm --detach --name sinete-smoke-db --tmpfs /var/lib/postgresql \
+            -e POSTGRES_DB=a3_agent_fixture -e POSTGRES_HOST_AUTH_METHOD=trust \
+            -p 127.0.0.1:35432:5432 \
+            postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328
+          for _ in $(seq 1 60); do
+            pg_isready -h 127.0.0.1 -p 35432 -U postgres -d a3_agent_fixture && exit 0
+            sleep 1
+          done
+          echo "PostgreSQL did not start" >&2
+          exit 1
+      - name: Run the end-to-end smoke test
+        run: node crates/sinete-agent/tests/portal-smoke.mjs target/debug/sinete target/debug/sinete-agent 35432
+      - name: Stop the disposable PostgreSQL
+        if: always()
+        run: docker rm --force sinete-smoke-db || true
+
   # Single required check for branch protection: add jobs above, not here.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, typos, pc-linux, pc-windows]
+    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, typos, pc-linux, pc-windows, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
