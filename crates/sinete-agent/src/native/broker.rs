@@ -16,11 +16,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::time;
 
 use super::peer::{Caller, PeerError, PeerIdentity, PeerPolicy};
 use super::vault::BoxFuture;
@@ -29,6 +31,12 @@ use crate::portal::{Algorithm, DenyReason, ProgramClaim};
 
 /// How many connections the broker serves at once.
 pub const MAX_BROKER_CONNECTIONS: usize = 16;
+/// How long the broker waits for one frame to be read from a peer, or
+/// written to it, before it lets the peer go: a connection that sends
+/// nothing, sends a frame slowly or does not read its answer cannot hold one
+/// of the [`MAX_BROKER_CONNECTIONS`] places for long. A client that is idle
+/// longer than this connects again.
+pub const BROKER_IO_TIMEOUT: Duration = Duration::from_secs(30);
 /// File name of the broker's socket inside the App Group container.
 const SOCKET_NAME: &str = "sinete-broker.sock";
 
@@ -258,6 +266,7 @@ pub trait Gateway: Send + Sync + 'static {
 pub struct Broker {
     gateway: Arc<dyn Gateway>,
     policy: PeerPolicy,
+    io_timeout: Duration,
 }
 
 impl fmt::Debug for Broker {
@@ -272,13 +281,25 @@ impl Broker {
     /// A broker that serves `gateway` to the peers `policy` accepts.
     #[must_use]
     pub fn new(gateway: Arc<dyn Gateway>, policy: PeerPolicy) -> Self {
-        Self { gateway, policy }
+        Self {
+            gateway,
+            policy,
+            io_timeout: BROKER_IO_TIMEOUT,
+        }
+    }
+
+    /// The same broker with another read and write deadline
+    /// (see [`BROKER_IO_TIMEOUT`]).
+    #[must_use]
+    pub fn with_io_timeout(mut self, io_timeout: Duration) -> Self {
+        self.io_timeout = io_timeout;
+        self
     }
 
     /// Serves one connection whose peer the system identified as
     /// `identity`. A refused peer gets no answer and no byte is read from
-    /// it. Returns when the peer disconnects or sends something that is not
-    /// a request.
+    /// it. Returns when the peer disconnects, stays silent or stalls past the
+    /// I/O deadline, or sends something that is not a request.
     ///
     /// # Errors
     ///
@@ -290,7 +311,9 @@ impl Broker {
         let program = self.policy.check(identity)?;
         let caller = self.policy.caller(identity);
         loop {
-            let Ok(Some(body)) = codec::read_frame(&mut stream).await else {
+            let Ok(Ok(Some(body))) =
+                time::timeout(self.io_timeout, codec::read_frame(&mut stream)).await
+            else {
                 return Ok(());
             };
             let (response, keep_going) = match serde_json::from_slice::<BrokerRequest>(&body) {
@@ -299,7 +322,8 @@ impl Broker {
                 // disconnected: resynchronizing is not worth the risk.
                 Err(_) => (failure(BrokerErrorCode::BadRequest), false),
             };
-            if codec::send(&mut stream, &response).await.is_err() || !keep_going {
+            let sent = time::timeout(self.io_timeout, codec::send(&mut stream, &response)).await;
+            if !matches!(sent, Ok(Ok(()))) || !keep_going {
                 return Ok(());
             }
         }

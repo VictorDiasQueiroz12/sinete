@@ -573,6 +573,61 @@ async fn broker_refuses_a_peer_that_is_not_the_extension() {
     assert_eq!(serving.await.unwrap(), Ok(()));
 }
 
+#[tokio::test]
+async fn a_peer_that_stalls_cannot_hold_the_broker() {
+    let gateway = Arc::new(FakeGateway::default());
+    let broker = Arc::new(
+        Broker::new(Arc::clone(&gateway) as Arc<dyn Gateway>, extension_policy())
+            .with_io_timeout(Duration::from_millis(150)),
+    );
+    let good = identity(501, Some("TEAM123456"), Some("br.com.sinete.token"));
+
+    // A peer that connects and sends nothing is let go.
+    let (_silent, server) = tokio::io::duplex(64 * 1024);
+    let serving = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        let good = good.clone();
+        async move { broker.serve(&good, server).await }
+    });
+    assert_eq!(
+        wait::bounded("the silent peer", serving).await.unwrap(),
+        Ok(())
+    );
+
+    // So is one that sends half a frame and stops.
+    let (mut half, server) = tokio::io::duplex(64 * 1024);
+    tokio::io::AsyncWriteExt::write_all(&mut half, &[0, 0, 0, 20, b'{'])
+        .await
+        .unwrap();
+    let serving = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        let good = good.clone();
+        async move { broker.serve(&good, server).await }
+    });
+    assert_eq!(
+        wait::bounded("the half frame", serving).await.unwrap(),
+        Ok(())
+    );
+
+    // And one that asks but never reads the answer (a tiny pipe that the
+    // answer does not fit in).
+    let (mut client, server) = tokio::io::duplex(64);
+    codec::send(&mut client, &BrokerRequest::List)
+        .await
+        .unwrap();
+    let serving = tokio::spawn({
+        let broker = Arc::clone(&broker);
+        async move { broker.serve(&good, server).await }
+    });
+    assert_eq!(
+        wait::bounded("the peer that does not read", serving)
+            .await
+            .unwrap(),
+        Ok(())
+    );
+    drop(client);
+}
+
 fn browser() -> (PeerIdentity, PeerPolicy) {
     let user = PeerUser::Sid("S-1-5-21-0-0-0-1001".into());
     let identity = PeerIdentity {
