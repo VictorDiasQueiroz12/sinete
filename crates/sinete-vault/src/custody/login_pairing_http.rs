@@ -445,10 +445,35 @@ struct StartedBody {
     verification_uri: String,
 }
 
+/// Whether `c` is a Unicode format or line or paragraph separator character
+/// (categories Cf, Zl, Zp) that can hide or reorder text on a page: the
+/// bidirectional controls, zero-width characters, word joiners and the byte
+/// order mark. The standard library has no category table, so the Cf set is
+/// listed here.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
+}
+
 /// A computer name or system string the pages may show: not empty, no control
-/// character, at most [`MAX_TEXT_CHARS`] characters and 256 bytes. Surrounding
+/// character, no format or separator character (see [`is_invisible`], checked
+/// before trimming, because trimming removes U+2028 and U+2029), at most
+/// [`MAX_TEXT_CHARS`] characters and 256 bytes. Surrounding
 /// space is trimmed. The pages escape it all the same.
 fn display_text(value: &str) -> Result<&str, Refusal> {
+    if value.chars().any(is_invisible) {
+        return Err(Refusal::Input);
+    }
     let value = value.trim();
     if value.is_empty()
         || value.chars().count() > MAX_TEXT_CHARS
@@ -1090,6 +1115,15 @@ mod tests {
         for bad in ["", "   ", "a\nb", "a\u{0}b", &"x".repeat(129)] {
             assert!(display_text(bad).is_err(), "{bad:?}");
         }
+        // Format and separator characters hide or reorder text.
+        for hidden in [
+            '\u{202E}', '\u{202A}', '\u{200B}', '\u{200F}', '\u{2060}', '\u{2066}', '\u{2069}',
+            '\u{FEFF}', '\u{2028}', '\u{2029}', '\u{00AD}',
+        ] {
+            assert!(display_text(&format!("PC{hidden}1")).is_err(), "{hidden:?}");
+            assert!(display_text(&format!("{hidden}PC1")).is_err(), "{hidden:?}");
+        }
+        assert!(display_text("Computador de São Paulo — 東京").is_ok());
         assert!(display_text(&"é".repeat(128)).is_ok());
         let mut headers = HeaderMap::new();
         assert_eq!(client_address(&headers), None);
