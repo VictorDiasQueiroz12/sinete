@@ -1,31 +1,28 @@
-//! The fake browser's end of `--remote-debugging-pipe`, on Unix.
-//!
-//! The agent starts its browser with the pipe on descriptors 3 (the browser
-//! reads) and 4 (the browser writes), messages being JSON texts ended by a
-//! NUL byte. Opening `/dev/fd/3` and `/dev/fd/4` reaches them without
-//! `unsafe` code. This stands in for the little of the browser the agent
-//! relies on:
-//!
-//! - `Target.setAutoAttach` on the browser: answered, and one page target
-//!   (`fake-page`) is announced as attached;
-//! - every other command: answered with an empty result;
-//! - `Page.navigate`: as the real browser would, it asks the loopback proxy
-//!   (`--proxy-server`) for a `CONNECT` to the page's host without
-//!   credentials, gets the `407`, pauses the request (`Fetch.requestPaused`),
-//!   and once that is continued raises `Fetch.authRequired` for the proxy;
-//! - `Fetch.continueWithAuth`: the credential it carries is written to
-//!   `proxy-credential` (user name, newline, password) next to the helper,
-//!   where the tests read it; anything else is written to `proxy-error`.
-//!
-//! Nothing here opens the tunnel: the authenticated `CONNECT` is left to the
-//! test, which reads `proxy-credential`. Without the descriptors (a helper
-//! started by hand) nothing happens.
+// The fake browser's end of `--remote-debugging-pipe`, on Unix.
+//
+// The agent starts its browser with the pipe on descriptors 3 (the browser
+// reads) and 4 (the browser writes), messages being JSON texts ended by a
+// NUL byte. Opening `/dev/fd/3` and `/dev/fd/4` reaches them without
+// `unsafe` code. This stands in for the little of the browser the agent
+// relies on:
+//
+// - `Target.setAutoAttach` on the browser: answered, and one page target
+//   (`fake-page`) is announced as attached;
+// - every other command: answered with an empty result;
+// - `Page.navigate`: as the real browser would, it asks the loopback proxy
+//   (`--proxy-server`) for a `CONNECT` to the page's host without
+//   credentials, gets the `407`, pauses the request (`Fetch.requestPaused`),
+//   and once that is continued raises `Fetch.authRequired` for the proxy;
+// - `Fetch.continueWithAuth`: the credential it carries is written to
+//   `proxy-credential` (user name, newline, password) next to the helper,
+//   where the tests read it; anything else is written to `proxy-error`.
+//
+// Nothing here opens the tunnel: the authenticated `CONNECT` is left to the
+// test, which reads `proxy-credential`. Without the descriptors (a helper
+// started by hand) nothing happens.
 
-use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::{Path, PathBuf};
-use std::thread;
 
 const PAGE_SESSION: &str = "fake-page";
 const REQUEST: &str = "fake-request";

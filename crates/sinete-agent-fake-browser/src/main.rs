@@ -18,7 +18,7 @@
 //! tells that it is running on every system without `unsafe` code.
 //!
 //! On Unix it also answers the agent's `--remote-debugging-pipe` (see
-//! `pipe`) and leaves `proxy-credential` (user name and password, one per
+//! `pipe.rs`) and leaves `proxy-credential` (user name and password, one per
 //! line) or `proxy-error` next to the executable. It stops
 //! by itself after three minutes so that a failed test leaves nothing behind.
 
@@ -29,8 +29,10 @@ use std::process::{self, Command, ExitCode, Stdio};
 use std::time::{Duration, Instant};
 use std::{env, io, thread};
 
+// The agent's control channel on Unix, in a file of its own that is part of
+// this one (see the file's header).
 #[cfg(unix)]
-mod pipe;
+include!("pipe.rs");
 
 /// First argument of the process that writes into the profile late.
 const LATE_WRITER: &str = "--sinete-late-writer";
@@ -118,7 +120,7 @@ fn run() -> io::Result<u8> {
     }
     // The agent's control channel, where the system has one (see `pipe`).
     #[cfg(unix)]
-    pipe::start(&dir, &lines);
+    start(&dir, &lines);
     publish(&dir.join("pid"), process::id().to_string().as_bytes())?;
     let started = Instant::now();
     while started.elapsed() < LIFETIME {

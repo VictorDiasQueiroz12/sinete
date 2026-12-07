@@ -31,10 +31,6 @@ use sinete_agent_testkit::{
 };
 use tokio::sync::{broadcast, mpsc};
 
-fn portal_url() -> String {
-    format!("https://{PORTAL_HOST}/")
-}
-
 fn assert_no_more_events(received: &mut broadcast::Receiver<Event>) {
     assert!(
         matches!(

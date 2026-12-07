@@ -1047,15 +1047,17 @@ mod tests {
         CertificateKind, CertificateSummary, ErrorInfo, NoticeLevel, PickRequestId, ProgramInfo,
         UserInfo,
     };
-    use sinete_agent::portal::{EDGE_ALPN, PROXY_USER, TOKEN_PREFIX};
+    use sinete_agent::portal::{EDGE_ALPN, TOKEN_PREFIX};
     use sinete_agent_testkit::{
-        browser_client,
         console::USER_CODE,
         lab::{self, Lab, LabSpec},
-        logs,
         pki::DEVICE_ID,
-        secrets,
     };
+    // Only the portal-path test uses these, and it is Unix only.
+    #[cfg(unix)]
+    use sinete_agent::portal::PROXY_USER;
+    #[cfg(unix)]
+    use sinete_agent_testkit::{browser_client, logs, secrets};
 
     /// An agent that is never reached in these tests: update is tested by
     /// feeding it replies directly.
