@@ -490,6 +490,8 @@ mod tests {
     fn the_br_icp_pack_is_valid() {
         let pack = Pack::parse(BR_ICP).unwrap();
         assert_eq!(pack.id, "br-icp");
+        // The AC SERPRO AR46 intermediate that cav.receita.fazenda.gov.br omits.
+        assert_eq!(pack.upstream_intermediates().unwrap().len(), 1);
         let confirmed: Vec<&str> = pack
             .applications
             .iter()
