@@ -358,3 +358,120 @@ impl UpstreamConnector for RustlsConnector {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair};
+    use rustls::ServerConfig;
+    use rustls_pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use tokio::net::TcpListener;
+    use tokio_rustls::TlsAcceptor;
+
+    const HOST: &str = "chain.test";
+
+    fn provider() -> Arc<CryptoProvider> {
+        Arc::new(rustls::crypto::aws_lc_rs::default_provider())
+    }
+
+    fn ca(
+        name: &str,
+        parent: Option<&Issuer<'static, KeyPair>>,
+    ) -> (CertificateDer<'static>, Issuer<'static, KeyPair>) {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::default();
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.distinguished_name.push(DnType::CommonName, name);
+        let cert = match parent {
+            Some(parent) => params.signed_by(&key, parent).unwrap(),
+            None => params.self_signed(&key).unwrap(),
+        };
+        (cert.der().clone(), Issuer::new(params, key))
+    }
+
+    /// A portal that sends only its leaf: root -> intermediate -> leaf. Returns
+    /// its address, the root and the intermediate.
+    async fn portal(
+        versions: &'static [&'static rustls::SupportedProtocolVersion],
+    ) -> (
+        std::net::SocketAddr,
+        CertificateDer<'static>,
+        CertificateDer<'static>,
+    ) {
+        let (root, root_issuer) = ca("Chain Root", None);
+        let (intermediate, intermediate_issuer) = ca("Chain Intermediate", Some(&root_issuer));
+        let leaf_key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(vec![HOST.to_owned()]).unwrap();
+        params.distinguished_name.push(DnType::CommonName, HOST);
+        let leaf = params.signed_by(&leaf_key, &intermediate_issuer).unwrap();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(leaf_key.serialize_der()));
+        let config = ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![leaf.der().clone()], key)
+            .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(config));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let Ok((tcp, _)) = listener.accept().await else {
+                    return;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let _ = acceptor.accept(tcp).await;
+                });
+            }
+        });
+        (addr, root, intermediate)
+    }
+
+    fn app(addr: std::net::SocketAddr) -> Application {
+        Application {
+            id: sinete_packs::apps::AppId::new("br/test"),
+            host: HOST.to_owned(),
+            port: 443,
+            connect_to: Some(addr.to_string()),
+            certificate: None,
+            observation: false,
+            listed: true,
+            passthrough_for: None,
+        }
+    }
+
+    fn connector(root: &CertificateDer<'static>) -> RustlsConnector {
+        let mut roots = RootCertStore::empty();
+        roots.add(root.clone()).unwrap();
+        RustlsConnector::new(provider(), Arc::new(roots), Duration::from_secs(5))
+    }
+
+    #[tokio::test]
+    async fn a_missing_intermediate_is_completed_from_the_pack() {
+        for versions in [rustls::DEFAULT_VERSIONS, &[&rustls::version::TLS12]] {
+            let (addr, root, intermediate) = portal(versions).await;
+            let app = app(addr);
+
+            // Without the intermediate the chain does not build.
+            let without = connector(&root);
+            assert!(matches!(
+                without.probe(&app).await,
+                Err(UpstreamError::Tls(_))
+            ));
+
+            // With it, the same portal verifies, and the portal asked for nothing.
+            let with = connector(&root).with_intermediates(vec![intermediate.clone()]);
+            assert!(matches!(with.probe(&app).await, Ok(Probe::Open(_))));
+
+            // The intermediate is not an anchor: another root still fails.
+            let (other_root, _) = ca("Other Root", None);
+            let wrong = connector(&other_root).with_intermediates(vec![intermediate]);
+            assert!(matches!(
+                wrong.probe(&app).await,
+                Err(UpstreamError::Tls(_))
+            ));
+        }
+    }
+}
