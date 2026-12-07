@@ -1388,8 +1388,9 @@ every refusal after the first:
    organization's). Both its identity and revision must match the id;
 5. the grant's confirmation: `provider_session` needs the live session,
    `verified_mfa` a recent confirmation of the person's identity;
-6. the budget: 60 signatures a minute and 2,000 a day (UTC) for the person on this
-   device. A refused signature spends nothing.
+6. the signing budgets: 60 signatures a minute and 2,000 a day (UTC) per person
+   and certificate across devices, and the same limits per person and device
+   across certificates. A refused signature spends neither budget.
 
 A refusal of 2 to 5 is `403` with `{"denied": reason}`, `reason` being
 `native_off`, `certificate_version`, `native_grant` or `confirmation_required`; a

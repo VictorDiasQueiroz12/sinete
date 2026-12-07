@@ -334,6 +334,7 @@ async fn allow(
         session.organization_id,
         session.user_id,
         facts.device,
+        selected.id,
     )
     .await?;
     if !spent {

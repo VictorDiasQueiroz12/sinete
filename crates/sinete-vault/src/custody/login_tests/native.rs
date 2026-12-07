@@ -1124,8 +1124,12 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
     let fill = |minute: i32, day: i32| {
         let device = device.clone();
         let pool = f.h.pool.clone();
-        let (organization, user) = (f.organization, f.user);
+        let (organization, user, cert) = (f.organization, f.user, f.cert);
         async move {
+            sqlx::query("DELETE FROM custody.native_certificate_counters")
+                .execute(&pool)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM custody.native_use_counters")
                 .execute(&pool)
                 .await
@@ -1143,6 +1147,16 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
             .bind(&device)
             .bind(minute)
             .bind(day)
+            .execute(&pool)
+            .await
+            .unwrap();
+            sqlx::query(
+                "INSERT INTO custody.native_certificate_counters
+                   (organization_id, user_id, certificate_id, span, window_start, used)
+                 SELECT organization_id, user_id, $1, span, window_start, used
+                 FROM custody.native_use_counters",
+            )
+            .bind(cert)
             .execute(&pool)
             .await
             .unwrap();
@@ -1183,12 +1197,60 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
     );
     assert_eq!(f.events_of(EventKind::PolicyDenied).await.len(), 2);
 
-    // The budget is per computer: another computer of the person has its own.
+    // A second computer shares the same certificate allowance.
     let second = pair(&f.h, &f.app, &f.person, "PC-2").await;
     let signing = Signing::new(&second, "PC-2", &id, "rsa-pss-sha256", &digest);
     assert_eq!(
         machine(&f.h, &f.app, SIGN, &signing.body()).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_sign_enforces_both_certificate_and_device_allowances(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let (other, version) = add_certificate(&f.h, f.organization, "Second A1").await;
+    let other_grant = f.grant(other, Some(f.user), "provider_session").await;
+    let second = pair(&f.h, &f.app, &f.person, "PC-2").await;
+    let id = f.id_at(1).await;
+    let other_id = native_id(other, version, other_grant, 1);
+    let digest = sha256_of(b"two signing allowances");
+
+    sqlx::query(
+        "INSERT INTO custody.native_certificate_counters
+           (organization_id, user_id, certificate_id, span, window_start, used)
+         VALUES ($1, $2, $3, 'day',
+                 to_timestamp(floor(extract(epoch FROM clock_timestamp()) / 86400) * 86400), 2000)",
+    )
+    .bind(f.organization)
+    .bind(f.user)
+    .bind(f.cert)
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+    for (token, device) in [(&f.token, "PC-1"), (&second, "PC-2")] {
+        let request = Signing::new(token, device, &id, "rsa-pss-sha256", &digest);
+        assert_eq!(
+            machine(&f.h, &f.app, SIGN, &request.body()).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    assert_eq!(
+        f.sign(&other_id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
+    );
+    sqlx::query(
+        "UPDATE custody.native_use_counters SET used = 2000 WHERE span = 'day' AND device_id = $1",
+    )
+    .bind(dev("PC-1"))
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.sign(&other_id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::TOO_MANY_REQUESTS
     );
 }
 
