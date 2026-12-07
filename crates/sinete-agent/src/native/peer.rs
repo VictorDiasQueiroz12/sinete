@@ -47,13 +47,29 @@ pub struct PeerIdentity {
     pub code: Option<CodeIdentity>,
 }
 
-/// A code the broker serves: every field that is set must match.
+/// A code the broker serves. Both fields must be set and both must match:
+/// a Team ID alone would let any other application of the same team
+/// through, a bundle identifier alone would let anyone who signs with that
+/// name through. A requirement with a field missing meets nothing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodeRequirement {
     /// The Team ID the code must be signed with.
     pub team_id: Option<String>,
     /// The bundle identifier the signature must carry.
     pub bundle_id: Option<String>,
+}
+
+/// Why a policy was not built.
+#[derive(Debug, Error, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PolicyError {
+    /// The app is signed with a Developer ID (it has a Team ID): the ad hoc
+    /// development mode is refused.
+    #[error("the ad hoc development mode is refused for a Developer ID signed app")]
+    DeveloperIdApp,
+    /// The bundle identifier is empty.
+    #[error("the extension's bundle identifier is empty")]
+    NoBundleId,
 }
 
 /// Why a peer was refused.
@@ -95,6 +111,16 @@ pub enum PeerPolicy {
         /// The codes that are the extension.
         allowed: Vec<CodeRequirement>,
     },
+    /// Development only: the extension is signed ad hoc, so it has a bundle
+    /// identifier and no Team ID. Build it with
+    /// [`PeerPolicy::ad_hoc_extension`], which refuses a Developer ID
+    /// signed app.
+    AdHocExtension {
+        /// The session user.
+        user: PeerUser,
+        /// The bundle identifier the ad hoc signature carries.
+        bundle_id: String,
+    },
     /// Windows: the peer is the program that loaded the provider (a
     /// browser, any program) and must run as `user`. Its executable,
     /// hash and publisher become the program claim and the text of the
@@ -106,6 +132,31 @@ pub enum PeerPolicy {
 }
 
 impl PeerPolicy {
+    /// The ad hoc development policy for the extension `bundle_id`. `app`
+    /// is the identity of the running app itself: an app signed with a
+    /// Developer ID carries a Team ID and never gets this mode.
+    ///
+    /// # Errors
+    ///
+    /// [`PolicyError::DeveloperIdApp`] when `app` has a Team ID,
+    /// [`PolicyError::NoBundleId`] when `bundle_id` is empty.
+    pub fn ad_hoc_extension(
+        user: PeerUser,
+        bundle_id: &str,
+        app: &CodeIdentity,
+    ) -> Result<Self, PolicyError> {
+        if app.team_id.is_some() {
+            return Err(PolicyError::DeveloperIdApp);
+        }
+        if bundle_id.is_empty() {
+            return Err(PolicyError::NoBundleId);
+        }
+        Ok(Self::AdHocExtension {
+            user,
+            bundle_id: bundle_id.to_owned(),
+        })
+    }
+
     /// Decides about `identity`. Returns the program claim to send to the
     /// Vault: the system's account of the caller, or `None` when unknown.
     ///
@@ -127,6 +178,17 @@ impl PeerPolicy {
                     Err(PeerError::UnknownCode)
                 }
             }
+            Self::AdHocExtension { user, bundle_id } => {
+                if &identity.user != user {
+                    return Err(PeerError::UserMismatch);
+                }
+                let code = identity.code.as_ref().ok_or(PeerError::UnknownCode)?;
+                if code.team_id.is_none() && code.bundle_id.as_ref() == Some(bundle_id) {
+                    Ok(None)
+                } else {
+                    Err(PeerError::UnknownCode)
+                }
+            }
             Self::Caller { user } => {
                 if &identity.user != user {
                     return Err(PeerError::UserMismatch);
@@ -141,20 +203,16 @@ impl PeerPolicy {
     }
 }
 
-/// Whether `found` is what `wanted` asks for; an unset `wanted` asks for
-/// nothing.
-fn same(wanted: Option<&String>, found: Option<&String>) -> bool {
-    wanted.is_none_or(|wanted| found == Some(wanted))
-}
-
-/// Whether `code` meets `required`. A requirement with no field set meets
-/// nothing: it would be "any code".
+/// Whether `code` meets `required`: both the Team ID and the bundle
+/// identifier must be set, not empty, and equal. A requirement with a field
+/// missing meets nothing.
 fn meets(code: &CodeIdentity, required: &CodeRequirement) -> bool {
-    if required.team_id.is_none() && required.bundle_id.is_none() {
-        return false;
+    match (&required.team_id, &required.bundle_id) {
+        (Some(team), Some(bundle)) if !team.is_empty() && !bundle.is_empty() => {
+            code.team_id.as_ref() == Some(team) && code.bundle_id.as_ref() == Some(bundle)
+        }
+        _ => false,
     }
-    same(required.team_id.as_ref(), code.team_id.as_ref())
-        && same(required.bundle_id.as_ref(), code.bundle_id.as_ref())
 }
 
 /// What the confirmation shows about a claim: the executable's file name,
@@ -289,5 +347,78 @@ mod tests {
         };
         assert_eq!(policy.check(&unknown), Ok(None));
         assert_eq!(program_info(None), None);
+    }
+
+    #[test]
+    fn the_extension_needs_both_the_team_and_the_bundle() {
+        let only_team = PeerPolicy::Extension {
+            user: PeerUser::Uid(501),
+            allowed: vec![CodeRequirement {
+                team_id: Some("TEAM123456".into()),
+                bundle_id: None,
+            }],
+        };
+        let only_bundle = PeerPolicy::Extension {
+            user: PeerUser::Uid(501),
+            allowed: vec![CodeRequirement {
+                team_id: None,
+                bundle_id: Some("br.com.sinete.token".into()),
+            }],
+        };
+        let empty = PeerPolicy::Extension {
+            user: PeerUser::Uid(501),
+            allowed: vec![CodeRequirement {
+                team_id: Some(String::new()),
+                bundle_id: Some(String::new()),
+            }],
+        };
+        // Another application of the same team, the same user.
+        let sibling = identity(501, Some("TEAM123456"), Some("br.com.sinete.app"));
+        let real = identity(501, Some("TEAM123456"), Some("br.com.sinete.token"));
+        for policy in [&only_team, &only_bundle, &empty] {
+            assert_eq!(policy.check(&sibling), Err(PeerError::UnknownCode));
+            assert_eq!(policy.check(&real), Err(PeerError::UnknownCode));
+        }
+        assert_eq!(extension(501).check(&sibling), Err(PeerError::UnknownCode));
+        assert_eq!(extension(501).check(&real), Ok(None));
+    }
+
+    #[test]
+    fn the_ad_hoc_mode_is_explicit_and_refused_for_a_developer_id_app() {
+        let user = PeerUser::Uid(501);
+        let ad_hoc_app = CodeIdentity {
+            bundle_id: Some("br.com.sinete.app".into()),
+            ..CodeIdentity::default()
+        };
+        let signed_app = CodeIdentity {
+            team_id: Some("TEAM123456".into()),
+            bundle_id: Some("br.com.sinete.app".into()),
+            ..CodeIdentity::default()
+        };
+        assert_eq!(
+            PeerPolicy::ad_hoc_extension(user.clone(), "br.com.sinete.token", &signed_app),
+            Err(PolicyError::DeveloperIdApp)
+        );
+        assert_eq!(
+            PeerPolicy::ad_hoc_extension(user.clone(), "", &ad_hoc_app),
+            Err(PolicyError::NoBundleId)
+        );
+        let policy =
+            PeerPolicy::ad_hoc_extension(user, "br.com.sinete.token", &ad_hoc_app).unwrap();
+        // The ad hoc extension has the bundle and no team.
+        assert_eq!(
+            policy.check(&identity(501, None, Some("br.com.sinete.token"))),
+            Ok(None)
+        );
+        for bad in [
+            identity(501, None, Some("br.com.other.app")),
+            identity(501, None, None),
+            // A signed program with the right bundle name is not ad hoc.
+            identity(501, Some("TEAM123456"), Some("br.com.sinete.token")),
+            identity(502, None, Some("br.com.sinete.token")),
+        ] {
+            assert!(policy.check(&bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(policy.caller(&identity(501, None, None)), Caller::Anonymous);
     }
 }

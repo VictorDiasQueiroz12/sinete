@@ -48,6 +48,7 @@ pub use self::macos::MacOsToken;
 pub use self::peer::UnixUidIdentifier;
 pub use self::peer::{
     CodeIdentity, CodeRequirement, PeerError, PeerIdentifier, PeerIdentity, PeerPolicy, PeerUser,
+    PolicyError,
 };
 #[cfg(unix)]
 pub use self::unix::UnixBroker;
