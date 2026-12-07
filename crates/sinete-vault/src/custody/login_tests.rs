@@ -598,25 +598,8 @@ fn test_agent() -> super::state::AgentState {
             &certificate,
             "https://portal.example.test/",
         ),
-        portals: sinete_packs::vault_hosts::PortalHosts::parse(AGENT_PACK, None).unwrap(),
     }
 }
-
-/// The applications of the test replicas' pack.
-const AGENT_PACK: &str = r#"
-    [[application]]
-    id = "br/ecac"
-    name = "e-CAC"
-    hosts = ["cav.receita.example.test"]
-    status = "confirmed"
-
-    [[application]]
-    id = "br/sefaz"
-    name = "SEFAZ"
-    hosts = ["www.sefaz.example.test", "login.sefaz.example.test"]
-    passthrough_hosts = ["captcha.third.example.test"]
-    status = "confirmed"
-"#;
 
 /// The Vault as one replica serves it: the custody router in gateway mode.
 struct Replica {

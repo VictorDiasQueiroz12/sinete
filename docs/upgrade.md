@@ -19,9 +19,8 @@ deployment.
 - A paired computer is useless until one administrator releases it
   (`POST /devices`, `action=release`). Release alone lets nobody use a
   certificate: a published usage rule still names the person.
-- The Vault tells the agent which portals the person may open
-  (`POST /agent/portals`): the pack's applications with a published rule.
-- The proxy password is answered over the browser's control pipe. Nobody types it.
+- The Vault no longer tells the agent which portals the person may open
+  (`POST /agent/portals` is removed, plan 0006): the agent opens no portal.
 - The Edge records metadata only, never a body or a query string.
 - One administrator publishes or withdraws a usage rule at once, with no second
   approver ("Publicar agora" on the certificate's page). A rule can name every
