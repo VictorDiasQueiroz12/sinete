@@ -45,7 +45,6 @@ try {
     Copy-Item -LiteralPath (Join-Path $repo 'crates/sinete-agent/README.md') -Destination $bundle.FullName
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch.cmd') -Destination (Join-Path $bundle.FullName 'Sinete Preview - Demo.cmd')
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'launch-real.cmd') -Destination (Join-Path $bundle.FullName 'Sinete Preview - Real.cmd')
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'agent.sample.toml') -Destination $bundle.FullName
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'verify.ps1') -Destination $bundle.FullName
     Copy-Item -LiteralPath (Join-Path $repo 'LICENSES/Apache-2.0.txt') -Destination $licenses.FullName
     Copy-Item -LiteralPath (Join-Path $repo 'crates/sinete-agent-ui/fonts/OFL.txt') -Destination (Join-Path $licenses.FullName 'Geist-OFL.txt')

@@ -6,19 +6,18 @@ A published preview release can also offer these desktop archives.
 | Platform | Asset | How to start |
 | --- | --- | --- |
 | macOS Apple Silicon | `sinete-macos-arm64-preview.zip` | Extract the archive and open **Sinete Preview.app**. |
-| Windows x64 | `sinete-windows-x86_64-preview.zip` | Extract the archive and run **Sinete Preview - Demo.cmd** (simulated UI) or **Sinete Preview - Real.cmd** (your agent profile) from the extracted folder. |
+| Windows x64 | `sinete-windows-x86_64-preview.zip` | Extract the archive and run **Sinete Preview - Demo.cmd** (simulated UI) or **Sinete Preview - Real.cmd** (the real device flow) from the extracted folder. |
 
-The macOS launcher shows the simulated UI. Starting with alpha.3, both ZIPs
-also contain `sinete-agent portal` and its operator instructions. With the
-agent profile enabled on the server, members can pair their provisioned device
-in the Console and use an approved A1 on a configured TLS portal. See the
-[agent setup](../crates/sinete-agent/README.md). Starting with alpha.5, the
-macOS launcher also opens the app on a real agent profile when started with
-`--real`; without it the launcher still shows the simulated UI. The Windows
-archive has had a separate launcher for each mode since the first release
-after alpha.5. It also contains a sample `agent.sample.toml`, a `SHA256SUMS`
-of its files and `verify.ps1`, which checks the archive against the
-release's `SHA256SUMS`, the files against the bundled list and that the
+Starting with alpha.3, both ZIPs also contain `sinete-agent portal` and its
+operator instructions. Since alpha.8 a person opens the app and types only the
+address of the company's Sinete: there is no agent profile or sample file, and
+an administrator releases each paired computer (see the
+[agent setup](../crates/sinete-agent/README.md) and [upgrade.md](upgrade.md)).
+The macOS launcher starts the real mode by default; pass `--demo` for the
+simulated UI. The Windows archive has a separate launcher for each mode. It
+also contains a `SHA256SUMS` of its files and `verify.ps1`, which checks the
+archive against the release's `SHA256SUMS`, the files against the bundled list
+and that the
 executables are x64:
 
 ```powershell
