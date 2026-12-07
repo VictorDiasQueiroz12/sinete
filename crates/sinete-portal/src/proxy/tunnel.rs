@@ -99,6 +99,30 @@ impl Tunnel {
         code: StatusCode,
         used: Option<&CertificateId>,
     ) -> Response<ProxyBody> {
+        self.block_page(reason, sequence, used, false)
+            .response(code)
+    }
+
+    /// Like [`Tunnel::block_for`], for a refusal that came after the request
+    /// went to the portal (the signature of a renegotiation): the page says
+    /// the request reached the portal without a certificate.
+    pub(super) fn block_after_request(
+        &self,
+        reason: BlockReason,
+        sequence: u64,
+        code: StatusCode,
+        used: Option<&CertificateId>,
+    ) -> Response<ProxyBody> {
+        self.block_page(reason, sequence, used, true).response(code)
+    }
+
+    fn block_page(
+        &self,
+        reason: BlockReason,
+        sequence: u64,
+        used: Option<&CertificateId>,
+        request_reached_portal: bool,
+    ) -> BlockPage {
         let certificate = match &reason {
             BlockReason::Denied(_) => used
                 .or(self.app.certificate.as_ref())
@@ -114,8 +138,8 @@ impl Tunnel {
             site: self.app.host.clone(),
             certificate,
             reference,
+            request_reached_portal,
         }
-        .response(code)
     }
 }
 

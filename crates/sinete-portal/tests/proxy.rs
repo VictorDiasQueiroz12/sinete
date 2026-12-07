@@ -2149,6 +2149,12 @@ async fn renegotiating_portal_shows_the_vault_denial_raised_during_the_renegotia
     let reply = get(&mut b, "/secure/index.html").await;
     assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text());
     assert!(reply.text().contains("<h1>Fora do horário liberado</h1>"));
+    assert!(
+        reply
+            .text()
+            .contains("A requisição chegou ao portal sem certificado.")
+    );
+    assert!(!reply.text().contains("nada foi enviado ao portal"));
     assert!(!contains(&reply.body, "SECURE-PAGE"));
     assert!(h.vault.signs.lock().unwrap().is_empty());
 }

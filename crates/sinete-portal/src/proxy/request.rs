@@ -234,7 +234,12 @@ pub(super) async fn handle_request(
             let (reason, code) = resolve::vault_block(e);
             tracing::info!(app = %app.id, %code, "request refused by the vault");
             record_refused(recording, &exchange, code).await;
-            return tunnel.block_for(reason, sequence, code, certificate.as_ref());
+            // A portal that renegotiates asks after the request went out.
+            return if app.renegotiates {
+                tunnel.block_after_request(reason, sequence, code, certificate.as_ref())
+            } else {
+                tunnel.block_for(reason, sequence, code, certificate.as_ref())
+            };
         }
         Err(e) => {
             tracing::warn!(app = %app.id, error = %e, "upstream request failed");
