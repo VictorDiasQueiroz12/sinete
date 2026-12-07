@@ -23,7 +23,7 @@ use super::resolve::ClientCertificate;
 use super::response::ProxyBody;
 use super::server::{HEADER_READ_TIMEOUT, State};
 use crate::recorder::{self, SessionInfo, SessionRecorder, SessionSummary};
-use crate::signer::{AllowedCertificate, SigningContext};
+use crate::signer::{AllowedCertificate, RemoteClientCert, SigningContext};
 /// Serves the one leaf certificate of a tunnel, and refuses a client hello
 /// whose SNI names another host.
 struct TunnelCert {
@@ -48,13 +48,21 @@ impl ResolvesServerCert for TunnelCert {
     }
 }
 
+/// The connection to the portal, with the resolver that signs on it.
+pub(super) struct Upstream {
+    pub(super) sender: SendRequest<Full<Bytes>>,
+    /// Keeps the vault's answer when a signature made after the connection
+    /// was opened (a renegotiation) is refused.
+    pub(super) client_cert: Option<Arc<RemoteClientCert>>,
+}
+
 /// One browser tunnel to one application host.
 pub(super) struct Tunnel {
     pub(super) context: SigningContext,
     pub(super) app: Arc<Application>,
     pub(super) actor: String,
     pub(super) next_sequence: AtomicU64,
-    pub(super) upstream: tokio::sync::Mutex<Option<SendRequest<Full<Bytes>>>>,
+    pub(super) upstream: tokio::sync::Mutex<Option<Upstream>>,
     /// The resolved client certificate, once known.
     pub(super) certificate: tokio::sync::Mutex<Option<ClientCertificate>>,
     /// The vault's list, once fetched.

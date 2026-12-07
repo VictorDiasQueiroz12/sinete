@@ -21,7 +21,9 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -267,6 +269,194 @@ async fn fake_portal(
     (addr, portal_ca, log)
 }
 
+// ------------------------------------------------- renegotiating portal
+
+/// How the Apache httpd fixture (the portal that renegotiates) behaves.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Renegotiation {
+    /// TLS 1.2 only; `/secure` asks for the client certificate in a
+    /// renegotiation after the request; `/other` renegotiates once more (a
+    /// per-location cipher list).
+    Tls12,
+    /// Offers only TLS 1.3.
+    Tls13Only,
+    /// TLS 1.2, but the portal's certificate comes from a CA the Edge does
+    /// not trust.
+    UntrustedCertificate,
+}
+
+/// A running Apache httpd, killed and removed on drop.
+struct Apache {
+    child: Child,
+    dir: PathBuf,
+}
+
+impl Drop for Apache {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// The Apache httpd of the fixture. CI installs it and sets
+/// `SINETE_TEST_APACHE` to its path; elsewhere the tests that need it skip.
+fn apache_binary() -> Option<std::ffi::OsString> {
+    let path = std::env::var_os("SINETE_TEST_APACHE");
+    if path.is_none() {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "CI must install Apache httpd and set SINETE_TEST_APACHE"
+        );
+        eprintln!("skipped: SINETE_TEST_APACHE is not set");
+    }
+    path
+}
+
+/// PEM text of one DER object.
+fn pem(label: &str, der: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for chunk in der.chunks(3) {
+        let n = chunk
+            .iter()
+            .enumerate()
+            .fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                text.push(char::from(ALPHABET[((n >> (18 - 6 * i)) & 63) as usize]));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    let lines: Vec<&str> = text
+        .as_bytes()
+        .chunks(64)
+        .map(|l| std::str::from_utf8(l).unwrap())
+        .collect();
+    format!(
+        "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+        lines.join("\n")
+    )
+}
+
+static APACHE_DIRS: AtomicU32 = AtomicU32::new(0);
+
+/// Starts Apache httpd on loopback as the portal: a certificate for
+/// `portal.test`, `client_ca` trusted for client certificates, TLS 1.2
+/// renegotiation for `/secure` and `/other`. Returns it, its address and the
+/// CA the Edge must trust for it.
+async fn start_apache(
+    client_ca: &CertificateDer<'static>,
+    mode: Renegotiation,
+) -> (Apache, SocketAddr, CertificateDer<'static>) {
+    let binary = apache_binary().expect("the caller checked the fixture is available");
+    let modules = std::env::var("SINETE_TEST_APACHE_MODULES")
+        .unwrap_or_else(|_| "/usr/lib/apache2/modules".to_owned());
+    let dir = std::env::temp_dir().join(format!(
+        "sinete-apache-{}-{}",
+        std::process::id(),
+        APACHE_DIRS.fetch_add(1, Ordering::SeqCst)
+    ));
+    for sub in ["www/secure", "www/other", "run"] {
+        std::fs::create_dir_all(dir.join(sub)).unwrap();
+    }
+    std::fs::write(dir.join("www/public.html"), "PUBLIC-PAGE").unwrap();
+    std::fs::write(dir.join("www/secure/index.html"), "SECURE-PAGE").unwrap();
+    std::fs::write(dir.join("www/other/index.html"), "OTHER-PAGE").unwrap();
+
+    let (portal_ca, portal_issuer) = ca("Portal Root CA");
+    let (_, stranger_issuer) = ca("Stranger CA");
+    let issuer = if mode == Renegotiation::UntrustedCertificate {
+        &stranger_issuer
+    } else {
+        &portal_issuer
+    };
+    let key = KeyPair::generate().unwrap();
+    let mut params = CertificateParams::new(vec![PORTAL_HOST.to_owned()]).unwrap();
+    params
+        .distinguished_name
+        .push(DnType::CommonName, PORTAL_HOST);
+    let cert = params.signed_by(&key, issuer).unwrap();
+    std::fs::write(dir.join("server.pem"), cert.pem()).unwrap();
+    std::fs::write(dir.join("server.key"), key.serialize_pem()).unwrap();
+    std::fs::write(dir.join("client-ca.pem"), pem("CERTIFICATE", client_ca)).unwrap();
+
+    let port = {
+        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        probe.local_addr().unwrap().port()
+    };
+    let protocol = if mode == Renegotiation::Tls13Only {
+        "-all +TLSv1.3"
+    } else {
+        "-all +TLSv1.2"
+    };
+    let root = dir.display();
+    let config = format!(
+        r#"ServerName portal.test
+ServerRoot "{root}"
+DefaultRuntimeDir "{root}/run"
+PidFile "{root}/run/apache.pid"
+Mutex file:"{root}/run"
+ErrorLog "{root}/error.log"
+LogLevel warn
+Listen 127.0.0.1:{port}
+LoadModule mpm_event_module {modules}/mod_mpm_event.so
+LoadModule authz_core_module {modules}/mod_authz_core.so
+LoadModule socache_shmcb_module {modules}/mod_socache_shmcb.so
+LoadModule ssl_module {modules}/mod_ssl.so
+DocumentRoot "{root}/www"
+<Directory "{root}/www">
+    Require all granted
+</Directory>
+KeepAlive On
+MaxKeepAliveRequests 100
+SSLSessionCache "shmcb:{root}/run/scache(512000)"
+<VirtualHost 127.0.0.1:{port}>
+    SSLEngine on
+    SSLProtocol {protocol}
+    SSLCipherSuite ECDHE-ECDSA-AES128-GCM-SHA256
+    SSLSessionTickets off
+    SSLCertificateFile "{root}/server.pem"
+    SSLCertificateKeyFile "{root}/server.key"
+    SSLCACertificateFile "{root}/client-ca.pem"
+    <Location "/secure">
+        SSLVerifyClient require
+        SSLVerifyDepth 2
+    </Location>
+    <Location "/other">
+        SSLCipherSuite ECDHE-ECDSA-AES256-GCM-SHA384
+    </Location>
+</VirtualHost>
+"#
+    );
+    std::fs::write(dir.join("httpd.conf"), config).unwrap();
+
+    let child = Command::new(binary)
+        .arg("-f")
+        .arg(dir.join("httpd.conf"))
+        .arg("-DFOREGROUND")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut apache = Apache { child, dir };
+    let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    for _ in 0..200 {
+        if let Some(status) = apache.child.try_wait().unwrap() {
+            let log = std::fs::read_to_string(apache.dir.join("error.log")).unwrap_or_default();
+            panic!("Apache exited with {status}:\n{log}");
+        }
+        if TcpStream::connect(addr).await.is_ok() {
+            return (apache, addr, portal_ca);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("Apache did not listen on {addr}");
+}
+
 // ----------------------------------------------------------------- vault
 
 /// One `Sign` the fake vault received.
@@ -471,6 +661,9 @@ struct Opts {
     max_recorded: Option<usize>,
     fail_ledger: bool,
     fail_requests: bool,
+    /// Use the Apache httpd fixture as a portal that renegotiates, and mark
+    /// the application `renegotiates`.
+    renegotiating: Option<Renegotiation>,
 }
 
 impl Default for Opts {
@@ -485,6 +678,7 @@ impl Default for Opts {
             max_recorded: None,
             fail_ledger: false,
             fail_requests: false,
+            renegotiating: None,
         }
     }
 }
@@ -505,6 +699,8 @@ struct Harness {
     kek: Arc<LocalKekProvider>,
     events: Events,
     agent: Option<Agent>,
+    /// Keeps the Apache fixture alive.
+    _apache: Option<Apache>,
 }
 
 async fn harness(opts: Opts) -> Harness {
@@ -556,8 +752,17 @@ async fn harness(opts: Opts) -> Harness {
         options,
     ));
 
-    let (portal_addr, portal_ca, portal) =
-        fake_portal(Arc::clone(&events), &client_ca, opts.tls12_only).await;
+    let (portal_addr, portal_ca, portal, apache) = match opts.renegotiating {
+        Some(mode) => {
+            let (apache, addr, portal_ca) = start_apache(&client_ca, mode).await;
+            (addr, portal_ca, Arc::default(), Some(apache))
+        }
+        None => {
+            let (addr, portal_ca, log) =
+                fake_portal(Arc::clone(&events), &client_ca, opts.tls12_only).await;
+            (addr, portal_ca, log, None)
+        }
+    };
 
     let apps = AppRegistry::new([
         AppConfig {
@@ -572,6 +777,7 @@ async fn harness(opts: Opts) -> Harness {
             } else {
                 Vec::new()
             },
+            renegotiates: opts.renegotiating.is_some(),
         },
         AppConfig {
             host: "draft.test".into(),
@@ -581,6 +787,7 @@ async fn harness(opts: Opts) -> Harness {
             certificate: None,
             observation: false,
             observe_domains: Vec::new(),
+            renegotiates: false,
         },
     ])
     .unwrap();
@@ -650,6 +857,7 @@ async fn harness(opts: Opts) -> Harness {
         kek,
         events,
         agent,
+        _apache: apache,
     }
 }
 
@@ -1478,4 +1686,140 @@ async fn session_close_is_recorded() {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("session close not recorded");
+}
+
+// ------------------------------------------------- renegotiating portal tests
+
+/// Skips (outside CI) when the Apache fixture is not installed.
+macro_rules! need_apache {
+    () => {
+        if apache_binary().is_none() {
+            return;
+        }
+    };
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renegotiating_portal_is_reached_with_one_vault_signature() {
+    need_apache!();
+    let h = harness(Opts {
+        renegotiating: Some(Renegotiation::Tls12),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+
+    // A page that never asks for the certificate: reached, nothing signed.
+    let public = get(&mut b, "/public.html").await;
+    assert_eq!(public.status, StatusCode::OK, "{}", public.text());
+    assert_eq!(public.text(), "PUBLIC-PAGE");
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+
+    // The protected page: the portal renegotiates and asks, the vault signs
+    // once, and the page comes back on the same connection.
+    let secure = get(&mut b, "/secure/index.html").await;
+    assert_eq!(secure.status, StatusCode::OK, "{}", secure.text());
+    assert_eq!(secure.text(), "SECURE-PAGE");
+    let signs = h.vault.signs.lock().unwrap().clone();
+    assert_eq!(signs.len(), 1, "{signs:?}");
+    assert_eq!(signs[0].certificate, "cert-1");
+    assert_eq!(signs[0].algorithm, "ecdsa-p256-sha256");
+    assert_eq!(signs[0].app, "br/test");
+    assert_eq!(signs[0].host, PORTAL_HOST);
+    assert_eq!(signs[0].token, TOKEN);
+
+    // The same connection serves the next request without another signature.
+    let again = get(&mut b, "/secure/index.html").await;
+    assert_eq!(again.text(), "SECURE-PAGE");
+    assert_eq!(h.vault.signs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renegotiating_portal_without_a_rule_gets_the_sinete_page() {
+    need_apache!();
+    // No published rule: the vault lists no certificate, so the Sinete page
+    // answers before anything is sent to the portal.
+    let h = harness(Opts {
+        renegotiating: Some(Renegotiation::Tls12),
+        allowed: Vec::new(),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/secure/index.html").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN);
+    assert_block_page(&reply.head(), &reply.text());
+    assert!(!contains(&reply.body, "SECURE-PAGE"));
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn renegotiating_portal_shows_the_vault_denial_raised_during_the_renegotiation() {
+    need_apache!();
+    // The rule exists, the vault refuses the signature when the portal asks:
+    // the browser gets the Sinete page with the vault's reason, not the
+    // portal's page and not a bare 502.
+    let h = harness(Opts {
+        renegotiating: Some(Renegotiation::Tls12),
+        deny: Some("cert-1"),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/secure/index.html").await;
+    assert_eq!(reply.status, StatusCode::FORBIDDEN, "{}", reply.text());
+    assert!(reply.text().contains("<h1>Fora do horário liberado</h1>"));
+    assert!(!contains(&reply.body, "SECURE-PAGE"));
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_portal_that_renegotiates_twice_is_cut() {
+    need_apache!();
+    let h = harness(Opts {
+        renegotiating: Some(Renegotiation::Tls12),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let first = get(&mut b, "/secure/index.html").await;
+    assert_eq!(first.text(), "SECURE-PAGE");
+    // `/other` makes Apache renegotiate again (a per-location cipher list):
+    // the connector allows one renegotiation per connection.
+    let second = tokio::time::timeout(Duration::from_secs(30), get(&mut b, "/other/index.html"))
+        .await
+        .expect("a second renegotiation must end the connection, not hang it");
+    assert_ne!(second.status, StatusCode::OK, "{}", second.text());
+    assert!(!contains(&second.body, "OTHER-PAGE"));
+    assert_eq!(h.vault.signs.lock().unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_portal_that_offers_only_tls13_is_refused() {
+    need_apache!();
+    let h = harness(Opts {
+        renegotiating: Some(Renegotiation::Tls13Only),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/public.html").await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(!contains(&reply.body, "PUBLIC-PAGE"));
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_renegotiating_portal_with_an_untrusted_certificate_is_refused() {
+    need_apache!();
+    let h = harness(Opts {
+        renegotiating: Some(Renegotiation::UntrustedCertificate),
+        ..Opts::default()
+    })
+    .await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/secure/index.html").await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(!contains(&reply.body, "SECURE-PAGE"));
+    assert!(h.vault.signs.lock().unwrap().is_empty());
 }

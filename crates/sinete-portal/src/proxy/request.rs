@@ -8,7 +8,6 @@ use http::{
 };
 use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
-use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
 use rustls::client::ResolvesClientCert;
 use sinete_packs::apps::{Application, CertificateId};
@@ -22,7 +21,7 @@ use super::response;
 use super::response::ProxyBody;
 use super::server::State;
 use super::tee::TeeBody;
-use super::tunnel::Tunnel;
+use super::tunnel::{Tunnel, Upstream};
 use super::upstream::UpstreamError;
 use crate::recorder::{self, RequestRecord, ResponseRecord};
 use crate::signer::{NoClientCert, RemoteClientCert};
@@ -258,24 +257,39 @@ async fn send_upstream(
 ) -> Result<Response<Incoming>, UpstreamError> {
     let mut guard = tunnel.upstream.lock().await;
     let reusable = match guard.as_mut() {
-        Some(sender) => sender.ready().await.is_ok(),
+        Some(upstream) => upstream.sender.ready().await.is_ok(),
         None => false,
     };
     if !reusable {
         *guard = None;
         *guard = Some(connect_upstream(state, tunnel, certificate).await?);
     }
-    let Some(sender) = guard.as_mut() else {
+    let Some(upstream) = guard.as_mut() else {
         return Err(UpstreamError::Timeout);
     };
-    Ok(sender.send_request(req).await?)
+    match upstream.sender.send_request(req).await {
+        Ok(response) => Ok(response),
+        Err(e) => {
+            // A portal that renegotiates asks for the certificate after the
+            // request went out, so a refused signature surfaces here, as a
+            // failed request: prefer the vault's answer.
+            match upstream
+                .client_cert
+                .as_ref()
+                .and_then(|cert| cert.take_failure())
+            {
+                Some(failure) => Err(UpstreamError::Sign(failure)),
+                None => Err(UpstreamError::Http(e)),
+            }
+        }
+    }
 }
 
 async fn connect_upstream(
     state: &State,
     tunnel: &Tunnel,
     certificate: Option<&CertificateId>,
-) -> Result<SendRequest<Full<Bytes>>, UpstreamError> {
+) -> Result<Upstream, UpstreamError> {
     let app = &tunnel.app;
     let connector = &state.connector;
     let remote = match certificate {
@@ -310,7 +324,10 @@ async fn connect_upstream(
             tracing::debug!(error = %e, "upstream connection ended");
         }
     });
-    Ok(sender)
+    Ok(Upstream {
+        sender,
+        client_cert: remote,
+    })
 }
 #[cfg(test)]
 mod tests {
@@ -324,6 +341,7 @@ mod tests {
             certificate: None,
             observation: false,
             listed: true,
+            renegotiates: false,
         }
     }
 

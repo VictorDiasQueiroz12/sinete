@@ -29,6 +29,9 @@
 //! 6. The response head is recorded (credentials hashed) and returned; the
 //!    body streams through a bounded [`tee`] that records a copy.
 //!
+//! Portals that ask for the certificate in a TLS 1.2 renegotiation (marked
+//! `renegotiates` in the pack) are reached by [`renegotiate`].
+//!
 //! The edge speaks HTTP/1.1 on both sides for now.
 
 pub mod block;
@@ -37,6 +40,7 @@ pub mod chooser;
 mod connect;
 mod deps;
 mod error;
+pub mod renegotiate;
 mod request;
 mod resolve;
 mod response;
@@ -52,6 +56,7 @@ pub use self::error::ProxyError;
 pub use self::response::ProxyBody;
 pub use self::roots::{pem_root_store, webpki_root_store};
 pub use self::server::Proxy;
+pub use renegotiate::{RenegotiatingConnector, RoutingConnector};
 pub use upstream::{
     DEFAULT_CONNECT_TIMEOUT, RustlsConnector, UpstreamConnector, UpstreamError, UpstreamIo,
 };
