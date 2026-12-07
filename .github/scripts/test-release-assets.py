@@ -62,6 +62,13 @@ class ReleaseAssets(unittest.TestCase):
         self.assertIn("verify its SHA-256 against `SHA256SUMS`", warning)
         self.assertIn(f"gh attestation verify {UNSIGNED_MSI} --repo ryro-hq/sinete", warning)
 
+    def test_unconfigured_prerelease_rejects_both_msi_variants(self):
+        result, _ = self.select("v0.1.0-alpha.9", "false", signed=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unexpected release asset count", result.stdout)
+        self.assertFalse((self.dist / "SHA256SUMS").exists())
+        self.assertFalse(self.output.exists())
+
     def test_unconfigured_stable_requires_signed_msi(self):
         result, _ = self.select("v0.1.0", "false")
         self.assert_signed_msi_required(result)

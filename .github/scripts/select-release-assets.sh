@@ -26,7 +26,10 @@ if [[ "$tag" == *-* ]]; then
 fi
 shopt -s nullglob
 actual=(*.tar.gz *.zip *.msi)
-test "${#actual[@]}" -eq "${#assets[@]}"
+if [[ "${#actual[@]}" -ne "${#assets[@]}" ]]; then
+  echo "::error::Unexpected release asset count. Expected ${#assets[@]} archives and installers, found ${#actual[@]}."
+  exit 1
+fi
 sha256sum -- "${assets[@]}" > SHA256SUMS
 sha256sum --check SHA256SUMS
 printf 'release_warning=%s\n' "$warning" >> "$GITHUB_OUTPUT"
