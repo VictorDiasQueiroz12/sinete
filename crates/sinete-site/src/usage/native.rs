@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::Confirmation;
 use super::routes::ORGANIZATION;
-use super::store::proposer;
+use super::store as usage_store;
 use crate::auth::AuthError;
 use crate::store::{self, Session};
 
@@ -152,7 +152,7 @@ pub(super) async fn set(
     enabled: bool,
     base_revision: i64,
 ) -> Result<(), AuthError> {
-    if proposer(tx, actor).await?.is_none() {
+    if usage_store::proposer(tx, actor).await?.is_none() {
         return Err(AuthError::Forbidden);
     }
     let current: Option<(bool, i64)> = sqlx::query_as(
@@ -223,7 +223,7 @@ pub(super) async fn publish(
     step: Step,
     converted_from: Option<&str>,
 ) -> Result<(), AuthError> {
-    if proposer(tx, actor).await?.is_none() {
+    if usage_store::proposer(tx, actor).await?.is_none() {
         return Err(AuthError::Forbidden);
     }
     let found = current(tx, actor.organization_id, certificate, user).await?;
@@ -291,7 +291,7 @@ pub(super) async fn convert(
     certificate: Uuid,
     draft: Uuid,
 ) -> Result<(), AuthError> {
-    if proposer(tx, actor).await?.is_none() {
+    if usage_store::proposer(tx, actor).await?.is_none() {
         return Err(AuthError::Forbidden);
     }
     let rule: Option<(Option<Uuid>, String, String)> = sqlx::query_as(
@@ -336,7 +336,6 @@ mod tests {
     use sqlx::PgPool;
 
     use super::super::Scope;
-    use super::super::store as usage_store;
     use super::super::store::tests::{APPLICATION, Fixture, ledger_mentions, make_admin, seed};
     use super::super::view;
     use super::*;
