@@ -283,7 +283,14 @@ pub(crate) fn open_address_with(
 /// macOS token extension and the Windows key storage provider come with
 /// their own packages, and each returns its installer here. Without one the
 /// agent keeps native use off and says so on the page.
-#[allow(clippy::unnecessary_wraps)] // the packages of macOS and Windows fill it in
+#[cfg(windows)]
+fn native_installer() -> Option<Arc<dyn Installer>> {
+    Some(Arc::new(sinete_agent::native::WindowsInstaller::new()))
+}
+
+/// The installer for this operating system's store: none yet outside Windows.
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)] // the macOS package fills it in
 fn native_installer() -> Option<Arc<dyn Installer>> {
     None
 }
