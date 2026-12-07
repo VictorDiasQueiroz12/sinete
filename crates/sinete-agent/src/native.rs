@@ -36,7 +36,8 @@ mod vault;
 
 pub use self::broker::{
     BROKER_IO_TIMEOUT, Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse,
-    Gateway, GatewayError, GatewaySign, MAX_BROKER_CONNECTIONS, broker_socket_path,
+    Gateway, GatewayError, GatewaySign, MAX_BROKER_CONNECTIONS, MAX_BROKER_RESPONSE_LEN,
+    broker_socket_path,
 };
 pub use self::confirm::{CONFIRM_ASK_TIMEOUT, CONFIRM_WINDOW, Confirm};
 pub use self::engine::{EndCallback, Native, SyncError, SyncReport, Timing};

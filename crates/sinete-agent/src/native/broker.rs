@@ -37,6 +37,11 @@ pub const MAX_BROKER_CONNECTIONS: usize = 16;
 /// of the [`MAX_BROKER_CONNECTIONS`] places for long. A client that is idle
 /// longer than this connects again.
 pub const BROKER_IO_TIMEOUT: Duration = Duration::from_secs(30);
+/// The largest response frame, in bytes. Requests stay within
+/// [`codec::MAX_FRAME_LEN`] (64 KiB); only an answer can be larger, because
+/// a chain's DER travels in Base64 and the Vault accepts chains of up to
+/// 256 KiB of DER, which is about 342 KiB of Base64.
+pub const MAX_BROKER_RESPONSE_LEN: usize = 512 * 1024;
 /// File name of the broker's socket inside the App Group container.
 const SOCKET_NAME: &str = "sinete-broker.sock";
 
@@ -171,6 +176,15 @@ impl fmt::Debug for BrokerResponse {
                 .finish(),
         }
     }
+}
+
+/// Writes `response` as one frame of at most [`MAX_BROKER_RESPONSE_LEN`].
+async fn send_response<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    response: &BrokerResponse,
+) -> Result<(), crate::ipc::IpcError> {
+    let body = serde_json::to_vec(response)?;
+    codec::write_frame_within(writer, &body, MAX_BROKER_RESPONSE_LEN).await
 }
 
 fn failure(code: BrokerErrorCode) -> BrokerResponse {
@@ -322,7 +336,7 @@ impl Broker {
                 // disconnected: resynchronizing is not worth the risk.
                 Err(_) => (failure(BrokerErrorCode::BadRequest), false),
             };
-            let sent = time::timeout(self.io_timeout, codec::send(&mut stream, &response)).await;
+            let sent = time::timeout(self.io_timeout, send_response(&mut stream, &response)).await;
             if !matches!(sent, Ok(Ok(()))) || !keep_going {
                 return Ok(());
             }

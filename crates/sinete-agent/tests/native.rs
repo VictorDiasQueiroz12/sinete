@@ -20,8 +20,8 @@ use sinete_agent::native::BoxFuture;
 use sinete_agent::native::{
     Broker, BrokerCertificate, BrokerErrorCode, BrokerRequest, BrokerResponse, BrowserRule, Caller,
     Certificate, CodeIdentity, CodeRequirement, Confirm, EndCallback, Gateway, GatewayError,
-    GatewaySign, InstallError, Installer, MemoryInstaller, Native, NativeVault, PeerError,
-    PeerIdentity, PeerPolicy, PeerUser, SyncError, SyncReport, Timing,
+    GatewaySign, InstallError, Installer, MAX_BROKER_RESPONSE_LEN, MemoryInstaller, Native,
+    NativeVault, PeerError, PeerIdentity, PeerPolicy, PeerUser, SyncError, SyncReport, Timing,
 };
 use sinete_agent::portal::{
     Algorithm, DenyReason, NativeCertificate, NativeError, NativeList, ProgramClaim, SignInput,
@@ -626,6 +626,61 @@ async fn a_peer_that_stalls_cannot_hold_the_broker() {
         Ok(())
     );
     drop(client);
+}
+
+/// A gateway whose one certificate has a chain of about 200 KiB of DER.
+struct BigChainGateway;
+
+impl Gateway for BigChainGateway {
+    fn certificates(&self) -> Vec<BrokerCertificate> {
+        Vec::new()
+    }
+
+    fn chain(&self, _certificate_id: &str) -> Option<Vec<String>> {
+        Some(
+            (0..4)
+                .map(|_| STANDARD.encode(vec![0x5a_u8; 50 * 1024]))
+                .collect(),
+        )
+    }
+
+    fn sign(&self, _request: GatewaySign) -> BoxFuture<'_, Result<Vec<u8>, GatewayError>> {
+        Box::pin(async { Err(GatewayError::NotReady) })
+    }
+}
+
+#[tokio::test]
+async fn a_chain_larger_than_a_request_frame_is_answered() {
+    let broker = Broker::new(Arc::new(BigChainGateway), extension_policy());
+    let (mut client, server) = tokio::io::duplex(1024 * 1024);
+    let good = identity(501, Some("TEAM123456"), Some("br.com.sinete.token"));
+    let serving = tokio::spawn(async move { broker.serve(&good, server).await });
+    codec::send(
+        &mut client,
+        &BrokerRequest::Chain {
+            certificate_id: "c1".into(),
+        },
+    )
+    .await
+    .unwrap();
+    let body = wait::bounded(
+        "the chain",
+        codec::read_frame_within(&mut client, MAX_BROKER_RESPONSE_LEN),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(body.len() > 64 * 1024);
+    let BrokerResponse::Chain { chain } = serde_json::from_slice(&body).unwrap() else {
+        panic!("expected the chain");
+    };
+    assert_eq!(chain.len(), 4);
+    assert_eq!(STANDARD.decode(&chain[0]).unwrap().len(), 50 * 1024);
+    // A request is still held to 64 KiB.
+    let too_big = vec![b' '; 64 * 1024 + 1];
+    assert!(codec::write_frame(&mut client, &too_big).await.is_err());
+    drop(client);
+    assert_eq!(serving.await.unwrap(), Ok(()));
 }
 
 fn browser() -> (PeerIdentity, PeerPolicy) {

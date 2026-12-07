@@ -64,6 +64,19 @@ pub fn decode_server(body: &[u8]) -> Result<ServerFrame, IpcError> {
 /// (the body is not read), [`IpcError::Io`] on I/O errors or a stream that
 /// ends inside a frame.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>, IpcError> {
+    read_frame_within(reader, MAX_FRAME_LEN).await
+}
+
+/// As [`read_frame`] with a limit of `limit` bytes instead of
+/// [`MAX_FRAME_LEN`].
+///
+/// # Errors
+///
+/// See [`read_frame`].
+pub async fn read_frame_within<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> Result<Option<Vec<u8>>, IpcError> {
     let mut prefix = [0_u8; 4];
     match reader.read_exact(&mut prefix).await {
         Ok(_) => {}
@@ -72,7 +85,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Option<V
     }
     let len = usize::try_from(u32::from_be_bytes(prefix))
         .map_err(|_| IpcError::FrameTooLarge(usize::MAX))?;
-    if len > MAX_FRAME_LEN {
+    if len > limit {
         return Err(IpcError::FrameTooLarge(len));
     }
     let mut body = vec![0_u8; len];
@@ -90,7 +103,21 @@ pub async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     body: &[u8],
 ) -> Result<(), IpcError> {
-    if body.len() > MAX_FRAME_LEN {
+    write_frame_within(writer, body, MAX_FRAME_LEN).await
+}
+
+/// As [`write_frame`] with a limit of `limit` bytes instead of
+/// [`MAX_FRAME_LEN`].
+///
+/// # Errors
+///
+/// See [`write_frame`].
+pub async fn write_frame_within<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    body: &[u8],
+    limit: usize,
+) -> Result<(), IpcError> {
+    if body.len() > limit {
         return Err(IpcError::FrameTooLarge(body.len()));
     }
     let len = u32::try_from(body.len()).map_err(|_| IpcError::FrameTooLarge(body.len()))?;
