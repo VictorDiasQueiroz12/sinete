@@ -156,7 +156,13 @@ if [ -x "$CHROME" ]; then
   "$CHROME" --version | tee -a "$OUT/summary.txt"
   POL='{"pattern":"https://127.0.0.1:8443","filter":{"ISSUER":{"CN":"Sinete S0 Intermediate"}}}'
   sudo mkdir -p "/Library/Managed Preferences"
-  sudo defaults write "/Library/Managed Preferences/com.google.Chrome" AutoSelectCertificateForUrls -array "$POL"
+  python3 - "$POL" "$W/com.google.Chrome.plist" <<'PY'
+import plistlib,sys
+plistlib.dump({"AutoSelectCertificateForUrls":[sys.argv[1]]}, open(sys.argv[2],"wb"))
+PY
+  sudo cp "$W/com.google.Chrome.plist" "/Library/Managed Preferences/com.google.Chrome.plist"
+  sudo chown root:wheel "/Library/Managed Preferences/com.google.Chrome.plist"
+  sudo chmod 644 "/Library/Managed Preferences/com.google.Chrome.plist"
   sudo killall cfprefsd 2>/dev/null || true
   UDP=$(mktemp -d)
   perl -e 'alarm 40; exec @ARGV' -- "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$UDP" \
@@ -171,7 +177,7 @@ if [ -x "$CHROME" ]; then
     sleep 2
     UD=$(mktemp -d)
     perl -e 'alarm 60; exec @ARGV' -- "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$UD" \
-      --ignore-certificate-errors --log-net-log="$OUT/netlog-$ver.json" --net-log-capture-mode=Everything --virtual-time-budget=15000 --dump-dom https://127.0.0.1:8443/ \
+      --ignore-certificate-errors --log-net-log="$OUT/netlog-$ver.json" --virtual-time-budget=15000 --dump-dom https://127.0.0.1:8443/ \
       > "$OUT/chrome-$ver.txt" 2> "$OUT/chrome-$ver.err"
     echo "chrome exit=$?" | tee -a "$OUT/summary.txt"
     head -c 600 "$OUT/chrome-$ver.txt" | tee -a "$OUT/summary.txt"
@@ -188,6 +194,8 @@ for e in d["events"]:
     if n.startswith("SSL_CLIENT_CERT") or n in("SSL_HANDSHAKE_ERROR","SSL_CERTIFICATES_RECEIVED","CERT_VERIFIER_JOB") or "CLIENT_CERT" in n:
         print("NETLOG",n,json.dumps(e.get("params",{}))[:400])
 PY
+    echo "--- server received messages ($ver)" | tee -a "$OUT/summary.txt"
+    grep -n -A3 -E '^<<< .*(Certificate|CertificateVerify)|certificate_required|decode_error|verify error|depth=' "$OUT/server-$ver.txt" | cut -c1-160 | head -60 | tee -a "$OUT/summary.txt"
     echo "--- server log highlights ($ver)" | tee -a "$OUT/summary.txt"
     grep -nE 'Signature Algorithm|signature_algorithm|CertificateVerify|Certificate, Length|ERROR|error|verify|Client certificate|subject=|depth' "$OUT/server-$ver.txt" | head -60 | tee -a "$OUT/summary.txt"
   done
