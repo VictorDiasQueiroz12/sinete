@@ -56,7 +56,7 @@ pub(crate) struct Approver {
 ///
 /// This asks the Vault (`require_admin`) with `tx` already open, which holds a
 /// pooled connection for up to the Vault client's timeout. Callers that do not
-/// need a row locked before that call use [`require_admin`] first and
+/// need a row locked before that call use [`http::require_admin`] first and
 /// [`approver`] after; only the approval path, which locks the proposal row
 /// (`review::actions::approve`), starts with a transaction.
 pub(crate) async fn scope(
