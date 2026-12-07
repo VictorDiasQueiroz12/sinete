@@ -105,6 +105,12 @@ pub trait Handshake: Send + 'static {
     /// [`Handshake::client_certificate`], using the scheme `scheme`. Called
     /// only when the server needs the `CertificateVerify`.
     fn sign(&mut self, scheme: u16, message: &[u8]) -> SignFuture;
+
+    /// The connection was dropped while a signature was in flight. The
+    /// signature is not cancelled (the signer call is already running and
+    /// the Vault may already have used the certificate); this lets the
+    /// application record that the result was abandoned.
+    fn abandoned(&mut self) {}
 }
 
 /// Per-connection state, reachable from libssl's callbacks.
@@ -642,6 +648,10 @@ impl Ssl {
 
 impl Drop for Ssl {
     fn drop(&mut self) {
+        let state = self.state_mut();
+        if state.pending.is_some() {
+            state.handshake.abandoned();
+        }
         // SAFETY: The SSL was made by `Ssl::new` and is freed once (with its
         // BIOs); the state was leaked from a `Box` there and no callback can
         // run after the SSL is gone.

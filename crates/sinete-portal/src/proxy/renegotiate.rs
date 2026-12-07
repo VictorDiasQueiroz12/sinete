@@ -126,6 +126,15 @@ impl Handshake for PortalHandshake {
         Some(ClientCertificate { chain, schemes })
     }
 
+    fn abandoned(&mut self) {
+        // The blocking-pool call cannot be cancelled: the Vault may still
+        // answer, and it records the use itself when it signs.
+        tracing::warn!(
+            host = %self.name.to_str(),
+            "connection dropped while a signature was in flight; the result is discarded"
+        );
+    }
+
     fn sign(&mut self, scheme: u16, message: &[u8]) -> SignFuture {
         let signer = self
             .key
