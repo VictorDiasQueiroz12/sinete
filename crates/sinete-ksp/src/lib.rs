@@ -28,6 +28,9 @@
 //!   `CurrentUser\CA`; the server is the named pipe; the identity is who is
 //!   at the other end of it.
 
+// Tests index JSON values and slices freely; the shipped code does not.
+#![cfg_attr(test, allow(clippy::indexing_slicing))]
+
 pub mod der;
 mod names;
 pub mod scheme;
