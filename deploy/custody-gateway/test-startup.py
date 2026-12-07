@@ -153,7 +153,8 @@ def verify_http_routes(port, context):
         ("POST", f"/account/passkey-proposals/{passkey}"),
         ("GET", "/assets/custody-passkeys.js"),
         # The notices the Vault's 303 after a device form names.
-        ("GET", "/devices?notice=approved"), ("GET", "/devices?notice=revoked"), ("GET", "/devices?notice=released"),
+        ("GET", "/devices?notice=approved"), ("GET", "/devices?notice=revoked"), ("GET", "/devices?notice=revoked_own"),
+        ("GET", "/devices?notice=released"),
         ("GET", "/devices?notice=invalid"),
     ]
     for method, path in allowed:
