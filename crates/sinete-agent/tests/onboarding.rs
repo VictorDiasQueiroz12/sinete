@@ -14,7 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::{engine, handler, login, open, spec, the_portal};
 use sinete_agent::ipc::protocol::{ErrorCode, Request, Response};
-use sinete_agent::portal::{Availability, Error, Portal, PortalEvent};
+use sinete_agent::portal::{Availability, Error, Portal, PortalEvent, PortalInfo};
 use sinete_agent::service::Handler;
 use sinete_agent_testkit::{
     console::{Discovery, PortalEntry},
@@ -441,10 +441,7 @@ async fn one_portal_opens_directly_several_ask() {
         panic!("expected the portals, got {availability:?}");
     };
     assert_eq!(
-        portals
-            .iter()
-            .map(|portal| portal.name())
-            .collect::<Vec<_>>(),
+        portals.iter().map(PortalInfo::name).collect::<Vec<_>>(),
         ["Portal A", "Portal B"]
     );
 
