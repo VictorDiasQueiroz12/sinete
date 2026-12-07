@@ -1,8 +1,10 @@
 //! What the native list and signature share: the failure type, the id of a
 //! certificate, the clock and the order in which a grant is preferred.
 
+use der::Decode as _;
 use time::OffsetDateTime;
 use uuid::Uuid;
+use x509_cert::Certificate;
 
 const CERTIFICATE_PREFIX: &str = "nat.";
 
@@ -19,8 +21,8 @@ pub(in crate::custody) enum Failure {
     /// The decision is no. The reason is recorded in the ledger and told to the
     /// caller, who has just proved who they are.
     Denied(&'static str),
-    /// The person's budget on this computer is spent. Recorded.
-    Budget,
+    /// A signing budget is spent. Recorded, with seconds until it resets.
+    Budget(u32),
     /// The computer's own request budget is spent.
     TooManyRequests,
     /// Storage, the ledger or the signing key could not answer.
@@ -38,24 +40,40 @@ pub(super) fn now_seconds() -> i64 {
     OffsetDateTime::now_utc().unix_timestamp()
 }
 
-/// The `ORDER BY` that picks which grant covers a certificate for a person: a
-/// grant that is ready now first, then the person's own before the
-/// organization's, then the newest revision. The list and the signature share
-/// it, so they always name the same grant. `$until` is the placeholder of the
-/// end of the person's recent identity confirmation and `$now` the clock the
-/// caller compares it with.
-macro_rules! grant_preference {
-    ($until:literal, $now:literal) => {
-        concat!(
-            "ORDER BY (g.confirmation = 'provider_session' OR COALESCE(",
-            $until,
-            " > ",
-            $now,
-            ", FALSE)) DESC, (g.user_id IS NOT NULL) DESC, g.revision DESC"
-        )
+/// Maximum DER bytes produced by the A1 importer for a complete chain.
+pub(super) const MAX_CHAIN_BYTES: i64 = 256 * 1024;
+
+/// Both readers reject malformed array shapes and overlarge chains before
+/// decoding. The inventory alias is `cert` and the limit parameter is `$4`.
+macro_rules! bounded_intermediates {
+    () => {
+        "CASE WHEN COALESCE(pg_catalog.array_ndims(cert.certificate_intermediates), 1) = 1
+                         AND COALESCE(pg_catalog.array_lower(cert.certificate_intermediates, 1), 1) = 1
+                         AND (SELECT pg_catalog.octet_length(cert.certificate_der)
+                                     + COALESCE(pg_catalog.sum(pg_catalog.octet_length(issuer.der)), 0)
+                              FROM pg_catalog.unnest(cert.certificate_intermediates) AS issuer(der)
+                              HAVING pg_catalog.count(*) = pg_catalog.count(issuer.der)) <= $4
+                         THEN cert.certificate_intermediates END AS certificate_intermediates"
     };
 }
-pub(super) use grant_preference;
+pub(super) use bounded_intermediates;
+
+/// The leaf's expiry, provided the leaf and each intermediate are usable now.
+pub(super) fn valid_chain_until(leaf: &[u8], intermediates: &[Vec<u8>], now: u64) -> Option<i64> {
+    let not_after = valid_until(&Certificate::from_der(leaf).ok()?, now)?;
+    for der in intermediates {
+        valid_until(&Certificate::from_der(der).ok()?, now)?;
+    }
+    Some(not_after)
+}
+
+fn valid_until(certificate: &Certificate, now: u64) -> Option<i64> {
+    let validity = certificate.tbs_certificate().validity();
+    let not_before = validity.not_before.to_unix_duration().as_secs();
+    let not_after = validity.not_after.to_unix_duration().as_secs();
+    (not_before..=not_after).contains(&now).then_some(())?;
+    i64::try_from(not_after).ok()
+}
 
 /// Lower case hex of `bytes`.
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -67,24 +85,27 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 }
 
 /// The certificate a signature names: its id, the version the caller saw and
-/// the revision of the grant the caller saw.
+/// the identity and revision of the grant the caller saw.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Selected {
     pub(super) id: Uuid,
     pub(super) version: Uuid,
+    pub(super) grant: Uuid,
     pub(super) revision: i64,
 }
 
 impl Selected {
     pub(super) fn parse(value: &str) -> Option<Self> {
         let (id, rest) = value.strip_prefix(CERTIFICATE_PREFIX)?.split_once('.')?;
-        let (version, revision) = rest.split_once('.')?;
-        if id.len() != 32 || version.len() != 32 {
+        let (version, rest) = rest.split_once('.')?;
+        let (grant, revision) = rest.split_once('.')?;
+        if id.len() != 32 || version.len() != 32 || grant.len() != 32 {
             return None;
         }
         let selection = Self {
             id: Uuid::parse_str(id).ok()?,
             version: Uuid::parse_str(version).ok()?,
+            grant: Uuid::parse_str(grant).ok()?,
             revision: revision.parse().ok()?,
         };
         (selection.revision > 0 && selection.reference() == value).then_some(selection)
@@ -92,9 +113,10 @@ impl Selected {
 
     pub(super) fn reference(self) -> String {
         format!(
-            "{CERTIFICATE_PREFIX}{}.{}.{}",
+            "{CERTIFICATE_PREFIX}{}.{}.{}.{}",
             self.id.simple(),
             self.version.simple(),
+            self.grant.simple(),
             self.revision
         )
     }
@@ -107,10 +129,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_leaf_is_valid_through_its_last_second() {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::default();
+        params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+        params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+        let generated = params.self_signed(&key).unwrap();
+        let certificate = Certificate::from_der(generated.der()).unwrap();
+        let validity = certificate.tbs_certificate().validity();
+        let first = validity.not_before.to_unix_duration().as_secs();
+        let last = validity.not_after.to_unix_duration().as_secs();
+        let end = i64::try_from(last).unwrap();
+        assert_eq!(valid_until(&certificate, first - 1), None);
+        assert_eq!(valid_until(&certificate, first), Some(end));
+        assert_eq!(valid_until(&certificate, last), Some(end));
+        assert_eq!(valid_until(&certificate, last + 1), None);
+    }
+
+    #[test]
     fn a_certificate_id_round_trips_and_nothing_else_parses() {
         let selected = Selected {
             id: Uuid::now_v7(),
             version: Uuid::now_v7(),
+            grant: Uuid::now_v7(),
             revision: 3,
         };
         let reference = selected.reference();

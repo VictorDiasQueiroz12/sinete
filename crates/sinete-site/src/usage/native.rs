@@ -602,6 +602,61 @@ mod tests {
     }
 
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn converting_again_records_the_new_source_on_the_same_grant(pool: PgPool) {
+        let mut tx = pool.begin().await.unwrap();
+        let local = seed(&mut tx, "https://local.example.test").await;
+        make_admin(&mut tx, &local).await;
+        as_console(&mut tx).await;
+        let grant = Step::Grant(Confirmation::ProviderSession);
+        publish(
+            &mut tx,
+            &local.actor,
+            local.certificate,
+            None,
+            grant,
+            Some(APPLICATION),
+        )
+        .await
+        .unwrap();
+        let original: Uuid = sqlx::query_scalar(
+            "SELECT id FROM custody.native_use_grants WHERE certificate_id = $1",
+        )
+        .bind(local.certificate)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        publish(
+            &mut tx,
+            &local.actor,
+            local.certificate,
+            None,
+            Step::Withdraw,
+            None,
+        )
+        .await
+        .unwrap();
+        publish(
+            &mut tx,
+            &local.actor,
+            local.certificate,
+            None,
+            Step::Grant(Confirmation::ProviderSession),
+            Some("br/other"),
+        )
+        .await
+        .unwrap();
+        let row: (Uuid, String, bool, i64) = sqlx::query_as(
+            "SELECT id, converted_from_application, active, revision
+             FROM custody.native_use_grants WHERE certificate_id = $1",
+        )
+        .bind(local.certificate)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(row, (original, "br/other".to_owned(), true, 3));
+    }
+
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn grant_withdrawal_is_published_by_an_administrator_alone(pool: PgPool) {
         let mut tx = pool.begin().await.unwrap();
         let local = seed(&mut tx, "https://local.example.test").await;

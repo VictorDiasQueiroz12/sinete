@@ -609,9 +609,13 @@ struct Replica {
 
 impl Replica {
     async fn send(&self, request: Request<Body>) -> Reply {
+        self.send_with_limit(request, 1 << 20).await
+    }
+
+    async fn send_with_limit(&self, request: Request<Body>, limit: usize) -> Reply {
         let response = self.app.clone().oneshot(request).await.unwrap();
         let (parts, body) = response.into_parts();
-        let bytes = to_bytes(body, 1 << 20).await.unwrap();
+        let bytes = to_bytes(body, limit).await.unwrap();
         Reply {
             status: parts.status,
             headers: parts.headers,

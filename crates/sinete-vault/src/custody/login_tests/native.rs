@@ -129,28 +129,36 @@ impl Fixture {
 
     /// A native grant for `certificate`, for the person or, with `None`, the
     /// whole organization.
-    async fn grant(&self, certificate: Uuid, person: Option<Uuid>, confirmation: &str) {
-        sqlx::query(
+    async fn grant(&self, certificate: Uuid, person: Option<Uuid>, confirmation: &str) -> Uuid {
+        sqlx::query_scalar(
             "INSERT INTO custody.native_use_grants
                (organization_id, user_id, certificate_id, confirmation, active, revision)
-             VALUES ($1, $2, $3, $4, TRUE, 1)",
+             VALUES ($1, $2, $3, $4, TRUE, 1) RETURNING id",
         )
         .bind(self.organization)
         .bind(person)
         .bind(certificate)
         .bind(confirmation)
-        .execute(&self.h.pool)
+        .fetch_one(&self.h.pool)
         .await
-        .unwrap();
+        .unwrap()
     }
 
-    /// The id `list` gives for this certificate at grant revision `revision`.
-    fn id_at(&self, revision: i64) -> String {
-        format!(
-            "nat.{}.{}.{revision}",
-            self.cert.simple(),
-            self.version.simple()
+    /// A selection for this certificate at the requested revision, including
+    /// when there is no grant and the Vault must reject it.
+    async fn id_at(&self, revision: i64) -> String {
+        let grant = sqlx::query_scalar(
+            "SELECT id FROM custody.native_use_grants
+             WHERE certificate_id = $1 AND (user_id = $2 OR user_id IS NULL)
+             ORDER BY active DESC, (user_id IS NOT NULL) DESC LIMIT 1",
         )
+        .bind(self.cert)
+        .bind(self.user)
+        .fetch_optional(&self.h.pool)
+        .await
+        .unwrap()
+        .unwrap_or_else(Uuid::now_v7);
+        native_id(self.cert, self.version, grant, revision)
     }
 
     /// The person's confirmation of their identity, valid for five minutes.
@@ -178,7 +186,15 @@ impl Fixture {
     /// The list as the agent would ask it, with a proof by `PC-1`.
     async fn list(&self) -> Reply {
         let body = list_body(&self.token, "PC-1", "PC-1", unix_now(), &new_nonce());
-        machine(&self.h, &self.app, CERTIFICATES, &body).await
+        let request = call(
+            "POST",
+            CERTIFICATES,
+            Some(&self.h.gateway),
+            &[("content-type", "application/json")],
+            &body.to_string(),
+        );
+        // The 3 MiB DER limit allows a little over 4 MiB of JSON.
+        self.app.send_with_limit(request, 5 << 20).await
     }
 
     /// One signature as the agent would ask it, with a proof by `PC-1`.
@@ -186,6 +202,15 @@ impl Fixture {
         let body = Signing::new(&self.token, "PC-1", certificate_id, algorithm, digest).body();
         machine(&self.h, &self.app, SIGN, &body).await
     }
+}
+
+fn native_id(cert: Uuid, version: Uuid, grant: Uuid, revision: i64) -> String {
+    format!(
+        "nat.{}.{}.{}.{revision}",
+        cert.simple(),
+        version.simple(),
+        grant.simple()
+    )
 }
 
 fn unix_now() -> i64 {
@@ -405,11 +430,12 @@ async fn native_list_returns_only_certificates_with_a_native_grant(pool: PgPool)
         .await
         .unwrap();
     let (second, second_version) = add_certificate(&f.h, f.organization, "Second A1").await;
-    f.grant(second, None, "verified_mfa").await;
+    let second_grant = f.grant(second, None, "verified_mfa").await;
     let first_list = f.list().await.json();
     let certificates = first_list["certificates"].as_array().unwrap();
     assert_eq!(certificates.len(), 2);
-    let first = certificates.iter().find(|c| c["id"] == f.id_at(1)).unwrap();
+    let expected = f.id_at(1).await;
+    let first = certificates.iter().find(|c| c["id"] == expected).unwrap();
     assert_eq!(first["label"], "Fixture A1");
     assert_eq!(first["ready"], true);
     assert!(first["not_after"].as_i64().unwrap() > unix_now());
@@ -423,7 +449,7 @@ async fn native_list_returns_only_certificates_with_a_native_grant(pool: PgPool)
     );
     let org_wide = certificates
         .iter()
-        .find(|c| c["id"] == format!("nat.{}.{}.1", second.simple(), second_version.simple()))
+        .find(|c| c["id"] == native_id(second, second_version, second_grant, 1))
         .unwrap();
     // `verified_mfa` is not met until the person confirmed their identity.
     assert_eq!(org_wide["ready"], false);
@@ -450,6 +476,113 @@ async fn native_list_returns_only_certificates_with_a_native_grant(pool: PgPool)
             .unwrap()
             .is_empty()
     );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_list_does_not_read_grants_while_the_setting_is_being_disabled(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+
+    let mut change = f.h.pool.begin().await.unwrap();
+    sqlx::query("UPDATE custody.native_use_settings SET enabled = FALSE")
+        .execute(&mut *change)
+        .await
+        .unwrap();
+    assert_eq!(f.list().await.status, StatusCode::SERVICE_UNAVAILABLE);
+    change.commit().await.unwrap();
+
+    let reply = f.list().await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert!(reply.json()["certificates"].as_array().unwrap().is_empty());
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_list_pages_past_unusable_candidates(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let expected = f.id_at(1).await;
+    sqlx::query(
+        "WITH earlier AS (
+             INSERT INTO custody.vault_a1_inventory
+                 (id, organization_id, label, version_id, certificate_der, envelope, fingerprint)
+             SELECT ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
+                    $1, 'Unusable', gen_random_uuid(), decode('00', 'hex'), source.envelope,
+                    source.fingerprint
+             FROM generate_series(1, 129) AS n
+             CROSS JOIN custody.vault_a1_inventory AS source WHERE source.id = $2
+             RETURNING id
+         )
+         INSERT INTO custody.native_use_grants
+             (organization_id, user_id, certificate_id, confirmation, active, revision)
+         SELECT $1, $3, id, 'provider_session', TRUE, 1 FROM earlier",
+    )
+    .bind(f.organization)
+    .bind(f.cert)
+    .bind(f.user)
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+
+    let reply = f.list().await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let listing = reply.json();
+    let certificates = listing["certificates"].as_array().unwrap();
+    assert_eq!(certificates.len(), 1);
+    assert_eq!(certificates[0]["id"], expected);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_list_counts_chain_der_bytes_before_base64(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    let mut params = rcgen::CertificateParams::default();
+    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2099, 1, 1);
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params
+        .custom_extensions
+        .push(rcgen::CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 4, 1, 99999, 1],
+            vec![0; 48 * 1024],
+        ));
+    let key = rcgen::KeyPair::generate().unwrap();
+    let issuer = params.self_signed(&key).unwrap();
+
+    for (number, expected) in [(13, StatusCode::OK), (4, StatusCode::SERVICE_UNAVAILABLE)] {
+        sqlx::query(
+            "WITH added AS (
+                 INSERT INTO custody.vault_a1_inventory
+                     (id, organization_id, label, version_id, certificate_der, envelope, fingerprint,
+                      certificate_intermediates)
+                 SELECT gen_random_uuid(), $1, 'Long chain', gen_random_uuid(),
+                        source.certificate_der, source.envelope, source.fingerprint,
+                        array_fill($3::bytea, ARRAY[4])
+                 FROM generate_series(1, $4::integer)
+                 CROSS JOIN custody.vault_a1_inventory AS source WHERE source.id = $2
+                 RETURNING id
+             )
+             INSERT INTO custody.native_use_grants
+                 (organization_id, user_id, certificate_id, confirmation, active, revision)
+             SELECT $1, $5, id, 'provider_session', TRUE, 1 FROM added",
+        )
+        .bind(f.organization)
+        .bind(f.cert)
+        .bind(issuer.der().as_ref())
+        .bind(number)
+        .bind(f.user)
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+
+        let reply = f.list().await;
+        assert_eq!(reply.status, expected);
+        if expected == StatusCode::OK {
+            assert!(reply.body.len() > 3 * 1024 * 1024);
+            assert_eq!(reply.json()["certificates"].as_array().unwrap().len(), 13);
+        }
+    }
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
@@ -500,6 +633,113 @@ async fn native_list_of_an_unreleased_or_revoked_device_is_empty_or_401(pool: Pg
     assert_eq!(
         machine(&f.h, &f.app, CERTIFICATES, &body).await.status,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_valid_proof_from_an_unreleased_device_consumes_its_nonce(pool: PgPool) {
+    let f = fixture(pool).await;
+    let waiting = pair_unreleased(&f.h, &f.app, &f.person, "PC-2").await;
+    let id = f.id_at(1).await;
+    let digest = sha256_of(b"unreleased computer");
+    let signing = Signing::new(&waiting, "PC-2", &id, "rsa-pss-sha256", &digest);
+    assert_eq!(
+        machine(&f.h, &f.app, SIGN, &signing.body()).await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(f.h.count("custody.native_proof_nonces").await, 1);
+    let spent: i32 = sqlx::query_scalar(
+        "SELECT used FROM custody.native_http_counters WHERE dimension = 'device' AND client_key = $1",
+    )
+    .bind(dev("PC-2"))
+    .fetch_one(&f.h.pool)
+    .await
+    .unwrap();
+    assert_eq!(spent, 1);
+    assert!(f.events_of(EventKind::PolicyDenied).await.is_empty());
+}
+
+async fn native_request_from(
+    h: &Harness,
+    app: &Replica,
+    path: &str,
+    address: &str,
+    body: &Value,
+) -> Reply {
+    app.send(call(
+        "POST",
+        path,
+        Some(&h.gateway),
+        &[
+            ("content-type", "application/json"),
+            ("x-sinete-client-address", address),
+        ],
+        &body.to_string(),
+    ))
+    .await
+}
+
+/// Leave one request in a budget so the test exercises the boundary at the router.
+async fn one_native_request_left(pool: &PgPool, dimension: &str, client: &str) {
+    sqlx::query(
+        "INSERT INTO custody.native_http_counters (dimension, client_key, window_start, used)
+         VALUES ($1, $2, date_trunc('minute', clock_timestamp()), 119)",
+    )
+    .bind(dimension)
+    .bind(client)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_http_budgets_are_shared_by_routes_and_replicas(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let replica = f.h.replica().await;
+    let id = f.id_at(1).await;
+    let digest = sha256_of(b"shared HTTP allowance");
+    let list = || list_body(&f.token, "PC-1", "PC-1", unix_now(), &new_nonce());
+    let sign = || Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest).body();
+
+    room_in_the_minute().await;
+    one_native_request_left(&f.h.pool, "address", "203.0.113.1").await;
+    assert_eq!(
+        native_request_from(&f.h, &f.app, CERTIFICATES, "203.0.113.1", &list())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        native_request_from(&f.h, &replica, SIGN, "203.0.113.1", &sign())
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    assert_eq!(
+        native_request_from(&f.h, &replica, SIGN, "203.0.113.2", &sign())
+            .await
+            .status,
+        StatusCode::OK
+    );
+
+    sqlx::query("DELETE FROM custody.native_http_counters WHERE dimension = 'device'")
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+    one_native_request_left(&f.h.pool, "device", &dev("PC-1")).await;
+    assert_eq!(
+        native_request_from(&f.h, &replica, SIGN, "203.0.113.2", &sign())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    assert_eq!(
+        native_request_from(&f.h, &f.app, CERTIFICATES, "203.0.113.3", &list())
+            .await
+            .status,
+        StatusCode::TOO_MANY_REQUESTS
     );
 }
 
@@ -581,7 +821,7 @@ async fn native_sign_signs_all_six_schemes_and_verifies_with_the_public_key(pool
     ];
     for (algorithm, hash, verify_as) in cases {
         let to_sign = aws_lc_rs::digest::digest(hash, message);
-        let reply = f.sign(&f.id_at(1), algorithm, to_sign.as_ref()).await;
+        let reply = f.sign(&f.id_at(1).await, algorithm, to_sign.as_ref()).await;
         assert_eq!(reply.status, StatusCode::OK, "{algorithm}");
         let signature = URL_SAFE_NO_PAD
             .decode(reply.json()["signature"].as_str().unwrap())
@@ -597,11 +837,48 @@ async fn native_sign_signs_all_six_schemes_and_verifies_with_the_public_key(pool
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_expired_intermediate_removes_the_certificate_and_denies_signing(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let listing = f.list().await.json();
+    let id = listing["certificates"][0]["id"].as_str().unwrap();
+
+    let mut params = rcgen::CertificateParams::default();
+    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let expired = params.self_signed(&key).unwrap();
+    sqlx::query(
+        "UPDATE custody.vault_a1_inventory SET certificate_intermediates = $1 WHERE id = $2",
+    )
+    .bind(vec![expired.der().to_vec()])
+    .bind(f.cert)
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+
+    assert!(
+        f.list().await.json()["certificates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let reply = f
+        .sign(id, "rsa-pss-sha256", &sha256_of(b"expired issuer"))
+        .await;
+    assert_eq!(denied_reason(&reply), "certificate_version");
+    let denials = f.events_of(EventKind::PolicyDenied).await;
+    assert_eq!(denials[0].get("reason"), Some("certificate_version"));
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_refuses_wrong_digest_length_and_unknown_scheme(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "provider_session").await;
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
     for (algorithm, length) in [
         ("rsa-pss-sha384", 32),
         ("rsa-pkcs1-sha256", 48),
@@ -636,11 +913,34 @@ async fn native_sign_refuses_wrong_digest_length_and_unknown_scheme(pool: PgPool
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_sign_rejects_an_explicitly_empty_program_hash(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let id = f.id_at(1).await;
+    let digest = sha256_of(b"optional program hash");
+    let mut request = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
+    request.program = Some(["", "", ""]);
+    let mut body = request.body();
+    assert_eq!(
+        machine(&f.h, &f.app, SIGN, &body).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(f.h.count("custody.native_proof_nonces").await, 0);
+
+    body["program"].as_object_mut().unwrap().remove("sha256");
+    assert_eq!(
+        machine(&f.h, &f.app, SIGN, &body).await.status,
+        StatusCode::OK
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;
     let digest = sha256_of(b"no grant");
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
     assert!(!reply.body.contains("signature"));
 
@@ -656,18 +956,18 @@ async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
     .execute(&f.h.pool)
     .await
     .unwrap();
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
 
     // A grant of the wrong revision, and a withdrawn one, are refused too.
     f.grant(f.cert, Some(f.user), "provider_session").await;
-    let reply = f.sign(&f.id_at(2), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(2).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
     sqlx::query("UPDATE custody.native_use_grants SET active = FALSE")
         .execute(&f.h.pool)
         .await
         .unwrap();
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_grant");
 
     // Each denial is a ledger event with its reason and no host.
@@ -685,22 +985,19 @@ async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
             .is_empty()
     );
     // A certificate version that is not the current one is its own reason.
-    let stale = format!("nat.{}.{}.1", f.cert.simple(), Uuid::now_v7().simple());
+    let stale = native_id(f.cert, Uuid::now_v7(), Uuid::now_v7(), 1);
     let reply = f.sign(&stale, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "certificate_version");
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
-    // The plan's `native_sign_needs_fresh_sso_for_provider_session`: in the
-    // Vault `provider_session` is the signed-in session itself (the agent
-    // session is valid), and `verified_mfa` needs a recent confirmation of the
-    // person's identity (`use_confirmed_until`), as for portal rules.
     let f = fixture(pool).await;
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "verified_mfa").await;
     let digest = sha256_of(b"needs confirmation");
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], false);
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "confirmation_required");
     let denials = f.events_of(EventKind::PolicyDenied).await;
     let denial = &denials[0];
@@ -709,7 +1006,8 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
     assert_eq!(denial.get("usage_audience"), Some("person"));
 
     f.confirm_identity().await;
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], true);
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(reply.status, StatusCode::OK);
 
     // The confirmation lapses, and the grant is refused again.
@@ -722,16 +1020,21 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
     .execute(&f.h.pool)
     .await
     .unwrap();
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "confirmation_required");
 
-    // A session that has ended is not a session at all.
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], false);
+
+    // A live session suffices for provider_session even after MFA expires.
     sqlx::query("UPDATE custody.native_use_grants SET confirmation = 'provider_session'")
         .execute(&f.h.pool)
         .await
         .unwrap();
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], true);
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::OK
     );
     sqlx::query("UPDATE custody.agent_sessions SET revoked_at = clock_timestamp()")
@@ -739,8 +1042,86 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_personal_grant_wins_even_when_only_the_organization_grant_is_ready(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "verified_mfa").await;
+    f.grant(f.cert, None, "provider_session").await;
+
+    let listing = f.list().await.json();
+    let certificate = &listing["certificates"][0];
+    assert_eq!(certificate["ready"], false);
+    let id = certificate["id"].as_str().unwrap();
+    let reply = f
+        .sign(id, "rsa-pss-sha256", &sha256_of(b"personal grant"))
+        .await;
+    assert_eq!(denied_reason(&reply), "confirmation_required");
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_sign_locks_only_the_preferred_grant(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    f.grant(f.cert, None, "provider_session").await;
+
+    let listing = f.list().await.json();
+    let id = listing["certificates"][0]["id"].as_str().unwrap();
+    let mut edit = f.h.pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM custody.native_use_grants WHERE user_id IS NULL FOR UPDATE")
+        .fetch_one(&mut *edit)
+        .await
+        .unwrap();
+    let digest = sha256_of(b"only the selected grant is locked");
+    assert_eq!(
+        f.sign(id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::OK
+    );
+    sqlx::query("SELECT id FROM custody.native_use_grants WHERE user_id IS NOT NULL FOR UPDATE")
+        .fetch_one(&mut *edit)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.sign(id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    edit.rollback().await.unwrap();
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn withdrawing_a_grant_invalidates_its_id_even_at_the_same_effective_revision(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    f.grant(f.cert, None, "provider_session").await;
+
+    let before = f.list().await.json();
+    let id = before["certificates"][0]["id"].as_str().unwrap();
+    sqlx::query("UPDATE custody.native_use_grants SET active = FALSE WHERE user_id = $1")
+        .bind(f.user)
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+    let after = f.list().await.json();
+    assert_ne!(before["list_revision"], after["list_revision"]);
+    let new_id = after["certificates"][0]["id"].as_str().unwrap();
+    assert_ne!(id, new_id);
+    let digest = sha256_of(b"grant identity");
+    assert_eq!(
+        denied_reason(&f.sign(id, "rsa-pss-sha256", &digest).await),
+        "native_grant"
+    );
+    assert_eq!(
+        f.sign(new_id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::OK
     );
 }
 
@@ -750,7 +1131,7 @@ async fn native_sign_refuses_a_replayed_or_stale_proof(pool: PgPool) {
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "provider_session").await;
     let digest = sha256_of(b"replay");
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
 
     // The same request twice: the second is a replay.
     let signing = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
@@ -777,8 +1158,14 @@ async fn native_sign_refuses_a_replayed_or_stale_proof(pool: PgPool) {
         match tamper {
             0 => body["digest"] = json!(URL_SAFE_NO_PAD.encode(&other_digest)),
             1 => body["algorithm"] = json!("rsa-pkcs1-sha256"),
-            2 => body["certificate_id"] = json!(f.id_at(2)),
-            _ => body["program"] = json!({"path": "/bin/other", "sha256": "", "publisher": ""}),
+            2 => body["certificate_id"] = json!(f.id_at(2).await),
+            _ => {
+                body["program"] = json!({
+                    "path": "/bin/other",
+                    "sha256": hex(&other_digest),
+                    "publisher": "",
+                });
+            }
         }
         let reply = machine(&f.h, &f.app, SIGN, &body).await;
         assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "tamper {tamper}");
@@ -822,7 +1209,7 @@ async fn native_sign_refuses_a_proof_by_another_devices_key(pool: PgPool) {
     f.grant(f.cert, Some(f.user), "provider_session").await;
     let second_token = pair(&f.h, &f.app, &f.person, "PC-2").await;
     let digest = sha256_of(b"another key");
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
 
     // PC-1's session and name, PC-2's key.
     let mut signing = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
@@ -865,11 +1252,11 @@ async fn native_sign_is_refused_when_the_organization_has_native_off(pool: PgPoo
     f.grant(f.cert, Some(f.user), "provider_session").await;
     let digest = sha256_of(b"off");
     // No setting at all.
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_off");
     // Explicitly off.
     f.set_native_use(false).await;
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "native_off");
     assert!(
         f.list().await.json()["certificates"]
@@ -888,7 +1275,9 @@ async fn native_sign_is_refused_when_the_organization_has_native_off(pool: PgPoo
     // On: the same grant signs.
     f.set_native_use(true).await;
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::OK
     );
 }
@@ -902,7 +1291,7 @@ async fn ledger_event_has_person_device_certificate_scheme_digest_hash_time_and_
     f.grant(f.cert, None, "provider_session").await;
     let digest = sha256_of(b"audited");
     let before = unix_now();
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
     let mut signing = Signing::new(&f.token, "PC-1", &id, "rsa-pss-sha256", &digest);
     let program_hash = "b".repeat(64);
     signing.program = Some([
@@ -975,7 +1364,7 @@ async fn signature_is_released_only_after_commit(pool: PgPool) {
     .await
     .unwrap();
     let digest = sha256_of(b"no event, no signature");
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     // The ledger refused the event: no signature left, and nothing of the
     // signature's transaction stayed behind (not the budget, not the nonce).
     assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
@@ -998,6 +1387,18 @@ async fn room_in_the_minute() {
     }
 }
 
+/// Retry-After should name the boundary of the exhausted UTC window.
+fn assert_budget_reset(reply: &Reply, before: i64, window: i64) {
+    let delay: i64 = reply.headers[header::RETRY_AFTER]
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((1..=window).contains(&delay));
+    let reset = (before.div_euclid(window) + 1) * window;
+    assert!((before..=unix_now()).contains(&(reset - delay)));
+}
+
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
     let f = fixture(pool).await;
@@ -1008,8 +1409,12 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
     let fill = |minute: i32, day: i32| {
         let device = device.clone();
         let pool = f.h.pool.clone();
-        let (organization, user) = (f.organization, f.user);
+        let (organization, user, cert) = (f.organization, f.user, f.cert);
         async move {
+            sqlx::query("DELETE FROM custody.native_certificate_counters")
+                .execute(&pool)
+                .await
+                .unwrap();
             sqlx::query("DELETE FROM custody.native_use_counters")
                 .execute(&pool)
                 .await
@@ -1030,10 +1435,20 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
             .execute(&pool)
             .await
             .unwrap();
+            sqlx::query(
+                "INSERT INTO custody.native_certificate_counters
+                   (organization_id, user_id, certificate_id, span, window_start, used)
+                 SELECT organization_id, user_id, $1, span, window_start, used
+                 FROM custody.native_use_counters",
+            )
+            .bind(cert)
+            .execute(&pool)
+            .await
+            .unwrap();
         }
     };
     let digest = sha256_of(b"budget");
-    let id = f.id_at(1);
+    let id = f.id_at(1).await;
 
     // Sixty a minute: the sixtieth is the last.
     fill(59, 0).await;
@@ -1041,7 +1456,9 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
         f.sign(&id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
     );
+    let before = unix_now();
     let refused = f.sign(&id, "rsa-pss-sha256", &digest).await;
+    assert_budget_reset(&refused, before, 60);
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert!(!refused.body.contains("signature"));
     let used: i32 =
@@ -1061,18 +1478,66 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
         f.sign(&id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
     );
-    assert_eq!(
-        f.sign(&id, "rsa-pss-sha256", &digest).await.status,
-        StatusCode::TOO_MANY_REQUESTS
-    );
+    let before = unix_now();
+    let refused = f.sign(&id, "rsa-pss-sha256", &digest).await;
+    assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
+    assert_budget_reset(&refused, before, 86_400);
     assert_eq!(f.events_of(EventKind::PolicyDenied).await.len(), 2);
 
-    // The budget is per computer: another computer of the person has its own.
+    // A second computer shares the same certificate allowance.
     let second = pair(&f.h, &f.app, &f.person, "PC-2").await;
     let signing = Signing::new(&second, "PC-2", &id, "rsa-pss-sha256", &digest);
     assert_eq!(
         machine(&f.h, &f.app, SIGN, &signing.body()).await.status,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_sign_enforces_both_certificate_and_device_allowances(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let (other, version) = add_certificate(&f.h, f.organization, "Second A1").await;
+    let other_grant = f.grant(other, Some(f.user), "provider_session").await;
+    let second = pair(&f.h, &f.app, &f.person, "PC-2").await;
+    let id = f.id_at(1).await;
+    let other_id = native_id(other, version, other_grant, 1);
+    let digest = sha256_of(b"two signing allowances");
+
+    sqlx::query(
+        "INSERT INTO custody.native_certificate_counters
+           (organization_id, user_id, certificate_id, span, window_start, used)
+         VALUES ($1, $2, $3, 'day',
+                 to_timestamp(floor(extract(epoch FROM clock_timestamp()) / 86400) * 86400), 2000)",
+    )
+    .bind(f.organization)
+    .bind(f.user)
+    .bind(f.cert)
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+    for (token, device) in [(&f.token, "PC-1"), (&second, "PC-2")] {
+        let request = Signing::new(token, device, &id, "rsa-pss-sha256", &digest);
+        assert_eq!(
+            machine(&f.h, &f.app, SIGN, &request.body()).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+    }
+    assert_eq!(
+        f.sign(&other_id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
+    );
+    sqlx::query(
+        "UPDATE custody.native_use_counters SET used = 2000 WHERE span = 'day' AND device_id = $1",
+    )
+    .bind(dev("PC-1"))
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        f.sign(&other_id, "rsa-pss-sha256", &digest).await.status,
+        StatusCode::TOO_MANY_REQUESTS
     );
 }
 
@@ -1080,10 +1545,12 @@ async fn budget_denies_after_the_limit_and_records_it(pool: PgPool) {
 async fn rule_follows_the_certificate_across_renewal(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;
-    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let grant = f.grant(f.cert, Some(f.user), "provider_session").await;
     let digest = sha256_of(b"renewal");
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await.status,
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
+            .await
+            .status,
         StatusCode::OK
     );
 
@@ -1103,7 +1570,7 @@ async fn rule_follows_the_certificate_across_renewal(pool: PgPool) {
     .unwrap();
 
     // The old selection names a version that is gone.
-    let reply = f.sign(&f.id_at(1), "rsa-pss-sha256", &digest).await;
+    let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "certificate_version");
     // The list names the new version under the same grant, with no new grant,
     // and the new selection signs.
@@ -1111,10 +1578,7 @@ async fn rule_follows_the_certificate_across_renewal(pool: PgPool) {
     let certificates = listed["certificates"].as_array().unwrap();
     assert_eq!(certificates.len(), 1);
     let new_id = certificates[0]["id"].as_str().unwrap().to_owned();
-    assert_eq!(
-        new_id,
-        format!("nat.{}.{}.1", f.cert.simple(), renewed.simple())
-    );
+    assert_eq!(new_id, native_id(f.cert, renewed, grant, 1));
     assert_eq!(
         f.sign(&new_id, "rsa-pss-sha256", &digest).await.status,
         StatusCode::OK
@@ -1164,7 +1628,7 @@ async fn migration_converts_or_marks_portal_rules_as_decided(pool: PgPool) {
             .is_empty()
     );
     let reply = f
-        .sign(&f.id_at(1), "rsa-pss-sha256", &sha256_of(b"inert"))
+        .sign(&f.id_at(1).await, "rsa-pss-sha256", &sha256_of(b"inert"))
         .await;
     assert_eq!(denied_reason(&reply), "native_grant");
     let rules: Vec<(String, i64, bool)> = sqlx::query_as(
@@ -1288,7 +1752,7 @@ async fn pruning_removes_spent_nonces_and_old_counters_only(pool: PgPool) {
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "provider_session").await;
     assert_eq!(
-        f.sign(&f.id_at(1), "rsa-pss-sha256", &sha256_of(b"prune"))
+        f.sign(&f.id_at(1).await, "rsa-pss-sha256", &sha256_of(b"prune"))
             .await
             .status,
         StatusCode::OK

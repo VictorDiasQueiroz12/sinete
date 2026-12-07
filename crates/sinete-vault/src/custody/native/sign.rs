@@ -10,10 +10,11 @@ use sinete_keys::a1::{
     CertificateContext, LocalA1Vault, SignRequest as LocalSignRequest, SignatureScheme,
 };
 use sqlx::{PgPool, Postgres, Transaction};
+use uuid::Uuid;
 
 use super::budget;
 use super::proof::{self, Access, Proof, Session};
-use super::shared::{self, Failure, Selected, grant_preference};
+use super::shared::{self, Failure, MAX_CHAIN_BYTES, Selected, bounded_intermediates};
 
 /// Longest program path and publisher the Vault keeps.
 const MAX_PROGRAM_PATH: usize = 512;
@@ -33,12 +34,12 @@ fn parse_scheme(name: &str) -> Option<SignatureScheme> {
 }
 
 /// The agent's description of who asked the operating system for a signature.
-/// A claim: recorded and never trusted for a decision. A missing part is empty.
+/// A claim recorded in the ledger. Missing parts are empty in the proof.
 pub(in crate::custody) struct Program<'a> {
     /// The program's path.
     pub(in crate::custody) path: &'a str,
-    /// Its SHA-256 in lower case hex, or empty.
-    pub(in crate::custody) sha256: &'a str,
+    /// Its SHA-256 in lower case hex, if supplied.
+    pub(in crate::custody) sha256: Option<&'a str>,
     /// Its publisher, or empty.
     pub(in crate::custody) publisher: &'a str,
 }
@@ -52,12 +53,12 @@ impl Program<'_> {
         };
         text(self.path, MAX_PROGRAM_PATH)
             && text(self.publisher, MAX_PROGRAM_PUBLISHER)
-            && (self.sha256.is_empty()
-                || (self.sha256.len() == 64
-                    && self
-                        .sha256
+            && self.sha256.is_none_or(|hash| {
+                hash.len() == 64
+                    && hash
                         .bytes()
-                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))))
+                        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            })
     }
 }
 
@@ -86,11 +87,14 @@ pub(in crate::custody) struct Signed {
 struct StoredKey {
     certificate_der: Vec<u8>,
     envelope: Vec<u8>,
+    certificate_intermediates: Option<Vec<Vec<u8>>>,
 }
 
 /// The grant the signature is judged by, read from the locked row.
 #[derive(sqlx::FromRow)]
 struct Rule {
+    /// The identity of the grant, independent of its revision.
+    id: Uuid,
     /// Whether the grant names the whole organization rather than the person.
     organization: bool,
     /// The grant's current revision.
@@ -138,7 +142,10 @@ impl Facts<'_> {
         // The agent's claim, marked as one by its name.
         for (key, value) in [
             ("program_claim_path", self.program.path),
-            ("program_claim_sha256", self.program.sha256),
+            (
+                "program_claim_sha256",
+                self.program.sha256.unwrap_or_default(),
+            ),
             ("program_claim_publisher", self.program.publisher),
         ] {
             if !value.is_empty() {
@@ -191,7 +198,6 @@ pub(in crate::custody) async fn sign(
     vault: &LocalA1Vault,
     proof: &Proof<'_>,
     input: &SignInput<'_>,
-    spend_device: &(dyn Fn(&str) -> bool + Sync),
 ) -> Result<Signed, Failure> {
     // Shape errors cost nothing and leave no trace.
     let scheme = parse_scheme(input.algorithm).ok_or(Failure::Input)?;
@@ -211,16 +217,16 @@ pub(in crate::custody) async fn sign(
         input.algorithm.as_bytes(),
         &to_sign,
         input.program.path.as_bytes(),
-        input.program.sha256.as_bytes(),
+        input.program.sha256.unwrap_or_default().as_bytes(),
         input.program.publisher.as_bytes(),
     ];
-    let session = match proof::authenticate(&mut tx, proof, &fields).await? {
-        Access::Released(session) => session,
-        // The list says `released: false`; a signature just fails like any
-        // other bad session.
-        Access::NotReleased => return Err(Failure::Unauthorized),
+    let access = proof::authenticate(&mut tx, proof, &fields).await?;
+    let within_budget = budget::spend_device(&mut tx, proof.device_id).await?;
+    let Access::Released(session) = access else {
+        tx.commit().await.map_err(shared::unavailable)?;
+        return Err(Failure::Unauthorized);
     };
-    if !spend_device(proof.device_id) {
+    if !within_budget {
         tx.commit().await.map_err(shared::unavailable)?;
         return Err(Failure::TooManyRequests);
     }
@@ -295,14 +301,17 @@ async fn allow(
         return Err(deny(tx, facts, None, "native_off", Failure::Denied("native_off")).await);
     }
 
-    let certificate: Option<StoredKey> = sqlx::query_as(
-        "SELECT certificate_der, envelope FROM custody.vault_a1_inventory
-         WHERE organization_id = $1 AND id = $2 AND version_id = $3
-         FOR SHARE NOWAIT",
-    )
+    let certificate: Option<StoredKey> = sqlx::query_as(concat!(
+        "SELECT cert.certificate_der, cert.envelope, ",
+        bounded_intermediates!(),
+        " FROM custody.vault_a1_inventory AS cert
+         WHERE cert.organization_id = $1 AND cert.id = $2 AND cert.version_id = $3
+         FOR SHARE OF cert NOWAIT",
+    ))
     .bind(session.organization_id)
     .bind(selected.id)
     .bind(selected.version)
+    .bind(MAX_CHAIN_BYTES)
     .fetch_optional(&mut *tx)
     .await
     .map_err(shared::unavailable)?;
@@ -311,12 +320,21 @@ async fn allow(
         return Err(deny(tx, facts, None, "certificate_version", failure).await);
     };
 
-    // The grant names the certificate, not a version: the version checked above
-    // is the current one, and the ledger event records it. Lock the person's
-    // and the organization's grants, judge by the one the list prefers, and
-    // only if the revision the caller selected is that grant's own.
+    let now = u64::try_from(shared::now_seconds()).map_err(shared::unavailable)?;
+    let usable = certificate
+        .certificate_intermediates
+        .as_ref()
+        .is_some_and(|chain| {
+            shared::valid_chain_until(&certificate.certificate_der, chain, now).is_some()
+        });
+    if !usable {
+        let failure = Failure::Denied("certificate_version");
+        return Err(deny(tx, facts, None, "certificate_version", failure).await);
+    }
+
+    // Judge by the grant the list prefers and hold that row until commit.
     let rule = match locked_rule(&mut tx, session, selected).await? {
-        Some(rule) if rule.revision == selected.revision => rule,
+        Some(rule) if rule.id == selected.grant && rule.revision == selected.revision => rule,
         _ => {
             let failure = Failure::Denied("native_grant");
             return Err(deny(tx, facts, None, "native_grant", failure).await);
@@ -329,15 +347,16 @@ async fn allow(
 
     // The budget. Nothing is spent unless it covers this signature, and the
     // spend rolls back with the transaction if the signature is not made.
-    let spent = budget::spend(
+    let retry_after = budget::spend(
         &mut tx,
         session.organization_id,
         session.user_id,
         facts.device,
+        selected.id,
     )
     .await?;
-    if !spent {
-        return Err(deny(tx, facts, Some(&rule), "budget", Failure::Budget).await);
+    if let Some(seconds) = retry_after {
+        return Err(deny(tx, facts, Some(&rule), "budget", Failure::Budget(seconds)).await);
     }
     Ok(Allowed {
         tx,
@@ -346,31 +365,18 @@ async fn allow(
     })
 }
 
-/// Locks the person's and the organization's grants for the certificate, then
-/// reads the one the list prefers (`grant_preference!`).
+/// Returns the same preferred grant as the list, locked until the decision commits.
 async fn locked_rule(
     tx: &mut Transaction<'_, Postgres>,
     session: &Session,
     selected: Selected,
 ) -> Result<Option<Rule>, Failure> {
-    sqlx::query("SELECT revision FROM custody.lock_native_use_rule($1, $2, $3)")
-        .bind(session.organization_id)
-        .bind(session.user_id)
-        .bind(selected.id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(shared::unavailable)?;
-    sqlx::query_as(concat!(
-        "SELECT (g.user_id IS NULL) AS organization, g.revision,
+    sqlx::query_as(
+        "SELECT g.id, g.organization, g.revision,
                 (g.confirmation = 'provider_session'
                  OR COALESCE($4 > pg_catalog.clock_timestamp(), FALSE)) AS authorized
-         FROM custody.native_use_grants AS g
-         WHERE g.organization_id = $1 AND g.certificate_id = $3
-           AND g.active AND g.revision > 0
-           AND (g.user_id = $2 OR g.user_id IS NULL) ",
-        grant_preference!("$4", "pg_catalog.clock_timestamp()"),
-        " LIMIT 1"
-    ))
+         FROM custody.lock_preferred_native_use_rule($1, $2, $3) AS g",
+    )
     .bind(session.organization_id)
     .bind(session.user_id)
     .bind(selected.id)
@@ -411,7 +417,7 @@ mod tests {
 
     #[test]
     fn a_program_claim_is_bounded_printable_text_and_a_lower_case_hash() {
-        fn claim<'a>(path: &'a str, sha256: &'a str, publisher: &'a str) -> Program<'a> {
+        fn claim<'a>(path: &'a str, sha256: Option<&'a str>, publisher: &'a str) -> Program<'a> {
             Program {
                 path,
                 sha256,
@@ -419,14 +425,15 @@ mod tests {
             }
         }
         let hash = "a".repeat(64);
-        assert!(claim("", "", "").valid());
-        assert!(claim("/Applications/Safari.app", &hash, "Apple Inc.").valid());
-        assert!(!claim("bad\npath", "", "").valid());
-        assert!(!claim("", "", "bad\u{7}publisher").valid());
-        assert!(!claim("", &"A".repeat(64), "").valid());
-        assert!(!claim("", &"a".repeat(63), "").valid());
-        assert!(!claim("", &"g".repeat(64), "").valid());
-        assert!(!claim(&"p".repeat(MAX_PROGRAM_PATH + 1), "", "").valid());
-        assert!(!claim("", "", &"p".repeat(MAX_PROGRAM_PUBLISHER + 1)).valid());
+        assert!(claim("", None, "").valid());
+        assert!(!claim("", Some(""), "").valid());
+        assert!(claim("/Applications/Safari.app", Some(&hash), "Apple Inc.").valid());
+        assert!(!claim("bad\npath", None, "").valid());
+        assert!(!claim("", None, "bad\u{7}publisher").valid());
+        assert!(!claim("", Some(&"A".repeat(64)), "").valid());
+        assert!(!claim("", Some(&"a".repeat(63)), "").valid());
+        assert!(!claim("", Some(&"g".repeat(64)), "").valid());
+        assert!(!claim(&"p".repeat(MAX_PROGRAM_PATH + 1), None, "").valid());
+        assert!(!claim("", None, &"p".repeat(MAX_PROGRAM_PUBLISHER + 1)).valid());
     }
 }

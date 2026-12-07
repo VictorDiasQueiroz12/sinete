@@ -1294,7 +1294,8 @@ Two machine routes for the agent, served by the Vault on the public origin
 behind the gateway's `@vault_machine` location, with the same rules as the
 pairing routes: JSON only, at most 3 KiB, a request that carries `Origin`,
 `Cookie` or a cross-site `Sec-Fetch-Site` is `403`, 120 requests a minute per
-client address and per device. They replace the portal list of plan 0005. The Vault is never told a host: the operating system hands over a
+client address and per authenticated device, shared by both routes and all Vault
+replicas. They replace the portal list of plan 0005. The Vault is never told a host: the operating system hands over a
 digest, so no portal rule applies.
 
 ### The proof
@@ -1344,7 +1345,7 @@ those with an active native grant for the person or for the whole organization,
 while the organization has native use on (an organization that never turned it on
 has it off, and the list is empty). A portal rule is not a native grant.
 `id` is opaque and binds the certificate, its current version and the grant's
-revision; `label` is the name the person sees; `not_after` is seconds since the
+identity and revision; `label` is the name the person sees; `not_after` is seconds since the
 epoch; `chain` is the DER of the leaf then the intermediates, each in standard
 base64, and a certificate outside its validity is left out; `ready` is `false`
 for a grant that needs a recent confirmation of the person's identity
@@ -1356,7 +1357,7 @@ for a released computer, and each only when it is trimmed, not empty, at most 12
 characters and holds no control character; otherwise the field is absent (the Vault
 never cuts or repairs a name). The agent applies the same rule again to what it
 receives and shows nothing else. They are not part of `list_revision`. At most 128
-certificates and 3 MiB of chains; a larger list is `503`. The agent installs what
+certificates and 3 MiB of chain DER before base64 encoding; a larger list is `503`. The agent installs what
 is in the answer and removes what is not. Read-only: no ledger event.
 
 ### `POST /agent/native/sign`
@@ -1383,17 +1384,21 @@ every refusal after the first:
 
 1. session, release of the device and proof (`401`, no event);
 2. the organization has native use on;
-3. the certificate exists at the version named by the id;
+3. the certificate exists at the version named by the id and the leaf and
+   intermediates are within their validity periods;
 4. an active native grant covers the person (their own first, then the
-   organization's) at the revision named by the id;
+   organization's). Both its identity and revision must match the id;
 5. the grant's confirmation: `provider_session` needs the live session,
    `verified_mfa` a recent confirmation of the person's identity;
-6. the budget: 60 signatures a minute and 2,000 a day (UTC) for the person on this
-   device. A refused signature spends nothing.
+6. the signing budgets: 60 signatures a minute and 2,000 a day (UTC) per person
+   and certificate across devices, and the same limits per person and device
+   across certificates. A refused signature spends neither budget.
 
 A refusal of 2 to 5 is `403` with `{"denied": reason}`, `reason` being
 `native_off`, `certificate_version`, `native_grant` or `confirmation_required`; a
-spent budget is `429` with `Retry-After`; a storage, ledger or key failure is `503`.
+spent signing budget is `429` with `Retry-After` in seconds until the exhausted
+UTC minute or day resets (the later reset if both are exhausted). A storage,
+ledger or key failure is `503`.
 Otherwise the key signs, the event is written, the transaction commits, and only
 then the answer `{signature, ledger_seq}` is sent, the signature in unpadded
 base64url.

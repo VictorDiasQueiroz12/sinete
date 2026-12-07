@@ -64,7 +64,7 @@ pub(super) const NATIVE_SIGN_PATH: &str = "/agent/native/sign";
 /// The discovery document an agent reads before it pairs.
 pub(super) const DISCOVERY_PATH: &str = "/.well-known/sinete";
 /// Header the gateway sets with the address it saw. Clients cannot set it: the
-/// gateway replaces it on the pairing start location.
+/// gateway replaces it on the machine routes.
 const CLIENT_ADDRESS: &str = "x-sinete-client-address";
 /// Internal endpoint of the console's `/devices` page.
 pub(super) const DEVICES_INTERNAL_PATH: &str = "/internal/login/devices";
@@ -106,16 +106,10 @@ const FORM_CONTENT_POLICY: &str = concat!(
 pub(super) struct Budgets {
     start: Mutex<KeyedBudget>,
     token: Mutex<KeyedBudget>,
-    /// The native certificate list, per address.
-    native_list: Mutex<KeyedBudget>,
-    /// Native signatures, per address.
-    native_sign: Mutex<KeyedBudget>,
     /// The form, for a request with no live session.
     browser: Mutex<KeyedBudget>,
     /// The form, per live session.
     session: Mutex<KeyedBudget>,
-    /// The native routes, per device, spent after the proof checked out.
-    device: Mutex<KeyedBudget>,
 }
 
 fn take(budget: &Mutex<KeyedBudget>, key: &[u8]) -> bool {
@@ -129,11 +123,8 @@ impl Budgets {
         Self {
             start: Mutex::new(KeyedBudget::new()),
             token: Mutex::new(KeyedBudget::new()),
-            native_list: Mutex::new(KeyedBudget::new()),
-            native_sign: Mutex::new(KeyedBudget::new()),
             browser: Mutex::new(KeyedBudget::new()),
             session: Mutex::new(KeyedBudget::new()),
-            device: Mutex::new(KeyedBudget::new()),
         }
     }
 
@@ -143,8 +134,6 @@ impl Budgets {
         let budget = match path {
             START_PATH => &self.start,
             TOKEN_PATH => &self.token,
-            NATIVE_CERTIFICATES_PATH => &self.native_list,
-            NATIVE_SIGN_PATH => &self.native_sign,
             DEVICES_PATH => &self.browser,
             _ => return true,
         };
@@ -155,12 +144,6 @@ impl Budgets {
     /// cookie hashes to `hash`.
     pub(super) fn allows_session(&self, hash: &[u8]) -> bool {
         take(&self.session, hash)
-    }
-
-    /// Takes one request from the native routes' budget of `device`, a device
-    /// whose proof was just checked.
-    pub(super) fn allows_device(&self, device: &str) -> bool {
-        take(&self.device, device.as_bytes())
     }
 }
 
@@ -228,6 +211,8 @@ enum Refusal {
     Timeout,
     /// The budget of this route is spent. `429` with `Retry-After`.
     TooManyRequests,
+    /// A native signing budget is spent, with seconds until it resets.
+    NativeBudget(u32),
     /// No permit for a database transaction is free. `429` with a short
     /// `Retry-After`: the shipped agent retries a `429` and treats any other
     /// status as an expired pairing, so a burst of logins must not abort one.
@@ -248,7 +233,9 @@ impl IntoResponse for Refusal {
             Self::Conflict | Self::WaitingFull => StatusCode::CONFLICT,
             Self::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::Timeout => StatusCode::REQUEST_TIMEOUT,
-            Self::TooManyRequests | Self::Busy => StatusCode::TOO_MANY_REQUESTS,
+            Self::TooManyRequests | Self::NativeBudget(_) | Self::Busy => {
+                StatusCode::TOO_MANY_REQUESTS
+            }
             Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
             Self::Internal => StatusCode::INTERNAL_SERVER_ERROR,
         };
@@ -265,6 +252,11 @@ impl IntoResponse for Refusal {
                 response
                     .headers_mut()
                     .insert(header::RETRY_AFTER, HeaderValue::from_static("60"));
+            }
+            Self::NativeBudget(seconds) => {
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
             }
             Self::Busy => {
                 response
@@ -375,14 +367,21 @@ async fn machine_guard(
 /// Spends one request of the route's budget for the client the gateway saw.
 async fn budget_guard(State(state): State<Arc<Custody>>, request: Request, next: Next) -> Response {
     if request.method() == Method::POST
-        && login_http::login_state(&state).is_some_and(|login| {
-            !login.pairing().allows(
-                request.uri().path(),
-                client_address(request.headers()).as_deref(),
-            )
-        })
+        && let Some(login) = login_http::login_state(&state)
     {
-        return Refusal::TooManyRequests.into_response();
+        let path = request.uri().path();
+        let address = client_address(request.headers());
+        let within_budget = if matches!(path, NATIVE_CERTIFICATES_PATH | NATIVE_SIGN_PATH) {
+            match native::spend_address(&state.db, address.as_deref().unwrap_or_default()).await {
+                Ok(allowed) => allowed,
+                Err(failure) => return Refusal::from(failure).into_response(),
+            }
+        } else {
+            login.pairing().allows(path, address.as_deref())
+        };
+        if !within_budget {
+            return Refusal::TooManyRequests.into_response();
+        }
     }
     next.run(request).await
 }
@@ -648,7 +647,8 @@ impl From<native::Failure> for Refusal {
         match failure {
             native::Failure::Unauthorized => Self::Unauthorized,
             native::Failure::Input => Self::Input,
-            native::Failure::TooManyRequests | native::Failure::Budget => Self::TooManyRequests,
+            native::Failure::TooManyRequests => Self::TooManyRequests,
+            native::Failure::Budget(seconds) => Self::NativeBudget(seconds),
             native::Failure::Unavailable => Self::Unavailable,
             // Answered by the route with its reason; reaching here is a bug.
             native::Failure::Denied(_) => Self::Internal,
@@ -680,10 +680,7 @@ async fn native_certificates(
         nonce: &request.nonce,
         signature: request.proof.expose_secret(),
     };
-    let spend = |device: &str| {
-        login_http::login_state(&state).is_some_and(|login| login.pairing().allows_device(device))
-    };
-    let listing = native::list(&state.db, &proof, &spend).await?;
+    let listing = native::list(&state.db, &proof).await?;
     Ok(login_http::json_response(StatusCode::OK, &listing))
 }
 
@@ -712,9 +709,7 @@ async fn native_sign(
             path: claim
                 .and_then(|claim| claim.path.as_deref())
                 .unwrap_or_default(),
-            sha256: claim
-                .and_then(|claim| claim.sha256.as_deref())
-                .unwrap_or_default(),
+            sha256: claim.and_then(|claim| claim.sha256.as_deref()),
             publisher: claim
                 .and_then(|claim| claim.publisher.as_deref())
                 .unwrap_or_default(),
@@ -728,10 +723,7 @@ async fn native_sign(
         nonce: &request.nonce,
         signature: request.proof.expose_secret(),
     };
-    let spend = |device: &str| {
-        login_http::login_state(&state).is_some_and(|login| login.pairing().allows_device(device))
-    };
-    match native::sign(&state.db, &state.vault, &proof, &input, &spend).await {
+    match native::sign(&state.db, &state.vault, &proof, &input).await {
         Ok(signed) => Ok(login_http::json_response(StatusCode::OK, &signed)),
         Err(native::Failure::Denied(reason)) => Ok(login_http::json_response(
             StatusCode::FORBIDDEN,
