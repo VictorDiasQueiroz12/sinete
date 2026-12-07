@@ -11,17 +11,11 @@ pub(super) const NESTED_USE: &[(&str, usize)] = &[];
 /// Item lines defined in non-leaf modules, per file (see `item_lines`).
 pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
     ("crates/sinete-agent/src/main.rs", 47),
-    ("crates/sinete-core/src/audit.rs", 153),
-    ("crates/sinete-site/src/lib.rs", 138),
-    ("crates/sinete-site/src/review.rs", 298),
-    ("crates/sinete-site/src/usage.rs", 268),
-    ("crates/sinete-tasks/src/lib.rs", 88),
-    ("crates/sinete-tasks/src/s3/mod.rs", 197),
     ("crates/sinete-vault/src/custody.rs", 226),
     ("crates/sinete-vault/src/lib.rs", 95),
     ("crates/sinete-vault/src/login/mod.rs", 43),
     ("crates/sinete-vault/src/login/oidc.rs", 928),
-    ("crates/sinete/src/main.rs", 216),
+    ("crates/sinete/src/main.rs", 59),
 ];
 
 /// Glob imports other than `use super::*` in test code, per file.
@@ -31,7 +25,6 @@ pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[];
 pub(super) const BARE_CALLS: &[(&str, usize)] = &[
     ("crates/sinete-rc2-ffi/src/lib.rs", 6),
     ("crates/sinete-vault/src/login/oidc.rs", 4),
-    ("crates/sinete/src/main.rs", 1),
 ];
 
 /// Uppercase hex literals in non-test code, per file.
