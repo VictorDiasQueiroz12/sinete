@@ -685,6 +685,43 @@ async fn native_sign_signs_all_six_schemes_and_verifies_with_the_public_key(pool
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_expired_intermediate_removes_the_certificate_and_denies_signing(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    f.grant(f.cert, Some(f.user), "provider_session").await;
+    let listing = f.list().await.json();
+    let id = listing["certificates"][0]["id"].as_str().unwrap();
+
+    let mut params = rcgen::CertificateParams::default();
+    params.not_before = rcgen::date_time_ymd(2000, 1, 1);
+    params.not_after = rcgen::date_time_ymd(2001, 1, 1);
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let key = rcgen::KeyPair::generate().unwrap();
+    let expired = params.self_signed(&key).unwrap();
+    sqlx::query(
+        "UPDATE custody.vault_a1_inventory SET certificate_intermediates = $1 WHERE id = $2",
+    )
+    .bind(vec![expired.der().to_vec()])
+    .bind(f.cert)
+    .execute(&f.h.pool)
+    .await
+    .unwrap();
+
+    assert!(
+        f.list().await.json()["certificates"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let reply = f
+        .sign(id, "rsa-pss-sha256", &sha256_of(b"expired issuer"))
+        .await;
+    assert_eq!(denied_reason(&reply), "certificate_version");
+    let denials = f.events_of(EventKind::PolicyDenied).await;
+    assert_eq!(denials[0].get("reason"), Some("certificate_version"));
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_refuses_wrong_digest_length_and_unknown_scheme(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

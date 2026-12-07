@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::budget;
 use super::proof::{self, Access, Proof, Session};
-use super::shared::{self, Failure, Selected};
+use super::shared::{self, Failure, MAX_CHAIN_BYTES, Selected, bounded_intermediates};
 
 /// Longest program path and publisher the Vault keeps.
 const MAX_PROGRAM_PATH: usize = 512;
@@ -87,6 +87,7 @@ pub(in crate::custody) struct Signed {
 struct StoredKey {
     certificate_der: Vec<u8>,
     envelope: Vec<u8>,
+    certificate_intermediates: Option<Vec<Vec<u8>>>,
 }
 
 /// The grant the signature is judged by, read from the locked row.
@@ -298,14 +299,17 @@ async fn allow(
         return Err(deny(tx, facts, None, "native_off", Failure::Denied("native_off")).await);
     }
 
-    let certificate: Option<StoredKey> = sqlx::query_as(
-        "SELECT certificate_der, envelope FROM custody.vault_a1_inventory
-         WHERE organization_id = $1 AND id = $2 AND version_id = $3
-         FOR SHARE NOWAIT",
-    )
+    let certificate: Option<StoredKey> = sqlx::query_as(concat!(
+        "SELECT cert.certificate_der, cert.envelope, ",
+        bounded_intermediates!(),
+        " FROM custody.vault_a1_inventory AS cert
+         WHERE cert.organization_id = $1 AND cert.id = $2 AND cert.version_id = $3
+         FOR SHARE OF cert NOWAIT",
+    ))
     .bind(session.organization_id)
     .bind(selected.id)
     .bind(selected.version)
+    .bind(MAX_CHAIN_BYTES)
     .fetch_optional(&mut *tx)
     .await
     .map_err(shared::unavailable)?;
@@ -313,6 +317,18 @@ async fn allow(
         let failure = Failure::Denied("certificate_version");
         return Err(deny(tx, facts, None, "certificate_version", failure).await);
     };
+
+    let now = u64::try_from(shared::now_seconds()).map_err(shared::unavailable)?;
+    let usable = certificate
+        .certificate_intermediates
+        .as_ref()
+        .is_some_and(|chain| {
+            shared::valid_chain_until(&certificate.certificate_der, chain, now).is_some()
+        });
+    if !usable {
+        let failure = Failure::Denied("certificate_version");
+        return Err(deny(tx, facts, None, "certificate_version", failure).await);
+    }
 
     // Judge by the grant the list prefers and hold that row until commit.
     let rule = match locked_rule(&mut tx, session, selected).await? {

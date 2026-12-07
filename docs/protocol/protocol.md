@@ -1383,7 +1383,8 @@ every refusal after the first:
 
 1. session, release of the device and proof (`401`, no event);
 2. the organization has native use on;
-3. the certificate exists at the version named by the id;
+3. the certificate exists at the version named by the id and the leaf and
+   intermediates are within their validity periods;
 4. an active native grant covers the person (their own first, then the
    organization's). Both its identity and revision must match the id;
 5. the grant's confirmation: `provider_session` needs the live session,
