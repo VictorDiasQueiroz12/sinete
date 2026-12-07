@@ -659,7 +659,7 @@ async fn a_machine_pairs_a_person_approves_and_the_token_is_stored_only_as_its_h
     );
     let revoked = form(&h, &app, &person.cookie, &revoke).await;
     assert_eq!(revoked.status, StatusCode::SEE_OTHER);
-    assert_eq!(location(&revoked), format!("{DEVICES}?notice=revoked"));
+    assert_eq!(location(&revoked), format!("{DEVICES}?notice=revoked_own"));
     assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_none());
     form(&h, &app, &person.cookie, &revoke).await;
     assert_eq!(device_events(&h, "console.device.revoked").await, 1);
@@ -2203,7 +2203,8 @@ async fn discovery_is_public_static_and_cached(pool: PgPool) {
 async fn an_administrator_with_a_lapsed_lease_cannot_revoke_and_is_told_to_confirm_again(
     pool: PgPool,
 ) {
-    let h = Harness::new(pool, true).await;
+    // Privileged access needs MFA here, so a lapsed lease can be renewed.
+    let h = Harness::new_with(pool, true, "verified_mfa").await;
     let app = h.replica().await;
     let person = h.seed(&Seed::new()).await;
     let lapsed = h
