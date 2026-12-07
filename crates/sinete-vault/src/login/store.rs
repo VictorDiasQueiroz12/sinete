@@ -7,19 +7,14 @@
 //! in place until the console stops writing these tables.
 
 use secrecy::SecretString;
-use sinete_core::{
-    audit::{AuditEvent, EventKind},
-    id::ActorId,
-};
+use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::id::ActorId;
 use sinete_db::custody_sso;
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgExecutor, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{
-    LoginError, SESSION_SECONDS,
-    oidc::{FederatedIdentity, FederatedRole, PrivilegedLease, VerifiedObservation},
-    proof_hash,
-};
+use super::oidc::{FederatedIdentity, FederatedRole, PrivilegedLease, VerifiedObservation};
+use super::{LoginError, SESSION_SECONDS};
 
 /// A live browser session with its user and organization.
 #[derive(sqlx::FromRow)]
@@ -109,12 +104,12 @@ pub(crate) async fn lock_installation(
 /// # Errors
 /// [`LoginError::Unauthorized`] for a malformed token; storage errors.
 pub(crate) async fn session<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+    db: impl PgExecutor<'e>,
     origin: &str,
     proof: &SecretString,
     lock: bool,
 ) -> Result<Option<Session>, LoginError> {
-    session_by_hash(db, origin, &proof_hash(proof)?, lock).await
+    session_by_hash(db, origin, &super::proof_hash(proof)?, lock).await
 }
 
 /// Looks up the live session whose cookie hashes to `hash` (the SHA-256 of the
@@ -124,7 +119,7 @@ pub(crate) async fn session<'e>(
 /// # Errors
 /// Storage errors.
 pub(crate) async fn session_by_hash<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+    db: impl PgExecutor<'e>,
     origin: &str,
     hash: &[u8],
     lock: bool,
@@ -180,7 +175,7 @@ pub(crate) async fn create_session(
         "INSERT INTO custody.console_sessions (proof_hash, id, user_id, expires_at)
          VALUES ($1, $2, $3, clock_timestamp() + $4::bigint * interval '1 second')",
     )
-    .bind(proof_hash(proof)?)
+    .bind(super::proof_hash(proof)?)
     .bind(id)
     .bind(user_id)
     .bind(SESSION_SECONDS)
@@ -459,7 +454,7 @@ pub(crate) async fn save_pending(
          VALUES ($1, $2, $3, $4, to_timestamp($5::bigint::double precision), $6)",
     )
     .bind(state_hash)
-    .bind(proof_hash(browser)?)
+    .bind(super::proof_hash(browser)?)
     .bind(link_session)
     .bind(sealed)
     .bind(expires_at)
@@ -493,7 +488,7 @@ pub(crate) async fn take_pending(
            AND s.oidc_registration = $3 AND s.expires_at > clock_timestamp()",
     )
     .bind(state_hash)
-    .bind(proof_hash(browser)?)
+    .bind(super::proof_hash(browser)?)
     .bind(registration)
     .fetch_optional(&mut **tx)
     .await?
@@ -556,7 +551,7 @@ pub(crate) async fn revoke_admission(
 /// # Errors
 /// Storage errors.
 pub(crate) async fn oidc_role_is_current<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+    db: impl PgExecutor<'e>,
     session: Uuid,
     issuer: &str,
     issued_at: i64,
@@ -587,7 +582,7 @@ pub(crate) async fn oidc_role_is_current<'e>(
 /// # Errors
 /// Storage errors.
 pub(crate) async fn eligible_role<'e>(
-    db: impl sqlx::PgExecutor<'e>,
+    db: impl PgExecutor<'e>,
     session: Uuid,
     registration: &[u8],
     issuer: &str,
@@ -777,7 +772,7 @@ pub(crate) async fn rotate_session(
          SELECT $1, $2, user_id, expires_at FROM custody.console_sessions
          WHERE id = $3 AND expires_at > clock_timestamp()",
     )
-    .bind(proof_hash(proof)?)
+    .bind(super::proof_hash(proof)?)
     .bind(id)
     .bind(previous)
     .execute(&mut **tx)

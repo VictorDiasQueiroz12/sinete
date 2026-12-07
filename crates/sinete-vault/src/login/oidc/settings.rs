@@ -1,11 +1,9 @@
 //! The OIDC policy file: one format, no version key.
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    io::Read,
-    path::{Path, PathBuf},
-};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 use reqwest::Url;
 use secrecy::SecretString;
@@ -17,7 +15,7 @@ use zeroize::Zeroizing;
 use super::{
     AdminPolicy, CALLBACK_PATH, ClientAuthentication, FetchGuard, GuardedClient, MAX_CONFIG_BYTES,
     MAX_ISSUER_BYTES, MAX_JWKS_BYTES, OidcClient, OidcError, OidcFiles, Origin, PRIVILEGED_TTL,
-    ProviderConfig, fetch_json, fetch_url, guarded_client, valid_code,
+    ProviderConfig,
 };
 
 const MAX_CONFIG_FILE_BYTES: usize = 32 * 1024;
@@ -72,7 +70,7 @@ impl DiscoveryAuthentication {
                     .strip_suffix("\r\n")
                     .or_else(|| contents.strip_suffix('\n'))
                     .unwrap_or(contents);
-                if !valid_code(secret) {
+                if !super::valid_code(secret) {
                     return Err(OidcError::InvalidConfig);
                 }
                 Ok(ClientAuthentication::ClientSecretBasic {
@@ -198,7 +196,9 @@ fn distinct_values(values: &[String]) -> bool {
 }
 
 pub(super) fn valid_claim_values(values: &[String]) -> bool {
-    !values.is_empty() && distinct_values(values) && values.iter().all(|value| valid_code(value))
+    !values.is_empty()
+        && distinct_values(values)
+        && values.iter().all(|value| super::valid_code(value))
 }
 
 pub(super) fn valid_claim_name(name: &str) -> bool {
@@ -258,7 +258,7 @@ impl DiscoveryDocument {
             &self.token_endpoint,
             &self.jwks_uri,
         ] {
-            let endpoint = fetch_url(endpoint).map_err(|_| OidcError::InvalidDiscovery)?;
+            let endpoint = super::fetch_url(endpoint).map_err(|_| OidcError::InvalidDiscovery)?;
             if endpoint.origin() != url.origin() {
                 return Err(OidcError::InvalidDiscovery);
             }
@@ -284,13 +284,13 @@ async fn discover(http: &GuardedClient, issuer: &str) -> Result<DiscoveryDocumen
     if issuer.len() > MAX_ISSUER_BYTES {
         return Err(OidcError::InvalidConfig);
     }
-    let issuer_url = fetch_url(issuer)?;
+    let issuer_url = super::fetch_url(issuer)?;
     let discovery_url = format!(
         "{}/.well-known/openid-configuration",
         issuer.trim_end_matches('/')
     );
     let discovery: DiscoveryDocument =
-        fetch_json(http, http.get(discovery_url), MAX_JWKS_BYTES).await?;
+        super::fetch_json(http, http.get(discovery_url), MAX_JWKS_BYTES).await?;
     discovery.validate(issuer, &issuer_url)?;
     Ok(discovery)
 }
@@ -336,7 +336,7 @@ fn local(settings: Settings) -> Result<(Local, DiscoveryAuthentication), OidcErr
         roles,
         assurance,
     } = settings;
-    if !valid_code(&oidc.client_id) {
+    if !super::valid_code(&oidc.client_id) {
         return Err(OidcError::InvalidConfig);
     }
     let admin = AdminPolicy {
@@ -374,7 +374,11 @@ async fn client(
 ) -> Result<OidcClient, OidcError> {
     let (local, authentication) = local(settings)?;
     let authentication = authentication.load()?;
-    let discovery = discover(&guarded_client(fetch, ca_pem.as_deref())?, &local.issuer).await?;
+    let discovery = discover(
+        &super::guarded_client(fetch, ca_pem.as_deref())?,
+        &local.issuer,
+    )
+    .await?;
     OidcClient::new(
         local.into_config(authentication, discovery, redirect_uri, ca_pem),
         pending_key,
@@ -600,7 +604,7 @@ mod tests {
             "https://[::1]/realms/work",
         ] {
             let parsed = https_url(literal).unwrap();
-            assert!(fetch_url(literal).is_err(), "{literal}");
+            assert!(super::super::fetch_url(literal).is_err(), "{literal}");
             assert!(matches!(
                 document(literal).validate(literal, &parsed),
                 Err(OidcError::InvalidDiscovery)
