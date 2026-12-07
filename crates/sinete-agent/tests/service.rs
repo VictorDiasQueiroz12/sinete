@@ -75,8 +75,17 @@ fn macos_requires_an_explicit_agent_mode() {
     // The lab flags exist but are not documented as a user feature.
     let shown = String::from_utf8_lossy(&help.stdout);
     assert!(shown.contains("--browser"), "{shown}");
+    // The usage line still names the required `--sinete`; the option list
+    // must not.
+    let options: Vec<&str> = shown
+        .lines()
+        .filter(|line| line.trim_start().starts_with('-'))
+        .collect();
     for hidden in ["--sinete", "--data-dir", "--extra-ca", "--config"] {
-        assert!(!shown.contains(hidden), "{hidden} is listed: {shown}");
+        assert!(
+            !options.iter().any(|line| line.contains(hidden)),
+            "{hidden} is listed: {shown}"
+        );
     }
 }
 
