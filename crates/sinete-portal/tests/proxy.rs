@@ -1829,13 +1829,13 @@ async fn a_renegotiating_portal_with_an_untrusted_certificate_is_refused() {
 }
 
 /// One request through the renegotiating connector alone, with no client
-/// certificate to offer. The error says which step failed.
+/// certificate to offer, to the portal at `addr`. The error says which step
+/// failed.
 async fn through_the_connector(
-    mode: Renegotiation,
+    addr: SocketAddr,
+    portal_ca: &CertificateDer<'static>,
     path: &str,
 ) -> Result<(StatusCode, String), String> {
-    let (client_ca, _) = ca("Test ICP-Brasil AC");
-    let (_apache, addr, portal_ca) = start_apache(&client_ca, mode).await;
     let app = Application {
         id: AppId::new("br/test"),
         host: PORTAL_HOST.into(),
@@ -1847,7 +1847,7 @@ async fn through_the_connector(
         renegotiates: true,
     };
     let connector =
-        RenegotiatingConnector::new(provider(), roots(&[&portal_ca]), Duration::from_secs(10));
+        RenegotiatingConnector::new(provider(), roots(&[portal_ca]), Duration::from_secs(10));
     let io = connector
         .connect(&app, Arc::new(NoClientCert))
         .await
@@ -1880,9 +1880,24 @@ async fn through_the_connector(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_connector_reaches_a_rustls_tls12_portal() {
+    // The same certificates the other tests use, served by rustls: the
+    // connector's handshake works against a server that does not renegotiate.
+    let (client_ca, _) = ca("Test ICP-Brasil AC");
+    let (addr, portal_ca, _log) = fake_portal(Events::default(), &client_ca, true).await;
+    let (status, body) = through_the_connector(addr, &portal_ca, "/anything")
+        .await
+        .unwrap();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, "hello from portal");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_connector_reaches_a_page_that_never_asks_for_the_certificate() {
     need_apache!();
-    let (status, body) = through_the_connector(Renegotiation::Tls12, "/public.html")
+    let (client_ca, _) = ca("Test ICP-Brasil AC");
+    let (_apache, addr, portal_ca) = start_apache(&client_ca, Renegotiation::Tls12).await;
+    let (status, body) = through_the_connector(addr, &portal_ca, "/public.html")
         .await
         .unwrap();
     assert_eq!(status, StatusCode::OK);
@@ -1894,7 +1909,9 @@ async fn the_connector_offers_no_certificate_when_it_has_none() {
     need_apache!();
     // The portal renegotiates and asks; there is nothing to present, so the
     // portal refuses (a TLS failure or a refusal page), never the page.
-    match through_the_connector(Renegotiation::Tls12, "/secure/index.html").await {
+    let (client_ca, _) = ca("Test ICP-Brasil AC");
+    let (_apache, addr, portal_ca) = start_apache(&client_ca, Renegotiation::Tls12).await;
+    match through_the_connector(addr, &portal_ca, "/secure/index.html").await {
         Ok((status, body)) => {
             assert_ne!(status, StatusCode::OK, "{body}");
             assert!(!body.contains("SECURE-PAGE"));

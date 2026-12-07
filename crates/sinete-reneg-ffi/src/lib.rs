@@ -490,8 +490,11 @@ impl Ssl {
     fn failure(code: c_int) -> io::Error {
         let mut reasons = Vec::new();
         loop {
-            // SAFETY: Reading the calling thread's error queue.
-            let packed = unsafe { lc::ERR_get_error() };
+            let mut file: *const c_char = ptr::null();
+            let mut line: c_int = 0;
+            // SAFETY: Reading the calling thread's error queue; `file` and
+            // `line` are writable and libssl sets `file` to a static string.
+            let packed = unsafe { lc::ERR_get_error_line(&raw mut file, &raw mut line) };
             if packed == 0 {
                 break;
             }
@@ -500,9 +503,17 @@ impl Ssl {
             unsafe {
                 lc::ERR_error_string_n(packed, text.as_mut_ptr().cast::<c_char>(), text.len())
             };
-            if let Ok(text) = CStr::from_bytes_until_nul(&text) {
-                reasons.push(text.to_string_lossy().into_owned());
-            }
+            let text = CStr::from_bytes_until_nul(&text)
+                .map(|text| text.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let origin = if file.is_null() {
+                String::new()
+            } else {
+                // SAFETY: A non-null `file` is a NUL-terminated static string.
+                let file = unsafe { CStr::from_ptr(file) };
+                format!(" at {}:{line}", file.to_string_lossy())
+            };
+            reasons.push(format!("{text}{origin}"));
         }
         io::Error::other(format!("TLS error {code}: {}", reasons.join("; ")))
     }
