@@ -8,7 +8,21 @@ use tokio::sync::Semaphore;
 
 use sinete_keys::a1::LocalA1Vault;
 
+use sinete_packs::vault_hosts::PortalHosts;
+
 use super::login_http::LoginSlot;
+use crate::login::device_ca::DeviceCa;
+use crate::login::discovery::Discovery;
+
+/// What the Vault tells agents and gives them (`[vault.agent]`, plan 0005).
+pub(super) struct AgentState {
+    /// Signs the device certificate of a redeemed pairing.
+    pub(super) ca: DeviceCa,
+    /// The document served at `/.well-known/sinete`.
+    pub(super) discovery: Discovery,
+    /// The application pack, for the portal list.
+    pub(super) portals: PortalHosts,
+}
 
 pub(super) struct Custody {
     pub(super) db: PgPool,
@@ -27,4 +41,7 @@ pub(super) struct Custody {
     /// Permits for the console's approval endpoint, separate from the browser
     /// routes': see [`super::approval_permits`].
     pub(super) approval_permits: Arc<Semaphore>,
+    /// The agent settings, when the operator configured `[vault.agent]`. Without
+    /// them discovery answers `404` and pairing cannot be redeemed.
+    pub(super) agent: Option<AgentState>,
 }

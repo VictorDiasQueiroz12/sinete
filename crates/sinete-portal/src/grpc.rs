@@ -89,6 +89,11 @@ pub(crate) const ASSURANCE_REQUIRED: &str = "assurance-required";
 /// [`AUTH_RESULT`] of a `CONNECT` refused because the device session is no
 /// longer accepted. It never says why.
 pub(crate) const SESSION_INVALID: &str = "session-invalid";
+/// [`AUTH_RESULT`] of a `CONNECT` refused because the session is valid but an
+/// administrator has not released the device yet. The vault sets it on the
+/// `PERMISSION_DENIED` it answers in that case, and the edge carries it to the
+/// agent's `CONNECT` answer.
+pub(crate) const DEVICE_NOT_RELEASED: &str = "device-not-released";
 
 const OID_RSA: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 const OID_EC: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.10045.2.1");
@@ -283,10 +288,24 @@ fn denial_field(status: &Status, key: &str) -> Option<String> {
     Some(text[..end].to_owned())
 }
 
+/// Whether the status carries exactly one [`AUTH_RESULT`] value and it is
+/// `value`.
+fn marked(status: &Status, value: &str) -> bool {
+    let result = status.metadata().get_all(AUTH_RESULT);
+    let mut values = result.iter();
+    values
+        .next()
+        .is_some_and(|found| found.as_encoded_bytes() == value.as_bytes())
+        && values.next().is_none()
+}
+
 /// Maps a vault status to a [`SignError`] (see the [module docs](self)).
 #[must_use]
 pub fn sign_error(status: &Status) -> SignError {
     match status.code() {
+        Code::PermissionDenied if marked(status, DEVICE_NOT_RELEASED) => {
+            SignError::DeviceNotReleased
+        }
         Code::PermissionDenied => SignError::Denied(Denial {
             title: denial_field(status, DENIAL_TITLE_KEY),
             detail: denial_field(status, DENIAL_DETAIL_KEY),
@@ -546,6 +565,7 @@ where
                     allowed: Some(allowed),
                 }),
                 Err(SignError::AssuranceRequired) => Err(SessionError::AssuranceRequired),
+                Err(SignError::DeviceNotReleased) => Err(SessionError::DeviceNotReleased),
                 Err(SignError::SessionRejected) => Err(SessionError::Invalid),
                 // A policy refusal is not an ended session.
                 Err(SignError::Denied(_)) => Err(SessionError::Refused),
@@ -567,6 +587,26 @@ pub fn session_actor(token: &SecretString) -> String {
 mod tests {
     use super::*;
     use tonic::metadata::MetadataValue;
+
+    #[test]
+    fn only_one_exact_marker_on_a_denial_means_the_device_is_not_released() {
+        let mut status = Status::permission_denied("fixture");
+        assert!(matches!(sign_error(&status), SignError::Denied(_)));
+        status
+            .metadata_mut()
+            .insert(AUTH_RESULT, MetadataValue::from_static(DEVICE_NOT_RELEASED));
+        assert!(matches!(sign_error(&status), SignError::DeviceNotReleased));
+        assert!(matches!(list_error(&status), SignError::DeviceNotReleased));
+        status
+            .metadata_mut()
+            .append(AUTH_RESULT, MetadataValue::from_static(DEVICE_NOT_RELEASED));
+        assert!(matches!(sign_error(&status), SignError::Denied(_)));
+        let mut status = Status::unauthenticated("fixture");
+        status
+            .metadata_mut()
+            .insert(AUTH_RESULT, MetadataValue::from_static(DEVICE_NOT_RELEASED));
+        assert!(matches!(sign_error(&status), SignError::SessionRejected));
+    }
 
     #[test]
     fn only_one_exact_marker_on_a_list_denial_requires_confirmation() {

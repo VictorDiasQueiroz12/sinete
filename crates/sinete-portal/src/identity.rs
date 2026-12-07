@@ -331,6 +331,9 @@ pub enum SessionError {
     /// A valid session needs fresh confirmation before it can use a certificate here.
     #[error("recent identity confirmation required")]
     AssuranceRequired,
+    /// The session is valid, but an administrator has not released its device.
+    #[error("device not released")]
+    DeviceNotReleased,
     /// The verifier could not decide (fail closed).
     #[error("session verifier unavailable: {0}")]
     Unavailable(String),

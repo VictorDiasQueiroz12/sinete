@@ -49,6 +49,16 @@ pub(super) fn refuse_for_assurance(site: String) -> Response<ProxyBody> {
     )
 }
 
+/// The session is valid but its device is not released yet: the marker lets
+/// the agent show "wait for an administrator" instead of "pair again".
+pub(super) fn refuse_device_not_released(site: String) -> Response<ProxyBody> {
+    refuse_marked(
+        BlockReason::DeviceNotReleased,
+        site,
+        crate::grpc::DEVICE_NOT_RELEASED,
+    )
+}
+
 /// The device session is no longer accepted (unknown, expired, revoked, or
 /// its user disabled): the marker says only that, never which.
 pub(super) fn refuse_invalid_session(site: String) -> Response<ProxyBody> {
@@ -73,6 +83,10 @@ mod tests {
                 refuse_invalid_session("portal.example".into()),
                 crate::grpc::SESSION_INVALID,
             ),
+            (
+                refuse_device_not_released("portal.example".into()),
+                crate::grpc::DEVICE_NOT_RELEASED,
+            ),
         ] {
             assert_eq!(marked.status(), StatusCode::FORBIDDEN);
             let values: Vec<_> = marked
@@ -86,6 +100,7 @@ mod tests {
             BlockReason::SessionInvalid,
             BlockReason::NoCertificate,
             BlockReason::AssuranceRequired,
+            BlockReason::DeviceNotReleased,
         ] {
             let ordinary = refuse(reason, "portal.example".into(), StatusCode::FORBIDDEN);
             assert!(!ordinary.headers().contains_key(crate::grpc::AUTH_RESULT));

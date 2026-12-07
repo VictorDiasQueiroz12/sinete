@@ -221,6 +221,7 @@ FORGED_HEADERS = [
     "Forwarded: for=203.0.113.9;proto=http", "X-Forwarded-For: 203.0.113.9",
     "X-Forwarded-Host: forged.test", "X-Forwarded-Proto: http", "X-Forwarded-Port: 80",
     "X-Real-IP: 203.0.113.9", "Authorization: Bearer forged", "X-Sinete-Auth-Result: forged",
+    "X-Sinete-Client-Address: 203.0.113.77",
 ]
 # Moved to the Vault: method, exact URI, Content-Type of the request.
 USER_ID = str(uuid4())
@@ -241,12 +242,17 @@ LOGIN_ROUTES = [
 MACHINE_ROUTES = [
     ("POST", "/agent/pair/start", "application/json"),
     ("POST", "/agent/pair/token", "application/json"),
+    # Plan 0005: the portals a released computer may open.
+    ("POST", "/agent/portals", "application/json"),
 ]
-ALL_MOVED = LOGIN_ROUTES + MACHINE_ROUTES
+# The document an agent reads before it pairs: GET, no body, no cookie.
+DISCOVERY_PATH = "/.well-known/sinete"
+ALL_MOVED = LOGIN_ROUTES + MACHINE_ROUTES + [("GET", DISCOVERY_PATH, None)]
 MACHINE_FORWARDED = {
     "host", "connection", "content-length", "transfer-encoding", "content-type", "origin",
-    "sec-fetch-site", "accept",
+    "sec-fetch-site", "accept", "x-sinete-client-address",
 }
+DISCOVERY_FORWARDED = {"host", "connection", "accept"}
 LOGIN_FORWARDED = {
     "host", "connection", "content-length", "transfer-encoding", "content-type", "origin",
     "cookie", "sec-fetch-site", "accept",
@@ -405,6 +411,7 @@ def verify_login_to_vault(port, context, fixture):
         check(status == 200 and raw == expected, method, path, status, raw)
 
     verify_machine_to_vault(port, context, fixture)
+    verify_discovery_to_vault(port, context, fixture)
     seen = hits(fixture)
     for method, path, _ in ALL_MOVED:
         check(f"vault {method} {path}" in seen, method, path)
@@ -432,6 +439,8 @@ def verify_machine_to_vault(port, context, fixture):
         check(sent["origin"] == "https://" + HOST, sent)
         check(sent["sec-fetch-site"] == "cross-site", sent)
         check(sent["accept"] == "application/json", sent)
+        # The address is the one the gateway saw, never the client's own copy.
+        check(sent["x-sinete-client-address"] != "203.0.113.77", sent)
         check(not {"cookie", "authorization", "forwarded", "x-forwarded-for", "x-real-ip",
                    "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
                    "x-sinete-auth-result", "user-agent", "referer"} & set(sent), sent)
@@ -442,7 +451,8 @@ def verify_machine_to_vault(port, context, fixture):
         status, _, raw = exchange(port, context, method, path, ["Accept: */*"], content_type, b"{}")
         check(status == 200, method, path, status)
         sent = received_headers(json.loads(raw))
-        check(set(sent) <= {"host", "connection", "content-length", "content-type", "accept"}, sent)
+        check(set(sent) <= {"host", "connection", "content-length", "content-type", "accept",
+                            "x-sinete-client-address"}, sent)
 
         # A request with a Cookie is refused by the gateway and reaches no upstream.
         before = len(hits(fixture))
@@ -456,6 +466,31 @@ def verify_machine_to_vault(port, context, fixture):
             check(status == 415, method, path, other, status)
         status, _, _ = exchange(port, context, method, path, [], None)
         check(status == 415, method, path, status)
+
+
+def verify_discovery_to_vault(port, context, fixture):
+    """gateway_serves_the_discovery_path: GET /.well-known/sinete reaches the Vault, bare."""
+    headers = BROWSER_HEADERS + FORGED_HEADERS
+    status, response, raw = exchange(port, context, "GET", DISCOVERY_PATH, headers)
+    check(status == 200, status)
+    body = json.loads(raw)
+    check(body["fixture"] == "vault" and (body["method"], body["url"]) == ("GET", DISCOVERY_PATH), body)
+    check(body["peer"] == "DNS:sinete-custody-gateway", body)
+    sent = received_headers(body)
+    check(set(sent) <= DISCOVERY_FORWARDED, sorted(set(sent) - DISCOVERY_FORWARDED))
+    check(sent["host"] == HOST, sent)
+    check(response.get_all("Set-Cookie") is None, response.get_all("Set-Cookie"))
+    # Only that method and that exact path.
+    before = len(hits(fixture))
+    for method, path in [
+        ("POST", DISCOVERY_PATH), ("GET", DISCOVERY_PATH + "/"), ("GET", DISCOVERY_PATH + "?x=1"),
+        ("GET", "/.well-known/Sinete"), ("GET", "/.well-known/"), ("GET", "/.well-known/sinete.json"),
+        ("GET", "/%2ewell-known/sinete"), ("PUT", DISCOVERY_PATH),
+    ]:
+        status, _, _ = exchange(port, context, method, path, [],
+                                "application/json" if method in ("POST", "PUT") else None)
+        check(status == 404, method, path, status)
+    check(len(hits(fixture)) == before, "a near miss of the discovery path reached an upstream")
 
 
 def exchange_edge(port, context, hostname, edge_certificate=None):
