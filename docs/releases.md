@@ -12,11 +12,11 @@ installer when SignPath is unconfigured.
 | Windows 10/11 x64 (unsigned prerelease) | `sinete-windows-x86_64-unsigned.msi` | Verify the download as described below, then open the MSI as administrator. |
 | Windows x64 preview | `sinete-windows-x86_64-preview.zip` | Extract the archive and run **Sinete Preview - Demo.cmd** (simulated UI) or **Sinete Preview - Real.cmd** (the real device flow) from the extracted folder. |
 
-Starting with alpha.3, both ZIPs also contain `sinete-agent portal` and its
-operator instructions. Since alpha.8 a person opens the app and types only the
-address of the company's Sinete: there is no agent profile or sample file, and
-an administrator releases each paired computer (see the
-[agent setup](../crates/sinete-agent/README.md) and [upgrade.md](upgrade.md)).
+Both ZIPs contain the `sinete-agent pair` command for labs. In the app, enter
+the company's Sinete address and pair the computer, then ask an administrator
+to release it. Use the Windows MSI for native certificates. The macOS
+prerelease archive provides a desktop preview. See the
+[agent setup](../crates/sinete-agent/README.md) and [upgrade guide](upgrade.md).
 The macOS launcher starts the real mode by default; pass `--demo` for the
 simulated UI. The Windows archive has a separate launcher for each mode. It
 also contains a `SHA256SUMS` of its files and `verify.ps1`, which checks the

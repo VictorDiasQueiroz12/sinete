@@ -36,7 +36,7 @@ advisories) and on demand.
 |---|---|
 | `fmt` | `cargo fmt --all --check` (`rustfmt.toml`) |
 | `clippy` | `cargo clippy --all-targets -- -D warnings` on the server crates (workspace `default-members`) |
-| `test` | `cargo nextest run` plus doctests, against a `postgres:18` service; `DATABASE_URL` is set for `#[sqlx::test]` |
+| `test` | `cargo nextest run` plus doctests, gateway routing and the Custody native signing smoke. The tests and smoke use the disposable `postgres:18` service via `DATABASE_URL` |
 | `upgrade` | the previous release's site and database tests (merge base with `main`; on `main`, the first parent) run against the current `crates/sinete-db/migrations`, with a `postgres:18` service. Guards the expand step of an expand/contract migration (plan 0003, 4.4) |
 | `docs` | `cargo doc --no-deps --document-private-items` with `RUSTDOCFLAGS=-D warnings` |
 | `msrv` | `cargo check --all-targets` on the `rust-version` from `Cargo.toml` (e.g. `1.98` → `1.98.0`) |
@@ -45,7 +45,6 @@ advisories) and on demand.
 | `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, the test support crate `sinete-agent-testkit`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
 | `pc (macos)` | the agent's `pair` command and first-run tests on macOS (the app's system libraries are not needed) |
 | `pc (windows)` | clippy and tests for the PC-side crates on Windows, plus a release build of the KSP and PKCS#11 DLLs |
-| `smoke (end to end)` | `crates/sinete-agent/tests/portal-smoke.mjs`: the Vault (login, passkeys, device pairing, A1 upload), the Console, a real NGINX from `deploy/custody-gateway` and the real agent (pairing, release and the session check only; the portal flow is gone and the end-to-end slice rewrites the script), on one public origin, against a disposable `postgres:18` |
 | `ci-ok` | passes only when every job above passed; the one check to require |
 
 Notes:
@@ -53,16 +52,20 @@ Notes:
 - `SQLX_OFFLINE=true` everywhere: compiling never needs a database. If the
   sqlx query macros are used, commit the `.sqlx/` directory
   (`cargo sqlx prepare --workspace`); CI fails when it is stale or missing.
-- `smoke` builds `sinete` and `sinete-agent` (debug, `--locked`), appends
-  `127.0.0.1 console.localhost idp.localhost` to `/etc/hosts` (the agent and
-  the Vault resolve names with the system resolver), starts `postgres:18` on
-  `127.0.0.1:35432` and runs the script. The gateway is the image pinned in
-  `deploy/custody-gateway/gateway.compose.yaml`, started with `docker run` on the
-  host network because its template fixes TCP 8443 and 8444. Everything runs on
-  the runner: the identity provider, the portal and the Postgres are local
-  fixtures, and every key is generated per run. To run it by hand, read the
-  header of the script: it needs Docker, `psql`, OpenSSL 3, Node.js 20 and those
-  two names in `/etc/hosts`. Nothing of it is skipped on the runner.
+- The Custody smoke in `test` builds `sinete` and `sinete-agent` and runs
+  `crates/sinete-agent/tests/portal-smoke.mjs`. It uses a fresh database in
+  the job's PostgreSQL service. The real agent CLI pairs and the Vault releases
+  its device. A protocol client pairs and signs through NGINX using the
+  production gateway templates. The script exercises SSO, A1 import, the
+  organization switch, a native grant, all six RSA schemes and their ledger
+  receipts, plus refused requests for a disabled switch, missing grant, wrong
+  or replayed proof, revoked device and exhausted signature budget. The
+  full ledger chain is verified. Windows certificate pickers are outside
+  this HTTP integration test.
+- The runner resolves `console.localhost` and `idp.localhost` to loopback. The
+  NGINX image is pinned in `deploy/custody-gateway/gateway.compose.yaml` and
+  runs on the host network because the templates fix TCP 8443 and 8444. The
+  OIDC issuer, keys, certificate and sessions are disposable fixtures.
 - The Postgres service image is pinned by digest in `ci.yml`. Dependabot does
   not update service containers; bump it by hand together with
   `compose.yaml`.
@@ -117,6 +120,15 @@ artifacts and publishes nothing.
 - `desktop preview`: the macOS and Windows archives of the agent (skipped
   for a tag that is not a prerelease). The Windows job unpacks the ZIP and
   runs what it ships.
+- `build unsigned Windows MSI`: builds the x64 payload and WiX installer and
+  prepares an older MSI and installed-provider CNG tests.
+- `MSI install, upgrade, and uninstall`: runs on Windows Server 2022 and 2025.
+  It installs and upgrades the MSI, exercises the registered provider through
+  CNG, and checks uninstall. It uses a signed MSI when the signing job
+  produced one, otherwise the unsigned build.
+- `sign Windows release MSI`: on eligible protected release tags with
+  SignPath configured, signs and timestamps the payload and the final MSI.
+  Alpha.9 uses the unsigned installer while SignPath Foundation is pending.
 
 A server-only pull request does not run it: a change that breaks the release
 build of the server shows on the push to `main` or `v2`.

@@ -447,4 +447,4 @@ lab in this directory and in `deploy/local-sso` are not run by CI; the chart and
 the Compose profile are rendered, and the gateway template is exercised by
 `test-startup.py` and, with the Vault, the Console, the Edge and the real agent
 behind it, by the end-to-end smoke test (`crates/sinete-agent/tests/portal-smoke.mjs`,
-CI job `smoke`).
+CI job `test`).
