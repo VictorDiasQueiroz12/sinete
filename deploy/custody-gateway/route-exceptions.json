@@ -1,0 +1,29 @@
+{
+  "E-MEDIA": {
+    "reason": "The template's pattern for media type parameters excludes a colon, the separator of the maps that join several fields. Only the machine map is anchored at the end, so only there is such a parameter refused. The table allows any parameter.",
+    "nginx": {
+      "machine: a media type parameter with a colon": 415
+    }
+  },
+  "E-LENGTH": {
+    "reason": "NGINX checks a declared length against the 32 KiB of location / before it redirects to the machine location, so the 3 KiB there holds only for chunked bodies. The table's limit holds for both.",
+    "nginx": {
+      "machine: one byte too many": "machine"
+    }
+  },
+  "E-COOKIE": {
+    "reason": "NGINX cannot tell an empty Cookie header from none. A machine route refuses any Cookie header.",
+    "nginx": {
+      "machine: an empty cookie": "machine"
+    }
+  },
+  "E-ORDER": {
+    "reason": "A request that breaks two rules gets the status of the one checked first. NGINX checks Host before the body of a read, and a declared length before the route, the cookie and the media type.",
+    "nginx": {
+      "machine: a cookie and a body over every limit": 413,
+      "request: another host and a read with a body": 421,
+      "request: an unknown route and a body over every limit": 413,
+      "request: an upload of a wrong media type over the limit": 413
+    }
+  }
+}

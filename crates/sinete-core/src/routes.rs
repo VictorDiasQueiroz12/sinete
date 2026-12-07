@@ -11,6 +11,8 @@
 //! Tests keep the table in agreement with the gateway's NGINX template and with
 //! the routers of the Vault and the Console.
 
+use self::Segment::Lit;
+
 /// A method a public route can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -298,15 +300,226 @@ impl Route {
     }
 }
 
-/// Every public route.
-pub const ROUTES: &[Route] = &[Route {
-    id: "discovery",
-    methods: &[Method::Get],
-    path: &[Segment::Lit(".well-known"), Segment::Lit("sinete")],
-    query: Query::None,
-    media: Media::None,
-    class: Class::Discovery,
-}];
+const GET: &[Method] = &[Method::Get];
+const READ: &[Method] = &[Method::Get, Method::Head];
+const POST: &[Method] = &[Method::Post];
+
+/// A route of the Vault that is read.
+const fn vault_read(id: &'static str, path: &'static [Segment], class: Class) -> Route {
+    Route {
+        id,
+        methods: GET,
+        path,
+        query: Query::None,
+        media: Media::None,
+        class,
+    }
+}
+
+/// A route that takes a `POST` and no query.
+const fn write(id: &'static str, path: &'static [Segment], media: Media, class: Class) -> Route {
+    Route {
+        id,
+        methods: POST,
+        path,
+        query: Query::None,
+        media,
+        class,
+    }
+}
+
+/// A page or asset of the Console: `GET` and `HEAD`, with any query.
+const fn page(id: &'static str, path: &'static [Segment]) -> Route {
+    Route {
+        id,
+        methods: READ,
+        path,
+        query: Query::Any,
+        media: Media::None,
+        class: Class::Page,
+    }
+}
+
+/// A page of the Console whose form posts to its own address.
+const fn form_page(id: &'static str, path: &'static [Segment]) -> Route {
+    Route {
+        methods: &[Method::Get, Method::Head, Method::Post],
+        media: Media::JsonOrFormOrEmpty,
+        ..page(id, path)
+    }
+}
+
+/// A write of the Console.
+const fn console_write(id: &'static str, path: &'static [Segment]) -> Route {
+    write(id, path, Media::JsonOrFormOrEmpty, Class::Page)
+}
+
+/// Every public route. No request matches two of them.
+pub const ROUTES: &[Route] = &[
+    vault_read("a1-upload", &[Lit("a1"), Lit("upload")], Class::Upload),
+    vault_read(
+        "a1-upload-css",
+        &[Lit("a1"), Lit("upload.css")],
+        Class::Upload,
+    ),
+    vault_read(
+        "a1-upload-js",
+        &[Lit("a1"), Lit("upload.js")],
+        Class::Upload,
+    ),
+    write("a1-submit", &[Lit("a1")], Media::Octet, Class::Upload),
+    write(
+        "oidc-login",
+        &[Lit("auth"), Lit("oidc"), Lit("login")],
+        Media::JsonOrFormOrEmpty,
+        Class::Login,
+    ),
+    Route {
+        query: Query::Any,
+        ..vault_read(
+            "oidc-callback",
+            &[Lit("auth"), Lit("oidc"), Lit("callback")],
+            Class::Login,
+        )
+    },
+    write(
+        "oidc-reauth",
+        &[Lit("auth"), Lit("oidc"), Lit("reauth")],
+        Media::JsonOrFormOrEmpty,
+        Class::Login,
+    ),
+    write(
+        "logout",
+        &[Lit("auth"), Lit("logout")],
+        Media::JsonOrFormOrEmpty,
+        Class::Login,
+    ),
+    write(
+        "user-disable",
+        &[Lit("admin"), Lit("users"), Segment::HexUuid, Lit("disable")],
+        Media::FormOrEmpty,
+        Class::Login,
+    ),
+    write(
+        "passkey-start",
+        &[Lit("account"), Lit("passkeys"), Lit("start")],
+        Media::JsonOrEmpty,
+        Class::Login,
+    ),
+    write(
+        "passkey-finish",
+        &[Lit("account"), Lit("passkeys")],
+        Media::Json,
+        Class::Login,
+    ),
+    write(
+        "devices-write",
+        &[Lit("devices")],
+        Media::FormOrEmpty,
+        Class::Login,
+    ),
+    write(
+        "pair-start",
+        &[Lit("agent"), Lit("pair"), Lit("start")],
+        Media::Json,
+        Class::Machine,
+    ),
+    write(
+        "pair-token",
+        &[Lit("agent"), Lit("pair"), Lit("token")],
+        Media::Json,
+        Class::Machine,
+    ),
+    write(
+        "agent-portals",
+        &[Lit("agent"), Lit("portals")],
+        Media::Json,
+        Class::Machine,
+    ),
+    vault_read(
+        "discovery",
+        &[Lit(".well-known"), Lit("sinete")],
+        Class::Discovery,
+    ),
+    page("home", &[]),
+    page("login", &[Lit("login")]),
+    page("account", &[Lit("account")]),
+    page("session-status", &[Lit("auth"), Lit("session-status")]),
+    page("reauth", &[Lit("auth"), Lit("reauth")]),
+    page("admin-users", &[Lit("admin"), Lit("users")]),
+    page("admin-sso", &[Lit("admin"), Lit("sso")]),
+    page("history", &[Lit("history")]),
+    page("approvals", &[Lit("approvals")]),
+    page("downloads", &[Lit("downloads")]),
+    page("certificates", &[Lit("certificates")]),
+    Route {
+        // The notices the Vault's redirect after the devices form names.
+        query: Query::Notice(&["approved", "revoked", "revoked_own", "released", "invalid"]),
+        ..page("devices", &[Lit("devices")])
+    },
+    page("console-js", &[Lit("assets"), Lit("console.js")]),
+    page("console-css", &[Lit("assets"), Lit("console.css")]),
+    page("inventory-js", &[Lit("assets"), Lit("inventory.js")]),
+    page("inventory-css", &[Lit("assets"), Lit("inventory.css")]),
+    page("passkeys-js", &[Lit("assets"), Lit("custody-passkeys.js")]),
+    page("usage-css", &[Lit("assets"), Lit("usage.css")]),
+    Route {
+        class: Class::Download,
+        ..page(
+            "download",
+            &[Lit("downloads"), Segment::Platform, Segment::Digest64],
+        )
+    },
+    form_page(
+        "certificate-usage",
+        &[Lit("certificates"), Segment::HexUuid, Lit("usage")],
+    ),
+    form_page(
+        "user-usage",
+        &[
+            Lit("admin"),
+            Lit("users"),
+            Segment::HexUuid,
+            Lit("certificate-usage"),
+        ],
+    ),
+    console_write(
+        "approval-approve",
+        &[Lit("approvals"), Segment::Uuid, Lit("approve")],
+    ),
+    console_write(
+        "approval-apply",
+        &[Lit("approvals"), Segment::Uuid, Lit("apply")],
+    ),
+    console_write(
+        "passkey-proposal",
+        &[
+            Lit("account"),
+            Lit("passkey-proposals"),
+            Segment::Token { min: 22, max: 1400 },
+        ],
+    ),
+    console_write("a1-grant", &[Lit("certificates"), Lit("a1"), Lit("grant")]),
+    console_write("a3-create", &[Lit("certificates"), Lit("a3")]),
+    console_write(
+        "a3-update",
+        &[
+            Lit("certificates"),
+            Lit("a3"),
+            Segment::HexUuid,
+            Lit("update"),
+        ],
+    ),
+    console_write(
+        "a3-delete",
+        &[
+            Lit("certificates"),
+            Lit("a3"),
+            Segment::HexUuid,
+            Lit("delete"),
+        ],
+    ),
+];
 
 /// The route of a request, by its method and its raw target (path and query).
 #[must_use]

@@ -561,17 +561,29 @@ def replay(port, context, case):
 
 
 def verify_route_cases(port, context, fixture):
-    """route_cases_agree_with_nginx: NGINX does what the table in sinete-core says."""
+    """route_cases_agree_with_nginx: NGINX does what the table in sinete-core says.
+
+    Where route-exceptions.json lists a case, NGINX must do what is written there
+    instead, so an exception that stopped being true fails too.
+    """
     data = json.loads((DIRECTORY / "route-cases.json").read_text(encoding="utf-8"))
+    exceptions = json.loads((DIRECTORY / "route-exceptions.json").read_text(encoding="utf-8"))
+    nginx = {name: outcome for exception in exceptions.values()
+             for name, outcome in exception["nginx"].items()}
     before = len(hits(fixture))
     reached = []
+    cut = set()
     for case in data["cases"]:
+        expected = nginx.pop(case["name"], case["expect"])
         status, response, raw = replay(port, context, case)
-        rules = data["classes"].get(case["expect"])
+        rules = data["classes"].get(expected)
         if rules is None:
-            check(status == case["expect"], case, status)
+            check(status == expected, case, expected, status)
+            if status == 413 and case.get("chunked"):
+                # The length shows only while the body streams to the upstream.
+                cut.add(len(reached))
             continue
-        check(status == 200, case, status)
+        check(status == 200, case, expected, status)
         reached.append(f"{rules['upstream']} {case['method']} {case['target']}")
         # Only the Vault fixture answers with what it received.
         if rules["upstream"] == "vault":
@@ -580,7 +592,13 @@ def verify_route_cases(port, context, fixture):
                       if field not in case}
             check(sent == set(rules["headers"]) - absent, case, sorted(sent))
             check((response.get_all("Set-Cookie") is not None) == rules["set_cookie"], case)
-    check(hits(fixture)[before:] == reached, "the upstreams saw other requests than the table says")
+    check(not nginx, "exceptions without a case", sorted(nginx))
+    seen = hits(fixture)[before:]
+    for index, line in enumerate(reached):
+        if index in cut and seen[index:index + 1] != [line]:
+            del seen[index]
+        check(seen[index:index + 1] == [line], "an upstream saw another request", line, seen[index:index + 1])
+    check(len(seen) - len(reached) <= (len(reached) in cut), "a refused request reached an upstream", seen[len(reached):])
     return len(data["cases"])
 
 
