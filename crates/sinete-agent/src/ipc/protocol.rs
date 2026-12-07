@@ -302,6 +302,11 @@ pub enum NativeState {
     /// The Sinete could not be reached at the last check; what was
     /// installed stays until it answers or the session ends.
     Unreachable,
+    /// The system's own component is missing: the key storage provider
+    /// is not installed or registered (Windows), or the token extension is
+    /// not enabled (macOS). Nothing is installed; the person has to install
+    /// Sinete again or enable the component.
+    ComponentMissing,
 }
 
 /// One certificate of the native list, for the app's screen.

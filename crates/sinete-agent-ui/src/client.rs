@@ -76,6 +76,8 @@ impl LocalAgent {
                 if engine.recover().is_err() {
                     tracing::warn!("leftover certificates could not be removed");
                 }
+                #[cfg(windows)]
+                serve_broker(&engine);
                 PortalHandler::with_native(portal, events.clone(), engine)
             }
             None => PortalHandler::new(portal, events.clone()),
@@ -86,6 +88,32 @@ impl LocalAgent {
             },
             EventFeed::new(events),
         )
+    }
+}
+
+/// Windows: opens the named pipe that the key storage provider's DLL
+/// calls, served by `engine`. Any program of the user may connect (the DLL
+/// is loaded into browsers and others); the broker describes the caller from
+/// what the system reports and the engine asks the person.
+#[cfg(windows)]
+fn serve_broker(engine: &Arc<Native>) {
+    use sinete_agent::native::{Broker, Gateway, PeerPolicy, WindowsBroker};
+
+    let Some(user) = WindowsBroker::session_user() else {
+        tracing::warn!("cannot read the user's identifier: the certificate pipe stays closed");
+        return;
+    };
+    let gateway: Arc<dyn Gateway> = engine.clone();
+    let broker = Broker::new(gateway, PeerPolicy::Caller { user });
+    match WindowsBroker::bind(broker) {
+        Ok(pipe) => {
+            tokio::spawn(async move {
+                if let Err(error) = pipe.serve(std::future::pending()).await {
+                    tracing::warn!(%error, "the certificate pipe stopped");
+                }
+            });
+        }
+        Err(error) => tracing::warn!(%error, "cannot open the certificate pipe"),
     }
 }
 

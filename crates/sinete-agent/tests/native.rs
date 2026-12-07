@@ -351,6 +351,25 @@ async fn sign_out_session_end_and_revocation_remove_everything() {
 }
 
 #[tokio::test]
+async fn a_missing_system_component_is_reported_and_nothing_is_installed() {
+    let harness = Harness::start(list(true, vec![cert("a1", "ACME", true)])).await;
+    assert_eq!(harness.installer.ids().len(), 1);
+    // The provider is gone (the MSI was removed): nothing stays, the state says
+    // why, and the certificates are not offered.
+    harness.installer.set_component_missing(true);
+    harness.native.sync_now().await.unwrap();
+    assert!(harness.installer.ids().is_empty());
+    let info = harness.native.info();
+    assert_eq!(info.state, NativeState::ComponentMissing);
+    assert!(info.certificates.is_empty());
+    // It comes back: the next sync installs again.
+    harness.installer.set_component_missing(false);
+    harness.native.sync_now().await.unwrap();
+    assert_eq!(harness.installer.ids(), ids(&["a1"]));
+    assert_eq!(harness.native.info().state, NativeState::Ready);
+}
+
+#[tokio::test]
 async fn crash_leftovers_are_removed_on_next_start() {
     let dir = TempDir::new("native-crash");
     let leftover = |id: &str| Certificate {
