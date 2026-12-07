@@ -1258,12 +1258,22 @@ written in the transaction that changes the row. The answer is a `303` to
 `/devices?notice=released`, `revoked` or `invalid`.
 
 `POST /agent/portals` (JSON, at most 1 KiB): `{device_id, token}`. Answer
-`{released, portals: [{id, name, url}]}`: `released` is `false`, with no
+`{released, portals: [{id, name, url, authorities}]}`: `released` is `false`, with no
 portals, until the device is released; then the pack's applications for which
 the person has an active usage rule, in the pack's order, at most 64 and under
 16 KiB. `id` is the application id with `/` written as `.`, `[A-Za-z0-9._-]{1,64}`;
-`name` is printable and at most 128 characters; `url` is `https://<host>/`. An
-unknown, expired or revoked token, another device's token and a revoked device
+`name` is printable and at most 128 characters; `url` is `https://<host>/`.
+`authorities` is required: at most 32 distinct `host:443` pairs, each a
+lower-case DNS name with no wildcard, address, user information or path, at
+most 257 characters. It lists the `host:443` of every listed host of the
+application, in the pack's order, then of its `passthrough_hosts` (third-party
+hosts the portal loads resources from, such as a captcha), read from the pack
+the Edge reads, so the two agree. The agent's browser proxy allows `CONNECT`
+only to the portal's own address and to these authorities, and the Edge still
+refuses any host the pack does not list. A portal whose list does not fit the
+limits is left out of the answer; an agent that gets a malformed `authorities`
+refuses the whole list. The Vault never lists or signs for a pass-through host.
+An unknown, expired or revoked token, another device's token and a revoked device
 are all `401` with no reason. Read-only: no ledger event.
 
 At the Edge, a session of an unreleased device is refused with `403` and

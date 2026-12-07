@@ -465,9 +465,9 @@ async fn handle(
     slot: Arc<OwnedSemaphorePermit>,
     mut cancelled: watch::Receiver<()>,
 ) -> Result<Response<Empty<Bytes>>, Infallible> {
-    if !allowed_tunnel(request.method(), request.uri(), &edge.target) {
+    let Some(target) = allowed_tunnel(request.method(), request.uri(), &edge) else {
         return Ok(response(StatusCode::FORBIDDEN));
-    }
+    };
     if !auth.permits(request.headers()) {
         let mut challenge = response(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
         challenge.headers_mut().insert(
@@ -476,7 +476,7 @@ async fn handle(
         );
         return Ok(challenge);
     }
-    let mut remote = match edge.tunnel().await {
+    let mut remote = match edge.tunnel(&target).await {
         Ok(remote) => remote,
         Err(Error::AssuranceRequired) => {
             event::emit(
@@ -524,13 +524,15 @@ async fn handle(
     Ok(response(StatusCode::OK))
 }
 
-fn allowed_tunnel(method: &Method, uri: &http::Uri, target: &str) -> bool {
-    *method == Method::CONNECT
-        && uri.scheme().is_none()
-        && uri.path_and_query().is_none()
-        && uri
-            .authority()
-            .is_some_and(|authority| authority.as_str().eq_ignore_ascii_case(target))
+/// The authority a browser `CONNECT` may tunnel to, if the request is a bare
+/// `CONNECT host:port` for the portal or one of the application's other
+/// authorities.
+fn allowed_tunnel(method: &Method, uri: &http::Uri, edge: &Edge) -> Option<String> {
+    if *method != Method::CONNECT || uri.scheme().is_some() || uri.path_and_query().is_some() {
+        return None;
+    }
+    let authority = uri.authority()?.as_str();
+    edge.permits(authority).then(|| authority.to_owned())
 }
 
 fn response(status: StatusCode) -> Response<Empty<Bytes>> {
@@ -548,7 +550,6 @@ mod tests {
     };
 
     use super::*;
-    #[cfg(unix)]
     use crate::portal::Session;
 
     #[cfg(windows)]
@@ -585,22 +586,95 @@ mod tests {
         assert_eq!(plain(&long), PathBuf::from(&long));
     }
 
+    fn test_edge(authorities: &[&str]) -> Edge {
+        let tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(rustls::RootCertStore::empty())
+        .with_no_client_auth();
+        Edge {
+            address: "127.0.0.1:9".into(),
+            name: rustls::pki_types::ServerName::try_from("edge.example.test").unwrap(),
+            tls: Arc::new(tls),
+            target: "portal.example.test:443".into(),
+            authorities: authorities.iter().map(|a| (*a).to_owned()).collect(),
+            session: Session {
+                token: Arc::new(String::from("sat.unused").into()),
+                until: tokio::time::Instant::now() + Duration::from_secs(60),
+                device_id: String::from("pc-test-1"),
+            },
+        }
+    }
+
     #[test]
-    fn browser_proxy_accepts_only_connect_to_the_configured_portal() {
-        let host = "portal.example.test:443";
+    fn browser_proxy_accepts_only_connect_to_the_application_authorities() {
+        let edge = test_edge(&["sso.example.test:443", "captcha.third.test:443"]);
         let allowed = http::Uri::from_static("PORTAL.example.test:443");
-        assert!(allowed_tunnel(&Method::CONNECT, &allowed, host));
-        assert!(!allowed_tunnel(&Method::GET, &allowed, host));
+        assert_eq!(
+            allowed_tunnel(&Method::CONNECT, &allowed, &edge).as_deref(),
+            Some("PORTAL.example.test:443")
+        );
+        assert!(allowed_tunnel(&Method::GET, &allowed, &edge).is_none());
+        for listed in ["sso.example.test:443", "Captcha.Third.Test:443"] {
+            assert!(
+                allowed_tunnel(&Method::CONNECT, &listed.parse().unwrap(), &edge).is_some(),
+                "{listed}"
+            );
+        }
         for denied in [
             "portal.example.test:444",
+            "sso.example.test:444",
             "different.example.test:443",
+            "evil.captcha.third.test:443",
             "https://portal.example.test:443/",
+            "https://sso.example.test:443/",
         ] {
-            assert!(!allowed_tunnel(
-                &Method::CONNECT,
-                &denied.parse().unwrap(),
-                host
-            ));
+            assert!(
+                allowed_tunnel(&Method::CONNECT, &denied.parse().unwrap(), &edge).is_none(),
+                "{denied}"
+            );
+        }
+        // Without extra authorities only the portal is allowed.
+        let alone = test_edge(&[]);
+        let other = http::Uri::from_static("sso.example.test:443");
+        assert!(allowed_tunnel(&Method::CONNECT, &other, &alone).is_none());
+    }
+
+    #[test]
+    fn the_authorities_of_the_portal_list_become_the_proxy_allow_set() {
+        use crate::portal::site::RawPortals;
+
+        let json = r#"{"released": true, "portals": [{"id": "br.ecac", "name": "e-CAC",
+            "url": "https://portal.example.test/",
+            "authorities": ["portal.example.test:443", "sso.example.test:443",
+                            "captcha.third.test:443"]}]}"#;
+        let list = serde_json::from_str::<RawPortals>(json)
+            .unwrap()
+            .check()
+            .unwrap();
+        let authorities: Vec<&str> = list.portals[0]
+            .authorities()
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let edge = test_edge(&authorities);
+        for allowed in [
+            "portal.example.test:443",
+            "sso.example.test:443",
+            "captcha.third.test:443",
+        ] {
+            assert!(
+                allowed_tunnel(&Method::CONNECT, &allowed.parse().unwrap(), &edge).is_some(),
+                "{allowed}"
+            );
+        }
+        for denied in ["other.example.test:443", "sso.example.test:8443"] {
+            assert!(
+                allowed_tunnel(&Method::CONNECT, &denied.parse().unwrap(), &edge).is_none(),
+                "{denied}"
+            );
         }
     }
 
@@ -703,6 +777,7 @@ mod tests {
             name: rustls::pki_types::ServerName::try_from("edge.example.test").unwrap(),
             tls: Arc::new(tls),
             target: "portal.example.test:443".into(),
+            authorities: Vec::new(),
             session: Session {
                 token: Arc::new(String::from(token).into()),
                 until: tokio::time::Instant::now() + Duration::from_secs(60),

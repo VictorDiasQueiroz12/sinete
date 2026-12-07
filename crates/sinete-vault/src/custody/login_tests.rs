@@ -613,7 +613,8 @@ const AGENT_PACK: &str = r#"
     [[application]]
     id = "br/sefaz"
     name = "SEFAZ"
-    hosts = ["www.sefaz.example.test"]
+    hosts = ["www.sefaz.example.test", "login.sefaz.example.test"]
+    passthrough_hosts = ["captcha.third.example.test"]
     status = "confirmed"
 "#;
 

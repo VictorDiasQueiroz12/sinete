@@ -27,7 +27,7 @@ pub(super) async fn get(
 ) -> Result<StatusCode, Error> {
     let host = ServerName::try_from(portal.host_str().ok_or(Error::Config)?.to_owned())
         .map_err(|_| Error::Config)?;
-    let tunnel = edge.tunnel().await?;
+    let tunnel = edge.tunnel(&edge.target).await?;
     let stream = TlsConnector::from(tls)
         .connect(host, tunnel)
         .await
