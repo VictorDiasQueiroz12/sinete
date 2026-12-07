@@ -20,8 +20,9 @@ use crate::{PROVIDER_IMAGE, PROVIDER_NAME};
 const NCRYPT_KEY_STORAGE_INTERFACE: u32 = 0x0001_0001;
 /// `CRYPT_LOCAL`.
 const CRYPT_LOCAL: u32 = 1;
-/// `CRYPT_OVERWRITE`.
-const CRYPT_OVERWRITE: u32 = 1;
+const STATUS_OBJECT_NAME_COLLISION: u32 = 0xc000_0035;
+const STATUS_OBJECT_NAME_NOT_FOUND: u32 = 0xc000_0034;
+const STATUS_NOT_FOUND: u32 = 0xc000_0225;
 /// `CRYPT_PRIORITY_BOTTOM`.
 const CRYPT_PRIORITY_BOTTOM: u32 = 0xffff_ffff;
 /// The function name the key storage router looks for.
@@ -58,7 +59,8 @@ struct ProviderReg {
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn LoadLibraryExW(name: *const u16, file: *mut c_void, flags: u32) -> *mut c_void;
+    fn FreeLibrary(module: *mut c_void) -> ffi::Bool;
     fn GetProcAddress(module: *mut c_void, name: *const u8) -> *mut c_void;
 }
 
@@ -67,9 +69,20 @@ type UnregisterFn = unsafe extern "system" fn(*const u16) -> i32;
 type AddFn = unsafe extern "system" fn(u32, *const u16, u32, *const u16, *const u16, u32) -> i32;
 type RemoveFn = unsafe extern "system" fn(u32, *const u16, u32, *const u16, *const u16) -> i32;
 
+/// One loader reference, including when symbol lookup fails.
+struct Module(*mut c_void);
+
+impl Drop for Module {
+    fn drop(&mut self) {
+        // SAFETY: this guard owns one reference acquired by LoadLibraryExW.
+        unsafe { FreeLibrary(self.0) };
+    }
+}
+
 /// The registration functions. They are not in the import library of
 /// `bcrypt.dll` that the linker has, so they are looked up by name.
 struct Bcrypt {
+    _module: Module,
     register: RegisterFn,
     unregister: UnregisterFn,
     add: AddFn,
@@ -80,13 +93,21 @@ impl Bcrypt {
     fn load() -> Option<Self> {
         let library = ffi::wide("bcrypt.dll");
         // SAFETY: `library` is NUL-terminated; a null result is handled.
-        let module = unsafe { LoadLibraryW(library.as_ptr()) };
+        const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x800;
+        let module = unsafe {
+            LoadLibraryExW(
+                library.as_ptr(),
+                ptr::null_mut(),
+                LOAD_LIBRARY_SEARCH_SYSTEM32,
+            )
+        };
         if module.is_null() {
             return None;
         }
+        let module = Module(module);
         let find = |name: &'static [u8]| -> Option<*mut c_void> {
             // SAFETY: `module` is a loaded module and `name` is NUL-terminated.
-            let found = unsafe { GetProcAddress(module, name.as_ptr()) };
+            let found = unsafe { GetProcAddress(module.0, name.as_ptr()) };
             (!found.is_null()).then_some(found)
         };
         let register = find(b"BCryptRegisterProvider\0")?;
@@ -97,6 +118,7 @@ impl Bcrypt {
         // signature in `bcrypt.h` is the one of the type it is cast to.
         unsafe {
             Some(Self {
+                _module: module,
                 register: std::mem::transmute::<*mut c_void, RegisterFn>(register),
                 unregister: std::mem::transmute::<*mut c_void, UnregisterFn>(unregister),
                 add: std::mem::transmute::<*mut c_void, AddFn>(add),
@@ -119,6 +141,19 @@ pub enum RegisterError {
     /// `BCryptAddContextFunctionProvider` failed.
     #[error("adding the provider to the key storage context failed: {0:#010x}")]
     AddContext(u32),
+    /// Adding the context failed, then unregistering the new provider failed.
+    #[error(
+        "adding the provider to the key storage context failed: {add:#010x}; rollback failed: {rollback:#010x}"
+    )]
+    Rollback {
+        /// Status of the failed context addition.
+        add: u32,
+        /// Status of the failed rollback.
+        rollback: u32,
+    },
+    /// `BCryptRemoveContextFunctionProvider` failed.
+    #[error("removing the provider from the key storage context failed: {0:#010x}")]
+    RemoveContext(u32),
     /// `BCryptUnregisterProvider` failed.
     #[error("unregistering the provider failed: {0:#010x}")]
     Unregister(u32),
@@ -130,8 +165,8 @@ fn code(status: i32) -> u32 {
 
 /// Registers [`PROVIDER_NAME`] with the DLL [`PROVIDER_IMAGE`] as its key
 /// storage provider, for the whole computer. Needs an administrator, and
-/// the DLL must already be in `C:\Windows\System32`. Registering again
-/// overwrites.
+/// the DLL must already be in `C:\Windows\System32`. A repeated call
+/// preserves the existing registration and ensures the context is present.
 ///
 /// # Errors
 ///
@@ -163,13 +198,12 @@ pub fn register_provider() -> Result<(), RegisterError> {
     // SAFETY: `name` is NUL-terminated and `registration` points to the
     // structures above, which hold only pointers to the buffers declared
     // before them and outlive the call.
-    let status =
-        unsafe { (bcrypt.register)(name.as_ptr(), CRYPT_OVERWRITE, &raw const registration) };
-    if status != 0 {
+    let status = unsafe { (bcrypt.register)(name.as_ptr(), 0, &raw const registration) };
+    if status != 0 && code(status) != STATUS_OBJECT_NAME_COLLISION {
         return Err(RegisterError::Register(code(status)));
     }
-    // SAFETY: all strings are NUL-terminated and live through the call; a
-    // null context is the default one.
+    let created = status == 0;
+    // SAFETY: the strings are live and NUL-terminated; null is the default context.
     let status = unsafe {
         (bcrypt.add)(
             CRYPT_LOCAL,
@@ -180,10 +214,39 @@ pub fn register_provider() -> Result<(), RegisterError> {
             CRYPT_PRIORITY_BOTTOM,
         )
     };
-    if status != 0 {
-        return Err(RegisterError::AddContext(code(status)));
+    finish_registration(created, code(status), || {
+        // SAFETY: the provider name is NUL-terminated and lives through the call.
+        code(unsafe { (bcrypt.unregister)(name.as_ptr()) })
+    })
+}
+
+fn finish_registration(
+    created: bool,
+    add: u32,
+    rollback: impl FnOnce() -> u32,
+) -> Result<(), RegisterError> {
+    if add == 0 {
+        return Ok(());
     }
-    Ok(())
+    if created {
+        let rollback = rollback();
+        if !removed_or_absent(rollback) {
+            return Err(RegisterError::Rollback { add, rollback });
+        }
+    }
+    Err(RegisterError::AddContext(add))
+}
+
+fn removed_or_absent(status: u32) -> bool {
+    matches!(status, 0 | STATUS_NOT_FOUND | STATUS_OBJECT_NAME_NOT_FOUND)
+}
+
+fn context_removal(status: u32) -> Result<(), RegisterError> {
+    if removed_or_absent(status) {
+        Ok(())
+    } else {
+        Err(RegisterError::RemoveContext(status))
+    }
 }
 
 /// Removes the registration made by [`register_provider`]. A provider that
@@ -191,27 +254,25 @@ pub fn register_provider() -> Result<(), RegisterError> {
 ///
 /// # Errors
 ///
-/// [`RegisterError::Unregister`] if the system refuses.
+/// [`RegisterError`] if the system refuses either removal.
 pub fn unregister_provider() -> Result<(), RegisterError> {
     let bcrypt = Bcrypt::load().ok_or(RegisterError::Unavailable)?;
     let name = ffi::wide(PROVIDER_NAME);
     let function = ffi::wide(KEY_STORAGE);
-    // SAFETY: all strings are NUL-terminated and live through the call. A
-    // failure here (the function was never added) does not stop the
-    // unregistration.
-    unsafe {
+    // SAFETY: all strings are NUL-terminated and live through the call.
+    let status = unsafe {
         (bcrypt.remove)(
             CRYPT_LOCAL,
             ptr::null(),
             NCRYPT_KEY_STORAGE_INTERFACE,
             function.as_ptr(),
             name.as_ptr(),
-        );
-    }
+        )
+    };
+    context_removal(code(status))?;
     // SAFETY: `name` is NUL-terminated and lives through the call.
     let status = unsafe { (bcrypt.unregister)(name.as_ptr()) };
-    // `STATUS_NOT_FOUND` (0xc0000225): nothing to remove.
-    if status != 0 && code(status) != 0xc000_0225 {
+    if !removed_or_absent(code(status)) {
         return Err(RegisterError::Unregister(code(status)));
     }
     Ok(())
@@ -238,4 +299,45 @@ pub fn provider_available() -> bool {
     // SAFETY: the handle was just opened and is freed once.
     unsafe { NCryptFreeObject(provider) };
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ACCESS_DENIED: u32 = 0xc000_0022;
+
+    #[test]
+    fn add_failure_rolls_back_only_a_new_registration() {
+        assert_eq!(
+            finish_registration(true, ACCESS_DENIED, || 0),
+            Err(RegisterError::AddContext(ACCESS_DENIED))
+        );
+        assert_eq!(
+            finish_registration(true, ACCESS_DENIED, || ACCESS_DENIED),
+            Err(RegisterError::Rollback {
+                add: ACCESS_DENIED,
+                rollback: ACCESS_DENIED
+            })
+        );
+        assert_eq!(
+            finish_registration(false, ACCESS_DENIED, || panic!("existing provider")),
+            Err(RegisterError::AddContext(ACCESS_DENIED))
+        );
+        assert_eq!(
+            finish_registration(true, 0, || panic!("added context")),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn removing_a_missing_context_is_idempotent_and_other_errors_are_reported() {
+        assert_eq!(context_removal(0), Ok(()));
+        assert_eq!(context_removal(STATUS_NOT_FOUND), Ok(()));
+        assert_eq!(context_removal(STATUS_OBJECT_NAME_NOT_FOUND), Ok(()));
+        assert_eq!(
+            context_removal(ACCESS_DENIED),
+            Err(RegisterError::RemoveContext(ACCESS_DENIED))
+        );
+    }
 }
