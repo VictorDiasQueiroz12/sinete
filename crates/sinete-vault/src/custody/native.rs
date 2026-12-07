@@ -663,7 +663,7 @@ async fn allow(
 }
 
 /// Locks the person's and the organization's grants for the certificate, then
-/// reads the one the list prefers ([`grant_preference`]).
+/// reads the one the list prefers (`grant_preference!`).
 async fn locked_rule(
     tx: &mut Transaction<'_, Postgres>,
     session: &Session,
@@ -751,11 +751,13 @@ mod tests {
 
     #[test]
     fn a_program_claim_is_bounded_printable_text_and_a_lower_case_hash() {
-        let claim = |path: &'static str, sha256: &'static str, publisher: &'static str| Program {
-            path,
-            sha256,
-            publisher,
-        };
+        fn claim<'a>(path: &'a str, sha256: &'a str, publisher: &'a str) -> Program<'a> {
+            Program {
+                path,
+                sha256,
+                publisher,
+            }
+        }
         let hash = "a".repeat(64);
         assert!(claim("", "", "").valid());
         assert!(claim("/Applications/Safari.app", &hash, "Apple Inc.").valid());
