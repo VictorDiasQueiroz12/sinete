@@ -21,6 +21,8 @@ struct Application {
     #[serde(default)]
     name: String,
     hosts: Vec<String>,
+    #[serde(default)]
+    passthrough_hosts: Vec<String>,
     status: ReleaseStatus,
 }
 
@@ -42,6 +44,11 @@ pub struct ExposedApplication {
     pub name: String,
     /// The first host of the application, lower case, with no trailing dot.
     pub host: String,
+    /// Every listed host of the application, then its pass-through hosts, as
+    /// `host:443`, lower case: the authorities a browser may tunnel to for
+    /// this portal. Only the portal list uses them. They are not exposed
+    /// hosts: [`PortalHosts::allows`] never says yes to a pass-through host.
+    pub authorities: Vec<String>,
 }
 
 /// Portal host to application id, for the hosts a pack exposes, and the
@@ -109,24 +116,33 @@ impl PortalHosts {
                     .as_mut()
                     .is_none_or(|selected| selected.remove(app.id.as_str()));
             let mut first_host = None;
-            for host in app.hosts {
-                let host = host.strip_suffix('.').unwrap_or(&host).to_ascii_lowercase();
-                if !host.contains('.')
-                    || host.len() > 253
-                    || !host
+            let mut authorities = Vec::new();
+            let mut valid_host = |host: &str| -> Option<String> {
+                let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+                (host.contains('.')
+                    && host.len() <= 253
+                    && host
                         .split('.')
                         .all(|label| label.len() <= 63 && valid_part(label))
-                    || host
+                    && host
                         .rsplit('.')
                         .next()
-                        .is_none_or(|last| last.bytes().all(|byte| byte.is_ascii_digit()))
-                    || !known_hosts.insert(host.clone())
-                {
-                    return Err(invalid());
-                }
+                        .is_some_and(|last| !last.bytes().all(|byte| byte.is_ascii_digit()))
+                    && known_hosts.insert(host.clone()))
+                .then_some(host)
+            };
+            for host in &app.hosts {
+                let host = valid_host(host).ok_or_else(invalid)?;
                 if exposed {
                     first_host.get_or_insert_with(|| host.clone());
+                    authorities.push(format!("{host}:443"));
                     hosts.insert(host, app.id.clone());
+                }
+            }
+            for host in &app.passthrough_hosts {
+                let host = valid_host(host).ok_or_else(invalid)?;
+                if exposed {
+                    authorities.push(format!("{host}:443"));
                 }
             }
             if let Some(host) = first_host {
@@ -138,6 +154,7 @@ impl PortalHosts {
                     },
                     id: app.id,
                     host,
+                    authorities,
                 });
             }
         }
@@ -255,5 +272,51 @@ mod tests {
             twice.to_string(),
             "application_ids lists an application twice"
         );
+    }
+
+    #[test]
+    fn authorities_list_every_listed_host_then_the_pass_through_hosts_without_exposing_them() {
+        let pack = r#"
+            [[application]]
+            id = "br/ecac"
+            name = "e-CAC"
+            hosts = ["Cav.example.gov.br.", "sso.example.gov.br"]
+            passthrough_hosts = ["captcha.third.example"]
+            status = "confirmed"
+
+            [[application]]
+            id = "br/draft"
+            name = "Draft"
+            hosts = ["d.example.gov.br"]
+            passthrough_hosts = ["draft.third.example"]
+            status = "draft"
+        "#;
+        let all = PortalHosts::parse(pack, None).unwrap();
+        let apps = all.applications();
+        assert_eq!(apps.len(), 1);
+        assert_eq!(
+            apps[0].authorities,
+            [
+                "cav.example.gov.br:443",
+                "sso.example.gov.br:443",
+                "captcha.third.example:443",
+            ]
+        );
+        // A pass-through host is never an exposed host.
+        assert!(all.allows("br/ecac", "sso.example.gov.br"));
+        assert!(!all.allows("br/ecac", "captcha.third.example"));
+        assert!(!all.exposes_application("br/draft"));
+        // The host rules apply to pass-through hosts, and a host is listed once.
+        for bad in [
+            r#"passthrough_hosts = ["*.third.example"]"#,
+            r#"passthrough_hosts = ["127.0.0.1"]"#,
+            r#"passthrough_hosts = ["cav.example.gov.br"]"#,
+            r#"passthrough_hosts = ["a.third.example", "A.third.example."]"#,
+        ] {
+            let text = format!(
+                "[[application]]\nid = \"br/ecac\"\nname = \"e\"\nhosts = [\"cav.example.gov.br\"]\n{bad}\nstatus = \"confirmed\"\n"
+            );
+            assert!(PortalHosts::parse(&text, None).is_err(), "{bad}");
+        }
     }
 }

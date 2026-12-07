@@ -1985,7 +1985,12 @@ async fn portals_lists_only_applications_with_a_published_rule(pool: PgPool) {
     assert_eq!(
         answer,
         json!({"released": true, "portals": [
-            {"id": "br.sefaz", "name": "SEFAZ", "url": "https://www.sefaz.example.test/"}
+            {"id": "br.sefaz", "name": "SEFAZ", "url": "https://www.sefaz.example.test/",
+             "authorities": [
+                "www.sefaz.example.test:443",
+                "login.sefaz.example.test:443",
+                "captcha.third.example.test:443"
+             ]}
         ]})
     );
     // A rule no longer active takes the portal away.
