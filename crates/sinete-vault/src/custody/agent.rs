@@ -40,6 +40,11 @@ const MAX_LIST_CHAIN_BYTES: i64 = 256 * 1024;
 const MAX_PACK_BYTES: usize = 256 * 1024;
 const AUTH_RESULT: &str = "x-sinete-auth-result";
 const ASSURANCE_REQUIRED: &str = "assurance-required";
+/// [`AUTH_RESULT`] of a refusal because an administrator did not release the
+/// device yet. The Edge carries it to the agent's `CONNECT` answer.
+const DEVICE_NOT_RELEASED: &str = "device-not-released";
+/// What `custody.agent_session_refusal` answers for that case.
+const REFUSAL_NOT_RELEASED: &str = "device_not_released";
 
 #[derive(sqlx::FromRow)]
 struct AgentSession {
@@ -146,30 +151,35 @@ fn with_key(error: &io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("vault.custody: {error}"))
 }
 
+/// The application pack the custody listener serves, limited to the selected
+/// application ids: the pack at `application_pack`, or the shipped one.
+pub(crate) fn load_portals(config: &CustodyConfig) -> io::Result<PortalHosts> {
+    let selection = config.application_ids.as_deref();
+    match &config.application_pack {
+        Some(path) => {
+            let mut input = String::new();
+            fs::File::open(path)
+                .and_then(|file| {
+                    file.take((MAX_PACK_BYTES + 1) as u64)
+                        .read_to_string(&mut input)
+                })
+                .map_err(|_| io::Error::other("unable to read custody application pack"))?;
+            PortalHosts::parse(&input, selection).map_err(|error| with_key(&error))
+        }
+        None => PortalHosts::parse(
+            include_str!("../../../../packs/br-icp/pack.toml"),
+            selection,
+        )
+        .map_err(|error| with_key(&error)),
+    }
+}
+
 impl CustodySigner {
     pub(crate) fn new(storage: &Storage, config: &CustodyConfig) -> io::Result<Self> {
-        let selection = config.application_ids.as_deref();
-        let portals = match &config.application_pack {
-            Some(path) => {
-                let mut input = String::new();
-                fs::File::open(path)
-                    .and_then(|file| {
-                        file.take((MAX_PACK_BYTES + 1) as u64)
-                            .read_to_string(&mut input)
-                    })
-                    .map_err(|_| io::Error::other("unable to read custody application pack"))?;
-                PortalHosts::parse(&input, selection).map_err(|error| with_key(&error))?
-            }
-            None => PortalHosts::parse(
-                include_str!("../../../../packs/br-icp/pack.toml"),
-                selection,
-            )
-            .map_err(|error| with_key(&error))?,
-        };
         Ok(Self {
             db: storage.db.clone(),
             vault: Arc::clone(&storage.vault),
-            portals,
+            portals: load_portals(config)?,
         })
     }
 
@@ -423,7 +433,7 @@ async fn agent_session(
         return Err(invalid_session());
     }
     let hash = digest::digest(&SHA256, ctx.session_token.as_bytes());
-    sqlx::query_as(
+    let session: Option<AgentSession> = sqlx::query_as(
         "SELECT session_id, organization_id, user_id, use_confirmed_until
          FROM custody.agent_session($1,$2)",
     )
@@ -431,8 +441,28 @@ async fn agent_session(
     .bind(&ctx.device_id)
     .fetch_optional(&mut **tx)
     .await
-    .map_err(|_| unavailable())?
-    .ok_or_else(invalid_session)
+    .map_err(|_| unavailable())?;
+    if let Some(session) = session {
+        return Ok(session);
+    }
+    // `custody.agent_session` returned nothing. Ask why, but only to tell a
+    // device nobody released yet from every other reason, which stay one plain
+    // invalid session (a revoked device is one of them).
+    let refusal: Option<String> = sqlx::query_scalar("SELECT custody.agent_session_refusal($1,$2)")
+        .bind(hash.as_ref())
+        .bind(&ctx.device_id)
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|_| unavailable())?;
+    if refusal.as_deref() == Some(REFUSAL_NOT_RELEASED) {
+        let mut status = Status::permission_denied("device not released");
+        status.metadata_mut().insert(
+            AUTH_RESULT,
+            tonic::metadata::MetadataValue::from_static(DEVICE_NOT_RELEASED),
+        );
+        return Err(status);
+    }
+    Err(invalid_session())
 }
 
 fn invalid_session() -> Status {
@@ -506,14 +536,14 @@ mod catalog_tests {
     fn grants_and_hosts_use_only_the_active_pack_selection() {
         let default = PortalHosts::parse(BRAZIL, None).unwrap();
         assert!(default.exposes_application("br/ecac"));
-        assert!(!default.exposes_application("br/govbr-certificado"));
-        assert!(!default.allows("br/govbr-certificado", "certificado.sso.acesso.gov.br"));
+        assert!(!default.exposes_application("br/sp-nfse"));
+        assert!(!default.allows("br/sp-nfse", "nfe.prefeitura.sp.gov.br"));
 
         let selected = PortalHosts::parse(BRAZIL, Some(&["br/ecac".into()])).unwrap();
         assert!(selected.exposes_application("br/ecac"));
         assert!(selected.allows("br/ecac", "cav.receita.fazenda.gov.br"));
-        assert!(!selected.exposes_application("br/govbr"));
-        assert!(!selected.allows("br/govbr", "sso.acesso.gov.br"));
+        assert!(!selected.exposes_application("br/esocial"));
+        assert!(!selected.allows("br/esocial", "login.esocial.gov.br"));
         assert!(
             !PortalHosts::parse(BRAZIL, Some(&[]))
                 .unwrap()
@@ -526,7 +556,7 @@ mod catalog_tests {
         for invalid in [
             vec!["br/ecac".into(), "br/ecac".into()],
             vec!["br/missing".into()],
-            vec!["br/govbr-certificado".into()],
+            vec!["br/sp-nfse".into()],
         ] {
             assert_eq!(
                 PortalHosts::parse(BRAZIL, Some(&invalid))

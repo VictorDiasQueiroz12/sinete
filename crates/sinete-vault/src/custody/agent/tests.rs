@@ -113,6 +113,18 @@ async fn fixture(pool: &PgPool) -> Result<Fixture, Box<dyn std::error::Error + S
     .bind(registration.as_slice())
     .execute(pool)
     .await?;
+    // The device of that session is one an administrator released.
+    sqlx::query(
+        "INSERT INTO custody.devices
+           (organization_id,device_id,public_key_sha256,name,os,first_paired_by,released_at,released_by)
+         VALUES ($1,$2,pg_catalog.sha256(pg_catalog.uuid_send($3)),'Fixture computer','Fixture OS',$3,
+                 pg_catalog.clock_timestamp(),$3)",
+    )
+    .bind(organization)
+    .bind(DEVICE)
+    .bind(user)
+    .execute(pool)
+    .await?;
 
     let mount = super::super::tests::TestMount::new();
     let file = mount.0.join("wrapping.key");
@@ -912,5 +924,66 @@ async fn an_organization_rule_does_not_cross_organizations(pool: PgPool) -> Test
     };
     assert_eq!(rows(other, stranger).await?, 0);
     assert_eq!(rows(fixture.organization, fixture.user).await?, 1);
+    Ok(())
+}
+
+fn assert_not_released(status: &Status) {
+    assert_eq!(status.code(), Code::PermissionDenied);
+    let values: Vec<_> = status.metadata().get_all(AUTH_RESULT).iter().collect();
+    assert_eq!(values, [DEVICE_NOT_RELEASED]);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn paired_but_unreleased_device_is_refused_with_the_marker(pool: PgPool) -> TestResult {
+    let fixture = fixture(&pool).await?;
+    fixture.grant(&pool, "provider_session").await?;
+    let vault = &fixture.signer;
+    let ctx = context();
+    let req = sign_request(fixture.selected(1));
+    assert_eq!(vault.list(&ctx).await?.certificates.len(), 1);
+
+    // Paired and not released: a valid session, refused with the marker, for
+    // listing and for signing, and never as a plain invalid session.
+    sqlx::query("UPDATE custody.devices SET released_at = NULL, released_by = NULL")
+        .execute(&pool)
+        .await?;
+    assert_not_released(&vault.list(&ctx).await.unwrap_err());
+    assert_not_released(&vault.sign(&req, &ctx).await.unwrap_err());
+    // Another device's name gets no marker: it is not this session's device.
+    let mut other = context();
+    other.device_id = "another-device".into();
+    assert_eq!(
+        vault.list(&other).await.unwrap_err().code(),
+        Code::Unauthenticated
+    );
+
+    // Released again: it works.
+    sqlx::query(
+        "UPDATE custody.devices SET released_at = pg_catalog.clock_timestamp(), released_by = first_paired_by",
+    )
+    .execute(&pool)
+    .await?;
+    assert_eq!(vault.list(&ctx).await?.certificates.len(), 1);
+
+    // Revoked: an invalid session, with no marker and no reason.
+    sqlx::query(
+        "UPDATE custody.devices SET revoked_at = pg_catalog.clock_timestamp(), revoked_by = first_paired_by",
+    )
+    .execute(&pool)
+    .await?;
+    for status in [
+        vault.list(&ctx).await.unwrap_err(),
+        vault.sign(&req, &ctx).await.unwrap_err(),
+    ] {
+        assert_eq!(status.code(), Code::Unauthenticated);
+        assert!(status.metadata().get(AUTH_RESULT).is_none());
+    }
+    // A session with no device record at all (one issued before the device
+    // table existed) is a device nobody released: the marker, so the agent
+    // waits for an administrator.
+    sqlx::query("DELETE FROM custody.devices")
+        .execute(&pool)
+        .await?;
+    assert_not_released(&vault.list(&ctx).await.unwrap_err());
     Ok(())
 }

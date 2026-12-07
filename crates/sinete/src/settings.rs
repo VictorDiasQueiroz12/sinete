@@ -94,7 +94,7 @@ pub(crate) struct Config {
     pub(crate) database: admin::DatabaseConfig,
     /// The console's identity on the internal Vault channel.
     pub(crate) console_services: Option<admin::ConsoleServices>,
-    /// The edge's identity on the internal Vault channel, and its audit key.
+    /// The edge's identity on the internal Vault channel.
     pub(crate) edge_services: Option<admin::EdgeServices>,
 }
 

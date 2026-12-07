@@ -2,23 +2,20 @@
 //!
 //! Two explicit modes:
 //!
-//! - `sinete-agent-ui [--config <agent.toml>]` (the default) runs the
+//! - `sinete-agent-ui [--data-dir <folder>]` (the default) runs the
 //!   agent's portal engine in this process: pairing with the Console, the
 //!   session, and the portal in an isolated browser behind a loopback proxy.
-//!   Without `--config` the profile is read from the per-user default
-//!   location (see [`setup::default_profile`]).
+//!   Without `--data-dir` the agent's data is read from the per-user default
+//!   location (see [`setup::default_data_dir`]).
 //! - `sinete-agent-ui --demo` shows simulated data from the demo service
 //!   (macOS, Linux) or an in-memory fake (Windows), with sign-in and the
 //!   portal disabled.
 //!
 //! The device private key and the device session token stay inside the
 //! engine and are never shown. In the real mode the app holds in memory the
-//! paired session's device id and expiry and, only while the isolated
-//! browser is open, the ephemeral proxy password, which it shows on screen
-//! for the user to type into the browser's proxy prompt. It never copies the
-//! password to the clipboard, logs it or shows it in `Debug` output, the
-//! window title or the tray, and drops it when the browser closes or the
-//! session ends. The engine removes the isolated browser's temporary profile
+//! paired session's device id and expiry. The ephemeral proxy password
+//! stays inside the engine, which answers the browser's proxy challenge
+//! over a private pipe: nobody types or sees it. The engine removes the isolated browser's temporary profile
 //! when the browser closes. The only file the app itself writes is its log,
 //! and only on Windows release builds, which have no console: see
 //! [`logfile`].
@@ -84,7 +81,7 @@ fn main() -> iced::Result {
     let launch = match setup::parse_args(std::env::args_os().skip(1)) {
         Ok(launch) => launch,
         Err(error) => {
-            tracing::error!(%error, "usage: sinete-agent-ui [--demo | --config <agent.toml>]");
+            tracing::error!(%error, "usage: sinete-agent-ui [--demo | --data-dir <folder>]");
             std::process::exit(2);
         }
     };

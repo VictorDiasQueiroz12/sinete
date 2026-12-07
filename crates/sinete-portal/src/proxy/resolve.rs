@@ -43,6 +43,7 @@ pub(super) fn vault_block(error: SignError) -> (BlockReason, StatusCode) {
         SignError::Denied(denial) => (BlockReason::Denied(denial), StatusCode::FORBIDDEN),
         SignError::SessionRejected => (BlockReason::SessionInvalid, StatusCode::FORBIDDEN),
         SignError::AssuranceRequired => (BlockReason::AssuranceRequired, StatusCode::FORBIDDEN),
+        SignError::DeviceNotReleased => (BlockReason::DeviceNotReleased, StatusCode::FORBIDDEN),
         SignError::UnknownCertificate => (BlockReason::NoCertificate, StatusCode::FORBIDDEN),
         e => {
             tracing::warn!(error = %e, "vault unavailable");
@@ -79,8 +80,9 @@ pub(super) async fn allowed(
 }
 
 pub(super) async fn resolve_certificate(state: &State, tunnel: &Tunnel) -> Resolution {
-    if !tunnel.app.listed {
-        // Observation of an unlisted host: the vault is never asked.
+    if !tunnel.app.listed || tunnel.app.passthrough_for.is_some() {
+        // Observation of an unlisted host, or a third-party resource of an
+        // application: the vault is never asked.
         return Resolution::Use(None);
     }
     let mut resolved = tunnel.certificate.lock().await;

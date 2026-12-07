@@ -42,6 +42,14 @@
 //! cert_path = "/etc/sinete/custody.pem"
 //! key_path = "/etc/sinete/custody.key"
 //! gateway_client_ca = "/etc/sinete/clients-ca.pem"
+//!
+//! [vault.agent]                    # what an agent is told and given (plan 0005)
+//! edge_address = "sinete.example.com:443"   # host:port; the host is public_origin's
+//! edge_ca = "/etc/sinete/agent/edge-ca.crt"       # public: the CA of the Edge's listener
+//! portal_ca = "/etc/sinete/agent/portal-ca.crt"   # public: the CA the Edge signs portal hosts with
+//! portal_url = "https://portal.example.com/"
+//! device_ca_cert = "/etc/sinete/agent/device-ca.crt"  # the CA the Edge trusts for devices
+//! device_ca_key = "/etc/sinete/agent/device-ca.key"   # its private key: signs device certificates
 //! ```
 //!
 //! Every default is the secure choice: loopback addresses, verified TLS to
@@ -104,6 +112,74 @@ pub struct LoginConfig {
     pub ca_file: Option<PathBuf>,
 }
 
+/// The `[vault.agent]` table: what the Vault tells an agent at
+/// `/.well-known/sinete` and the key it signs device certificates with (plan
+/// 0005, sections 4.1 and 4.2). Requires `[vault.custody]`.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConfig {
+    /// Address of the Edge's device listener, `host:port`. The host must be
+    /// the host of `public_origin`: the agent refuses a document that names
+    /// another one.
+    pub edge_address: String,
+    /// PEM file with the public certificate of the CA that signs the Edge
+    /// listener's certificate. Served to agents as `edge_ca`; the Vault stops
+    /// at start if it holds anything but certificates.
+    pub edge_ca: PathBuf,
+    /// PEM file with the public certificate of the CA the Edge signs portal
+    /// hosts with. Served to agents as `portal_ca`.
+    pub portal_ca: PathBuf,
+    /// The portal an agent opens by default, an HTTPS URL.
+    pub portal_url: String,
+    /// PEM file with the device CA certificate, the same one the Edge loads as
+    /// `device_ca`.
+    pub device_ca_cert: PathBuf,
+    /// PEM file with the device CA's private key. The Vault signs one device
+    /// certificate per redeemed pairing with it. It must be the key of
+    /// `device_ca_cert`.
+    pub device_ca_key: PathBuf,
+}
+
+impl AgentConfig {
+    /// Checks the values that do not need files, against `public_origin`.
+    ///
+    /// # Errors
+    ///
+    /// The first invalid setting.
+    pub fn validate(&self, public_origin: Option<&str>) -> Result<(), ConfigError> {
+        let host = public_origin
+            .and_then(|origin| Url::parse(origin).ok())
+            .and_then(|url| url.host_str().map(str::to_owned));
+        let edge_ok = self
+            .edge_address
+            .rsplit_once(':')
+            .is_some_and(|(edge_host, port)| {
+                host.as_deref() == Some(edge_host)
+                    && port.parse::<u16>().is_ok_and(|port| port != 0)
+                    && port.bytes().all(|byte| byte.is_ascii_digit())
+            });
+        if !edge_ok {
+            return Err(ConfigError::Fixed(
+                "vault.agent.edge_address must be host:port with the host of public_origin",
+            ));
+        }
+        let portal_ok = Url::parse(&self.portal_url).is_ok_and(|url| {
+            url.scheme() == "https"
+                && url.host_str().is_some()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
+        if !portal_ok {
+            return Err(ConfigError::Fixed(
+                "vault.agent.portal_url must be an https URL with no credentials, query or fragment",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Configuration of the `vault` process.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -133,6 +209,8 @@ pub struct Config {
     pub approvals: ApprovalsConfig,
     /// Isolated HTTPS listener for staging local A1 credentials.
     pub custody: Option<CustodyConfig>,
+    /// What agents are told and given. Needs `custody`.
+    pub agent: Option<AgentConfig>,
     /// The top-level settings, copied in by the binary. Never read from the
     /// `[vault]` table.
     #[serde(skip)]
@@ -152,6 +230,7 @@ impl Default for Config {
             kek: KekConfig::default(),
             approvals: ApprovalsConfig::default(),
             custody: None,
+            agent: None,
             installation: Installation::default(),
         }
     }
@@ -326,6 +405,12 @@ impl Config {
             check_public_origin(origin)?;
         } else if self.custody.is_some() {
             return Err(ConfigError::PublicOriginMissing);
+        }
+        if let Some(agent) = &self.agent {
+            if self.custody.is_none() {
+                return Err(ConfigError::Fixed("vault.agent requires vault.custody"));
+            }
+            agent.validate(self.installation.public_origin.as_deref())?;
         }
         if let Some(custody) = self.custody.as_ref().filter(|_| self.grpc_is_configured()) {
             let listen = custody

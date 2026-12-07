@@ -1,12 +1,11 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use bytes::Bytes;
 use http::header::{CACHE_CONTROL, CONNECTION, HOST, LOCATION, ORIGIN, UPGRADE};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, Version,
 };
-use http_body_util::{BodyExt, Full, LengthLimitError, Limited};
+use http_body_util::{BodyExt, Limited};
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
 use hyper_util::rt::TokioIo;
@@ -16,15 +15,15 @@ use sinete_packs::apps::{Application, CertificateId};
 use super::block::BlockReason;
 use super::chooser;
 use super::chooser::{CHOOSE_PATH, ChooserPage, MAX_FORM, RESERVED_PREFIX};
+use super::meter::{Exchange, ResponseMeter};
 use super::resolve;
 use super::resolve::{ClientCertificate, Resolution};
 use super::response;
 use super::response::ProxyBody;
 use super::server::State;
-use super::tee::TeeBody;
 use super::tunnel::Tunnel;
-use super::upstream::UpstreamError;
-use crate::recorder::{self, RequestRecord, ResponseRecord};
+use super::upstream::{Probe, UpstreamError, UpstreamIo};
+use crate::recorder::{self, RequestRecord, SessionRecorder};
 use crate::signer::{NoClientCert, RemoteClientCert};
 /// Hop-by-hop headers, never forwarded (RFC 9110, section 7.6.1).
 const HOP_BY_HOP: &[&str] = &[
@@ -127,6 +126,22 @@ async fn handle_reserved(
     res
 }
 
+/// Records the outcome of an exchange that ended without a response from
+/// the portal (a vault refusal or an upstream failure). The browser already
+/// has its answer, so a failure is logged only.
+async fn record_refused(
+    recording: &Arc<dyn SessionRecorder>,
+    exchange: &Exchange,
+    status: StatusCode,
+) {
+    if let Err(e) = recording
+        .record_exchange(exchange.outcome(status.as_u16(), 0, false))
+        .await
+    {
+        tracing::warn!(error = %e, "exchange outcome not recorded");
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 pub(super) async fn handle_request(
     state: &State,
@@ -134,6 +149,7 @@ pub(super) async fn handle_request(
     req: Request<Incoming>,
 ) -> Response<ProxyBody> {
     let sequence = tunnel.next_sequence.fetch_add(1, Ordering::Relaxed);
+    let exchange = Exchange::begin(tunnel.context.session, sequence);
     let app = &tunnel.app;
     if !host_matches(req.headers(), app) {
         return response::status(StatusCode::MISDIRECTED_REQUEST);
@@ -155,6 +171,9 @@ pub(super) async fn handle_request(
         return handle_reserved(state, tunnel, req, sequence).await;
     }
 
+    if let Err(code) = probe_portal(state, tunnel).await {
+        return response::status(code);
+    }
     let certificate = match resolve::resolve_certificate(state, tunnel).await {
         Resolution::Use(certificate) => certificate,
         Resolution::Block(reason, code) => return tunnel.block(reason, sequence, code),
@@ -177,29 +196,20 @@ pub(super) async fn handle_request(
     };
 
     let (mut parts, body) = req.into_parts();
-    let body = match Limited::new(body, state.max_request_body).collect().await {
-        Ok(collected) => collected.to_bytes(),
-        Err(e) if e.downcast_ref::<LengthLimitError>().is_some() => {
-            return response::status(StatusCode::PAYLOAD_TOO_LARGE);
-        }
-        Err(_) => return response::status(StatusCode::BAD_REQUEST),
-    };
     let Ok(uri) = target.parse::<Uri>() else {
         return response::status(StatusCode::BAD_REQUEST);
     };
 
+    // Metadata only: no header, no query string and no body is recorded.
     let record = RequestRecord {
         session: tunnel.context.session,
         sequence,
         app: app.id.clone(),
         host: app.host.clone(),
         method: parts.method.as_str().to_owned(),
-        target,
-        headers: recorder::record_headers(&parts.headers),
-        body_sha256: recorder::sha256_hex(&body),
-        body_len: body.len() as u64,
-        body: body.clone(),
+        path: recorder::recorded_path(&target),
         certificate: certificate.clone(),
+        started_unix_ms: exchange.started_unix_ms(),
     };
     // Fail closed: nothing goes upstream unless the record is durable.
     if let Err(e) = recording.record_request(&record).await {
@@ -209,7 +219,9 @@ pub(super) async fn handle_request(
     drop(record);
 
     strip_hop_by_hop(&mut parts.headers);
-    let mut upstream_req = Request::new(Full::new(body));
+    // The body streams to the portal as the browser sends it; only its
+    // bytes are counted.
+    let mut upstream_req = Request::new(exchange.count_request(body).boxed());
     *upstream_req.method_mut() = parts.method;
     *upstream_req.uri_mut() = uri;
     *upstream_req.version_mut() = Version::HTTP_11;
@@ -220,40 +232,78 @@ pub(super) async fn handle_request(
         Err(UpstreamError::Sign(e)) => {
             let (reason, code) = resolve::vault_block(e);
             tracing::info!(app = %app.id, %code, "request refused by the vault");
+            record_refused(recording, &exchange, code).await;
             return tunnel.block_for(reason, sequence, code, certificate.as_ref());
         }
         Err(e) => {
             tracing::warn!(app = %app.id, error = %e, "upstream request failed");
+            record_refused(recording, &exchange, StatusCode::BAD_GATEWAY).await;
             return response::status(StatusCode::BAD_GATEWAY);
         }
     };
     let (mut parts, body) = response.into_parts();
-    let record = ResponseRecord {
-        session: tunnel.context.session,
-        sequence,
-        app: app.id.clone(),
-        status: parts.status.as_u16(),
-        headers: recorder::record_headers(&parts.headers),
-    };
-    if let Err(e) = recording.record_response(&record).await {
-        tracing::warn!(app = %app.id, error = %e, "response not recorded; not returned");
-        return response::status(StatusCode::BAD_GATEWAY);
-    }
     strip_hop_by_hop(&mut parts.headers);
-    let body = TeeBody::new(
-        body,
-        state.max_recorded_response_body,
-        Arc::clone(recording),
-        record,
-    );
+    let body = ResponseMeter::new(body, Arc::clone(recording), exchange, parts.status.as_u16());
     Response::from_parts(parts, body.boxed())
+}
+
+/// Finds out, once per tunnel, whether the portal asks for a client
+/// certificate. A portal that does not ask is served over the probe's own
+/// connection, without the vault being consulted: nothing is listed, chosen
+/// or signed for it. A portal that asks keeps the certificate path, which
+/// lists, chooses, records and then signs. Only a TLS handshake reaches the
+/// portal before the request is recorded; no request data does.
+async fn probe_portal(state: &State, tunnel: &Tunnel) -> Result<(), StatusCode> {
+    let app = &tunnel.app;
+    if !app.listed || app.passthrough_for.is_some() {
+        return Ok(());
+    }
+    let mut asks = tunnel.asks.lock().await;
+    if asks.is_some() {
+        return Ok(());
+    }
+    if tunnel.certificate.lock().await.is_some() {
+        *asks = Some(true);
+        return Ok(());
+    }
+    match state.connector.probe(app).await {
+        Ok(Probe::Open(io)) => {
+            let sender = start_http(io).await.map_err(|e| {
+                tracing::warn!(app = %app.id, error = %e, "upstream request failed");
+                StatusCode::BAD_GATEWAY
+            })?;
+            *tunnel.upstream.lock().await = Some(sender);
+            *tunnel.certificate.lock().await = Some(ClientCertificate::Without);
+            *asks = Some(false);
+            Ok(())
+        }
+        Ok(Probe::AsksForCertificate) => {
+            *asks = Some(true);
+            Ok(())
+        }
+        Err(e) => {
+            tracing::warn!(app = %app.id, error = %e, "upstream request failed");
+            Err(StatusCode::BAD_GATEWAY)
+        }
+    }
+}
+
+/// Starts HTTP/1.1 on an established upstream connection.
+async fn start_http(io: Box<dyn UpstreamIo>) -> Result<SendRequest<ProxyBody>, UpstreamError> {
+    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
+    tokio::spawn(async move {
+        if let Err(e) = connection.await {
+            tracing::debug!(error = %e, "upstream connection ended");
+        }
+    });
+    Ok(sender)
 }
 
 /// Sends on the tunnel's upstream connection, opening it first if needed.
 async fn send_upstream(
     state: &State,
     tunnel: &Tunnel,
-    req: Request<Full<Bytes>>,
+    req: Request<ProxyBody>,
     certificate: Option<&CertificateId>,
 ) -> Result<Response<Incoming>, UpstreamError> {
     let mut guard = tunnel.upstream.lock().await;
@@ -275,7 +325,7 @@ async fn connect_upstream(
     state: &State,
     tunnel: &Tunnel,
     certificate: Option<&CertificateId>,
-) -> Result<SendRequest<Full<Bytes>>, UpstreamError> {
+) -> Result<SendRequest<ProxyBody>, UpstreamError> {
     let app = &tunnel.app;
     let connector = &state.connector;
     let remote = match certificate {
@@ -304,13 +354,7 @@ async fn connect_upstream(
             return Err(e);
         }
     };
-    let (sender, connection) = hyper::client::conn::http1::handshake(TokioIo::new(io)).await?;
-    tokio::spawn(async move {
-        if let Err(e) = connection.await {
-            tracing::debug!(error = %e, "upstream connection ended");
-        }
-    });
-    Ok(sender)
+    start_http(io).await
 }
 #[cfg(test)]
 mod tests {
@@ -324,6 +368,7 @@ mod tests {
             certificate: None,
             observation: false,
             listed: true,
+            passthrough_for: None,
         }
     }
 

@@ -97,6 +97,11 @@ pub struct Application {
     /// False for an unlisted host tunneled in observation mode: such a
     /// tunnel never presents a client certificate.
     pub listed: bool,
+    /// For a third-party resource host of an application (a pack's
+    /// `passthrough_hosts`): the application's first listed host, against
+    /// which the session is verified. Such a host never gets a client
+    /// certificate and the vault is never asked to sign for it.
+    pub passthrough_for: Option<String>,
 }
 
 /// Why a host could not be resolved or the registry could not be built.
@@ -158,6 +163,12 @@ impl AppRegistry {
             {
                 return Err(AppError::InvalidObservedDomain(domain.clone()));
             }
+            let passthrough_for = match &app.passthrough_for {
+                Some(first) => Some(
+                    normalize_host(first).ok_or_else(|| AppError::InvalidHost(first.clone()))?,
+                ),
+                None => None,
+            };
             let application = Arc::new(Application {
                 id: AppId::new(app.id),
                 host: host.clone(),
@@ -166,6 +177,7 @@ impl AppRegistry {
                 certificate: app.certificate.map(CertificateId::new),
                 observation: app.observation,
                 listed: true,
+                passthrough_for,
             });
             for domain in &app.observe_domains {
                 let normalized = normalize_host(domain)
@@ -235,6 +247,7 @@ impl AppRegistry {
             certificate: None,
             observation: true,
             listed: false,
+            passthrough_for: None,
         }))
     }
 
@@ -279,6 +292,7 @@ mod tests {
             certificate: None,
             observation: false,
             observe_domains: Vec::new(),
+            passthrough_for: None,
         }
     }
 

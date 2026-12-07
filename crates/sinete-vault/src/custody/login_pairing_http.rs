@@ -29,7 +29,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use secrecy::SecretString;
@@ -43,9 +43,13 @@ use super::login_http::{self, AuthBudget, InternalError};
 use super::{Custody, http as custody_http};
 use crate::login;
 use crate::login::LoginError;
+use crate::login::admin::{self, AdminError};
+use crate::login::device_key::DeviceKey;
+use crate::login::devices;
 use crate::login::oidc::{OidcClient, Origin};
 use crate::login::pages;
-use crate::login::pairing::{self, Binding, Browser, PairingError, Redeemed};
+use crate::login::pairing::{self, Binding, Browser, NewPairing, PairingError, Redeemed};
+use crate::login::portals::{self, Access};
 use crate::login::session::{self, CookieKind};
 
 /// The signed-in browser's page and the path its forms post to.
@@ -54,11 +58,27 @@ pub(super) const DEVICES_PATH: &str = "/devices";
 pub(super) const START_PATH: &str = "/agent/pair/start";
 /// Machine endpoint for one-time challenge redemption.
 pub(super) const TOKEN_PATH: &str = "/agent/pair/token";
+/// Machine endpoint for the portals a device may open.
+pub(super) const PORTALS_PATH: &str = "/agent/portals";
+/// The discovery document an agent reads before it pairs.
+pub(super) const DISCOVERY_PATH: &str = "/.well-known/sinete";
+/// Header the gateway sets with the address it saw. Clients cannot set it: the
+/// gateway replaces it on the pairing start location.
+const CLIENT_ADDRESS: &str = "x-sinete-client-address";
 /// Internal endpoint of the console's `/devices` page.
 pub(super) const DEVICES_INTERNAL_PATH: &str = "/internal/login/devices";
 
 /// Largest body of a machine or browser pairing request, the console's.
 const MAX_BODY: usize = 1024;
+/// Largest body of the pairing start request: a key, two names and a challenge.
+const MAX_START_BODY: usize = 2048;
+/// Longest computer name or system string, in characters. The database holds
+/// 256 bytes, which a name of this many characters may not exceed.
+const MAX_TEXT_CHARS: usize = 128;
+/// Largest portal list the Vault answers with, the agent's limit.
+const MAX_PORTALS_BODY: usize = 16 * 1024;
+/// How long an agent may keep the discovery document.
+const DISCOVERY_CACHE: &str = "max-age=300";
 /// Largest body of the internal devices endpoint.
 const MAX_INTERNAL_BODY: usize = 4 * 1024;
 /// How long a client may take to send a request body.
@@ -75,6 +95,7 @@ const FORM_CONTENT_POLICY: &str = concat!(
 pub(super) struct Budgets {
     start: Mutex<AuthBudget>,
     token: Mutex<AuthBudget>,
+    portals: Mutex<AuthBudget>,
     browser: Mutex<AuthBudget>,
 }
 
@@ -83,6 +104,7 @@ impl Budgets {
         Self {
             start: Mutex::new(AuthBudget::new()),
             token: Mutex::new(AuthBudget::new()),
+            portals: Mutex::new(AuthBudget::new()),
             browser: Mutex::new(AuthBudget::new()),
         }
     }
@@ -93,6 +115,7 @@ impl Budgets {
         let budget = match path {
             START_PATH => &self.start,
             TOKEN_PATH => &self.token,
+            PORTALS_PATH => &self.portals,
             DEVICES_PATH => &self.browser,
             _ => return true,
         };
@@ -110,6 +133,7 @@ pub(super) fn routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
     let machine = Router::new()
         .route(START_PATH, post(start))
         .route(TOKEN_PATH, post(token))
+        .route(PORTALS_PATH, post(portal_list))
         .route_layer(middleware::from_fn_with_state(
             Arc::clone(state),
             budget_guard,
@@ -129,6 +153,13 @@ pub(super) fn routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
             login_http::guard,
         ));
     machine.merge(browser)
+}
+
+/// `GET /.well-known/sinete` for the gateway peer, when `[vault.agent]` is
+/// configured. The caller adds the peer check. It is outside `login_http::harden`
+/// because the document is public and cacheable: it sets its own headers.
+pub(super) fn discovery_routes() -> Router<Arc<Custody>> {
+    Router::new().route(DISCOVERY_PATH, get(discover))
 }
 
 /// The route for the console peer. The caller adds the peer check and wraps the
@@ -219,11 +250,28 @@ impl From<PairingError> for Refusal {
     fn from(error: PairingError) -> Self {
         match error {
             PairingError::Input => Self::Input,
-            PairingError::Random => {
+            PairingError::Random | PairingError::Certificate => {
                 tracing::error!(error = %error, "vault pairing operation failed");
                 Self::Internal
             }
             PairingError::Login(error) => error.into(),
+        }
+    }
+}
+
+impl From<AdminError> for Refusal {
+    fn from(error: AdminError) -> Self {
+        match error {
+            AdminError::Unauthorized => Self::Unauthorized,
+            // Not an administrator, or only a fresh confirmation would make
+            // the session one: the page cannot act on the difference here.
+            AdminError::Forbidden | AdminError::AssuranceRequired => Self::Forbidden,
+            AdminError::Conflict => Self::Conflict,
+            AdminError::InactivePolicy => Self::Unavailable,
+            AdminError::Audit | AdminError::Storage => {
+                tracing::error!(error = %error, "vault device administration failed");
+                Self::Internal
+            }
         }
     }
 }
@@ -238,7 +286,7 @@ impl From<PairingError> for InternalError {
     fn from(error: PairingError) -> Self {
         match error {
             PairingError::Input => Self::InvalidRequest,
-            PairingError::Random => Self::Unavailable,
+            PairingError::Random | PairingError::Certificate => Self::Unavailable,
             PairingError::Login(error) => error.into(),
         }
     }
@@ -336,7 +384,10 @@ async fn read_json<T: DeserializeOwned>(headers: &HeaderMap, body: Body) -> Resu
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StartRequest {
-    device_id: String,
+    /// Standard base64 of the DER `SubjectPublicKeyInfo` of a P-256 key.
+    public_key: String,
+    device_name: String,
+    os: String,
     challenge: String,
 }
 
@@ -347,16 +398,55 @@ struct StartedBody {
     verification_uri: String,
 }
 
-/// `POST /agent/pair/start`: a machine asks for a pairing. Anonymous.
+/// A computer name or system string the pages may show: not empty, no control
+/// character, at most [`MAX_TEXT_CHARS`] characters and 256 bytes. Surrounding
+/// space is trimmed. The pages escape it all the same.
+fn display_text(value: &str) -> Result<&str, Refusal> {
+    let value = value.trim();
+    if value.is_empty()
+        || value.chars().count() > MAX_TEXT_CHARS
+        || value.len() > 256
+        || value.chars().any(char::is_control)
+    {
+        return Err(Refusal::Input);
+    }
+    Ok(value)
+}
+
+/// The address the gateway saw, when it said so in a form that is an address.
+fn client_address(headers: &HeaderMap) -> Option<String> {
+    let mut values = headers.get_all(CLIENT_ADDRESS).iter();
+    let value = values.next()?.to_str().ok()?;
+    if values.next().is_some() {
+        return None;
+    }
+    value
+        .parse::<std::net::IpAddr>()
+        .ok()
+        .map(|ip| ip.to_string())
+}
+
+/// `POST /agent/pair/start`: a machine asks for a pairing with its public key.
+/// Anonymous. The Vault derives the device id from the key.
 async fn start(State(state): State<Arc<Custody>>, request: Request) -> Result<Response, Refusal> {
     let (parts, body) = request.into_parts();
     let (client, origin) = provider(&state)?;
-    let request: StartRequest = read_json(&parts.headers, body).await?;
+    let bytes = read_body(&parts.headers, body, "application/json", MAX_START_BODY).await?;
+    let request: StartRequest = serde_json::from_slice(&bytes).map_err(|_| Refusal::Input)?;
+    let key = DeviceKey::parse(&request.public_key).map_err(|_| Refusal::Input)?;
+    let name = display_text(&request.device_name)?;
+    let os = display_text(&request.os)?;
+    let remote_addr = client_address(&parts.headers);
     let started = pairing::start(
         &state.db,
         client.registration(),
-        &request.device_id,
-        &request.challenge,
+        NewPairing {
+            key: &key,
+            name,
+            os,
+            remote_addr: remote_addr.as_deref(),
+            challenge: &request.challenge,
+        },
     )
     .await?;
     Ok(login_http::json_response(
@@ -380,12 +470,16 @@ struct TokenRequest {
 struct IssuedBody<'a> {
     token: &'a str,
     expires_at: i64,
+    /// PEM, the leaf only, for the key the machine sent.
+    device_certificate: &'a str,
 }
 
 /// `POST /agent/pair/token`: the machine redeems an approved pairing with its
 /// verifier. `404` for no such live pairing or a wrong verifier, `202` while
-/// no person approved it, `200` with the token once. Neither the verifier nor
-/// the token is logged.
+/// no person approved it, `403` for a device an administrator revoked, `200`
+/// with the token and the device certificate once. Neither the verifier nor
+/// the token is logged. The token is not enough to use a certificate: the
+/// device must also be released (`custody.agent_session`).
 async fn token(State(state): State<Arc<Custody>>, request: Request) -> Result<Response, Refusal> {
     let (parts, body) = request.into_parts();
     let (client, _) = provider(&state)?;
@@ -394,18 +488,124 @@ async fn token(State(state): State<Arc<Custody>>, request: Request) -> Result<Re
         registration: client.registration(),
         issuer: client.issuer(),
     };
-    let redeemed = pairing::redeem(&state.db, binding, request.pair_id, &request.verifier).await?;
+    let agent = state.agent.as_ref().ok_or(Refusal::Unavailable)?;
+    let redeemed = pairing::redeem(
+        &state.db,
+        binding,
+        &agent.ca,
+        request.pair_id,
+        &request.verifier,
+    )
+    .await?;
     Ok(match redeemed {
         Redeemed::Unknown => StatusCode::NOT_FOUND.into_response(),
         Redeemed::Pending => StatusCode::ACCEPTED.into_response(),
-        Redeemed::Issued { token, expires_at } => login_http::json_response(
+        Redeemed::Revoked => StatusCode::FORBIDDEN.into_response(),
+        Redeemed::Issued {
+            token,
+            expires_at,
+            certificate,
+        } => login_http::json_response(
             StatusCode::OK,
             &IssuedBody {
                 token: token.as_str(),
                 expires_at,
+                device_certificate: &certificate.pem,
             },
         ),
     })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PortalsRequest {
+    device_id: String,
+    token: SecretString,
+}
+
+#[derive(Serialize)]
+struct PortalEntry {
+    id: String,
+    name: String,
+    url: String,
+    authorities: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct PortalsBody {
+    released: bool,
+    portals: Vec<PortalEntry>,
+}
+
+/// `POST /agent/portals`: the portals the person behind a session may open from
+/// this device. Read-only: nothing is written and no event is recorded.
+/// `released` is `false`, with no portals, until an administrator releases the
+/// device. An unknown, expired or revoked token, another device's token and a
+/// revoked device all answer `401`, with no reason.
+async fn portal_list(
+    State(state): State<Arc<Custody>>,
+    request: Request,
+) -> Result<Response, Refusal> {
+    use secrecy::ExposeSecret as _;
+    let (parts, body) = request.into_parts();
+    provider(&state)?;
+    let agent = state.agent.as_ref().ok_or(Refusal::Unavailable)?;
+    let request: PortalsRequest = read_json(&parts.headers, body).await?;
+    let mut tx = state.db.begin().await?;
+    let access =
+        portals::access(&mut tx, request.token.expose_secret(), &request.device_id).await?;
+    let answer = match access {
+        Access::Invalid => {
+            tx.commit().await?;
+            return Err(Refusal::Unauthorized);
+        }
+        Access::NotReleased => PortalsBody {
+            released: false,
+            portals: Vec::new(),
+        },
+        Access::Released { user, organization } => {
+            let mut listed = portals::allowed(&mut tx, organization, user, &agent.portals).await?;
+            let mut body = PortalsBody {
+                released: true,
+                portals: Vec::new(),
+            };
+            for portal in listed.drain(..) {
+                body.portals.push(PortalEntry {
+                    id: portal.id,
+                    name: portal.name,
+                    url: portal.url,
+                    authorities: portal.authorities,
+                });
+                // The agent refuses a larger answer: leave the rest out.
+                if !serde_json::to_vec(&body).is_ok_and(|bytes| bytes.len() <= MAX_PORTALS_BODY) {
+                    body.portals.pop();
+                    break;
+                }
+            }
+            body
+        }
+    };
+    tx.commit().await?;
+    Ok(login_http::json_response(StatusCode::OK, &answer))
+}
+
+/// `GET /.well-known/sinete`: the discovery document. The same for every
+/// caller and public, so it is cacheable for five minutes. `404` when the
+/// Vault has no `[vault.agent]` settings.
+async fn discover(State(state): State<Arc<Custody>>) -> Response {
+    let Some(agent) = &state.agent else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::CACHE_CONTROL, DISCOVERY_CACHE),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        agent.discovery.body().to_owned(),
+    )
+        .into_response()
 }
 
 #[derive(Clone, Copy)]
@@ -413,6 +613,7 @@ enum Action {
     Review,
     Approve,
     Revoke,
+    Release,
 }
 
 struct DeviceForm {
@@ -437,6 +638,7 @@ fn parse_form(bytes: &[u8]) -> Result<DeviceForm, Refusal> {
                     "review" => Action::Review,
                     "approve" => Action::Approve,
                     "revoke" => Action::Revoke,
+                    "release" => Action::Release,
                     _ => return Err(Refusal::Input),
                 };
                 action.replace(parsed).is_some()
@@ -495,6 +697,23 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
     if session.id != form.session_id {
         return Err(Refusal::Conflict);
     }
+    // The administrator check comes before the session lock: it takes the
+    // policy, user and session rows in that order, as every other writer does.
+    // A release needs an administrator. A revoke by an administrator ends the
+    // device for everyone; any other person's revoke ends their own access.
+    let administrator = match form.action {
+        Action::Release => {
+            Some(admin::require_admin(&mut tx, client, origin.as_str(), &hash).await?)
+        }
+        Action::Revoke => {
+            match admin::require_admin(&mut tx, client, origin.as_str(), &hash).await {
+                Ok(administrator) => Some(administrator),
+                Err(AdminError::Forbidden | AdminError::AssuranceRequired) => None,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Action::Review | Action::Approve => None,
+    };
     if !matches!(form.action, Action::Review)
         && !pairing::lock_active_session(&mut tx, session.id).await?
     {
@@ -513,13 +732,13 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
         Action::Review => {
             let code = form.code.as_deref().ok_or(Refusal::Input)?;
             match pairing::review(&mut tx, code).await? {
-                Some((pair_id, device)) => {
+                Some(reviewed) => {
                     // The confirmation is the answer to this request and to
                     // nothing else: no part of the pairing goes into an address.
                     let page = pages::device_review(
                         &session.id.to_string(),
-                        &pair_id.to_string(),
-                        &device,
+                        &reviewed.pair_id.to_string(),
+                        &reviewed.device_id,
                         &pairing::canonical_code(code)?,
                     );
                     tx.commit().await?;
@@ -541,8 +760,21 @@ async fn manage(State(state): State<Arc<Custody>>, request: Request) -> Result<R
         }
         Action::Revoke => {
             let device = form.device_id.as_deref().ok_or(Refusal::Input)?;
+            if administrator.is_some() {
+                devices::revoke(&mut tx, browser, device).await?;
+            }
+            // The person's own sessions and pairings for the device end in
+            // either case, as before.
             pairing::revoke(&mut tx, browser, device).await?;
             "notice=revoked".to_owned()
+        }
+        Action::Release => {
+            let device = form.device_id.as_deref().ok_or(Refusal::Input)?;
+            if administrator.is_some() && devices::release(&mut tx, browser, device).await? {
+                "notice=released".to_owned()
+            } else {
+                "notice=invalid".to_owned()
+            }
         }
     };
     tx.commit().await?;
@@ -590,6 +822,41 @@ struct DevicesBody {
     status: &'static str,
     devices: Vec<String>,
     pending: Vec<String>,
+    /// Whether the session is an administrator's: only then are the next two
+    /// lists filled. The release and revoke forms are for administrators.
+    administrator: bool,
+    /// Computers whose code a person confirmed and nobody released yet.
+    waiting: Vec<DeviceEntry>,
+    /// Computers an administrator released and nobody revoked.
+    released: Vec<DeviceEntry>,
+}
+
+/// A computer of the organization, for an administrator's page. `name`, `os`
+/// and `remote_addr` come from the agent and are untrusted: the page escapes
+/// them.
+#[derive(Serialize)]
+struct DeviceEntry {
+    device_id: String,
+    name: String,
+    os: String,
+    remote_addr: Option<String>,
+    /// Unix seconds: the last confirmation of a code while it waited, or the
+    /// release.
+    at: i64,
+    confirmed_by: String,
+}
+
+impl From<devices::Listed> for DeviceEntry {
+    fn from(listed: devices::Listed) -> Self {
+        Self {
+            device_id: listed.device_id,
+            name: listed.name,
+            os: listed.os,
+            remote_addr: listed.remote_addr,
+            at: listed.changed_at.unix_timestamp(),
+            confirmed_by: listed.confirmed_by,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -644,6 +911,14 @@ async fn lookup_devices(
         ));
     };
     let listing = pairing::listing(&mut tx, session.user_id, client.registration()).await?;
+    let organization = if session.is_admin {
+        devices::listing(&mut tx, session.organization_id).await?
+    } else {
+        devices::Devices {
+            waiting: Vec::new(),
+            released: Vec::new(),
+        }
+    };
     tx.commit().await?;
     Ok(login_http::json_response(
         StatusCode::OK,
@@ -651,6 +926,9 @@ async fn lookup_devices(
             status: "active",
             devices: listing.devices,
             pending: listing.pending,
+            administrator: session.is_admin,
+            waiting: organization.waiting.into_iter().map(Into::into).collect(),
+            released: organization.released.into_iter().map(Into::into).collect(),
         },
     ))
 }
@@ -677,6 +955,35 @@ mod tests {
         ] {
             assert!(parse_form(bad.as_bytes()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_form_takes_release_and_the_discovery_paths_are_the_routes() {
+        let session = Uuid::now_v7();
+        let form =
+            parse_form(format!("action=release&session_id={session}&device_id=abc").as_bytes())
+                .unwrap();
+        assert!(matches!(form.action, Action::Release));
+        assert_eq!(form.device_id.as_deref(), Some("abc"));
+        assert_eq!(crate::login::discovery::PAIRING_START, START_PATH);
+        assert_eq!(crate::login::discovery::PAIRING_TOKEN, TOKEN_PATH);
+    }
+
+    #[test]
+    fn names_are_printable_short_and_trimmed_and_the_address_is_one_ip() {
+        assert_eq!(display_text("  Maria's Mac ").unwrap(), "Maria's Mac");
+        for bad in ["", "   ", "a\nb", "a\u{0}b", &"x".repeat(129)] {
+            assert!(display_text(bad).is_err(), "{bad:?}");
+        }
+        assert!(display_text(&"é".repeat(128)).is_ok());
+        let mut headers = HeaderMap::new();
+        assert_eq!(client_address(&headers), None);
+        headers.insert(CLIENT_ADDRESS, HeaderValue::from_static("203.0.113.9"));
+        assert_eq!(client_address(&headers).as_deref(), Some("203.0.113.9"));
+        headers.append(CLIENT_ADDRESS, HeaderValue::from_static("203.0.113.10"));
+        assert_eq!(client_address(&headers), None);
+        headers.insert(CLIENT_ADDRESS, HeaderValue::from_static("not an address"));
+        assert_eq!(client_address(&headers), None);
     }
 
     #[test]

@@ -9,14 +9,19 @@
 //! arguments untouched, plus a fixed set that makes it headless, reachable
 //! on a `DevTools` port the browser picks, and quiet (see its docs and its
 //! test that the added switches touch no certificate, proxy or profile
-//! setting). The proxy asks for a password that a person types into the
-//! browser's prompt; headless has none, so the test answers the challenge
-//! over the `DevTools` Protocol, from outside the browser.
+//! setting). The proxy asks for a password; nobody types it: the agent
+//! answers the challenge itself over the browser's `--remote-debugging-pipe`
+//! (the wrapper passes the pipe's descriptors on to the browser). The test
+//! never supplies a credential and never opens the portal: the agent does,
+//! and the test only watches (over the `DevTools` port the wrapper adds).
 //!
-//! Missing browser: on Windows the test fails (the runner has both). On
-//! other systems it prints `SKIPPED` with the reason and passes, because a
-//! developer machine may have neither; Edge is looked for only on Windows,
-//! as the desktop app does.
+//! On Windows the pipe is two inherited handles that the agent's launcher
+//! (`sinete-agent.exe`, built for this test target) passes to the browser as
+//! `--remote-debugging-io-pipes=<read>,<write>`; the wrapper passes that
+//! switch on like every other.
+//!
+//! Missing browser: on other systems it prints `SKIPPED` with the reason
+//! and passes, because a developer machine may have neither.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
 #![allow(
     clippy::unwrap_used,
@@ -29,11 +34,10 @@ mod common;
 
 use std::time::{Duration, Instant};
 
-use common::{basic, handler_with, login, next, open, spec};
+use common::{handler_with, login, next, open_portal, spec};
 use serde_json::json;
 use sinete_agent::ipc::protocol::{Event, SessionEndReason};
 use sinete_agent_testkit::{
-    browser_client,
     devtools::{Endpoint, Session},
     edge::{Outcome, Refusal},
     lab::Lab,
@@ -82,8 +86,8 @@ async fn installed(kind: Kind) -> Option<RealBrowser> {
 }
 
 /// One session: the lab, the agent's handler, the real browser behind the
-/// wrapper and a `DevTools` connection to its page, answering the proxy's
-/// challenge with the credential the agent emitted.
+/// wrapper and a `DevTools` connection to its page. Nothing here knows the
+/// proxy's password.
 struct Run {
     lab: Lab,
     received: tokio::sync::broadcast::Receiver<Event>,
@@ -92,8 +96,6 @@ struct Run {
     profile: std::path::PathBuf,
     endpoint: Endpoint,
     page: Session,
-    proxy_address: String,
-    credentials: (String, String),
     // Dropping the handler kills a browser still running.
     _handler: sinete_agent::service::PortalHandler,
     _dir: TempDir,
@@ -101,7 +103,7 @@ struct Run {
 
 async fn start(real: &RealBrowser, pin: bool) -> Run {
     let mut spec = spec();
-    spec.pin_browser_ca = pin;
+    spec.wrong_portal_ca = !pin;
     let lab = Lab::start(spec).await;
     let dir = TempDir::new("real-browser");
     // Linux runners may forbid the sandbox's namespaces; the fixture only
@@ -109,7 +111,7 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
     let wrapper = real.wrap(dir.path(), cfg!(target_os = "linux"));
     let (handler, mut received) = handler_with(&lab, wrapper.path());
     login(&handler, &mut received).await;
-    let proxy = open(&handler).await;
+    open_portal(&handler).await;
     let started = wrapper.started().await;
     let profile = started.profile();
     println!(
@@ -132,16 +134,34 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
         "--disable-background-mode".to_owned(),
         "--disable-quic".to_owned(),
         "--proxy-bypass-list=<-loopback>".to_owned(),
-        format!("--proxy-server=http://{}", proxy.proxy_address),
+        format!(
+            "--proxy-server=http://{}",
+            proxy_address(&started.arguments)
+        ),
+        "--remote-debugging-pipe".to_owned(),
     ];
-    if pin {
-        expected.push(format!(
-            "--ignore-certificate-errors-spki-list={}",
+    // The pin is always the portal CA the discovery document names; with
+    // `pin` false that is a CA that did not sign the portal's certificate.
+    expected.push(format!(
+        "--ignore-certificate-errors-spki-list={}",
+        if pin {
             lab.pki.portal_ca_pin()
-        ));
+        } else {
+            lab.pki.other_portal_ca_pin()
+        }
+    ));
+    // Windows: the launcher adds the numbers of the pipe's two handles.
+    if cfg!(windows) {
+        let pipes = started
+            .arguments
+            .iter()
+            .find(|argument| argument.starts_with("--remote-debugging-io-pipes="))
+            .unwrap_or_else(|| panic!("the launcher passes the pipe's handles"));
+        expected.push(pipes.clone());
     }
     let (last, rest) = started.arguments.split_last().unwrap();
-    assert_eq!(*last, portal_url());
+    // The control channel opens the portal, so the command line ends blank.
+    assert_eq!(*last, "about:blank");
     let mut rest = rest.to_vec();
     rest.sort();
     expected.sort();
@@ -154,14 +174,16 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
     }
     assert_eq!(passed.last(), Some(last));
     assert!(passed.contains(&"--headless=new".to_owned()));
-    assert!(passed.iter().all(|argument| {
-        argument != "--ignore-certificate-errors"
-            && (pin || !argument.starts_with("--ignore-certificate-errors"))
-    }));
-    let credentials = basic(&proxy);
-    let mut secrets = lab.secrets();
-    secrets.push(credentials.1.clone());
-    secrets::assert_absent("the browser's arguments", &passed.join("\n"), &secrets);
+    assert!(
+        passed
+            .iter()
+            .all(|argument| { argument != "--ignore-certificate-errors" })
+    );
+    secrets::assert_absent(
+        "the browser's arguments",
+        &passed.join("\n"),
+        &lab.secrets(),
+    );
 
     // A browser that cannot start (a sandbox, a missing library) must fail
     // here, quickly, with what it said.
@@ -175,18 +197,12 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
         .page_path(STARTUP)
         .await
         .unwrap_or_else(|error| why(error, "the browser has no page"));
+    // No credential and no `Fetch` here: the agent answers the proxy.
     let mut page = endpoint
-        .connect(&path, Some(credentials.clone()))
+        .connect(&path, None)
         .await
         .unwrap_or_else(|error| why(error, "cannot connect to the page"));
     page.call("Page.enable", json!({})).await.unwrap();
-    // Without a person to type the password, answer the challenge here.
-    page.call(
-        "Fetch.enable",
-        json!({ "handleAuthRequests": true, "patterns": [{ "urlPattern": "*" }] }),
-    )
-    .await
-    .unwrap();
     Run {
         lab,
         received,
@@ -195,11 +211,17 @@ async fn start(real: &RealBrowser, pin: bool) -> Run {
         profile,
         endpoint,
         page,
-        proxy_address: proxy.proxy_address,
-        credentials,
         _handler: handler,
         _dir: dir,
     }
+}
+
+/// The `127.0.0.1:<port>` of the `--proxy-server` the agent passed.
+fn proxy_address(arguments: &[String]) -> &str {
+    arguments
+        .iter()
+        .find_map(|argument| argument.strip_prefix("--proxy-server=http://"))
+        .unwrap()
 }
 
 impl Run {
@@ -353,7 +375,17 @@ async fn refuses_the_unpinned_ca_then_kills_the_tree(kind: Kind) {
     let began = Instant::now();
     let mut run = start(&real, false).await;
 
-    let error = run.page.navigate(&portal_url()).await.unwrap();
+    // The agent is navigating this very page to the portal too, and two
+    // navigations of one page can supersede each other: ask again until one
+    // of them reports the certificate error.
+    let mut error = None;
+    for _ in 0..10 {
+        error = run.page.navigate(&portal_url()).await.unwrap();
+        if error.as_ref().is_some_and(|text| text.contains("CERT")) {
+            break;
+        }
+        sleep(Duration::from_millis(500)).await;
+    }
     println!("navigation without the pin: {error:?}");
     assert!(
         error.is_some_and(|text| text.contains("CERT")),
@@ -367,14 +399,8 @@ async fn refuses_the_unpinned_ca_then_kills_the_tree(kind: Kind) {
     // The session goes invalid while the browser is running.
     let _tree = run.processes().await;
     run.lab.edge.script([Refusal::SessionInvalid]);
-    let (user, password) = &run.credentials;
-    let reply = browser_client::connect(
-        &run.proxy_address,
-        Some((user.as_str(), password.as_str())),
-        &format!("{PORTAL_HOST}:443"),
-    )
-    .await;
-    drop(reply);
+    // Another request through the proxy, which the Edge now refuses.
+    let _ = run.page.navigate(&format!("{}again", portal_url())).await;
     run.assert_ended(SessionEndReason::Invalid).await;
     println!("{}: scenario took {:?}", kind.name(), began.elapsed());
 }
@@ -397,4 +423,55 @@ async fn real_chrome_refuses_an_unpinned_portal_ca_and_an_invalid_session_kills_
 #[tokio::test]
 async fn real_edge_refuses_an_unpinned_portal_ca_and_an_invalid_session_kills_its_whole_tree() {
     refuses_the_unpinned_ca_then_kills_the_tree(Kind::Edge).await;
+}
+
+/// Nobody types a password and nobody supplies one from outside: the agent
+/// opens the portal in the browser's first page and answers the proxy's
+/// challenge over the control pipe. The test only watches.
+#[tokio::test]
+async fn real_chrome_reaches_the_portal_without_a_typed_password() {
+    let Some(real) = installed(Kind::Chrome).await else {
+        return;
+    };
+    let _one = ONE_AT_A_TIME.lock().await;
+    let mut run = start(&real, true).await;
+
+    let marker = run.lab.portal.body().to_owned();
+    let text = run
+        .page
+        .wait_for_text(&marker)
+        .await
+        .unwrap_or_else(|last| {
+            panic!(
+                "the portal never opened by itself: {last}\n{}",
+                run.wrapper.log()
+            )
+        });
+    println!("the browser showed: {text:?}");
+    assert_eq!(
+        run.page.evaluate("location.href").await.unwrap(),
+        portal_url()
+    );
+    // It went through the tunnel, for a verified device, as the only
+    // destination.
+    let seen = run.lab.edge.seen();
+    assert!(!seen.is_empty());
+    for tunnel in &seen {
+        assert_eq!(tunnel.outcome, Outcome::Tunnelled, "{seen:?}");
+        assert_eq!(tunnel.target, format!("{PORTAL_HOST}:443"));
+    }
+    // Nothing the person could read holds a credential: the page, and the
+    // browser's own log.
+    let mut shown = text;
+    shown.push_str(&run.wrapper.log());
+    secrets::assert_absent("the page or the browser log", &shown, &run.lab.secrets());
+
+    let mut browser = run
+        .endpoint
+        .connect(&run.endpoint.browser_path, None)
+        .await
+        .unwrap();
+    // The browser may go away before it answers.
+    let _ = browser.call("Browser.close", json!({})).await;
+    run.assert_ended(SessionEndReason::BrowserClosed).await;
 }

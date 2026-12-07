@@ -76,7 +76,7 @@ securityContext:
 {{- /* Values the chart does not have, including the ones earlier releases had, are refused by values.schema.json. */ -}}
 {{- $names := list $s.gatewayPublicTls $s.gatewayConsoleCa $s.gatewayVaultClient $s.consoleTls $s.consoleVaultClient $s.consoleDatabase $s.oidcPolicy $s.oidcCa $s.oidcClientSecret $s.vaultTls $s.vaultClientCa $s.vaultDatabase $s.vaultKek $s.migrationDatabase $s.postgresCa -}}
 {{- if and .Values.agent.enabled (eq .Values.stage "runtime") -}}
-{{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeAuditKey $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa -}}
+{{- $extra := list $s.vaultGrpcTls $s.consoleGrpcIdentity $s.edgeDatabase $s.edgeGrpcIdentity $s.edgeListenerTls $s.edgeDeviceCa $s.edgeProxyCa $s.vaultDeviceCa $s.vaultDiscovery -}}
 {{- if ne (len (compact $extra)) (len $extra) -}}
 {{- fail "the agent profile requires the Edge and gRPC Secrets" -}}
 {{- end -}}
@@ -109,6 +109,9 @@ securityContext:
 {{- $agent := .Values.agent -}}
 {{- $_ := required "agent.appPackConfigMap is required" $agent.appPackConfigMap -}}
 {{- $_ := required "agent.packRevision is required" $agent.packRevision -}}
+{{- if not (regexMatch "^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?/[A-Za-z0-9._~/-]*$" (required "agent.portalUrl is required" $agent.portalUrl)) -}}
+{{- fail "agent.portalUrl must be an https URL with a host name and no query" -}}
+{{- end -}}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,62}$" $agent.organization) -}}
 {{- fail "agent.organization must match the installed primary organization ID" -}}
 {{- end -}}

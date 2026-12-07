@@ -21,15 +21,11 @@ It runs as the user in one of two explicit modes:
 
 ### What the real mode holds
 
-The device private key and the device session token stay inside the engine;
-the app never sees them. The app holds in memory the paired session's device
-id and expiry and, only while the isolated browser is open, the ephemeral
-proxy password. The user types that password into the browser's proxy
-prompt, so the app shows it on screen in monospaced groups of four. It has
-no copy button and never goes to the clipboard, a log, `Debug` output, the
-window title, the tray or a notification. It is dropped (zeroized) when the
-browser closes or the session ends, and is valid only for that browser. The
-app writes nothing to disk (on Windows, only its log, see below); the engine removes the browser's temporary
+The device private key, the device session token and the ephemeral proxy
+password stay inside the engine; the app never sees them. The engine answers
+the isolated browser's proxy challenge itself over the browser's private
+control pipe, so nobody types the password. The app holds in memory only the
+paired session's device id and expiry. The app writes nothing to disk (on Windows, only its log, see below); the engine removes the browser's temporary
 profile when the browser closes. Quitting the app ends the session and
 closes the isolated browser.
 

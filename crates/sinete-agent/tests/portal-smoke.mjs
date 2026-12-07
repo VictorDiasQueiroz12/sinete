@@ -589,7 +589,6 @@ edge_url_file = "${edgeUrl}"
 [edge_services]
 vault_endpoint = "https://127.0.0.1:${grpcPort}"
 [edge_services.identity]
-kek_file = "${shellFile('edge-audit-kek', randomBytes(32))}"
 ca_file = "${certificate('ca.pem')}"
 certificate_file = "${certificate('edge-rpc.pem')}"
 private_key_file = "${certificate('edge-rpc.key')}"

@@ -159,10 +159,12 @@ const PREVIOUS_RELEASE: [(i64, &str); 24] = [
 
 /// This release's migrations, in the order they must apply, all after the
 /// previous release's last one.
-const THIS_RELEASE: [i64; 6] = [
+const THIS_RELEASE: [i64; 8] = [
     20_261_206_000_001,
     20_261_206_000_008,
     20_261_206_000_010,
+    20_261_207_000_001,
+    20_261_207_000_002,
     20_261_207_200_001,
     20_261_207_200_002,
     20_261_207_200_003,
@@ -315,7 +317,8 @@ const SNAPSHOTS: [&str; 8] = [
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_users t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_oidc_links t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_sessions t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.agent_pairings t",
+    // The columns plan 0005 added to a pairing are left out, as `counts` is.
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts' - 'public_key' - 'device_name' - 'os' - 'remote_addr')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts' - 'public_key' - 'device_name' - 'os' - 'remote_addr')::text), '') FROM custody.agent_pairings t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.agent_sessions t",
     "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM public.console_webauthn_credentials t",
 ];
@@ -972,13 +975,38 @@ async fn sessions_and_the_active_policy_survive_the_upgrade(pool: PgPool) {
     tx.rollback().await.unwrap();
 }
 
+/// Records `device` of the administrator's organization as released.
+async fn released_device(world: &World, device: &str) {
+    sqlx::query(
+        "INSERT INTO custody.devices
+            (organization_id, device_id, public_key_sha256, name, os, first_paired_by,
+             released_at, released_by)
+         VALUES ($1, $2, $3, 'Fixture', 'Fixture OS', $4, clock_timestamp(), $4)",
+    )
+    .bind(world.organization)
+    .bind(device)
+    .bind(&random32()[..])
+    .bind(world.admin.user)
+    .execute(&world.owner)
+    .await
+    .unwrap();
+}
+
 /// The agent token and the pairings.
 #[sqlx::test(migrations = false)]
 async fn the_agent_token_and_the_pairings_survive_the_upgrade(pool: PgPool) {
     let world = World::new(pool).await;
     let admin_session = world.admin.session.unwrap();
 
-    // The token the previous release issued validates through the function.
+    // The token the previous release issued has no device record, so it does
+    // not validate until an administrator releases its device (plan 0005).
+    assert!(
+        agent(&world.vault, &world.agent_hash, world.agent_device)
+            .await
+            .is_none()
+    );
+    released_device(&world, world.agent_device).await;
+    // Released, it validates through the function as before.
     assert_eq!(
         agent(&world.vault, &world.agent_hash, world.agent_device).await,
         Some((admin_session, world.admin.user, world.organization, true))
@@ -1008,11 +1036,13 @@ async fn the_agent_token_and_the_pairings_survive_the_upgrade(pool: PgPool) {
         registration: &world.registration,
         issuer: ISSUER,
     };
+    let (_, _, ca) = super::device_ca::testing::fresh_ca();
     // The pending pairing is still pending: right verifier, nobody approved.
     assert!(matches!(
         pairing::redeem(
             &world.vault,
             binding,
+            &ca,
             world.pending.id,
             &world.pending.verifier
         )
@@ -1025,6 +1055,7 @@ async fn the_agent_token_and_the_pairings_survive_the_upgrade(pool: PgPool) {
         pairing::redeem(
             &world.vault,
             binding,
+            &ca,
             world.expired.id,
             &world.expired.verifier
         )
@@ -1035,28 +1066,60 @@ async fn the_agent_token_and_the_pairings_survive_the_upgrade(pool: PgPool) {
     // A wrong verifier is unknown, whatever the state.
     let wrong = SecretString::from(URL_SAFE_NO_PAD.encode(random32()));
     assert!(matches!(
-        pairing::redeem(&world.vault, binding, world.approved.id, &wrong)
+        pairing::redeem(&world.vault, binding, &ca, world.approved.id, &wrong)
             .await
             .unwrap(),
         Redeemed::Unknown
     ));
-    // The approved pairing is still approved: the Vault redeems it and the
-    // token it issues validates.
-    let Redeemed::Issued { token, expires_at } = pairing::redeem(
+    // The approved pairing carries no device key, because the previous release
+    // did not ask for one: it cannot get a certificate and is unknown.
+    assert!(matches!(
+        pairing::redeem(
+            &world.vault,
+            binding,
+            &ca,
+            world.approved.id,
+            &world.approved.verifier
+        )
+        .await
+        .unwrap(),
+        Redeemed::Unknown
+    ));
+    // Given a key, the same approved pairing is redeemed and the token it
+    // issues validates once its device is released.
+    let (_, key) = super::device_key::testing::fresh_key();
+    sqlx::query(
+        "UPDATE custody.agent_pairings
+         SET device_id = $2, public_key = $3, device_name = 'Fixture', os = 'Fixture OS'
+         WHERE id = $1",
+    )
+    .bind(world.approved.id)
+    .bind(key.id())
+    .bind(key.spki())
+    .execute(&world.owner)
+    .await
+    .unwrap();
+    let Redeemed::Issued {
+        token, expires_at, ..
+    } = pairing::redeem(
         &world.vault,
         binding,
+        &ca,
         world.approved.id,
         &world.approved.verifier,
     )
     .await
-    .unwrap() else {
+    .unwrap()
+    else {
         panic!("the approved pairing was not redeemed");
     };
     assert!(token.starts_with("sat."));
     assert!(expires_at > OffsetDateTime::now_utc().unix_timestamp());
     let issued = sha256(token.as_bytes());
+    assert!(agent(&world.vault, &issued, key.id()).await.is_none());
+    released_device(&world, key.id()).await;
     assert_eq!(
-        agent(&world.vault, &issued, "pc-approved").await,
+        agent(&world.vault, &issued, key.id()).await,
         Some((admin_session, world.admin.user, world.organization, true))
     );
     // Redeemed once: the pairing is gone.
@@ -1064,6 +1127,7 @@ async fn the_agent_token_and_the_pairings_survive_the_upgrade(pool: PgPool) {
         pairing::redeem(
             &world.vault,
             binding,
+            &ca,
             world.approved.id,
             &world.approved.verifier
         )
@@ -1072,11 +1136,17 @@ async fn the_agent_token_and_the_pairings_survive_the_upgrade(pool: PgPool) {
         Redeemed::Unknown
     ));
     // The Vault starts a new pairing on the seeded policy.
+    let (_, new_key) = super::device_key::testing::fresh_key();
     let started = pairing::start(
         &world.vault,
         &world.registration,
-        "pc-new",
-        &URL_SAFE_NO_PAD.encode(random32()),
+        pairing::NewPairing {
+            key: &new_key,
+            name: "Fixture",
+            os: "Fixture OS",
+            remote_addr: None,
+            challenge: &URL_SAFE_NO_PAD.encode(random32()),
+        },
     )
     .await
     .unwrap();

@@ -28,11 +28,12 @@
 {{- $edgeSecrets := list }}
 {{- if .Values.agent.enabled }}
 {{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultGrpcTls "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key")) }}
+{{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultDeviceCa "items" (dict "ca.crt" "agent/device-ca.crt" "ca.key" "agent/device-ca.key")) }}
+{{- $vaultSecrets = append $vaultSecrets (dict "name" $s.vaultDiscovery "items" (dict "edge-ca.crt" "agent/edge-ca.crt" "portal-ca.crt" "agent/portal-ca.crt")) }}
 {{- $consoleSecrets = append $consoleSecrets (dict "name" $s.consoleGrpcIdentity "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key")) }}
 {{- $edgeSecrets = list
     (dict "name" $s.edgeDatabase "items" (dict "url" "db/url"))
     (dict "name" $s.edgeGrpcIdentity "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key"))
-    (dict "name" $s.edgeAuditKey "items" (dict "key" "audit/key"))
     (dict "name" $s.edgeListenerTls "items" (dict "tls.crt" "listener/tls.crt" "tls.key" "listener/tls.key"))
     (dict "name" $s.edgeDeviceCa "items" (dict "ca.crt" "devices/ca.crt"))
     (dict "name" $s.edgeProxyCa "items" (dict "ca.crt" "proxy/ca.crt" "ca.key" "proxy/ca.key"))

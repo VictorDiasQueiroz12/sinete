@@ -2,6 +2,8 @@
 //! loopback, on every operating system.
 // Test helpers outside `#[test]` functions may unwrap and panic too.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
+// What only the browser test uses is unused where it is not built (Windows).
+#![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 mod common;
 
@@ -9,7 +11,7 @@ use common::{handler, login, next, open, spec, status};
 use sinete_agent::ipc::protocol::{
     ErrorCode, Event, Request as AgentRequest, Response as AgentResponse, SessionEndReason,
 };
-use sinete_agent::portal::{Portal, TOKEN_PREFIX};
+use sinete_agent::portal::TOKEN_PREFIX;
 use sinete_agent::service::{Handler, PortalHandler};
 use sinete_agent_testkit::{
     browser::Behavior,
@@ -36,7 +38,7 @@ async fn start_login_returns_the_console_code_and_reports_completion() {
     ));
     // Without a configured browser the portal cannot be opened at all.
     let (events, _) = tokio::sync::broadcast::channel(1);
-    let without_browser = PortalHandler::new(Portal::load(&lab.config).unwrap(), None, events);
+    let without_browser = PortalHandler::new(common::engine(&lab), None, events);
     assert!(matches!(
         without_browser.handle(AgentRequest::OpenPortal).await,
         AgentResponse::Error(error) if error.code == ErrorCode::Unsupported
@@ -53,7 +55,20 @@ async fn start_login_returns_the_console_code_and_reports_completion() {
     assert!(flow.expires_in_secs > 0 && flow.expires_in_secs <= 300);
     let starts = lab.console.starts();
     assert_eq!(starts.len(), 1);
-    assert_eq!(starts[0]["device_id"], DEVICE_ID);
+    // The request carries the public key and what the person compares, and
+    // not the device id: the Vault derives that from the key.
+    assert!(starts[0].get("device_id").is_none(), "{:?}", starts[0]);
+    assert!(
+        starts[0]["public_key"]
+            .as_str()
+            .is_some_and(|key| !key.is_empty())
+    );
+    assert!(
+        starts[0]["device_name"]
+            .as_str()
+            .is_some_and(|name| !name.is_empty())
+    );
+    assert_eq!(starts[0]["os"], std::env::consts::OS);
     // A second request while the pairing is pending returns the same code.
     let AgentResponse::LoginStarted(again) = handler.handle(AgentRequest::StartLogin).await else {
         panic!("expected the pending pairing code");
@@ -88,6 +103,8 @@ const REFUSALS: [Refusal; 3] = [
     Refusal::SessionInvalid,
 ];
 
+// Unix only: the fake browser reaches the control pipe through /dev/fd.
+#[cfg(unix)]
 #[tokio::test]
 async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_browser() {
     let mut spec = spec();
@@ -102,7 +119,7 @@ async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_br
     let (handler, mut received) = handler(&lab);
 
     login(&handler, &mut received).await;
-    let proxy = open(&handler).await;
+    let proxy = open(&handler, &lab.browser).await;
     let started = lab.browser.started().await;
     // The browser accepts the configured CA's key, in its own profile only.
     let pin = format!(
@@ -129,7 +146,7 @@ async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_br
     // both times and the session stays open. The challenge is the first
     // event, so the refusal before it emitted none.
     for _ in 0..2 {
-        let reply = browser_client::connect(&proxy.proxy_address, basic, &target).await;
+        let reply = browser_client::connect(&proxy.address, basic, &target).await;
         assert_eq!(reply.status_line, "HTTP/1.1 403 Forbidden");
     }
     let event = next(&mut received).await;
@@ -146,7 +163,7 @@ async fn only_the_edge_invalid_session_marker_ends_the_session_and_closes_the_br
 
     // The marked refusal ends the session: the browser is closed and its
     // profile removed before the app hears of it, and it hears once.
-    let reply = browser_client::connect(&proxy.proxy_address, basic, &target).await;
+    let reply = browser_client::connect(&proxy.address, basic, &target).await;
     assert_eq!(reply.status_line, "HTTP/1.1 403 Forbidden");
     assert_eq!(
         next(&mut received).await,

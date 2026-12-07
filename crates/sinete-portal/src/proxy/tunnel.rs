@@ -3,9 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bytes::Bytes;
 use http::{Response, StatusCode};
-use http_body_util::Full;
 use hyper::client::conn::http1::SendRequest;
 use hyper::service;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -54,9 +52,11 @@ pub(super) struct Tunnel {
     pub(super) app: Arc<Application>,
     pub(super) actor: String,
     pub(super) next_sequence: AtomicU64,
-    pub(super) upstream: tokio::sync::Mutex<Option<SendRequest<Full<Bytes>>>>,
+    pub(super) upstream: tokio::sync::Mutex<Option<SendRequest<ProxyBody>>>,
     /// The resolved client certificate, once known.
     pub(super) certificate: tokio::sync::Mutex<Option<ClientCertificate>>,
+    /// Whether the portal asks for a client certificate, once probed.
+    pub(super) asks: tokio::sync::Mutex<Option<bool>>,
     /// The vault's list, once fetched.
     pub(super) allowed: tokio::sync::Mutex<Option<Vec<AllowedCertificate>>>,
     /// The session's recording; `None` if it could not be opened.

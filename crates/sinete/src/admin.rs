@@ -11,11 +11,9 @@ use rustls_pki_types::pem::PemObject;
 use secrecy::{ExposeSecret, SecretString};
 use serde::Deserialize;
 use sinete_core::change;
-use sinete_core::crypto::LocalKekProvider;
 use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
 use sinete_db::custody_quorum::Passkeys;
 use sinete_db::{Db, DbConfig, Process, Tls};
-use zeroize::Zeroizing;
 
 /// The databases the console and the edge connect to (`[database]`).
 #[derive(Debug, Default, Deserialize)]
@@ -49,7 +47,7 @@ pub(super) struct ConsoleServices {
     private_key_file: PathBuf,
 }
 
-/// The edge's identity on the internal Vault channel and its audit key
+/// The edge's identity on the internal Vault channel
 /// (`[edge_services.identity]`).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,8 +56,6 @@ pub(super) struct ConsoleServices {
     reason = "The configuration keys explicitly request file paths"
 )]
 pub(super) struct EdgeIdentity {
-    /// File with the edge's 32-byte audit key.
-    kek_file: PathBuf,
     /// PEM CA that signed the Vault's certificate.
     ca_file: PathBuf,
     /// PEM chain of the edge's client certificate.
@@ -359,8 +355,7 @@ pub(super) async fn edge(
         &identity.private_key_file,
     )
     .await?;
-    let kek = identity.kek("edge-audit").await?;
-    let deps = sinete_portal::EdgeDeps::production(channel, db, kek, &config)?;
+    let deps = sinete_portal::EdgeDeps::production(channel, db, &config)?;
     sinete_portal::EdgeServer::serve(config, deps, super::shutdown_signal()).await?;
     Ok(())
 }
@@ -499,22 +494,6 @@ async fn channel(
         sinete_vault::client::connect_endpoint(host.trim_matches(['[', ']']), port, Arc::new(tls))
             .await?,
     )
-}
-
-impl EdgeIdentity {
-    async fn kek(&self, id: &str) -> Result<Arc<LocalKekProvider>> {
-        let secret = Zeroizing::new(
-            tokio::fs::read(&self.kek_file)
-                .await
-                .context("cannot read process KEK")?,
-        );
-        let mut key = Zeroizing::new([0_u8; 32]);
-        if key.len() != secret.len() {
-            bail!("process KEK must contain 32 bytes");
-        }
-        key.copy_from_slice(secret.as_slice());
-        Ok(Arc::new(LocalKekProvider::from_key(id, 1, &key)?))
-    }
 }
 
 #[cfg(test)]
