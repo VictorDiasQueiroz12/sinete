@@ -284,6 +284,7 @@ pub(crate) fn open_address_with(
 /// their own packages, and each returns its installer here. Without one the
 /// agent keeps native use off and says so on the page.
 #[cfg(windows)]
+#[allow(clippy::unnecessary_wraps)] // macOS has none yet, so the type is an Option
 fn native_installer() -> Option<Arc<dyn Installer>> {
     Some(Arc::new(sinete_agent::native::WindowsInstaller::new()))
 }
