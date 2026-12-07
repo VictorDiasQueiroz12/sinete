@@ -32,7 +32,19 @@ use super::envelope::KEY_LEN;
 use super::vault::certificate_fingerprint;
 use super::*;
 
-const PASSWORD: &str = "synthetic fixture password";
+/// The password of the synthetic bundle: random bytes in hex, generated once
+/// per run, so no fixed password is written in the source.
+fn password() -> &'static str {
+    static PASSWORD: OnceLock<String> = OnceLock::new();
+    PASSWORD.get_or_init(|| {
+        let mut bytes = [0_u8; 16];
+        aws_lc_rs::rand::fill(&mut bytes).unwrap();
+        bytes
+            .iter()
+            .map(|byte| char::from(b'a' + byte % 26))
+            .collect()
+    })
+}
 const KEK_ID: Uuid = Uuid::from_u128(1);
 const CONTEXT: CertificateContext = CertificateContext {
     organization_id: Uuid::from_u128(2),
@@ -66,7 +78,7 @@ fn add_identity(
 }
 
 fn write_bundle(store: &KeyStore) -> Zeroizing<Vec<u8>> {
-    Zeroizing::new(store.writer(PASSWORD).write().unwrap())
+    Zeroizing::new(store.writer(password()).write().unwrap())
 }
 
 fn bundle() -> &'static Zeroizing<Vec<u8>> {
@@ -82,12 +94,12 @@ fn bundle() -> &'static Zeroizing<Vec<u8>> {
 /// The synthetic A1 bundle and its test password.
 #[must_use]
 pub fn synthetic_pkcs12() -> (&'static [u8], &'static str) {
-    (bundle().as_slice(), PASSWORD)
+    (bundle().as_slice(), password())
 }
 
 fn import(vault: &LocalA1Vault) -> SealedA1 {
     vault
-        .import_pkcs12(CONTEXT, bundle(), &PASSWORD.into())
+        .import_pkcs12(CONTEXT, bundle(), &password().into())
         .unwrap()
 }
 
@@ -334,10 +346,10 @@ fn rejects_wrong_password_missing_mac_and_corrupt_mac() {
         ),
         (
             &missing_mac,
-            PASSWORD.into(),
+            password().into(),
             A1Error::MissingBundleIntegrity,
         ),
-        (&corrupt_mac, PASSWORD.into(), A1Error::BundleIntegrity),
+        (&corrupt_mac, password().into(), A1Error::BundleIntegrity),
     ] {
         assert_eq!(
             vault.import_pkcs12(CONTEXT, data, &password).err(),
@@ -359,14 +371,14 @@ fn legacy_pfx_import_requires_a_valid_mac() {
     ] {
         let fixture = Zeroizing::new(
             store
-                .writer(PASSWORD)
+                .writer(password())
                 .encryption_algorithm(algorithm)
                 .mac_algorithm(MacAlgorithm::HmacSha1)
                 .write()
                 .unwrap(),
         );
         let sealed = vault
-            .import_pkcs12(CONTEXT, &fixture, &PASSWORD.into())
+            .import_pkcs12(CONTEXT, &fixture, &password().into())
             .unwrap();
         assert!(!sealed.envelope.is_empty());
         assert_eq!(
@@ -392,7 +404,7 @@ fn rejects_mismatched_unsupported_and_ambiguous_private_keys() {
         add_identity(&mut store, "leaf", key, cert_key, &leaf_params());
         assert_eq!(
             vault
-                .import_pkcs12(CONTEXT, &write_bundle(&store), &PASSWORD.into())
+                .import_pkcs12(CONTEXT, &write_bundle(&store), &password().into())
                 .err(),
             Some(expected)
         );
@@ -409,7 +421,7 @@ fn rejects_mismatched_unsupported_and_ambiguous_private_keys() {
     );
     assert_eq!(
         vault
-            .import_pkcs12(CONTEXT, &write_bundle(&store), &PASSWORD.into())
+            .import_pkcs12(CONTEXT, &write_bundle(&store), &password().into())
             .err(),
         Some(A1Error::CertificateMismatch)
     );
@@ -422,7 +434,7 @@ fn rejects_mismatched_unsupported_and_ambiguous_private_keys() {
     );
     assert_eq!(
         vault
-            .import_pkcs12(CONTEXT, &write_bundle(&store), &PASSWORD.into())
+            .import_pkcs12(CONTEXT, &write_bundle(&store), &password().into())
             .err(),
         Some(A1Error::InvalidPrivateKey)
     );
@@ -448,7 +460,7 @@ fn rejects_expired_ca_and_encryption_only_certificates() {
         add_identity(&mut store, "leaf", &key, &key, &params);
         assert_eq!(
             vault
-                .import_pkcs12(CONTEXT, &write_bundle(&store), &PASSWORD.into())
+                .import_pkcs12(CONTEXT, &write_bundle(&store), &password().into())
                 .err(),
             Some(reason)
         );
