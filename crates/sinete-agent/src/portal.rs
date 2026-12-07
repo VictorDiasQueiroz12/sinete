@@ -23,38 +23,34 @@ mod config;
 mod event;
 mod pair;
 
-use std::{
-    fmt,
-    fs::OpenOptions,
-    future::Future,
-    io::{self, Write},
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
+use std::fmt;
+use std::fs::OpenOptions;
+use std::future::Future;
+use std::io::{self, Write};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::client::conn::http1;
 use hyper_util::rt::TokioIo;
-use rustls::{ClientConfig, pki_types::ServerName};
+use rustls::ClientConfig;
+use rustls::pki_types::ServerName;
 use secrecy::ExposeSecret;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::TcpStream,
-    time::{timeout, timeout_at},
-};
-use tokio_rustls::{TlsConnector, client::TlsStream};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
 use url::Url;
 use zeroize::Zeroizing;
 
-pub use self::{
-    browser::PROXY_USER,
-    config::Config,
-    event::{EventSender, PairingCode, PortalEvent, ProxyCredentials},
-    pair::{Pairing, Session, TOKEN_PREFIX},
-};
+pub use self::browser::PROXY_USER;
+pub use self::config::Config;
+pub use self::event::{EventSender, PairingCode, PortalEvent, ProxyCredentials};
+pub use self::pair::{Pairing, Session, TOKEN_PREFIX};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
@@ -266,9 +262,9 @@ impl Portal {
         events: &EventSender,
     ) -> Result<StatusCode, Error> {
         let edge = self.edge(session);
-        let result = timeout_at(
+        let result = time::timeout_at(
             session.until,
-            timeout(
+            time::timeout(
                 REQUEST_TIMEOUT,
                 get(&edge, &self.site, Arc::clone(&self.site_tls), output),
             ),
@@ -357,13 +353,13 @@ struct Edge {
 
 impl Edge {
     async fn tunnel(&self) -> Result<TlsStream<TcpStream>, Error> {
-        if self.session.until <= tokio::time::Instant::now() {
+        if self.session.until <= time::Instant::now() {
             return Err(Error::Expired);
         }
-        let connect = timeout(HANDSHAKE_TIMEOUT, self.connect())
+        let connect = time::timeout(HANDSHAKE_TIMEOUT, self.connect())
             .await
             .map_err(|_| Error::EdgeConnect)?;
-        if self.session.until <= tokio::time::Instant::now() {
+        if self.session.until <= time::Instant::now() {
             return Err(Error::Expired);
         }
         connect

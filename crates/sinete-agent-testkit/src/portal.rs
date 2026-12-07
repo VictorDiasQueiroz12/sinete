@@ -1,22 +1,21 @@
 //! A fake portal: terminates TLS for the portal host with a certificate
 //! from the portal CA and answers HTTP/1.1 with a small page.
 
-use std::{
-    convert::Infallible,
-    sync::{
-        Arc, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicU16, AtomicUsize, Ordering},
-    },
-};
+use std::convert::Infallible;
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use bytes::Bytes;
 use http_body_util::Full;
-use hyper::{Request, Response, StatusCode, body::Incoming, service::service_fn};
+use hyper::body::Incoming;
+use hyper::service;
+use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_rustls::TlsAcceptor;
 
-use crate::{pki::Pki, random};
+use crate::pki::Pki;
+use crate::random;
 
 /// What the portal saw in one request.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,7 +98,7 @@ impl FakePortal {
             return;
         };
         let portal = self.clone();
-        let service = service_fn(move |request| {
+        let service = service::service_fn(move |request| {
             let portal = portal.clone();
             async move { Ok::<_, Infallible>(portal.answer(&request)) }
         });
