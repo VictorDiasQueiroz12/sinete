@@ -1493,8 +1493,7 @@ async fn with_no_free_permit_the_machine_routes_answer_429_not_503(pool: PgPool)
 }
 
 // ---------------------------------------------------------------------------
-// Plan 0005, slice S1: the device key, the certificate, the release and the
-// portal list.
+// Plan 0005, slice S1: the device key, the certificate and the release.
 // ---------------------------------------------------------------------------
 
 const PORTALS: &str = "/agent/portals";
@@ -1541,12 +1540,6 @@ async fn device_form(
         dev(device)
     );
     form(h, app, &who.cookie, &fields).await
-}
-
-/// What the agent asks `POST /agent/portals`, for the computer `device`.
-async fn portals(h: &Harness, app: &Replica, device: &str, token: &str) -> Reply {
-    let body = json!({"device_id": dev(device), "token": token});
-    machine(h, app, PORTALS, &body).await
 }
 
 async fn device_row(h: &Harness, device: &str) -> (bool, bool) {
@@ -1865,11 +1858,6 @@ async fn revoked_device_is_refused_on_the_next_connect_and_the_next_sign(pool: P
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     assert!(agent(&h.vault, &hash, &dev("PC-1")).await.is_none());
     assert_eq!(device_row(&h, "PC-1").await, (true, true));
-    // The portal list answers the revoked device as it answers a bad token.
-    assert_eq!(
-        portals(&h, &app, "PC-1", &token).await.status,
-        StatusCode::UNAUTHORIZED
-    );
 
     // The same key cannot be confirmed again, so it never gets a new token.
     let pairing = begin_pairing(&h, &app, "PC-1").await;
@@ -1930,214 +1918,6 @@ async fn the_console_lists_waiting_and_released_computers_for_an_administrator(p
     assert_eq!(body["administrator"], json!(false));
     assert_eq!(body["waiting"], json!([]));
     assert_eq!(body["released"], json!([]));
-}
-
-/// Gives `user` an active usage rule for `application`, over a certificate
-/// that exists in the inventory.
-async fn publish_rule(h: &Harness, user: Uuid, application: &str) {
-    publish_rule_for(h, Some(user), user, application).await;
-}
-
-/// Gives the whole organization of `of` an active usage rule for `application`
-/// (`user_id` NULL, decision G10), over a certificate in the inventory.
-async fn publish_organization_rule(h: &Harness, of: Uuid, application: &str) {
-    publish_rule_for(h, None, of, application).await;
-}
-
-/// The rule's `user` is `None` for the organization's own rule; `of` names
-/// the organization through one of its users.
-async fn publish_rule_for(h: &Harness, user: Option<Uuid>, of: Uuid, application: &str) {
-    let organization: Uuid =
-        sqlx::query_scalar("SELECT organization_id FROM custody.console_users WHERE id = $1")
-            .bind(of)
-            .fetch_one(&h.pool)
-            .await
-            .unwrap();
-    let (certificate, version) = (Uuid::now_v7(), Uuid::now_v7());
-    sqlx::query(
-        "INSERT INTO custody.vault_a1_inventory
-            (id, organization_id, label, version_id, certificate_der, envelope, fingerprint)
-         VALUES ($1, $2, 'Fixture A1', $3, decode('00', 'hex'), decode('00', 'hex'), repeat('a', 64))",
-    )
-    .bind(certificate)
-    .bind(organization)
-    .bind(version)
-    .execute(&h.pool)
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO custody.a1_usage_grants
-            (organization_id, user_id, certificate_id, application_id, confirmation,
-             active, revision)
-         VALUES ($1, $2, $3, $4, 'provider_session', TRUE, 1)",
-    )
-    .bind(organization)
-    .bind(user)
-    .bind(certificate)
-    .bind(application)
-    .execute(&h.pool)
-    .await
-    .unwrap();
-}
-
-#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn portals_lists_only_applications_with_a_published_rule(pool: PgPool) {
-    let h = Harness::new(pool, true).await;
-    let app = h.replica().await;
-    let person = h.seed(&Seed::new()).await;
-    let other = h.seed(&Seed::new()).await;
-    let admin = administrator(&h).await;
-    let token = pair_unreleased(&h, &app, &person, "PC-1").await;
-    device_form(&h, &app, &admin, "release", "PC-1").await;
-    let (user, _) = user_of(&h, person.id).await;
-    let (other_user, _) = user_of(&h, other.id).await;
-
-    // Released, and no rule names the person: an empty list.
-    let reply = portals(&h, &app, "PC-1", &token).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.headers[header::CACHE_CONTROL], "no-store");
-    assert_eq!(reply.json(), json!({"released": true, "portals": []}));
-
-    // A rule for one application, and another person's rule for the other.
-    publish_rule(&h, user, "br/sefaz").await;
-    publish_rule(&h, other_user, "br/ecac").await;
-    let answer = portals(&h, &app, "PC-1", &token).await.json();
-    assert_eq!(
-        answer,
-        json!({"released": true, "portals": [
-            {"id": "br.sefaz", "name": "SEFAZ", "url": "https://www.sefaz.example.test/",
-             "authorities": [
-                "www.sefaz.example.test:443",
-                "login.sefaz.example.test:443",
-                "captcha.third.example.test:443"
-             ]}
-        ]})
-    );
-    // A rule no longer active takes the portal away.
-    sqlx::query("UPDATE custody.a1_usage_grants SET active = FALSE WHERE user_id = $1")
-        .bind(user)
-        .execute(&h.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        portals(&h, &app, "PC-1", &token).await.json(),
-        json!({"released": true, "portals": []})
-    );
-    // Reading the list writes nothing.
-    assert_eq!(device_events(&h, "console.device.released").await, 1);
-}
-
-#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn an_organization_rule_makes_the_portal_appear_in_the_list(pool: PgPool) {
-    let h = Harness::new(pool, true).await;
-    let app = h.replica().await;
-    let person = h.seed(&Seed::new()).await;
-    let admin = administrator(&h).await;
-    let token = pair_unreleased(&h, &app, &person, "PC-1").await;
-    device_form(&h, &app, &admin, "release", "PC-1").await;
-    let (user, _) = user_of(&h, person.id).await;
-    assert_eq!(
-        portals(&h, &app, "PC-1", &token).await.json(),
-        json!({"released": true, "portals": []})
-    );
-
-    // No rule names this person, only the organization's, and the portal
-    // appears; a certificate renewal keeps it there.
-    publish_organization_rule(&h, user, "br/sefaz").await;
-    let listed = portals(&h, &app, "PC-1", &token).await.json();
-    assert_eq!(listed["portals"].as_array().map(Vec::len), Some(1));
-    assert_eq!(listed["portals"][0]["id"], "br.sefaz");
-    sqlx::query("UPDATE custody.vault_a1_inventory SET version_id = gen_random_uuid()")
-        .execute(&h.pool)
-        .await
-        .unwrap();
-    assert_eq!(portals(&h, &app, "PC-1", &token).await.json(), listed);
-
-    // Withdrawn, the portal goes.
-    sqlx::query("UPDATE custody.a1_usage_grants SET active = FALSE WHERE user_id IS NULL")
-        .execute(&h.pool)
-        .await
-        .unwrap();
-    assert_eq!(
-        portals(&h, &app, "PC-1", &token).await.json(),
-        json!({"released": true, "portals": []})
-    );
-}
-
-#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn portals_of_an_unreleased_device_is_empty_and_says_so(pool: PgPool) {
-    let h = Harness::new(pool, true).await;
-    let app = h.replica().await;
-    let person = h.seed(&Seed::new()).await;
-    let token = pair_unreleased(&h, &app, &person, "PC-1").await;
-    let (user, _) = user_of(&h, person.id).await;
-    publish_rule(&h, user, "br/ecac").await;
-    let reply = portals(&h, &app, "PC-1", &token).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.json(), json!({"released": false, "portals": []}));
-}
-
-#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn portals_refuses_a_bad_token_or_another_users_device(pool: PgPool) {
-    let h = Harness::new(pool, true).await;
-    let app = h.replica().await;
-    let person = h.seed(&Seed::new()).await;
-    let other = h.seed(&Seed::new()).await;
-    let token = pair(&h, &app, &person, "PC-1").await;
-    let other_token = pair(&h, &app, &other, "PC-2").await;
-    assert_eq!(
-        portals(&h, &app, "PC-1", &token).await.status,
-        StatusCode::OK
-    );
-    let unknown = format!("sat.{}", URL_SAFE_NO_PAD.encode(random32()));
-    for (device, token) in [
-        ("PC-1", other_token.as_str()),
-        ("PC-2", token.as_str()),
-        ("PC-1", unknown.as_str()),
-        ("PC-1", "sat.short"),
-        ("PC-1", ""),
-    ] {
-        let reply = portals(&h, &app, device, token).await;
-        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{device} {token}");
-        assert!(!reply.body.contains("portals"));
-    }
-    // A device id that is not an id, a body with another field and no media
-    // type are bad requests; a browser's headers are refused.
-    let bad = json!({"device_id": "../x", "token": token});
-    assert_eq!(
-        machine(&h, &app, PORTALS, &bad).await.status,
-        StatusCode::UNAUTHORIZED
-    );
-    let extra = json!({"device_id": dev("PC-1"), "token": token, "more": 1});
-    assert_eq!(
-        machine(&h, &app, PORTALS, &extra).await.status,
-        StatusCode::BAD_REQUEST
-    );
-    let cookie = format!("{SESSION_COOKIE}={}", person.cookie);
-    let reply = app
-        .send(call(
-            "POST",
-            PORTALS,
-            Some(&h.gateway),
-            &[
-                ("content-type", "application/json"),
-                ("cookie", cookie.as_str()),
-            ],
-            &json!({"device_id": dev("PC-1"), "token": token}).to_string(),
-        ))
-        .await;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
-    // Only the gateway is served.
-    let reply = app
-        .send(call(
-            "POST",
-            PORTALS,
-            Some(&h.console),
-            &[("content-type", "application/json")],
-            &json!({"device_id": dev("PC-1"), "token": token}).to_string(),
-        ))
-        .await;
-    assert_eq!(reply.status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
@@ -2282,7 +2062,7 @@ async fn machine_from(h: &Harness, app: &Replica, path: &str, address: &str) -> 
 async fn one_address_spending_a_machine_budget_does_not_block_another(pool: PgPool) {
     let h = Harness::new(pool, true).await;
     let app = h.replica().await;
-    for path in [START, TOKEN, PORTALS] {
+    for path in [START, TOKEN] {
         for _ in 0..120 {
             let reply = machine_from(&h, &app, path, "203.0.113.1").await;
             assert_ne!(reply.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
@@ -2383,40 +2163,66 @@ async fn anonymous_form_traffic_cannot_exhaust_a_sessions_budget(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn the_portal_list_has_a_budget_per_device(pool: PgPool) {
+async fn vault_has_no_agent_portals_route(pool: PgPool) {
     let h = Harness::new(pool, true).await;
     let app = h.replica().await;
     let person = h.seed(&Seed::new()).await;
-    let first = pair(&h, &app, &person, "PC-1").await;
-    let second = pair(&h, &app, &person, "PC-2").await;
-
-    // Each request names a different address, so only the device's budget runs
-    // out; a wrong token never reaches it.
-    let ask = |device: &str, token: &str, address: String| {
-        let body = json!({"device_id": dev(device), "token": token});
-        app.send(call(
-            "POST",
-            PORTALS,
+    let token = pair(&h, &app, &person, "PC-1").await;
+    let body = json!({"device_id": dev("PC-1"), "token": token}).to_string();
+    let cookie = format!("{SESSION_COOKIE}={}", person.cookie);
+    // No peer, a cookie, or any media type changes the answer: nothing is
+    // mounted there, so nothing checks the token and nothing lists a portal.
+    for (peer, headers) in [
+        (Some(&h.gateway), vec![("content-type", "application/json")]),
+        (Some(&h.console), vec![("content-type", "application/json")]),
+        (None, vec![("content-type", "application/json")]),
+        (
             Some(&h.gateway),
-            &[
+            vec![
                 ("content-type", "application/json"),
-                ("x-sinete-client-address", address.as_str()),
+                ("cookie", cookie.as_str()),
             ],
-            &body.to_string(),
-        ))
-    };
-    for index in 0..120 {
-        let reply = ask("PC-1", &first, format!("198.51.100.{index}")).await;
-        assert_eq!(reply.status, StatusCode::OK, "{index}");
+        ),
+        (Some(&h.gateway), vec![]),
+    ] {
+        let reply = app.send(call("POST", PORTALS, peer, &headers, &body)).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+        assert!(!reply.body.contains("portals"));
     }
-    let reply = ask("PC-1", &first, "198.51.100.200".to_owned()).await;
-    assert_eq!(reply.status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(reply.headers[header::RETRY_AFTER], "60");
-    // Another device is not affected, and a wrong token still answers 401.
-    let reply = ask("PC-2", &second, "198.51.100.201".to_owned()).await;
-    assert_eq!(reply.status, StatusCode::OK);
-    let reply = ask("PC-2", &first, "198.51.100.202".to_owned()).await;
-    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn the_machine_routes_refuse_a_cookie_and_every_peer_but_the_gateway(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let cookie = format!("{SESSION_COOKIE}={}", person.cookie);
+    for path in [START, TOKEN] {
+        let reply = app
+            .send(call(
+                "POST",
+                path,
+                Some(&h.gateway),
+                &[
+                    ("content-type", "application/json"),
+                    ("cookie", cookie.as_str()),
+                ],
+                "{}",
+            ))
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path}");
+        // Only the gateway is served.
+        let reply = app
+            .send(call(
+                "POST",
+                path,
+                Some(&h.console),
+                &[("content-type", "application/json")],
+                "{}",
+            ))
+            .await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{path}");
+    }
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]

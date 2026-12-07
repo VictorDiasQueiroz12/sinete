@@ -15,7 +15,8 @@ use uuid::Uuid;
 
 use super::shared::{self, Failure, unavailable};
 use crate::login::device_key::{self, DeviceKey, PROOF_SIGNATURE_LEN};
-use crate::login::pairing::{self, TOKEN_PREFIX};
+use crate::login::pairing;
+use crate::login::portals;
 
 /// How far a proof's timestamp may be from the Vault's clock, either way.
 const PROOF_SKEW_SECONDS: u64 = 60;
@@ -47,9 +48,7 @@ pub(in crate::custody) struct Proof<'a> {
     pub(in crate::custody) signature: &'a str,
 }
 
-#[derive(sqlx::FromRow)]
 pub(super) struct Session {
-    #[sqlx(rename = "session_id")]
     pub(super) id: Uuid,
     pub(super) organization_id: Uuid,
     pub(super) user_id: Uuid,
@@ -61,16 +60,6 @@ pub(super) enum Access {
     NotReleased,
 }
 
-/// The shape of a token: the `sat.` prefix and 43 characters of base64url.
-fn well_formed_token(token: &str) -> bool {
-    token.strip_prefix(TOKEN_PREFIX).is_some_and(|rest| {
-        rest.len() == 43
-            && rest
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-    })
-}
-
 /// Checks the session and the proof, in this order of cost, and spends the
 /// proof's nonce. Every failure is [`Failure::Unauthorized`]. A device nobody
 /// released yet still proves itself, so the list can tell it apart.
@@ -79,7 +68,7 @@ pub(super) async fn authenticate(
     proof: &Proof<'_>,
     fields: &[&[u8]],
 ) -> Result<Access, Failure> {
-    if !well_formed_token(proof.token)
+    if !portals::well_formed(proof.token)
         || !pairing::valid_device_id(proof.device_id)
         || proof.timestamp.abs_diff(shared::now_seconds()) > PROOF_SKEW_SECONDS
     {
@@ -137,53 +126,22 @@ pub(super) async fn authenticate(
         return Err(Failure::Unauthorized);
     }
 
-    let session: Option<Session> = sqlx::query_as(
-        "SELECT session_id, organization_id, user_id, use_confirmed_until
-         FROM custody.agent_session($1, $2)",
-    )
-    .bind(hash.as_ref())
-    .bind(proof.device_id)
-    .fetch_optional(&mut **tx)
-    .await
-    .map_err(unavailable)?;
-    if let Some(session) = session {
-        return if session.organization_id == organization {
-            Ok(Access::Released(session))
-        } else {
-            Err(Failure::Unauthorized)
-        };
-    }
-    // Ask why only to tell a device nobody released from every other reason.
-    let refusal: Option<String> =
-        sqlx::query_scalar("SELECT custody.agent_session_refusal($1, $2)")
-            .bind(hash.as_ref())
-            .bind(proof.device_id)
-            .fetch_one(&mut **tx)
-            .await
-            .map_err(unavailable)?;
-    if refusal.as_deref() == Some("device_not_released") {
-        Ok(Access::NotReleased)
-    } else {
-        Err(Failure::Unauthorized)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_token_is_the_prefix_and_43_url_safe_characters() {
-        let body = "A".repeat(43);
-        assert!(well_formed_token(&format!("sat.{body}")));
-        for bad in [
-            String::new(),
-            body.clone(),
-            format!("sat.{}", &body[..42]),
-            format!("sat.{body}A"),
-            format!("sat.{}=", &body[..42]),
-        ] {
-            assert!(!well_formed_token(&bad), "{bad}");
-        }
+    match portals::access(tx, proof.token, proof.device_id)
+        .await
+        .map_err(unavailable)?
+    {
+        portals::Access::Released {
+            user,
+            organization: session_organization,
+            session,
+            use_confirmed_until,
+        } if session_organization == organization => Ok(Access::Released(Session {
+            id: session,
+            organization_id: organization,
+            user_id: user,
+            use_confirmed_until,
+        })),
+        portals::Access::NotReleased => Ok(Access::NotReleased),
+        _ => Err(Failure::Unauthorized),
     }
 }

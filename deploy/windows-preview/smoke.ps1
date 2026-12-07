@@ -139,18 +139,18 @@ try {
 
     # 2. An address that does not exist is refused with the fixed message.
     $missing = Join-Path $work 'no-such-folder'
-    $stderrFile = Join-Path $work 'portal.stderr.txt'
-    $portal = Start-Process -FilePath $agent -ArgumentList 'portal', '--sinete', 'no-such-sinete.invalid', '--data-dir', "`"$missing`"" `
-        -Wait -PassThru -NoNewWindow -RedirectStandardError $stderrFile -RedirectStandardOutput (Join-Path $work 'portal.stdout.txt')
+    $stderrFile = Join-Path $work 'pair.stderr.txt'
+    $pair = Start-Process -FilePath $agent -ArgumentList 'pair', '--sinete', 'no-such-sinete.invalid', '--data-dir', "`"$missing`"" `
+        -Wait -PassThru -NoNewWindow -RedirectStandardError $stderrFile -RedirectStandardOutput (Join-Path $work 'pair.stdout.txt')
     # The agent logs its error line through tracing, which writes to stdout.
-    $stdoutFile = Join-Path $work 'portal.stdout.txt'
+    $stdoutFile = Join-Path $work 'pair.stdout.txt'
     $stderr = "$(Get-Content -Raw -LiteralPath $stdoutFile)$(Get-Content -Raw -LiteralPath $stderrFile)".Trim()
-    Write-Host "sinete-agent.exe portal --sinete <no such address>: exit $($portal.ExitCode), output '$stderr'"
-    if ($portal.ExitCode -eq 0) {
-        throw 'The portal command succeeded for an address that does not exist.'
+    Write-Host "sinete-agent.exe pair --sinete <no such address>: exit $($pair.ExitCode), output '$stderr'"
+    if ($pair.ExitCode -eq 0) {
+        throw 'The pair command succeeded for an address that does not exist.'
     }
     if ($stderr -notmatch 'no connection to Sinete') {
-        throw 'The portal command did not print the fixed connection message.'
+        throw 'The pair command did not print the fixed connection message.'
     }
 
     # 3. The app, in demo mode and in real mode with an empty data folder.

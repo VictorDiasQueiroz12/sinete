@@ -32,7 +32,7 @@ a cross-site `Sec-Fetch-Site`. The gateway never forwards `Cookie` and answers
 `Origin`, `Sec-Fetch-Site` and `Accept` (so the Vault can refuse a browser-
 originated call), hides `Set-Cookie`, accepts JSON only and bodies up to 3 KiB.
 Agents in the field keep the same URLs and need no change. The same location
-serves `POST /agent/portals` and the native routes of plan 0006,
+serves the native routes of plan 0006,
 `POST /agent/native/certificates` and `POST /agent/native/sign`.
 
 All of these routes go to the Vault unconditionally; the Console has no handler

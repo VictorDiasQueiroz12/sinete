@@ -3,7 +3,7 @@
 //!
 //! The live mode reuses the home header and the login screen, and shows one
 //! status page instead of the tabs: the setup error, the pairing prompt, or
-//! the session with the portal and the identity confirmation. The live
+//! the paired session. The live
 //! agent has no usage, notices or pause, so those tabs and the footer are
 //! not shown.
 //!
@@ -19,9 +19,8 @@ use iced::{Alignment, Color, Element, Font, Length, Padding};
 use sinete_agent::ipc::protocol::{
     AccessPath, CertificateKind, CertificateSummary, NoticeLevel, PickRequest, UsageEntry, UserInfo,
 };
-use sinete_agent::portal::Availability;
 
-use crate::app::{App, Connection, Login, Message, PortalView, Screen};
+use crate::app::{App, Connection, Login, Message, Screen};
 use crate::clock;
 use crate::fonts::{BOLD, MONO, REGULAR, SEMIBOLD};
 use crate::mark::{self, Glyph, Surface};
@@ -204,14 +203,13 @@ impl App {
 
     fn pill(&self, s: &'static Strings) -> (&'static str, theme::DarkPill) {
         if self.is_live() {
-            return match (&self.setup, &self.session, &self.portal) {
-                (Some(error), _, _) if error.asks_address() => {
+            return match (&self.setup, &self.session) {
+                (Some(error), _) if error.asks_address() => {
                     (s.pill_unpaired, theme::PILL_WARN_ON_INK)
                 }
-                (Some(_), _, _) => (s.pill_setup, theme::PILL_BAD_ON_INK),
-                (None, None, _) => (s.pill_unpaired, theme::PILL_WARN_ON_INK),
-                (None, Some(_), PortalView::Open) => (s.pill_portal_open, theme::PILL_OK_ON_INK),
-                (None, Some(_), _) => (s.pill_paired, theme::PILL_OK_ON_INK),
+                (Some(_), _) => (s.pill_setup, theme::PILL_BAD_ON_INK),
+                (None, None) => (s.pill_unpaired, theme::PILL_WARN_ON_INK),
+                (None, Some(_)) => (s.pill_paired, theme::PILL_OK_ON_INK),
             };
         }
         match (self.connection, &self.status) {
@@ -645,11 +643,6 @@ impl App {
                 .width(Length::Fill)
                 .style(theme::card),
             );
-            // The confirmation comes first: the portal waits for it.
-            if self.assurance.is_some() {
-                content = content.push(view_assurance(s));
-            }
-            content = content.push(self.view_portal(s));
         } else {
             content = content.push(self.view_pair(s));
         }
@@ -744,11 +737,7 @@ impl App {
 
     fn view_pair(&self, s: &'static Strings) -> El<'_> {
         let mut card = column![].spacing(12);
-        let notice = if self.security_changed {
-            Some(s.ended_security)
-        } else {
-            self.ended_text()
-        };
+        let notice = self.ended_text();
         if let Some(notice) = notice {
             card = card.push(
                 container(label(notice, 13.0, SEMIBOLD, theme::WARNING.0))
@@ -779,70 +768,6 @@ impl App {
             .width(Length::Fill)
             .style(theme::card)
             .into()
-    }
-
-    fn view_portal(&self, s: &'static Strings) -> El<'_> {
-        let mut card = column![label(s.portal_title, 14.0, SEMIBOLD, theme::INK)].spacing(12);
-        match &self.portal {
-            PortalView::Closed => {
-                if let Some(ended) = self.ended_text() {
-                    card = card.push(label(ended, 13.0, REGULAR, theme::MUTED));
-                }
-                card = self.view_available(s, card);
-            }
-            PortalView::Opening => {
-                card = card.push(label(s.portal_opening, 13.0, REGULAR, theme::MUTED));
-            }
-            // Nothing to type: the engine answers the proxy itself.
-            PortalView::Open => {}
-        }
-        container(card)
-            .padding(16)
-            .width(Length::Fill)
-            .style(theme::card)
-            .into()
-    }
-
-    /// What the paired computer can do now, from what the Sinete offers this
-    /// person: wait, open the only portal, or pick one.
-    fn view_available<'a>(
-        &'a self,
-        s: &'static Strings,
-        card: Column<'a, Message>,
-    ) -> Column<'a, Message> {
-        let open = |enabled: bool| {
-            button(button_label(s.portal_open, 14.0))
-                .width(Length::Fill)
-                .padding([12, 16])
-                .style(theme::primary)
-                .on_press_maybe(enabled.then_some(Message::OpenPortal))
-        };
-        let (title, body) = self.availability_text();
-        let mut card = card.push(label(title, 13.0, SEMIBOLD, theme::INK));
-        if let Some(body) = body {
-            card = card.push(label(body, 13.0, REGULAR, theme::TEXT_SOFT));
-        }
-        match &self.availability {
-            // The answer has not come yet, or nothing is released: the
-            // button is there but cannot be pressed.
-            None | Some(Availability::NotReleased | Availability::NoPortals) => {
-                card.push(open(self.can_open_portal()))
-            }
-            Some(Availability::Portals(portals)) if portals.len() == 1 => {
-                card.push(open(self.can_open_portal()))
-            }
-            Some(Availability::Portals(portals)) => portals.iter().fold(card, |card, portal| {
-                card.push(
-                    button(button_label(portal.name(), 14.0))
-                        .width(Length::Fill)
-                        .padding([12, 16])
-                        .style(theme::primary)
-                        .on_press(Message::ChoosePortal(portal.id().to_owned())),
-                )
-            }),
-            // The app already went back to pairing.
-            Some(Availability::SecurityChanged) => card,
-        }
     }
 
     // ----- login ----------------------------------------------------------
@@ -1136,37 +1061,6 @@ impl App {
         .on_press(pick)
         .into()
     }
-}
-
-/// A certificate rule asks for recent MFA: the confirmation page opens in
-/// the user's usual browser.
-fn view_assurance(s: &'static Strings) -> El<'static> {
-    container(
-        column![
-            label(s.assurance_title, 14.0, SEMIBOLD, theme::WARNING.0),
-            label(s.assurance_body, 13.0, REGULAR, theme::WARNING.0),
-            button(
-                container(
-                    row![
-                        text(s.assurance_open).size(14).font(SEMIBOLD),
-                        mark::icon(Glyph::External, 16.0, Color::WHITE),
-                    ]
-                    .spacing(8)
-                    .align_y(Alignment::Center),
-                )
-                .center_x(Length::Fill),
-            )
-            .width(Length::Fill)
-            .padding([12, 16])
-            .style(theme::primary)
-            .on_press(Message::ConfirmIdentity),
-        ]
-        .spacing(10),
-    )
-    .padding(16)
-    .width(Length::Fill)
-    .style(theme::banner(theme::WARNING))
-    .into()
 }
 
 fn view_picker_header<'a>(s: &'static Strings, pick: &'a PickRequest) -> El<'a> {

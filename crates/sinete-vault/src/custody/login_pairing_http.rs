@@ -49,7 +49,6 @@ use crate::login::devices;
 use crate::login::oidc::{OidcClient, Origin};
 use crate::login::pages;
 use crate::login::pairing::{self, Binding, Browser, NewPairing, PairingError, Redeemed};
-use crate::login::portals::{self, Access};
 use crate::login::session::{self, CookieKind};
 
 /// The signed-in browser's page and the path its forms post to.
@@ -58,8 +57,6 @@ pub(super) const DEVICES_PATH: &str = "/devices";
 pub(super) const START_PATH: &str = "/agent/pair/start";
 /// Machine endpoint for one-time challenge redemption.
 pub(super) const TOKEN_PATH: &str = "/agent/pair/token";
-/// Machine endpoint for the portals a device may open.
-pub(super) const PORTALS_PATH: &str = "/agent/portals";
 /// Machine endpoint for the certificates a person may use natively on a device.
 pub(super) const NATIVE_CERTIFICATES_PATH: &str = "/agent/native/certificates";
 /// Machine endpoint for one native signature.
@@ -82,8 +79,6 @@ const MAX_TEXT_CHARS: usize = 128;
 /// Largest body of a native request: the gateway's limit for machine routes.
 /// A signature request is a token, a proof, a digest and the program claim.
 const MAX_NATIVE_BODY: usize = 3 * 1024;
-/// Largest portal list the Vault answers with, the agent's limit.
-const MAX_PORTALS_BODY: usize = 16 * 1024;
 /// How long an agent may keep the discovery document.
 const DISCOVERY_CACHE: &str = "max-age=300";
 /// Largest body of the internal devices endpoint.
@@ -105,14 +100,12 @@ const FORM_CONTENT_POLICY: &str = concat!(
 /// - the page's form is keyed by the session once the session resolves, so an
 ///   administrator's release and revoke have a budget that anonymous traffic
 ///   cannot spend; a request with no live session spends the budget of its
-///   address instead;
-/// - the portal list also has a budget per device, spent after the token check.
+///   address instead.
 ///
 /// Every map tracks a bounded number of keys (see [`KeyedBudget`]).
 pub(super) struct Budgets {
     start: Mutex<KeyedBudget>,
     token: Mutex<KeyedBudget>,
-    portals: Mutex<KeyedBudget>,
     /// The native certificate list, per address.
     native_list: Mutex<KeyedBudget>,
     /// Native signatures, per address.
@@ -121,7 +114,7 @@ pub(super) struct Budgets {
     browser: Mutex<KeyedBudget>,
     /// The form, per live session.
     session: Mutex<KeyedBudget>,
-    /// The portal list, per device.
+    /// The native routes, per device, spent after the proof checked out.
     device: Mutex<KeyedBudget>,
 }
 
@@ -136,7 +129,6 @@ impl Budgets {
         Self {
             start: Mutex::new(KeyedBudget::new()),
             token: Mutex::new(KeyedBudget::new()),
-            portals: Mutex::new(KeyedBudget::new()),
             native_list: Mutex::new(KeyedBudget::new()),
             native_sign: Mutex::new(KeyedBudget::new()),
             browser: Mutex::new(KeyedBudget::new()),
@@ -151,7 +143,6 @@ impl Budgets {
         let budget = match path {
             START_PATH => &self.start,
             TOKEN_PATH => &self.token,
-            PORTALS_PATH => &self.portals,
             NATIVE_CERTIFICATES_PATH => &self.native_list,
             NATIVE_SIGN_PATH => &self.native_sign,
             DEVICES_PATH => &self.browser,
@@ -166,8 +157,8 @@ impl Budgets {
         take(&self.session, hash)
     }
 
-    /// Takes one request from the portal list's budget of `device`, a device
-    /// whose token was just checked.
+    /// Takes one request from the native routes' budget of `device`, a device
+    /// whose proof was just checked.
     pub(super) fn allows_device(&self, device: &str) -> bool {
         take(&self.device, device.as_bytes())
     }
@@ -182,7 +173,6 @@ pub(super) fn routes(state: &Arc<Custody>) -> Router<Arc<Custody>> {
     let machine = Router::new()
         .route(START_PATH, post(start))
         .route(TOKEN_PATH, post(token))
-        .route(PORTALS_PATH, post(portal_list))
         .route(NATIVE_CERTIFICATES_PATH, post(native_certificates))
         .route(NATIVE_SIGN_PATH, post(native_sign))
         .route_layer(middleware::from_fn_with_state(
@@ -611,89 +601,6 @@ async fn token(State(state): State<Arc<Custody>>, request: Request) -> Result<Re
             },
         ),
     })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PortalsRequest {
-    device_id: String,
-    token: SecretString,
-}
-
-#[derive(Serialize)]
-struct PortalEntry {
-    id: String,
-    name: String,
-    url: String,
-    authorities: Vec<String>,
-}
-
-#[derive(Serialize)]
-struct PortalsBody {
-    released: bool,
-    portals: Vec<PortalEntry>,
-}
-
-/// `POST /agent/portals`: the portals the person behind a session may open from
-/// this device. Read-only: nothing is written and no event is recorded.
-/// `released` is `false`, with no portals, until an administrator releases the
-/// device. An unknown, expired or revoked token, another device's token and a
-/// revoked device all answer `401`, with no reason.
-async fn portal_list(
-    State(state): State<Arc<Custody>>,
-    request: Request,
-) -> Result<Response, Refusal> {
-    use secrecy::ExposeSecret as _;
-    let (parts, body) = request.into_parts();
-    provider(&state)?;
-    let agent = state.agent.as_ref().ok_or(Refusal::Unavailable)?;
-    let request: PortalsRequest = read_json(&parts.headers, body).await?;
-    let mut tx = state.db.begin().await?;
-    let access =
-        portals::access(&mut tx, request.token.expose_secret(), &request.device_id).await?;
-    let answer = match access {
-        Access::Invalid => {
-            tx.commit().await?;
-            return Err(Refusal::Unauthorized);
-        }
-        // A token that checks out spends its device's own budget, so one
-        // device's polling does not use up what other devices of the address
-        // have; the address budget was spent before the check.
-        Access::NotReleased | Access::Released { .. }
-            if !login_http::login_state(&state)
-                .is_some_and(|login| login.pairing().allows_device(&request.device_id)) =>
-        {
-            tx.commit().await?;
-            return Err(Refusal::TooManyRequests);
-        }
-        Access::NotReleased => PortalsBody {
-            released: false,
-            portals: Vec::new(),
-        },
-        Access::Released { user, organization } => {
-            let mut listed = portals::allowed(&mut tx, organization, user, &agent.portals).await?;
-            let mut body = PortalsBody {
-                released: true,
-                portals: Vec::new(),
-            };
-            for portal in listed.drain(..) {
-                body.portals.push(PortalEntry {
-                    id: portal.id,
-                    name: portal.name,
-                    url: portal.url,
-                    authorities: portal.authorities,
-                });
-                // The agent refuses a larger answer: leave the rest out.
-                if !serde_json::to_vec(&body).is_ok_and(|bytes| bytes.len() <= MAX_PORTALS_BODY) {
-                    body.portals.pop();
-                    break;
-                }
-            }
-            body
-        }
-    };
-    tx.commit().await?;
-    Ok(login_http::json_response(StatusCode::OK, &answer))
 }
 
 /// What the agent sends to prove a native request: the bearer session, the
@@ -1331,22 +1238,18 @@ mod tests {
     }
 
     #[test]
-    fn a_budget_is_per_client_session_and_device() {
+    fn a_budget_is_per_client_and_session() {
         let budgets = Budgets::new();
         for _ in 0..120 {
             assert!(budgets.allows(START_PATH, Some("203.0.113.1")));
             assert!(budgets.allows_session(b"session one"));
-            assert!(budgets.allows_device("device-one"));
         }
         assert!(!budgets.allows(START_PATH, Some("203.0.113.1")));
         assert!(!budgets.allows_session(b"session one"));
-        assert!(!budgets.allows_device("device-one"));
-        // Another address, session and device are untouched, and so is the
-        // budget of requests that name no address.
+        // Another address and session are untouched, and so is the budget of
+        // requests that name no address.
         assert!(budgets.allows(START_PATH, Some("203.0.113.2")));
         assert!(budgets.allows(START_PATH, None));
         assert!(budgets.allows_session(b"session two"));
-        assert!(budgets.allows_device("device-two"));
-        assert!(budgets.allows(PORTALS_PATH, Some("203.0.113.1")));
     }
 }

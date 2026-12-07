@@ -3,20 +3,17 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use url::Url;
 
-use super::PortalInfo;
-
 /// Where the engine reports [`PortalEvent`]s. Unbounded so that the engine
 /// never waits for, nor drops an event because of, a slow consumer; a
 /// dropped receiver only discards the events. Every operation reports a
-/// handful of events, plus one per refused tunnel in browser mode.
+/// handful of events.
 pub type EventSender = mpsc::UnboundedSender<PortalEvent>;
 
-/// Something the user may have to see while a portal operation runs.
+/// Something the user may have to see while the device flow runs.
 ///
 /// Each operation also returns how it ended; the events that repeat that
 /// outcome exist so that a consumer that only watches the channel sees it.
-/// No event carries the proxy password: the agent answers the proxy's
-/// challenge itself, over the browser's control channel.
+/// No event carries the session token or any key.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum PortalEvent {
@@ -32,41 +29,16 @@ pub enum PortalEvent {
     },
     /// The device session reached its expiry.
     SessionExpired,
-    /// The Edge marked a refused tunnel as an invalid device session: it no
-    /// longer accepts this session (the Edge does not say why). The user
-    /// pairs the device again; retrying with the same session fails.
+    /// The Sinete no longer accepts this session (it does not say why). The
+    /// user pairs the device again; retrying with the same session fails.
     SessionInvalid,
-    /// A certificate rule asks for recent identity confirmation: the user
-    /// opens this page in their usual browser, then retries the portal.
-    AssuranceRequired {
-        /// The Console's confirmation page.
-        confirmation_uri: Url,
-    },
-    /// The Edge knows this computer, but an administrator has not released
-    /// it: nothing can be opened on it yet. The person asks an
-    /// administrator; the agent checks again by itself.
+    /// An administrator has not released this computer: nothing can be
+    /// used on it yet. The person asks an administrator.
     DeviceNotReleased,
-    /// This computer is released, but no portal is available for this
-    /// person yet.
-    NoPortals,
-    /// The portals this person may open on this computer. One means the
-    /// app opens it at once; several mean the person picks.
-    Portals(Vec<PortalInfo>),
     /// The Sinete's certificates no longer match what this computer stored
     /// when it was paired. The stored settings were dropped; the person
     /// pairs again, which fetches them anew.
     SecurityChanged,
-    /// The Edge refused a tunnel with this HTTP status.
-    Denied {
-        /// HTTP status of the refusal.
-        status: u16,
-    },
-    /// The isolated browser was started behind the loopback proxy and its
-    /// control channel is being set up. Nothing is typed: the agent
-    /// answers the proxy's password challenge itself.
-    BrowserStarted,
-    /// The isolated browser exited or was closed.
-    BrowserClosed,
 }
 
 /// What the user needs to approve a pairing. The code is compared by the
@@ -124,7 +96,7 @@ mod tests {
             PortalEvent::PairingCode(PairingCode {
                 device_name: "Ana's Mac".into(),
                 user_code: "ABCDE-FGHJK".into(),
-                verification_uri: uri.clone(),
+                verification_uri: uri,
             }),
             PortalEvent::PairingExpired,
             PortalEvent::SessionOpened {
@@ -132,16 +104,8 @@ mod tests {
             },
             PortalEvent::SessionExpired,
             PortalEvent::SessionInvalid,
-            PortalEvent::AssuranceRequired {
-                confirmation_uri: uri,
-            },
             PortalEvent::DeviceNotReleased,
-            PortalEvent::NoPortals,
-            PortalEvent::Portals(Vec::new()),
             PortalEvent::SecurityChanged,
-            PortalEvent::Denied { status: 403 },
-            PortalEvent::BrowserStarted,
-            PortalEvent::BrowserClosed,
         ];
         for event in &events {
             let shown = format!("{event:?} {event:#?}");

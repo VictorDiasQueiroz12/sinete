@@ -27,7 +27,7 @@ env:
   SQLX_OFFLINE: "true"
   # The server crates are the workspace `default-members`; the PC-side crates
   # are built by the `pc-*` jobs below.
-  PC_CRATES: -p sinete-agent -p sinete-agent-ui -p sinete-agent-testkit -p sinete-agent-fake-browser -p sinete-ksp -p sinete-pkcs11
+  PC_CRATES: -p sinete-agent -p sinete-agent-ui -p sinete-agent-testkit -p sinete-ksp -p sinete-pkcs11
 
 jobs:
   fmt:
@@ -356,18 +356,10 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # PC_CRATES is a fixed list of `-p` flags and is split on purpose.
       - run: cargo clippy --locked $PC_CRATES --all-targets -- -D warnings
-      - name: Installed browsers
-        run: |
-          ls -l /usr/bin/google-chrome* /usr/bin/chromium* /usr/bin/microsoft-edge* || true
-          google-chrome --version || true
-      # The real-browser tests have their own step, with their output shown.
-      - run: cargo test --locked $PC_CRATES -- --skip real_chrome_ --skip real_edge_
-      - name: Real Chrome through the agent's proxy
-        run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
+      - run: cargo test --locked $PC_CRATES
       - run: cargo doc --locked --no-deps $PC_CRATES
 
-  # The browser's control pipe (descriptors 3 and 4 behind /bin/sh) on the
-  # first target system, with the fake browser and a real Chrome. The
+  # The agent engine and its local protocol on the first target system. The
   # system libraries of the desktop app are not needed for these tests.
   pc-macos:
     name: pc (macos)
@@ -384,14 +376,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Installed Chrome
-        run: |
-          ls -l "/Applications/Google Chrome.app/Contents/MacOS/" || true
-          "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --version || true
-      - name: Browser mode with the fake browser
-        run: cargo test --locked -p sinete-agent --test browser_mode --test portal_handler
-      - name: Real Chrome through the agent's proxy
-        run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
+      - run: cargo test --locked -p sinete-agent --test cli --test onboarding
 
   pc-windows:
     name: pc (windows)
@@ -412,30 +397,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --locked $PC_CRATES --all-targets -- -D warnings
-      - name: Installed Chrome and Edge
-        shell: pwsh
-        run: |
-          $places = @(
-            "$env:ProgramFiles\Google\Chrome\Application\chrome.exe",
-            "${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe",
-            "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe",
-            "$env:ProgramFiles\Microsoft\Edge\Application\msedge.exe",
-            "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
-          )
-          foreach ($place in $places) {
-            if (Test-Path -LiteralPath $place) {
-              "{0}  {1}" -f $place, (Get-Item -LiteralPath $place).VersionInfo.ProductVersion
-            } else {
-              "{0}  not installed" -f $place
-            }
-          }
-      # The real-browser tests have their own step, with their output shown.
-      - run: cargo test --locked $PC_CRATES -- --skip real_chrome_ --skip real_edge_
-      - name: Real Chrome and Edge through the agent's proxy
-        run: cargo test --locked -p sinete-agent --test real_browser -- --nocapture --test-threads=1
+      - run: cargo test --locked $PC_CRATES
       # The release ZIP ships the build without the tray: lint and test it too.
       - run: cargo clippy --locked -p sinete-agent -p sinete-agent-ui --all-targets --no-default-features -- -D warnings
-      - run: cargo test --locked -p sinete-agent -p sinete-agent-ui --no-default-features -- --skip real_chrome_ --skip real_edge_
+      - run: cargo test --locked -p sinete-agent -p sinete-agent-ui --no-default-features
       # The KSP and PKCS#11 modules ship as DLLs; make sure they link.
       - run: cargo build --locked --release -p sinete-ksp -p sinete-pkcs11
 

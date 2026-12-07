@@ -1,6 +1,6 @@
 [package]
 name = "sinete-agent"
-description = "Sinete agent service for the user's PC: local proxy, TPM device key and token relay"
+description = "Sinete agent service for the user's PC: pairing, device key and session"
 license = "Apache-2.0"
 version.workspace = true
 edition.workspace = true
@@ -21,17 +21,12 @@ tracing-subscriber.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "signal", "time", "process"] }
 aws-lc-rs.workspace = true
 base64.workspace = true
-bytes.workspace = true
 clap.workspace = true
 http.workspace = true
-http-body-util.workspace = true
-hyper = { workspace = true, features = ["client", "server", "http1"] }
-hyper-util = { workspace = true, features = ["tokio"] }
 reqwest = { workspace = true, features = ["rustls", "json"] }
 rustls.workspace = true
 rustls-pki-types.workspace = true
 secrecy = { workspace = true, features = ["serde"] }
-tokio-rustls.workspace = true
 url.workspace = true
 uuid.workspace = true
 x509-cert.workspace = true

@@ -10,9 +10,8 @@
 //! understood. The frames carry no version: both ends ship in the same
 //! archive and speak one current shape.
 //!
-//! The device session token, the device key and the ephemeral password of
-//! the local portal proxy never leave the service (the service answers the
-//! proxy's challenge itself). The device-flow user code shown during login
+//! The device session token and the device key never leave the service.
+//! The device-flow user code shown during login
 //! is meant to be read by the user and is not a credential on its own.
 
 use serde::{Deserialize, Serialize};
@@ -104,14 +103,20 @@ pub enum Request {
     ListNotices,
     /// What this user did with certificates recently.
     MyUsage,
-    /// Pause or resume the local proxy and the token relay.
+    /// Pause or resume the token relay.
     SetPaused {
         /// `true` to pause, `false` to resume.
         paused: bool,
     },
-    /// Open the configured portal in the isolated browser, behind the
-    /// local proxy. Needs a paired device session.
-    OpenPortal,
+    /// What the native store holds now: the organization's certificates by
+    /// name, whether the computer is released, and whether each is
+    /// installed. Answered with [`Response::Native`].
+    NativeStatus,
+    /// The user's answer to a [`ConfirmRequest`].
+    ConfirmUse(ConfirmUseAnswer),
+    /// Sign out: the session ends and every certificate leaves the
+    /// operating system's store before the answer.
+    SignOut,
 }
 
 /// Responses from the service.
@@ -131,9 +136,8 @@ pub enum Response {
     Notices(NoticeList),
     /// Answer to [`Request::MyUsage`].
     Usage(UsageReport),
-    /// Answer to [`Request::OpenPortal`]: the isolated browser was started.
-    /// It carries nothing: nobody types the proxy password.
-    PortalOpened,
+    /// Answer to [`Request::NativeStatus`].
+    Native(NativeInfo),
     /// The request was accepted and has no other result.
     Ack,
     /// The request failed.
@@ -160,17 +164,22 @@ pub enum Event {
         /// Whether the agent is now paused.
         paused: bool,
     },
-    /// A certificate rule asks for recent identity confirmation before the
-    /// portal can be used: the user opens this page in their usual browser,
-    /// then reloads the portal.
-    AssuranceRequired {
-        /// The Console's confirmation page.
-        confirmation_uri: String,
-    },
-    /// The login attempt, the device session or the isolated browser ended.
+    /// The login attempt or the device session ended.
     SessionEnded {
         /// What ended and why.
         reason: SessionEndReason,
+    },
+    /// The native store changed: a certificate was added, replaced or
+    /// removed, or the computer's state changed.
+    NativeChanged(NativeInfo),
+    /// A program asked to sign with a certificate and no confirmation is
+    /// open for it: the user allows or denies, once per window.
+    ConfirmUse(ConfirmRequest),
+    /// The question of a [`ConfirmRequest`] is no longer open (answered,
+    /// timed out or the session ended): the app closes it.
+    ConfirmUseClosed {
+        /// The request that closed.
+        request: ConfirmRequestId,
     },
 }
 
@@ -182,10 +191,10 @@ pub enum SessionEndReason {
     PairingFailed,
     /// The device session reached its expiry; the user logs in again.
     Expired,
-    /// The Edge no longer accepts the device session (revoked or invalid).
+    /// The Sinete no longer accepts the device session (revoked or invalid).
     Invalid,
-    /// The isolated browser was closed; the device session stays open.
-    BrowserClosed,
+    /// The user signed out.
+    SignedOut,
 }
 
 /// The device session opened by the device-flow login.
@@ -208,9 +217,10 @@ pub struct StatusInfo {
     pub user: Option<UserInfo>,
     /// Whether the device key is in the TPM and attested by the server.
     pub device_attested: bool,
-    /// Whether the mTLS tunnel to the edge is up.
+    /// Whether the mTLS tunnel to the edge is up. The live agent has no
+    /// tunnel and always reports `false`.
     pub edge_connected: bool,
-    /// Whether the proxy and relay are paused.
+    /// Whether the relay is paused.
     pub paused: bool,
     /// A certificate choice waiting for the user, if any.
     pub pending_pick: Option<PickRequest>,
@@ -246,6 +256,81 @@ pub struct DeviceFlowInfo {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct PickRequestId(pub u64);
+
+/// Identifier of a pending use confirmation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ConfirmRequestId(pub u64);
+
+/// A program asked to sign with a certificate: the user confirms once per
+/// window for that certificate.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmRequest {
+    /// Identifier to answer with.
+    pub id: ConfirmRequestId,
+    /// The certificate's name, as the person sees it.
+    pub certificate: String,
+    /// The program that asked, when the agent could tell (Windows). `None`
+    /// on macOS, where the system does not name the caller.
+    pub program: Option<ProgramInfo>,
+    /// How long an allowed use stays open, in seconds.
+    pub window_secs: u32,
+}
+
+/// The user's answer to a [`ConfirmRequest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConfirmUseAnswer {
+    /// The request being answered.
+    pub request: ConfirmRequestId,
+    /// `true` opens the window for the certificate.
+    pub allow: bool,
+}
+
+/// Where the native store stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeState {
+    /// No session: nothing is installed.
+    Off,
+    /// The session is open and an administrator has not released this
+    /// computer: nothing is installed.
+    NotReleased,
+    /// The list was fetched and the store matches it.
+    Ready,
+    /// The Sinete could not be reached at the last check; what was
+    /// installed stays until it answers or the session ends.
+    Unreachable,
+}
+
+/// One certificate of the native list, for the app's screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeCertificateInfo {
+    /// Vault identifier.
+    pub id: CertificateId,
+    /// The name the person sees.
+    pub label: String,
+    /// End of validity, seconds since the epoch.
+    pub not_after_unix: i64,
+    /// `false` when the person has to confirm their identity again before
+    /// the certificate can be used.
+    pub ready: bool,
+    /// Whether it is in the operating system's store now.
+    pub installed: bool,
+}
+
+/// What the native store holds: the answer to [`Request::NativeStatus`] and
+/// the payload of [`Event::NativeChanged`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeInfo {
+    /// Where the store stands.
+    pub state: NativeState,
+    /// The organization's certificates the person may use here.
+    pub certificates: Vec<NativeCertificateInfo>,
+}
 
 /// Identifier of a certificate, as assigned by the vault.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -397,6 +482,8 @@ pub enum ErrorCode {
     NotLoggedIn,
     /// The referenced pick request does not exist or has expired.
     UnknownPickRequest,
+    /// The referenced confirmation does not exist or is closed.
+    UnknownConfirmRequest,
     /// Not implemented yet in this build.
     Unsupported,
     /// Something failed inside the service.

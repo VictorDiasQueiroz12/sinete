@@ -243,8 +243,6 @@ LOGIN_ROUTES = [
 MACHINE_ROUTES = [
     ("POST", "/agent/pair/start", "application/json"),
     ("POST", "/agent/pair/token", "application/json"),
-    # Plan 0005: the portals a released computer may open.
-    ("POST", "/agent/portals", "application/json"),
     # Plan 0006: the certificates a person may use natively, and one signature.
     ("POST", "/agent/native/certificates", "application/json"),
     ("POST", "/agent/native/sign", "application/json"),
@@ -323,6 +321,8 @@ STAYS_WITH_CONSOLE = [
 # invitations and the OIDC link form), and the Console's own former handling of
 # the moved routes: method, exact URI, Content-Type.
 REMOVED_ROUTES = [
+    # Plan 0006: the agent opens no portal, so nothing lists them.
+    ("POST", "/agent/portals", "application/json"),
     ("POST", "/auth/oidc/link", FORM),
     ("POST", "/auth/login/start", "application/json"),
     ("POST", "/auth/login/finish", "application/json"),
