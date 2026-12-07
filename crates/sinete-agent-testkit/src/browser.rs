@@ -44,6 +44,20 @@ impl Started {
     }
 }
 
+/// The loopback proxy as the fake browser learned it: its address from the
+/// command line and the credential the agent answered the proxy's challenge
+/// with over the browser's control pipe. Only a test sees the password; the
+/// product shows it to nobody.
+#[derive(Clone)]
+pub struct Proxy {
+    /// `127.0.0.1:<port>`.
+    pub address: String,
+    /// The user name.
+    pub username: String,
+    /// The password.
+    pub password: String,
+}
+
 /// An installed fake browser. The directory is the caller's to clean up.
 pub struct FakeBrowser {
     dir: PathBuf,
@@ -141,6 +155,40 @@ impl FakeBrowser {
     /// with.
     pub async fn started(&self) -> Started {
         started_in(&self.dir).await
+    }
+
+    /// Waits for the agent to answer the fake browser's proxy challenge over
+    /// the control pipe and returns what the browser learned. Unix only: the
+    /// fake answers the pipe there. Panics, with what the fake saw, if the
+    /// challenge was not answered with a credential.
+    pub async fn proxy(&self) -> Proxy {
+        let started = self.started().await;
+        let address = started
+            .arguments
+            .iter()
+            .find_map(|argument| argument.strip_prefix("--proxy-server=http://"))
+            .expect("the browser was given no --proxy-server")
+            .to_owned();
+        let credential = self.dir.join("proxy-credential");
+        let error = self.dir.join("proxy-error");
+        wait::until("the proxy challenge to be answered", || {
+            credential.is_file() || error.is_file()
+        })
+        .await;
+        let text = fs::read_to_string(&credential).unwrap_or_else(|_| {
+            panic!(
+                "the proxy challenge failed: {}",
+                fs::read_to_string(&error).unwrap_or_default()
+            )
+        });
+        let (username, password) = text
+            .split_once('\n')
+            .expect("the credential file has two lines");
+        Proxy {
+            address,
+            username: username.to_owned(),
+            password: password.to_owned(),
+        }
     }
 
     /// Whether the browser process is alive: it holds an exclusive lock on

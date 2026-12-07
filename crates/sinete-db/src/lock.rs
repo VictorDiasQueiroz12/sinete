@@ -26,8 +26,6 @@ pub enum LockClass {
     Exporter,
     /// The checkpointer of one chain.
     Checkpointer,
-    /// The content uploader (one per deployment).
-    ContentUploader,
 }
 
 impl LockClass {
@@ -36,7 +34,6 @@ impl LockClass {
         match self {
             Self::Exporter => 0x534e_0001,
             Self::Checkpointer => 0x534e_0002,
-            Self::ContentUploader => 0x534e_0003,
         }
     }
 }

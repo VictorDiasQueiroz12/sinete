@@ -12,7 +12,6 @@
 //! - [`checkpoint::CheckpointStore`] stores signed, time-stamped Merkle
 //!   checkpoints and reads entry pages for the checkpointer and verifier.
 //! - [`export::ExportStore`] reads the export outbox per destination cursor.
-//! - [`content::ContentStore`] claims staged content for upload to S3.
 //! - [`lock`] gives each background task one owner (advisory locks).
 //! - [`certificates::CertificateRepo`] imports, reads, revokes and rewraps
 //!   sealed certificates.
@@ -28,7 +27,6 @@ pub mod certificates;
 pub mod changes;
 pub mod checkpoint;
 pub mod console_store;
-pub mod content;
 pub mod custody_ledger;
 pub mod custody_quorum;
 pub mod custody_sso;

@@ -23,8 +23,6 @@ pub struct ProxyBuilder {
     pub(super) roots: Option<Arc<RootCertStore>>,
     pub(super) intermediates: Vec<CertificateDer<'static>>,
     pub(super) leaf_validity: Duration,
-    pub(super) max_request_body: usize,
-    pub(super) max_recorded_response_body: usize,
     pub(super) sign_timeout: Duration,
     pub(super) connect_timeout: Duration,
     pub(super) connect_overrides: HashMap<String, String>,
@@ -60,20 +58,6 @@ impl ProxyBuilder {
     #[must_use]
     pub fn leaf_validity(mut self, validity: Duration) -> Self {
         self.leaf_validity = validity;
-        self
-    }
-
-    /// Largest request body buffered before forwarding. Default: 16 MiB.
-    #[must_use]
-    pub fn max_request_body(mut self, bytes: usize) -> Self {
-        self.max_request_body = bytes;
-        self
-    }
-
-    /// Largest part of a response body that is recorded. Default: 8 MiB.
-    #[must_use]
-    pub fn max_recorded_response_body(mut self, bytes: usize) -> Self {
-        self.max_recorded_response_body = bytes;
         self
     }
 
@@ -121,8 +105,6 @@ impl ProxyBuilder {
                 choices: ChoiceStore::new(),
                 provider,
                 connector,
-                max_request_body: self.max_request_body,
-                max_recorded_response_body: self.max_recorded_response_body,
                 sign_timeout: self.sign_timeout,
                 connect_overrides: self.connect_overrides,
             }),
