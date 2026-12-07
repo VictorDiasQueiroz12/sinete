@@ -38,10 +38,10 @@ use sinete_db::Db;
 use sinete_db::ledger::LedgerStore;
 use uuid::Uuid;
 
-use crate::content::{SessionKey, seal_exchange};
+use crate::content::{self, SessionKey};
 use crate::recorder::{
-    RecordError, RecordedHeader, RecordedValue, RequestRecord, RequestRecorder, ResponseBodyRecord,
-    ResponseRecord, SessionInfo, SessionRecorder, SessionSummary, hex,
+    self, RecordError, RecordedHeader, RecordedValue, RequestRecord, RequestRecorder,
+    ResponseBodyRecord, ResponseRecord, SessionInfo, SessionRecorder, SessionSummary,
 };
 use crate::signer::BoxFuture;
 use sinete_packs::apps::CertificateId;
@@ -342,8 +342,8 @@ impl<S: AuditStore> LedgerSession<S> {
         meta: &serde_json::Value,
         body: &[u8],
     ) -> Result<StagedObject, RecordError> {
-        let ciphertext =
-            seal_exchange(&self.key, key, meta, body).map_err(|e| RecordError(e.to_string()))?;
+        let ciphertext = content::seal_exchange(&self.key, key, meta, body)
+            .map_err(|e| RecordError(e.to_string()))?;
         Ok(StagedObject::new(key.to_owned(), ciphertext))
     }
 }
@@ -385,7 +385,7 @@ impl<S: AuditStore> SessionRecorder for LedgerSession<S> {
                 .with("body_len", r.body_len.to_string())
                 .with("body_sha256", r.body_sha256.as_str())
                 .with("content.object", key)
-                .with("content.sha256", hex(&object.ciphertext_sha256));
+                .with("content.sha256", recorder::hex(&object.ciphertext_sha256));
             self.store.commit(vec![event], vec![object]).await
         })
     }
@@ -428,7 +428,7 @@ impl<S: AuditStore> SessionRecorder for LedgerSession<S> {
                 .with("truncated", b.truncated.to_string())
                 .with("complete", b.complete.to_string())
                 .with("content.object", key)
-                .with("content.sha256", hex(&object.ciphertext_sha256));
+                .with("content.sha256", recorder::hex(&object.ciphertext_sha256));
             self.store.commit(vec![event], vec![object]).await
         })
     }
@@ -448,7 +448,7 @@ mod tests {
     use super::*;
     use crate::content::open_exchange;
     use crate::identity::DeviceIdentity;
-    use crate::recorder::SessionId;
+    use crate::recorder::{SessionId, hex};
     use bytes::Bytes;
     use sinete_core::crypto::LocalKekProvider;
     use sinete_packs::apps::AppId;

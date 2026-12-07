@@ -7,30 +7,25 @@
 
 use std::sync::Arc;
 
-use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, Path, State},
-    http::{HeaderMap, StatusCode, header},
-    response::IntoResponse,
-    routing::{get, post},
-};
+use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use maud::{Markup, html};
 use serde::Deserialize;
-use sinete_core::{
-    audit::EventKind,
-    change::{PasskeyChange, challenge_of, hex_lower},
-};
+use sinete_core::audit::EventKind;
+use sinete_core::change::{self, PasskeyChange};
 use sinete_db::console_store::{ConsoleStore, NewProposal};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{
-    auth::AuthError,
-    http::{Console, ConsoleState, require_admin},
-    store::{Session, audit, user_event},
-    ui::{self, WorkspacePage},
-    webauthn::{b64, unb64},
-};
+use crate::auth::AuthError;
+use crate::http::{self, Console, ConsoleState};
+use crate::store::{self, Session};
+use crate::ui;
+use crate::ui::WorkspacePage;
+use crate::webauthn;
 
 pub(crate) const PATH: &str = "/account";
 pub(crate) const SCRIPT_PATH: &str = "/assets/custody-passkeys.js";
@@ -61,7 +56,7 @@ pub(crate) struct Approver {
 ///
 /// This asks the Vault (`require_admin`) with `tx` already open, which holds a
 /// pooled connection for up to the Vault client's timeout. Callers that do not
-/// need a row locked before that call use [`require_admin`] first and
+/// need a row locked before that call use [`http::require_admin`] first and
 /// [`approver`] after; only the approval path, which locks the proposal row
 /// (`review::actions::approve`), starts with a transaction.
 pub(crate) async fn scope(
@@ -69,7 +64,7 @@ pub(crate) async fn scope(
     headers: &HeaderMap,
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<(Session, Approver), AuthError> {
-    let session = require_admin(state, headers).await?;
+    let session = http::require_admin(state, headers).await?;
     let approver = approver(&session, tx).await?;
     Ok((session, approver))
 }
@@ -102,7 +97,7 @@ pub(crate) fn decode_field(value: &str, max_len: usize) -> Result<Vec<u8>, AuthE
     if value.is_empty() || value.len() > max_len * 4 / 3 + 4 {
         return Err(AuthError::Input);
     }
-    let bytes = unb64(value).ok_or(AuthError::Input)?;
+    let bytes = webauthn::unb64(value).ok_or(AuthError::Input)?;
     if bytes.is_empty() || bytes.len() > max_len {
         return Err(AuthError::Input);
     }
@@ -121,7 +116,7 @@ pub(crate) async fn approving_credential_ids(
     .bind(&approver.primary_id)
     .fetch_all(&mut **tx)
     .await?;
-    Ok(credentials.iter().map(|id| b64(id)).collect())
+    Ok(credentials.iter().map(|id| webauthn::b64(id)).collect())
 }
 
 #[derive(sqlx::FromRow)]
@@ -134,7 +129,7 @@ struct Listed {
 }
 
 async fn account(State(state): ConsoleState, headers: HeaderMap) -> Result<Markup, AuthError> {
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     let actor = approver(&session, &mut tx).await?;
     let listed: Vec<Listed> = sqlx::query_as(
@@ -166,7 +161,7 @@ async fn account(State(state): ConsoleState, headers: HeaderMap) -> Result<Marku
                         @for passkey in &listed {
                             li {
                                 (passkey.label) " · "
-                                "impressão digital " code { (hex_lower(&passkey.fingerprint)) } " · "
+                                "impressão digital " code { (change::hex_lower(&passkey.fingerprint)) } " · "
                                 @if passkey.counts { "vale para o quórum" } @else { "ainda não vale para o quórum" }
                                 " "
                                 @if !can_propose {
@@ -175,13 +170,13 @@ async fn account(State(state): ConsoleState, headers: HeaderMap) -> Result<Marku
                                 } @else if passkey.counts {
                                     button type="button" class="secondary-action"
                                         data-passkey-propose="remove"
-                                        data-passkey-credential=(b64(&passkey.credential_id)) {
+                                        data-passkey-credential=(webauthn::b64(&passkey.credential_id)) {
                                         "Pedir a retirada"
                                     }
                                 } @else {
                                     button type="button" class="secondary-action"
                                         data-passkey-propose="enrol"
-                                        data-passkey-credential=(b64(&passkey.credential_id)) {
+                                        data-passkey-credential=(webauthn::b64(&passkey.credential_id)) {
                                         "Pedir aprovação do quórum"
                                     }
                                 }
@@ -223,7 +218,7 @@ async fn propose(
     };
     let credential_id = decode_field(&credential, 1023)?;
     let quorum = state.usage_approval_quorum.ok_or(AuthError::Forbidden)?;
-    let session = require_admin(&state, &headers).await?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     let actor = approver(&session, &mut tx).await?;
     queue_passkey_proposal(
@@ -293,7 +288,7 @@ pub(crate) async fn queue_passkey_proposal(
         organization_id: session.organization_id,
         user_id: session.user_id,
         credential_id: credential_id.to_vec(),
-        public_key_sha256: challenge_of(&key),
+        public_key_sha256: change::challenge_of(&key),
     };
     let proposal = Uuid::now_v7();
     let id = proposal.to_string();
@@ -303,13 +298,13 @@ pub(crate) async fn queue_passkey_proposal(
         passkey.remove(&id, primary_id)
     }
     .canonical_bytes();
-    let hash = challenge_of(&change);
+    let hash = change::challenge_of(&change);
     let diff = format!(
         " Organização: {}\n Usuário: {}\n Passkey: {}\n Impressão digital da chave: {}\n",
         passkey.organization_id,
         passkey.user_id,
-        b64(&passkey.credential_id),
-        hex_lower(&passkey.public_key_sha256),
+        webauthn::b64(&passkey.credential_id),
+        change::hex_lower(&passkey.public_key_sha256),
     );
     let row = NewProposal {
         id: proposal,
@@ -344,9 +339,9 @@ pub(crate) async fn queue_passkey_proposal(
     .bind(enrol)
     .execute(&mut **tx)
     .await?;
-    audit(
+    store::audit(
         tx,
-        &user_event(
+        &store::user_event(
             EventKind::RuleChanged,
             session.user_id,
             session.organization_id,

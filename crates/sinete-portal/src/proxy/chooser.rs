@@ -29,9 +29,9 @@ use std::time::{Duration, Instant};
 use http::{Response, StatusCode};
 
 use super::ProxyBody;
-use super::block::{MARK, STYLE, base64, escape, html_response};
-use crate::identity::constant_time_eq;
-use crate::recorder::hex;
+use super::block::{self, MARK, STYLE};
+use crate::identity;
+use crate::recorder;
 use crate::signer::AllowedCertificate;
 use sinete_packs::apps::AppId;
 use sinete_packs::apps::CertificateId;
@@ -63,7 +63,7 @@ const CHOOSER_STYLE: &str = concat!(
 );
 
 fn sha256_b64(text: &str) -> String {
-    base64(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes()).as_ref())
+    block::base64(aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, text.as_bytes()).as_ref())
 }
 
 /// The chooser's `Content-Security-Policy`.
@@ -125,10 +125,10 @@ impl ChooserPage<'_> {
                  <input type=\"hidden\" name=\"certificate\" value=\"{id}\">\
                  <button type=\"submit\"><span class=\"name\">{name}</span>\
                  <span class=\"meta\">{meta}</span></button></form>",
-                token = escape(self.token),
-                id = escape(cert.id.as_str()),
-                name = escape(name),
-                meta = escape(&meta),
+                token = block::escape(self.token),
+                id = block::escape(cert.id.as_str()),
+                name = block::escape(name),
+                meta = block::escape(&meta),
             );
         }
         format!(
@@ -145,14 +145,14 @@ impl ChooserPage<'_> {
              agora.</p></div><div class=\"list\">{items}</div>\
              <p class=\"note\">Nada foi enviado ao portal ainda. A regra da sua organização \
              ainda vale para o certificado escolhido.</p></div></main></div></body></html>\n",
-            site = escape(self.site),
+            site = block::escape(self.site),
         )
     }
 
     /// The page as a `200` response.
     #[must_use]
     pub fn response(&self) -> Response<ProxyBody> {
-        html_response(StatusCode::OK, self.render(), &CSP)
+        block::html_response(StatusCode::OK, self.render(), &CSP)
     }
 }
 
@@ -184,7 +184,7 @@ pub struct ChoiceStore {
 fn random_token() -> Option<String> {
     let mut bytes = [0u8; 32];
     aws_lc_rs::rand::fill(&mut bytes).ok()?;
-    Some(hex(&bytes))
+    Some(recorder::hex(&bytes))
 }
 
 /// A same-site path to return to after choosing: the request target if it
@@ -269,7 +269,7 @@ impl ChoiceStore {
         let mut entries = self.entries.lock().ok()?;
         let entry = entries.get_mut(key)?;
         if entry.expires <= Instant::now()
-            || !constant_time_eq(entry.token.as_bytes(), token.as_bytes())
+            || !identity::constant_time_eq(entry.token.as_bytes(), token.as_bytes())
         {
             return None;
         }

@@ -34,8 +34,8 @@ use sinete_db::checkpoint::CheckpointStore;
 use sqlx::PgConnection;
 
 use crate::TaskError;
-use crate::checkpoint::{CheckpointRecord, parse_hash};
-use crate::verify::{Report, Verifier, VerifyConfig, VerifyRange, resolve_range};
+use crate::checkpoint::{self, CheckpointRecord};
+use crate::verify::{self, Report, Verifier, VerifyConfig, VerifyRange};
 
 /// Format marker of the header line.
 pub const FORMAT: &str = "sinete.ledger-bundle/1";
@@ -102,8 +102,8 @@ impl EntryLine {
         Ok(Entry::from_stored(
             self.seq,
             EventId::from_uuid(id),
-            parse_hash(&self.prev_hash)?,
-            parse_hash(&self.hash)?,
+            checkpoint::parse_hash(&self.prev_hash)?,
+            checkpoint::parse_hash(&self.hash)?,
             B64.decode(&self.payload)
                 .map_err(|_| TaskError::Format("payload"))?,
         ))
@@ -141,7 +141,7 @@ pub async fn write_bundle(
     out: &mut impl Write,
 ) -> Result<BundleSummary, TaskError> {
     let store = CheckpointStore::for_chain(&range.chain);
-    let (start, through) = resolve_range(conn, range).await?;
+    let (start, through) = verify::resolve_range(conn, range).await?;
     write_line(
         out,
         &Line::Header(Header {

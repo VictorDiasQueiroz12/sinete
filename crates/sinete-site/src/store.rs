@@ -2,10 +2,8 @@
 //! events it writes. The Vault owns sessions (`docs/protocol/internal-session.md`);
 //! the console never creates, rotates or deletes one.
 
-use sinete_core::{
-    audit::{AuditEvent, EventKind},
-    id::ActorId,
-};
+use sinete_core::audit::{AuditEvent, EventKind};
+use sinete_core::id::ActorId;
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 

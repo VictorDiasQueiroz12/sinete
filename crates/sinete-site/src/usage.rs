@@ -3,23 +3,20 @@
 mod store;
 mod view;
 
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
+use std::sync::Arc;
 
-use axum::{
-    Json, Router,
-    extract::{Path, State},
-    http::{HeaderMap, StatusCode, header},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
 
-use crate::{
-    auth::AuthError,
-    http::{Console, ConsoleState, require_admin},
-    ui::{WorkspacePage, workspace},
-};
+use crate::auth::AuthError;
+use crate::http::{self, Console, ConsoleState};
+use crate::ui::{self, WorkspacePage};
 
 pub(crate) const CERTIFICATE_PATH: &str = "/certificates/{id}/usage";
 pub(crate) const USER_PATH: &str = "/admin/users/{id}/certificate-usage";
@@ -207,7 +204,7 @@ async fn user(
 }
 
 async fn index(state: &Console, headers: &HeaderMap, scope: Scope) -> Result<Response, AuthError> {
-    let admin = require_admin(state, headers).await?;
+    let admin = http::require_admin(state, headers).await?;
     let mut tx = state.pool.begin().await?;
     let page = store::load(&mut tx, admin.organization_id, scope).await?;
     let can_submit = if state.usage_approval_quorum.is_some() {
@@ -223,7 +220,7 @@ async fn index(state: &Console, headers: &HeaderMap, scope: Scope) -> Result<Res
         Scope::User(_) => WorkspacePage::UserCertificateUsage,
     };
     let panel = view::panel(scope, &page, &state.applications, can_submit);
-    Ok(workspace(&admin, workspace_page, &panel).into_response())
+    Ok(ui::workspace(&admin, workspace_page, &panel).into_response())
 }
 
 async fn change_certificate(
@@ -250,7 +247,7 @@ async fn save(
     scope: Scope,
     change: Change,
 ) -> Result<StatusCode, AuthError> {
-    let admin = require_admin(state, headers).await?;
+    let admin = http::require_admin(state, headers).await?;
     let mut tx = state.pool.begin().await?;
     match change {
         Change::Add {

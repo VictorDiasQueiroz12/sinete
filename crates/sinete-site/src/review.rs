@@ -1,31 +1,26 @@
 //! Review Workspace proposals and sign Custody A1 and passkey proposals at the
 //! same origin.
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
+use std::sync::Arc;
 
-use axum::{
-    Router,
-    extract::{DefaultBodyLimit, State},
-    http::HeaderMap,
-    response::{IntoResponse, Response},
-    routing::{get, post},
-};
+use axum::Router;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::HeaderMap;
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
 use maud::{Markup, html};
-use sinete_core::{
-    audit::EventKind,
-    change::{A1UsageConfirmation, PasskeyChange, hex_lower},
-};
+use sinete_core::audit::EventKind;
+use sinete_core::change::{self, A1UsageConfirmation, PasskeyChange};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use crate::{
-    approval_keys,
-    auth::AuthError,
-    http::{Console, ConsoleState, require_admin, required_cookie},
-    store::{Session, audit, user_event},
-    ui::{WorkspacePage, workspace},
-    webauthn::b64,
-};
+use crate::approval_keys;
+use crate::auth::AuthError;
+use crate::http::{self, Console, ConsoleState};
+use crate::store::{self, Session};
+use crate::ui::{self, WorkspacePage};
+use crate::webauthn;
 
 mod actions;
 mod apply;
@@ -63,8 +58,8 @@ pub(crate) async fn index(
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
     // Reject anonymous requests without acquiring a database connection.
-    let _ = required_cookie(&state.origin, &headers)?;
-    let session = require_admin(&state, &headers).await?;
+    let _ = http::required_cookie(&state.origin, &headers)?;
+    let session = http::require_admin(&state, &headers).await?;
     let mut tx = state.pool.begin().await?;
     let actor = approval_keys::approver(&session, &mut tx).await?;
     let proposals = open_proposals(&mut tx, &actor.org_id, &actor.primary_id).await?;
@@ -87,9 +82,9 @@ pub(crate) async fn index(
     }
     let credentials = approval_keys::approving_credential_ids(&mut tx, &actor).await?;
     let credentials_json = serde_json::to_string(&credentials).map_err(|_| AuthError::Data)?;
-    audit(
+    store::audit(
         &mut tx,
-        &user_event(
+        &store::user_event(
             EventKind::HistorySearched,
             session.user_id,
             session.organization_id,
@@ -98,7 +93,7 @@ pub(crate) async fn index(
     )
     .await?;
     tx.commit().await?;
-    Ok(workspace(
+    Ok(ui::workspace(
         &session,
         WorkspacePage::Approvals,
         &list(
@@ -307,7 +302,7 @@ fn proposal_actions(
                     button type="button" class="primary-action"
                         data-approval-id=(proposal.id)
                         data-approval-rp-id=(rp_id)
-                        data-approval-challenge=(b64(&proposal.change_sha256))
+                        data-approval-challenge=(webauthn::b64(&proposal.change_sha256))
                         data-approval-credentials=(credentials_json) { "Aprovar com passkey" }
                 }
             }
@@ -331,7 +326,7 @@ fn passkey_details(enrol: bool, change: &PasskeyChange, holder: Option<&HolderFa
                 dt { "Passkey cadastrada em" }
                 dd { (holder.created_at) }
                 dt { "Modelo do autenticador (AAGUID)" }
-                dd { (hex_lower(&holder.aaguid)) }
+                dd { (change::hex_lower(&holder.aaguid)) }
                 @if !holder.key_matches {
                     dt { "Atenção" }
                     dd { "A chave guardada hoje não é a que esta proposta assina. Recuse esta proposta." }
@@ -341,9 +336,9 @@ fn passkey_details(enrol: bool, change: &PasskeyChange, holder: Option<&HolderFa
                 dd { (change.user_id) }
             }
             dt { "Passkey" }
-            dd { (b64(&change.credential_id)) }
+            dd { (webauthn::b64(&change.credential_id)) }
             dt { "Impressão digital da chave" }
-            dd { (hex_lower(&change.public_key_sha256)) }
+            dd { (change::hex_lower(&change.public_key_sha256)) }
         }
     }
 }

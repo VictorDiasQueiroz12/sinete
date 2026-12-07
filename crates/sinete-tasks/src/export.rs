@@ -32,9 +32,9 @@ use bytes::Bytes;
 use http::{HeaderName, HeaderValue, Request, Uri, header};
 use prost::Message as _;
 use secrecy::{ExposeSecret, SecretString};
-use sinete_core::audit::decode::decode;
+use sinete_core::audit::decode;
 use sinete_db::Db;
-use sinete_db::export::{ExportRow, ExportStore, prune_outbox};
+use sinete_db::export::{ExportRow, ExportStore};
 use sinete_db::lock::LockClass;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
@@ -43,7 +43,7 @@ use crate::TaskError;
 use crate::backoff::Backoff;
 use crate::http::HttpClient;
 use crate::mask::MaskingProfile;
-use crate::otlp::{self, KeyValue, LogRecord, kv_int, kv_str};
+use crate::otlp::{self, KeyValue, LogRecord};
 
 /// One OTLP destination.
 #[derive(Clone)]
@@ -187,7 +187,8 @@ impl Exporter {
             }
         }
         if sent > 0 {
-            prune_outbox(conn, self.store.chain(), &self.all_destinations).await?;
+            sinete_db::export::prune_outbox(conn, self.store.chain(), &self.all_destinations)
+                .await?;
         }
         Ok(sent)
     }
@@ -257,7 +258,7 @@ pub fn encode_request(
     otlp::ExportLogsServiceRequest {
         resource_logs: vec![otlp::ResourceLogs {
             resource: Some(otlp::Resource {
-                attributes: vec![kv_str("service.name", "sinete")],
+                attributes: vec![otlp::kv_str("service.name", "sinete")],
                 dropped_attributes_count: 0,
             }),
             scope_logs: vec![otlp::ScopeLogs {
@@ -278,19 +279,28 @@ pub fn encode_request(
 
 fn log_record(row: &ExportRow, masking: MaskingProfile, observed: u64) -> LogRecord {
     let mut attributes: Vec<KeyValue> = vec![
-        kv_str("sinete.ledger.chain", row.chain.clone()),
-        kv_int(
+        otlp::kv_str("sinete.ledger.chain", row.chain.clone()),
+        otlp::kv_int(
             "sinete.ledger.seq",
             i64::try_from(row.seq).unwrap_or(i64::MAX),
         ),
-        kv_str("sinete.ledger.hash", row.hash.to_hex()),
-        kv_str("sinete.ledger.prev_hash", row.prev_hash.to_hex()),
+        otlp::kv_str("sinete.ledger.hash", row.hash.to_hex()),
+        otlp::kv_str("sinete.ledger.prev_hash", row.prev_hash.to_hex()),
     ];
-    let event_name = if let Ok(event) = decode(&row.payload) {
-        attributes.push(kv_str("sinete.event.id", event.id.as_uuid().to_string()));
-        attributes.push(kv_str("sinete.actor", masking.apply(event.actor.as_str())));
+    let event_name = if let Ok(event) = decode::decode(&row.payload) {
+        attributes.push(otlp::kv_str(
+            "sinete.event.id",
+            event.id.as_uuid().to_string(),
+        ));
+        attributes.push(otlp::kv_str(
+            "sinete.actor",
+            masking.apply(event.actor.as_str()),
+        ));
         for (key, value) in &event.attributes {
-            attributes.push(kv_str(&format!("sinete.event.{key}"), masking.apply(value)));
+            attributes.push(otlp::kv_str(
+                &format!("sinete.event.{key}"),
+                masking.apply(value),
+            ));
         }
         event.kind
     } else {
@@ -302,7 +312,7 @@ fn log_record(row: &ExportRow, masking: MaskingProfile, observed: u64) -> LogRec
         });
         row.kind.clone()
     };
-    attributes.insert(0, kv_str("event.name", event_name.clone()));
+    attributes.insert(0, otlp::kv_str("event.name", event_name.clone()));
     LogRecord {
         time_unix_nano: unix_nanos(row.recorded_at),
         observed_time_unix_nano: observed,

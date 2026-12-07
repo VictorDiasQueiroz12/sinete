@@ -57,7 +57,7 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty, Full, LengthLimitError, Limited};
 use hyper::body::Incoming;
 use hyper::client::conn::http1::SendRequest;
-use hyper::service::service_fn;
+use hyper::service;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::client::ResolvesClientCert;
 use rustls::crypto::CryptoProvider;
@@ -74,12 +74,12 @@ use tokio_rustls::TlsAcceptor;
 use crate::ca::{CaError, DevCa, LeafCache, LeafIssuer};
 use crate::config::{ClientAuthConfig, ProxyConfig, UpstreamRoots};
 use crate::identity::{
-    ClientAuth, ClientAuthError, DeviceIdentity, SessionError, SessionQuery, SessionVerifier,
-    bearer_token, device_from_certificate,
+    self, ClientAuth, ClientAuthError, DeviceIdentity, SessionError, SessionQuery, SessionVerifier,
+    device_from_certificate,
 };
 use crate::recorder::{
-    RequestRecord, RequestRecorder, ResponseRecord, SessionId, SessionInfo, SessionRecorder,
-    SessionSummary, record_headers, sha256_hex,
+    self, RequestRecord, RequestRecorder, ResponseRecord, SessionId, SessionInfo, SessionRecorder,
+    SessionSummary,
 };
 use crate::signer::{
     AllowedCertificate, DEFAULT_SIGN_TIMEOUT, NoClientCert, RemoteClientCert, RemoteSigner,
@@ -88,7 +88,7 @@ use crate::signer::{
 use block::{BlockPage, BlockReason};
 use chooser::{CHOOSE_PATH, ChoiceKey, ChoiceStore, ChooserPage, MAX_FORM, RESERVED_PREFIX};
 use sinete_packs::apps::{AppError, AppRegistry, Application, CertificateId};
-use sinete_packs::packs::{ApplicationPack, PackError, registry_from_parts};
+use sinete_packs::packs::{self, ApplicationPack, PackError};
 use tee::TeeBody;
 pub use upstream::{
     DEFAULT_CONNECT_TIMEOUT, RustlsConnector, UpstreamConnector, UpstreamError, UpstreamIo,
@@ -116,7 +116,7 @@ const HOP_BY_HOP: &[&str] = &[
 /// Builds the registry from `[[edge.proxy.apps]]` plus every enabled pack
 /// application.
 fn registry_from_config(config: &ProxyConfig) -> Result<AppRegistry, PackError> {
-    registry_from_parts(&config.apps, &config.packs)
+    packs::registry_from_parts(&config.apps, &config.packs)
 }
 
 /// Errors building the proxy.
@@ -494,7 +494,7 @@ where
     I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let client = Arc::new(client);
-    let service = service_fn(move |req| {
+    let service = service::service_fn(move |req| {
         let proxy = proxy.clone();
         let client = Arc::clone(&client);
         async move { Ok::<_, Infallible>(handle_connect(proxy, client, req).await) }
@@ -584,7 +584,7 @@ async fn handle_connect(
     let Some(device) = client.device.clone() else {
         return refuse(BlockReason::DeviceMissing, site, StatusCode::FORBIDDEN);
     };
-    let Some(token) = bearer_token(req.headers()) else {
+    let Some(token) = identity::bearer_token(req.headers()) else {
         let mut res = refuse(
             BlockReason::SessionMissing,
             site,
@@ -749,7 +749,7 @@ impl Tunnel {
     fn choice_key(&self) -> ChoiceKey {
         ChoiceKey {
             device: self.context.device.id.clone(),
-            token_sha256: sha256_hex(self.context.token.expose_secret().as_bytes()),
+            token_sha256: recorder::sha256_hex(self.context.token.expose_secret().as_bytes()),
             app: self.app.id.clone(),
         }
     }
@@ -843,7 +843,7 @@ async fn run_tunnel(
     let tunnel = Arc::new(tunnel);
     let service = {
         let tunnel = Arc::clone(&tunnel);
-        service_fn(move |req| {
+        service::service_fn(move |req| {
             let state = Arc::clone(&state);
             let tunnel = Arc::clone(&tunnel);
             async move { Ok::<_, Infallible>(handle_request(&state, &tunnel, req).await) }
@@ -1102,8 +1102,8 @@ async fn handle_request(
         host: app.host.clone(),
         method: parts.method.as_str().to_owned(),
         target,
-        headers: record_headers(&parts.headers),
-        body_sha256: sha256_hex(&body),
+        headers: recorder::record_headers(&parts.headers),
+        body_sha256: recorder::sha256_hex(&body),
         body_len: body.len() as u64,
         body: body.clone(),
         certificate: certificate.clone(),
@@ -1140,7 +1140,7 @@ async fn handle_request(
         sequence,
         app: app.id.clone(),
         status: parts.status.as_u16(),
-        headers: record_headers(&parts.headers),
+        headers: recorder::record_headers(&parts.headers),
     };
     if let Err(e) = recording.record_response(&record).await {
         tracing::warn!(app = %app.id, error = %e, "response not recorded; not returned");

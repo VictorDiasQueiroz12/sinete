@@ -1,6 +1,7 @@
 use maud::{Markup, html};
 
-use super::{Application, Confirmation, ReleaseStatus, Scope, store::Page};
+use super::store::Page;
+use super::{Application, Confirmation, ReleaseStatus, Scope};
 
 pub(super) fn panel(
     scope: Scope,

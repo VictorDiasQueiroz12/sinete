@@ -2,11 +2,9 @@ use axum::http::{StatusCode, header};
 use maud::{DOCTYPE, Markup, html};
 use uuid::Uuid;
 
-use crate::{
-    release_catalog::{Catalog, Platform, RELEASES_URL},
-    review,
-    store::Session,
-};
+use crate::release_catalog::{Catalog, Platform, RELEASES_URL};
+use crate::review;
+use crate::store::Session;
 
 /// The Vault's sign-in start, which the login page posts to.
 const LOGIN_PATH: &str = "/auth/oidc/login";

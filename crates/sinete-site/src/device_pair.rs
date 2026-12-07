@@ -8,20 +8,17 @@
 
 use std::sync::Arc;
 
-use axum::{
-    Router,
-    extract::{RawQuery, State},
-    http::HeaderMap,
-    routing::get,
-};
+use axum::Router;
+use axum::extract::{RawQuery, State};
+use axum::http::HeaderMap;
+use axum::routing::get;
 use maud::{Markup, html};
 
-use crate::{
-    auth::AuthError,
-    http::{Console, ConsoleState, read_session},
-    store::Session,
-    ui::{self, WorkspacePage},
-};
+use crate::auth::AuthError;
+use crate::http::{self, Console, ConsoleState};
+use crate::store::Session;
+use crate::ui;
+use crate::ui::WorkspacePage;
 
 /// The signed-in browser's pairing and device management page.
 pub(crate) const PATH: &str = "/devices";
@@ -55,7 +52,7 @@ async fn index(
     headers: HeaderMap,
     RawQuery(query): RawQuery,
 ) -> Result<Markup, AuthError> {
-    let session = read_session(&state, &headers)
+    let session = http::read_session(&state, &headers)
         .await?
         .ok_or(AuthError::Unauthorized)?;
     let proof = state

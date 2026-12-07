@@ -1,29 +1,21 @@
-use std::{
-    path::PathBuf,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use axum::{
-    Json, Router,
-    extract::{DefaultBodyLimit, MatchedPath, Request, State},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
-    routing::get,
-};
+use axum::extract::{DefaultBodyLimit, MatchedPath, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use axum::{Json, Router, middleware};
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::{
-    Config, approval_keys,
-    auth::{AuthError, Origin},
-    custody_gateway::CustodyGateway,
-    device_pair, downloads, review,
-    session_source::VaultSessions,
-    store::Session,
-    ui,
-};
+use crate::auth::{AuthError, Origin};
+use crate::custody_gateway::CustodyGateway;
+use crate::session_source::{self, VaultSessions};
+use crate::store::Session;
+use crate::{Config, approval_keys, device_pair, downloads, review, ui};
 
 pub(crate) use crate::session_source::{can_step_up, read_session, require_admin};
 
@@ -333,7 +325,7 @@ async fn readyz(State(state): ConsoleState) -> StatusCode {
 }
 
 async fn home(State(state): ConsoleState, headers: HeaderMap) -> Result<Response, AuthError> {
-    let session = read_session(&state, &headers).await?;
+    let session = session_source::read_session(&state, &headers).await?;
     let can_review = match &session {
         Some(session) => review::can_read(&state, session).await?,
         None => false,
@@ -345,7 +337,10 @@ async fn reauth_page(
     State(state): ConsoleState,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
-    let page = if read_session(&state, &headers).await?.is_some() {
+    let page = if session_source::read_session(&state, &headers)
+        .await?
+        .is_some()
+    {
         ui::reauth()
     } else {
         ui::home(None, false)
@@ -425,7 +420,7 @@ async fn admin_users(
     State(state): ConsoleState,
     headers: HeaderMap,
 ) -> Result<Response, AuthError> {
-    let admin = require_admin(&state, &headers).await?;
+    let admin = session_source::require_admin(&state, &headers).await?;
     let users = sqlx::query_as::<_, ListedUser>(
         "SELECT u.id, u.username, u.display_name,
                 COALESCE(l.last_oidc_admin, FALSE) AS is_admin,

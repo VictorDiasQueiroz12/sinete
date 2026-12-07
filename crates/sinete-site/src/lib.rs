@@ -35,7 +35,9 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use axum::{Router, http::StatusCode, routing::get};
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::get;
 use serde::Deserialize;
 use sqlx::PgPool;
 use tokio::net::TcpListener;

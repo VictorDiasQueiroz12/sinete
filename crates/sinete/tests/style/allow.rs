@@ -6,37 +6,7 @@
 //! ever shrinks and the diff of a cleanup pull request shows it.
 
 /// Non-test `use` statements with a `::` inside their braces, per file.
-pub(super) const NESTED_USE: &[(&str, usize)] = &[
-    ("crates/sinete-db/src/custody_ledger.rs", 1),
-    ("crates/sinete-db/src/custody_quorum.rs", 1),
-    ("crates/sinete-db/src/custody_sso.rs", 1),
-    ("crates/sinete-db/src/upgrade.rs", 1),
-    ("crates/sinete-packs/src/vault_hosts.rs", 1),
-    ("crates/sinete-portal/src/lib.rs", 1),
-    ("crates/sinete-rc2-ffi/src/lib.rs", 1),
-    ("crates/sinete-site/src/approval_keys.rs", 3),
-    ("crates/sinete-site/src/auth.rs", 3),
-    ("crates/sinete-site/src/custody_gateway.rs", 2),
-    ("crates/sinete-site/src/device_pair.rs", 2),
-    ("crates/sinete-site/src/downloads.rs", 2),
-    ("crates/sinete-site/src/history.rs", 2),
-    ("crates/sinete-site/src/http.rs", 3),
-    ("crates/sinete-site/src/inventory.rs", 2),
-    ("crates/sinete-site/src/lib.rs", 1),
-    ("crates/sinete-site/src/policy_admin.rs", 2),
-    ("crates/sinete-site/src/release_catalog.rs", 2),
-    ("crates/sinete-site/src/review.rs", 4),
-    ("crates/sinete-site/src/review/actions.rs", 3),
-    ("crates/sinete-site/src/review/apply.rs", 3),
-    ("crates/sinete-site/src/session_source.rs", 2),
-    ("crates/sinete-site/src/store.rs", 1),
-    ("crates/sinete-site/src/tls.rs", 3),
-    ("crates/sinete-site/src/ui.rs", 1),
-    ("crates/sinete-site/src/usage.rs", 3),
-    ("crates/sinete-site/src/usage/store.rs", 2),
-    ("crates/sinete-site/src/usage/view.rs", 1),
-    ("crates/sinete/src/admin.rs", 1),
-];
+pub(super) const NESTED_USE: &[(&str, usize)] = &[];
 
 /// Item lines defined in non-leaf modules, per file (see `item_lines`).
 pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
@@ -67,40 +37,10 @@ pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[];
 
 /// Calls of free functions imported by name, per file (see `bare_function_calls`).
 pub(super) const BARE_CALLS: &[(&str, usize)] = &[
-    ("crates/sinete-db/src/changes.rs", 3),
-    ("crates/sinete-db/src/custody_quorum.rs", 2),
-    ("crates/sinete-db/src/db.rs", 1),
-    ("crates/sinete-db/src/export.rs", 7),
-    ("crates/sinete-db/src/history.rs", 1),
     ("crates/sinete-keys/src/a1/pkcs12.rs", 1),
-    ("crates/sinete-packs/src/packs.rs", 2),
-    ("crates/sinete-portal/src/ca.rs", 1),
-    ("crates/sinete-portal/src/grpc.rs", 1),
-    ("crates/sinete-portal/src/ledger.rs", 3),
-    ("crates/sinete-portal/src/proxy/chooser.rs", 9),
-    ("crates/sinete-portal/src/proxy/mod.rs", 9),
-    ("crates/sinete-portal/src/proxy/tee.rs", 1),
+    ("crates/sinete-portal/src/proxy/mod.rs", 1),
     ("crates/sinete-rc2-ffi/src/lib.rs", 6),
-    ("crates/sinete-site/src/approval_keys.rs", 14),
-    ("crates/sinete-site/src/auth.rs", 1),
-    ("crates/sinete-site/src/device_pair.rs", 1),
-    ("crates/sinete-site/src/downloads.rs", 4),
-    ("crates/sinete-site/src/history.rs", 8),
-    ("crates/sinete-site/src/http.rs", 3),
-    ("crates/sinete-site/src/inventory.rs", 9),
-    ("crates/sinete-site/src/policy_admin.rs", 3),
-    ("crates/sinete-site/src/review.rs", 9),
-    ("crates/sinete-site/src/review/actions.rs", 13),
-    ("crates/sinete-site/src/review/apply.rs", 2),
-    ("crates/sinete-site/src/session_source.rs", 8),
-    ("crates/sinete-site/src/usage.rs", 3),
-    ("crates/sinete-site/src/usage/store.rs", 5),
-    ("crates/sinete-site/src/vault.rs", 1),
-    ("crates/sinete-tasks/src/bundle.rs", 3),
-    ("crates/sinete-tasks/src/export.rs", 11),
-    ("crates/sinete-tasks/src/verify.rs", 3),
     ("crates/sinete-vault/src/login/oidc.rs", 4),
-    ("crates/sinete/src/admin.rs", 3),
     ("crates/sinete/src/main.rs", 1),
 ];
 

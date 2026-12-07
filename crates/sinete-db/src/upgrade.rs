@@ -1,5 +1,6 @@
 //! Transactional upgrade of the browser custody database.
-use sqlx::{Acquire as _, PgConnection, PgPool, migrate::Migrate as _};
+use sqlx::migrate::Migrate as _;
+use sqlx::{Acquire as _, PgConnection, PgPool};
 
 use crate::{Error, MIGRATOR};
 

@@ -45,18 +45,19 @@
 use std::time::Duration;
 
 use axum::http::HeaderMap;
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::{Client, Response, StatusCode, Url, header};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{
-    auth::{AuthError, Origin},
-    custody_gateway::{APPROVAL_PATH, CustodyGateway, DEVICES_PATH, POLICY_PATH, READY_PATH},
-    http::{Console, check_workspace_context, required_cookie},
-    store::Session,
-    webauthn::{Assertion, b64},
+use crate::auth::{AuthError, Origin};
+use crate::custody_gateway::{
+    APPROVAL_PATH, CustodyGateway, DEVICES_PATH, POLICY_PATH, READY_PATH,
 };
+use crate::http::{self, Console};
+use crate::store::Session;
+use crate::webauthn::{self, Assertion};
 
 #[cfg(test)]
 mod approval_tests;
@@ -419,17 +420,17 @@ impl VaultSessions {
         user: &str,
     ) -> Result<u32, AuthError> {
         let proof = URL_SAFE_NO_PAD.encode(proof);
-        let challenge = b64(challenge);
+        let challenge = webauthn::b64(challenge);
         let body = serde_json::to_vec(&WireApproval {
             proof: &proof,
             origin: &self.origin,
             challenge: &challenge,
             assertion: WireAssertion {
-                credential_id: b64(&assertion.credential_id),
-                authenticator_data: b64(&assertion.authenticator_data),
-                client_data_json: b64(&assertion.client_data_json),
-                signature: b64(&assertion.signature),
-                user_handle: assertion.user_handle.as_deref().map(b64),
+                credential_id: webauthn::b64(&assertion.credential_id),
+                authenticator_data: webauthn::b64(&assertion.authenticator_data),
+                client_data_json: webauthn::b64(&assertion.client_data_json),
+                signature: webauthn::b64(&assertion.signature),
+                user_handle: assertion.user_handle.as_deref().map(webauthn::b64),
             },
         })
         .map_err(|_| AuthError::Data)?;
@@ -452,7 +453,9 @@ impl VaultSessions {
         let bytes = read_capped(response).await?;
         let approved: WireApproved =
             serde_json::from_slice(&bytes).map_err(|_| AuthError::Unavailable)?;
-        if approved.credential_id != b64(&assertion.credential_id) || approved.user_id != user {
+        if approved.credential_id != webauthn::b64(&assertion.credential_id)
+            || approved.user_id != user
+        {
             return Err(AuthError::Forbidden);
         }
         Ok(approved.sign_count)
@@ -573,11 +576,11 @@ pub(crate) async fn require_admin(
     state: &Console,
     headers: &HeaderMap,
 ) -> Result<Session, AuthError> {
-    let proof = required_cookie(&state.origin, headers)?;
+    let proof = http::required_cookie(&state.origin, headers)?;
     let found = vault_lookup(state, &proof, Kind::Admin)
         .await?
         .ok_or(AuthError::Unauthorized)?;
-    check_workspace_context(headers, &found.session)?;
+    http::check_workspace_context(headers, &found.session)?;
     if found.session.is_admin {
         Ok(found.session)
     } else if found.elevation.admin {

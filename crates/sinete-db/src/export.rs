@@ -22,7 +22,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::Error;
-use crate::checkpoint::{to_hash, to_i64, to_u64};
+use crate::checkpoint;
 
 /// One ledger entry waiting for export to a destination.
 pub struct ExportRow {
@@ -109,7 +109,7 @@ impl ExportStore {
         .bind(&self.chain)
         .fetch_optional(&mut *conn)
         .await?;
-        to_u64(last.ok_or_else(|| Error::UnknownChain(self.chain.clone()))?)
+        checkpoint::to_u64(last.ok_or_else(|| Error::UnknownChain(self.chain.clone()))?)
     }
 
     /// Up to `limit` outbox entries with `seq > after`, in order.
@@ -132,7 +132,7 @@ impl ExportStore {
              LIMIT $3",
         )
         .bind(&self.chain)
-        .bind(to_i64(after)?)
+        .bind(checkpoint::to_i64(after)?)
         .bind(i64::from(limit))
         .fetch_all(&mut *conn)
         .await?;
@@ -140,11 +140,11 @@ impl ExportStore {
             .map(|(seq, id, kind, prev, hash, payload, recorded_at)| {
                 Ok(ExportRow {
                     chain: self.chain.clone(),
-                    seq: to_u64(seq)?,
+                    seq: checkpoint::to_u64(seq)?,
                     event_id: EventId::from_uuid(id),
                     kind,
-                    prev_hash: to_hash(seq, "prev_hash", prev)?,
-                    hash: to_hash(seq, "hash", hash)?,
+                    prev_hash: checkpoint::to_hash(seq, "prev_hash", prev)?,
+                    hash: checkpoint::to_hash(seq, "hash", hash)?,
                     payload,
                     recorded_at,
                 })
@@ -174,8 +174,8 @@ impl ExportStore {
         )
         .bind(&self.destination)
         .bind(&self.chain)
-        .bind(to_i64(expected)?)
-        .bind(to_i64(to)?)
+        .bind(checkpoint::to_i64(expected)?)
+        .bind(checkpoint::to_i64(to)?)
         .execute(&mut *conn)
         .await?;
         Ok(done.rows_affected() == 1)
