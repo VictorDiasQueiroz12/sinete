@@ -86,7 +86,7 @@ fn connect(
 }
 
 // FOLDERID_ProgramFilesX64, the MSI's ProgramFiles64Folder.
-const PROGRAM_FILES_X64: Guid = Guid {
+static PROGRAM_FILES_X64: Guid = Guid {
     data1: 0x6d80_9377,
     data2: 0x6af0,
     data3: 0x444b,
@@ -267,7 +267,8 @@ pub(crate) fn sign(
 
 #[cfg(test)]
 pub(crate) fn connect_to_installed_agent() -> Result<(), ClientError> {
-    connect(Instant::now() + CONNECT_TIMEOUT, installed_agent_image).map(drop)
+    let expected = installed_agent_image().expect("the system has a 64-bit Program Files folder");
+    connect(Instant::now() + CONNECT_TIMEOUT, || Some(expected)).map(drop)
 }
 
 #[cfg(test)]
