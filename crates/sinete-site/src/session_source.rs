@@ -430,7 +430,7 @@ impl VaultSessions {
                 authenticator_data: webauthn::b64(&assertion.authenticator_data),
                 client_data_json: webauthn::b64(&assertion.client_data_json),
                 signature: webauthn::b64(&assertion.signature),
-                user_handle: assertion.user_handle.as_deref().map(b64),
+                user_handle: assertion.user_handle.as_deref().map(webauthn::b64),
             },
         })
         .map_err(|_| AuthError::Data)?;
