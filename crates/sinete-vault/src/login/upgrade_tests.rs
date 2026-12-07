@@ -303,14 +303,14 @@ struct World {
 
 /// The seeded tables as text, in a stable order, without `counts`.
 const SNAPSHOTS: [&str; 8] = [
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM custody.sso_policy t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM custody.console_organizations t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM custody.console_users t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM custody.console_oidc_links t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM custody.console_sessions t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM custody.agent_pairings t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM custody.agent_sessions t",
-    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY to_jsonb(t)::text), '') FROM public.console_webauthn_credentials t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.sso_policy t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_organizations t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_users t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_oidc_links t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.console_sessions t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.agent_pairings t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM custody.agent_sessions t",
+    "SELECT coalesce(string_agg((to_jsonb(t) - 'counts')::text, E'\\n' ORDER BY (to_jsonb(t) - 'counts')::text), '') FROM public.console_webauthn_credentials t",
 ];
 
 async fn snapshot(owner: &PgPool) -> Vec<String> {
