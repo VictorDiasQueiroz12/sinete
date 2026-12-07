@@ -108,14 +108,14 @@ fn spki_sha256(der: &[u8]) -> Result<String, Error> {
     Ok(STANDARD.encode(digest::digest(&SHA256, &spki)))
 }
 
-/// `value` as an `https://` URL with a host and no credentials, fragment or
-/// port 0.
+/// `value` as an `https://` URL with a host and no credentials (no `@`
+/// anywhere), fragment or port 0.
 pub(super) fn https_url(value: &str) -> Result<Url, Error> {
     let url = Url::parse(value).map_err(|_| Error::Config)?;
     if !value.starts_with("https://")
         || value
             .bytes()
-            .any(|byte| !byte.is_ascii_graphic() || byte == b'\\')
+            .any(|byte| !byte.is_ascii_graphic() || byte == b'\\' || byte == b'@')
         || url.host().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
