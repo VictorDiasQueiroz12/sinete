@@ -398,3 +398,147 @@ async fn real_chrome_refuses_an_unpinned_portal_ca_and_an_invalid_session_kills_
 async fn real_edge_refuses_an_unpinned_portal_ca_and_an_invalid_session_kills_its_whole_tree() {
     refuses_the_unpinned_ca_then_kills_the_tree(Kind::Edge).await;
 }
+
+/// Spike for plan 0005 (W): can the agent drive a browser on Windows over
+/// `--remote-debugging-io-pipes` with the standard library alone?
+///
+/// Chromium reads the two values as raw handle numbers that the browser
+/// inherited at the same value (`AdoptHandle` in
+/// `devtools_agent_host_impl.cc`). The standard library duplicates the
+/// handles of a `Stdio` as inheritable only inside `spawn`, so their
+/// numbers are unknown to the parent. A launcher process started with the
+/// pipes as its stdin and stdout can read its own handle numbers (safe
+/// `AsRawHandle` on `Stdin` and `Stdout`) and start the browser, which
+/// inherits those two handles at the same numbers. Here the launcher is
+/// this test binary started again on the test below.
+#[cfg(windows)]
+#[allow(clippy::print_stderr)]
+mod io_pipes {
+    use std::io::{Read, Write};
+    use std::os::windows::io::AsRawHandle;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use sinete_agent_testkit::{real_browser::Kind, tempdir::TempDir};
+
+    const BROWSER: &str = "SINETE_IO_PIPES_BROWSER";
+    const PROFILE: &str = "SINETE_IO_PIPES_PROFILE";
+    const ANSWER: Duration = Duration::from_secs(60);
+
+    /// The launcher: not a test when the variables are unset. Its stdin and
+    /// stdout are the two ends of the pipes; the browser gets their handle
+    /// numbers.
+    #[test]
+    fn io_pipes_launcher() {
+        let Some(browser) = std::env::var_os(BROWSER) else {
+            return;
+        };
+        let profile = std::env::var_os(PROFILE).unwrap();
+        let read = u32::try_from(std::io::stdin().as_raw_handle() as usize).unwrap();
+        let write = u32::try_from(std::io::stdout().as_raw_handle() as usize).unwrap();
+        eprintln!("launcher: browser reads handle {read}, writes handle {write}");
+        let mut user_data_dir = std::ffi::OsString::from("--user-data-dir=");
+        user_data_dir.push(&profile);
+        let log =
+            std::fs::File::create(std::path::Path::new(&profile).with_extension("log")).unwrap();
+        let mut child = Command::new(browser)
+            .args([
+                "--headless=new",
+                "--remote-debugging-pipe",
+                "--no-first-run",
+                "--disable-gpu",
+                "--disable-background-networking",
+                "--disable-sync",
+                "--no-default-browser-check",
+            ])
+            .arg(format!("--remote-debugging-io-pipes={read},{write}"))
+            .arg(user_data_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(log)
+            .spawn()
+            .unwrap();
+        let _ = child.wait();
+    }
+
+    fn browser_version(kind: Kind) -> Option<String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let real = runtime.block_on(super::installed(kind))?;
+        let dir = TempDir::new("io-pipes");
+        let profile = dir.path().join("profile");
+        let mut launcher = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "io_pipes::io_pipes_launcher",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(BROWSER, &real.path)
+            .env(PROFILE, &profile)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
+        let mut to_browser = launcher.stdin.take().unwrap();
+        let mut from_browser = launcher.stdout.take().unwrap();
+        let (frames, received) = mpsc::channel();
+        std::thread::spawn(move || {
+            // The libtest banner of the launcher shares the pipe with the
+            // browser's NUL-terminated messages; keep what holds the answer.
+            let mut seen = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while let Ok(count) = from_browser.read(&mut chunk) {
+                if count == 0 {
+                    break;
+                }
+                seen.extend_from_slice(&chunk[..count]);
+                if let Some(end) = seen.iter().position(|byte| *byte == 0) {
+                    let _ = frames.send(String::from_utf8_lossy(&seen[..end]).into_owned());
+                    break;
+                }
+            }
+        });
+        to_browser
+            .write_all(b"{\"id\":1,\"method\":\"Browser.getVersion\"}\0")
+            .unwrap();
+        to_browser.flush().unwrap();
+        let answer = received.recv_timeout(ANSWER);
+        let pid = launcher.id();
+        let _ = Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+        let _ = launcher.wait();
+        match answer {
+            Ok(frame) => Some(frame),
+            Err(error) => {
+                let log =
+                    std::fs::read_to_string(profile.with_extension("log")).unwrap_or_default();
+                panic!("no answer over the io pipes ({error}); browser stderr: {log}");
+            }
+        }
+    }
+
+    fn check(kind: Kind) {
+        let Some(frame) = browser_version(kind) else {
+            return;
+        };
+        println!("{}: io pipes answered: {frame}", kind.name());
+        let start = frame.find("{\"id\":1").expect("a reply with id 1");
+        assert!(frame[start..].contains("\"product\""), "{frame}");
+    }
+
+    #[test]
+    fn real_chrome_answers_browser_get_version_over_remote_debugging_io_pipes() {
+        check(Kind::Chrome);
+    }
+
+    #[test]
+    fn real_edge_answers_browser_get_version_over_remote_debugging_io_pipes() {
+        check(Kind::Edge);
+    }
+}
