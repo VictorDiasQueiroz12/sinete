@@ -834,12 +834,12 @@ impl App {
                         .width(Length::FillPortion(1))
                         .padding([12, 12])
                         .style(theme::secondary)
-                        .on_press(Message::DenyUse),
+                        .on_press(Message::DenyUse(request.id)),
                     button(button_label(s.confirm_allow, 14.0))
                         .width(Length::FillPortion(2))
                         .padding([12, 12])
                         .style(theme::primary)
-                        .on_press(Message::AllowUse),
+                        .on_press(Message::AllowUse(request.id)),
                 ]
                 .spacing(10),
             )

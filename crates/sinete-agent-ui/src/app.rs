@@ -25,9 +25,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Subscription, Task, Theme, window};
 use sinete_agent::ipc::protocol::{
-    CertificateId, ConfirmRequest, ConfirmUseAnswer, DeviceFlowInfo, ErrorInfo, Event, NativeInfo,
-    Notice, PickCertificateResponse, PickRequest, Request, Response, SessionEndReason, SessionInfo,
-    StatusInfo, UsageReport,
+    CertificateId, ConfirmRequest, ConfirmRequestId, ConfirmUseAnswer, DeviceFlowInfo, ErrorInfo,
+    Event, NativeInfo, Notice, PickCertificateResponse, PickRequest, Request, Response,
+    SessionEndReason, SessionInfo, StatusInfo, UsageReport,
 };
 
 use crate::browser;
@@ -170,10 +170,12 @@ pub(crate) enum Message {
     /// "Sair": end the session and take the certificates out of the
     /// system.
     SignOut,
-    /// "Permitir": open the window for the certificate asked about.
-    AllowUse,
-    /// "Recusar": refuse the use asked about.
-    DenyUse,
+    /// "Permitir": open the window for the certificate asked about. Carries
+    /// the id of the question on screen, so it answers that one and no
+    /// other.
+    AllowUse(ConfirmRequestId),
+    /// "Recusar": refuse the use asked about (the question on screen).
+    DenyUse(ConfirmRequestId),
     /// Change the UI language.
     SetLanguage(Lang),
     /// Hide the error banner.
@@ -206,8 +208,8 @@ impl Message {
                 | Self::AddressChanged(_)
                 | Self::SubmitAddress
                 | Self::SignOut
-                | Self::AllowUse
-                | Self::DenyUse
+                | Self::AllowUse(_)
+                | Self::DenyUse(_)
         )
     }
 }
@@ -489,8 +491,8 @@ impl App {
                 _ => Task::none(),
             },
             Message::SignOut => self.call(Call::SignOut, Request::SignOut),
-            Message::AllowUse => self.answer_confirm(true),
-            Message::DenyUse => self.answer_confirm(false),
+            Message::AllowUse(request) => self.answer_confirm(request, true),
+            Message::DenyUse(request) => self.answer_confirm(request, false),
             Message::SetLanguage(lang) => {
                 self.lang = lang;
                 self.sync_tray();
@@ -610,19 +612,20 @@ impl App {
         }
     }
 
-    /// The person answered the use on screen. The question is taken off at
-    /// once, so a second press cannot answer the next one by mistake.
-    fn answer_confirm(&mut self, allow: bool) -> Task<Message> {
-        match self.confirms.pop_front() {
-            Some(request) => self.call(
-                Call::Confirm,
-                Request::ConfirmUse(ConfirmUseAnswer {
-                    request: request.id,
-                    allow,
-                }),
-            ),
-            None => Task::none(),
-        }
+    /// The person answered the question `request` on screen. The question is
+    /// taken off at once, so a second press cannot answer another one. A
+    /// press for a question that already closed (it timed out or was
+    /// answered elsewhere while the press was on its way) is dropped: it
+    /// never answers whatever is first in the queue.
+    fn answer_confirm(&mut self, request: ConfirmRequestId, allow: bool) -> Task<Message> {
+        let Some(position) = self.confirms.iter().position(|c| c.id == request) else {
+            return Task::none();
+        };
+        self.confirms.remove(position);
+        self.call(
+            Call::Confirm,
+            Request::ConfirmUse(ConfirmUseAnswer { request, allow }),
+        )
     }
 
     /// Ticks or unticks "remember until the end of the day"; only signed
@@ -2493,7 +2496,7 @@ mod tests {
         );
         let _ = app.view();
         // Answering takes the first off; the agent closing the second does too.
-        let _ = app.update(Message::AllowUse);
+        let _ = app.update(Message::AllowUse(ConfirmRequestId(1)));
         assert_eq!(app.confirms.len(), 1);
         let _ = app.update(event(Event::ConfirmUseClosed {
             request: sinete_agent::ipc::protocol::ConfirmRequestId(2),
@@ -2502,6 +2505,26 @@ mod tests {
         // Nothing is asked once the session ended.
         let _ = app.update(ended(SessionEndReason::SignedOut));
         let _ = app.update(event(Event::ConfirmUse(confirm_request(3, None))));
+        assert!(app.confirms.is_empty());
+    }
+
+    #[test]
+    fn an_answer_names_its_question_and_never_answers_the_next_one() {
+        let mut app = released_app(native_info(NativeState::Ready, Vec::new()));
+        let _ = app.update(event(Event::ConfirmUse(confirm_request(1, Some("chrome")))));
+        let _ = app.update(event(Event::ConfirmUse(confirm_request(2, None))));
+        // Question 1 closes (timeout) while the press on it is on its way.
+        let _ = app.update(event(Event::ConfirmUseClosed {
+            request: ConfirmRequestId(1),
+        }));
+        let _ = app.update(Message::AllowUse(ConfirmRequestId(1)));
+        // Question 2 is still waiting for the person: it was not approved.
+        assert_eq!(app.confirms.len(), 1);
+        assert_eq!(app.confirms[0].id, ConfirmRequestId(2));
+        let _ = app.update(Message::DenyUse(ConfirmRequestId(1)));
+        assert_eq!(app.confirms.len(), 1);
+        // An answer that names question 2 answers it.
+        let _ = app.update(Message::DenyUse(ConfirmRequestId(2)));
         assert!(app.confirms.is_empty());
     }
 
