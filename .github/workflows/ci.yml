@@ -282,6 +282,41 @@ jobs:
           tool: cargo-deny@0.22.1
       - run: cargo deny --locked check
 
+  # The Edge's renegotiating connector (AWS-LC's libssl, compiled by the host
+  # g++ for the musl target, see package.yml and the Dockerfile) ships as a
+  # musl binary. This job runs its tests built for that target, with the same
+  # compiler settings as the release build, so the shipped configuration is
+  # exercised and not only the glibc one.
+  musl:
+    name: musl (renegotiation)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CXX_x86_64_unknown_linux_musl: g++
+      CXXFLAGS_x86_64_unknown_linux_musl: -U_FORTIFY_SOURCE
+      SINETE_TEST_APACHE: /usr/sbin/apache2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install toolchain (rust-toolchain.toml) and the musl target
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-musl
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install musl tools, libclang (bindgen) and the Apache httpd of the fixture
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools libclang-dev apache2-bin
+      - name: libssl crate tests on musl
+        run: cargo test --locked --target x86_64-unknown-linux-musl -p sinete-reneg-ffi
+      - name: Renegotiation proxy tests on musl
+        run: cargo test --locked --target x86_64-unknown-linux-musl -p sinete-portal --test proxy
+
   typos:
     name: typos
     runs-on: ubuntu-24.04
@@ -458,7 +493,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, typos, pc-linux, pc-macos, pc-windows, smoke]
+    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, musl, typos, pc-linux, pc-macos, pc-windows, smoke]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

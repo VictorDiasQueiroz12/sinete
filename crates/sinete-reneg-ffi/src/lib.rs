@@ -30,7 +30,9 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::ptr::{self, NonNull};
+use std::sync::OnceLock;
 use std::task::{Context, Poll, ready};
+use std::time::Duration;
 
 use aws_lc_sys as lc;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -56,6 +58,11 @@ const ERROR_WANT_READ: c_int = 2;
 const ERROR_WANT_WRITE: c_int = 3;
 const ERROR_ZERO_RETURN: c_int = 6;
 const ERROR_WANT_PRIVATE_KEY_OPERATION: c_int = 13;
+
+/// The only TLS 1.2 cipher suites offered: ECDHE (forward secrecy) with an
+/// AEAD, authenticated by an ECDSA or RSA certificate. No CBC, no static RSA
+/// key exchange.
+const CIPHER_LIST: &CStr = c"ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305";
 
 /// ALPN `http/1.1`, in wire format.
 const ALPN_HTTP_1_1: &[u8] = b"\x08http/1.1";
@@ -98,6 +105,12 @@ pub trait Handshake: Send + 'static {
     /// [`Handshake::client_certificate`], using the scheme `scheme`. Called
     /// only when the server needs the `CertificateVerify`.
     fn sign(&mut self, scheme: u16, message: &[u8]) -> SignFuture;
+
+    /// The connection was dropped while a signature was in flight. The
+    /// signature is not cancelled (the signer call is already running and
+    /// the Vault may already have used the certificate); this lets the
+    /// application record that the result was abandoned.
+    fn abandoned(&mut self) {}
 }
 
 /// Per-connection state, reachable from libssl's callbacks.
@@ -111,6 +124,25 @@ struct State {
     key_failure: &'static str,
 }
 
+/// The `ex_data` index of the connection state, registered once.
+static STATE_INDEX: OnceLock<c_int> = OnceLock::new();
+
+/// The registered `ex_data` index, registering it on first use. (Two threads
+/// racing the first call may register two indices; one wins, the other
+/// stays unused.)
+fn state_index() -> io::Result<c_int> {
+    if let Some(index) = STATE_INDEX.get() {
+        return Ok(*index);
+    }
+    // SAFETY: Registers a new index with no callbacks.
+    let index =
+        unsafe { lc::SSL_get_ex_new_index(0, ptr::null_mut(), ptr::null_mut(), None, None) };
+    if index < 0 {
+        return Err(io::Error::other("cannot register the ex_data index"));
+    }
+    Ok(*STATE_INDEX.get_or_init(|| index))
+}
+
 /// The connection state of `ssl`.
 ///
 /// # Safety
@@ -119,9 +151,10 @@ struct State {
 /// inside a libssl call made by a method of that `Ssl` (which holds no
 /// reference to the state while libssl runs), so the reference is unique.
 unsafe fn state_of<'a>(ssl: *mut lc::SSL) -> Option<&'a mut State> {
-    // SAFETY: Slot 0 of the SSL's ex_data holds the `State` pointer set in
-    // `Ssl::new`; it stays valid until `Ssl` is dropped.
-    let slot = unsafe { lc::SSL_get_ex_data(ssl.cast_const(), 0) };
+    let index = *STATE_INDEX.get()?;
+    // SAFETY: The registered slot of the SSL's ex_data holds the `State`
+    // pointer set in `Ssl::new`; it stays valid until `Ssl` is dropped.
+    let slot = unsafe { lc::SSL_get_ex_data(ssl.cast_const(), index) };
     // SAFETY: Per the function contract the pointer is the unique `State`.
     unsafe { slot.cast::<State>().as_mut() }
 }
@@ -289,6 +322,8 @@ fn set_chain_and_method(ssl: *mut lc::SSL, certificate: &ClientCertificate) -> c
 /// Shared TLS settings, made once and used for any number of connections.
 pub struct Config {
     ctx: NonNull<lc::SSL_CTX>,
+    /// How long a handshake, the first or a renegotiation, may take.
+    handshake_limit: Duration,
 }
 
 // SAFETY: An SSL_CTX is reference counted and internally synchronized in
@@ -300,16 +335,21 @@ unsafe impl Sync for Config {}
 
 impl Config {
     /// TLS 1.2 only, no tickets, no session cache, the server verified
-    /// through [`Handshake::verify_server`].
+    /// through [`Handshake::verify_server`]. A handshake, the first or a
+    /// renegotiation, that takes longer than `handshake_limit` (counted from
+    /// when it starts) fails the connection.
     ///
     /// # Errors
     ///
     /// Fails if libssl cannot allocate or accept the settings.
-    pub fn new() -> io::Result<Self> {
+    pub fn new(handshake_limit: Duration) -> io::Result<Self> {
         // SAFETY: No arguments to check; null means allocation failure.
         let ctx = NonNull::new(unsafe { lc::SSL_CTX_new(lc::TLS_client_method()) })
             .ok_or_else(|| io::Error::other("SSL_CTX_new failed"))?;
-        let config = Self { ctx };
+        let config = Self {
+            ctx,
+            handshake_limit,
+        };
         let raw = ctx.as_ptr();
         // SAFETY: `raw` is a live context owned by `config`, which is freed
         // on every return path; the callbacks have the types libssl expects.
@@ -319,6 +359,10 @@ impl Config {
         };
         if !versions {
             return Err(io::Error::other("cannot limit the protocol to TLS 1.2"));
+        }
+        // SAFETY: As above; the cipher list is a static C string.
+        if unsafe { lc::SSL_CTX_set_strict_cipher_list(raw, CIPHER_LIST.as_ptr()) } != 1 {
+            return Err(io::Error::other("cannot set the cipher list"));
         }
         // SAFETY: As above.
         unsafe {
@@ -354,6 +398,26 @@ struct Ssl {
 // (the stream needs `&mut`), and the state holds only `Send` values.
 unsafe impl Send for Ssl {}
 
+/// Fails a connection that could be renegotiated unsafely: the server must
+/// support secure renegotiation (RFC 5746) and the extended master secret
+/// (RFC 7627), or an attacker could splice their own session into ours.
+fn ensure_safe_renegotiation(
+    secure_renegotiation: bool,
+    extended_master_secret: bool,
+) -> io::Result<()> {
+    if !secure_renegotiation {
+        return Err(io::Error::other(
+            "the server does not support secure renegotiation (RFC 5746)",
+        ));
+    }
+    if !extended_master_secret {
+        return Err(io::Error::other(
+            "the server does not support the extended master secret (RFC 7627)",
+        ));
+    }
+    Ok(())
+}
+
 /// What a poll operation asks of libssl.
 enum Op<'a> {
     Handshake,
@@ -375,6 +439,7 @@ impl Ssl {
             .map(CString::new)
             .transpose()
             .map_err(|_| io::Error::other("server name has a NUL byte"))?;
+        let index = state_index()?;
         // SAFETY: `config.ctx` is a live context.
         let ssl = NonNull::new(unsafe { lc::SSL_new(config.ctx.as_ptr()) })
             .ok_or_else(|| io::Error::other("SSL_new failed"))?;
@@ -413,7 +478,7 @@ impl Ssl {
             lc::SSL_set_bio(raw, rbio, wbio);
             lc::SSL_set_connect_state(raw);
             lc::SSL_set_renegotiate_mode(raw, RENEGOTIATE_ONCE);
-            lc::SSL_set_ex_data(raw, 0, state.as_ptr().cast()) == 1
+            lc::SSL_set_ex_data(raw, index, state.as_ptr().cast()) == 1
                 && lc::SSL_set_alpn_protos(raw, ALPN_HTTP_1_1.as_ptr(), ALPN_HTTP_1_1.len()) == 0
                 && name
                     .as_ref()
@@ -556,6 +621,24 @@ impl Ssl {
         unsafe { lc::SSL_shutdown(self.handle.as_ptr()) };
     }
 
+    /// Whether libssl is in a handshake (the first or a renegotiation).
+    fn in_init(&self) -> bool {
+        // SAFETY: A live SSL.
+        unsafe { lc::SSL_in_init(self.handle.as_ptr().cast_const()) == 1 }
+    }
+
+    /// Whether the server proved RFC 5746 secure renegotiation support.
+    fn secure_renegotiation_supported(&self) -> bool {
+        // SAFETY: A live SSL, after its first handshake.
+        unsafe { lc::SSL_get_secure_renegotiation_support(self.handle.as_ptr().cast_const()) == 1 }
+    }
+
+    /// Whether the session uses the extended master secret (RFC 7627).
+    fn extended_master_secret(&self) -> bool {
+        // SAFETY: A live SSL, after its first handshake.
+        unsafe { lc::SSL_get_extms_support(self.handle.as_ptr().cast_const()) == 1 }
+    }
+
     fn renegotiations(&self) -> u32 {
         // SAFETY: A live SSL.
         let count = unsafe { lc::SSL_total_renegotiations(self.handle.as_ptr().cast_const()) };
@@ -565,6 +648,10 @@ impl Ssl {
 
 impl Drop for Ssl {
     fn drop(&mut self) {
+        let state = self.state_mut();
+        if state.pending.is_some() {
+            state.handshake.abandoned();
+        }
         // SAFETY: The SSL was made by `Ssl::new` and is freed once (with its
         // BIOs); the state was leaked from a `Box` there and no callback can
         // run after the SSL is gone.
@@ -584,6 +671,9 @@ pub struct TlsStream<S> {
     out: Vec<u8>,
     out_pos: usize,
     close_sent: bool,
+    /// How long a handshake may take, and the timer of the one in progress.
+    handshake_limit: Duration,
+    deadline: Option<Pin<Box<tokio::time::Sleep>>>,
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
@@ -606,8 +696,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
             out: Vec::new(),
             out_pos: 0,
             close_sent: false,
+            handshake_limit: config.handshake_limit,
+            deadline: None,
         };
         std::future::poll_fn(|cx| stream.poll_io(cx, &mut Op::Handshake)).await?;
+        // Renegotiation is only safe with RFC 5746 and the extended master
+        // secret (triple handshake): check before any application data.
+        ensure_safe_renegotiation(
+            stream.ssl.secure_renegotiation_supported(),
+            stream.ssl.extended_master_secret(),
+        )?;
         Ok(stream)
     }
 
@@ -645,6 +743,26 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
         Poll::Ready(self.ssl.feed(buf.filled()))
     }
 
+    /// Bounds a handshake, the first or a renegotiation: the timer starts
+    /// when libssl is in a handshake (`SSL_in_init`) and stops when it is not.
+    fn poll_deadline(&mut self, cx: &mut Context<'_>) -> io::Result<()> {
+        if !self.ssl.in_init() {
+            self.deadline = None;
+            return Ok(());
+        }
+        let limit = self.handshake_limit;
+        let deadline = self
+            .deadline
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(limit)));
+        if deadline.as_mut().poll(cx).is_ready() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "the TLS handshake or renegotiation took too long",
+            ));
+        }
+        Ok(())
+    }
+
     /// Drives one libssl operation to completion: runs it, sends what it
     /// produced, and waits for the socket or for the vault's signature
     /// (`ssl_private_key_retry`) whenever libssl needs one of them.
@@ -654,6 +772,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TlsStream<S> {
             // must not reach libssl before the signature is ready: libssl
             // would call `complete` at once and fail the handshake.
             ready!(self.ssl.poll_signature(cx));
+            if let Err(timeout) = self.poll_deadline(cx) {
+                return Poll::Ready(Err(timeout));
+            }
             let ret = self.ssl.run(op);
             let mut code = if ret > 0 {
                 ERROR_NONE
@@ -751,5 +872,66 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<S> {
         }
         ready!(this.poll_flush_out(cx))?;
         Pin::new(&mut this.io).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{
+        ClientCertificate, Config, Handshake, KEY_METHOD, SignFuture, SignRefused, Ssl,
+        ensure_safe_renegotiation, lc, set_chain_and_method,
+    };
+
+    struct Silent;
+
+    impl Handshake for Silent {
+        fn verify_server(&mut self, _: &[&[u8]]) -> bool {
+            false
+        }
+
+        fn client_certificate(&mut self) -> Option<ClientCertificate> {
+            None
+        }
+
+        fn sign(&mut self, _: u16, _: &[u8]) -> SignFuture {
+            Box::pin(std::future::ready(Err(SignRefused)))
+        }
+    }
+
+    /// The behaviour behind "the Edge holds no key": after the chain is
+    /// given to libssl, libssl has no private key and the only way to sign is
+    /// the static method, which cannot decrypt.
+    #[test]
+    fn a_chain_is_given_to_libssl_with_the_method_and_no_private_key() {
+        let config = Config::new(Duration::from_secs(1)).unwrap();
+        let ssl = Ssl::new(&config, None, Box::new(Silent)).unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["portal.test".to_owned()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let certificate = ClientCertificate {
+            chain: vec![cert.der().to_vec()],
+            schemes: vec![0x0403],
+        };
+        assert_eq!(set_chain_and_method(ssl.handle.as_ptr(), &certificate), 1);
+        // SAFETY: A live SSL owned by `ssl`.
+        let privkey = unsafe { lc::SSL_get_privatekey(ssl.handle.as_ptr().cast_const()) };
+        assert!(privkey.is_null(), "libssl holds a private key");
+        assert!(KEY_METHOD.decrypt.is_none());
+        assert!(KEY_METHOD.sign.is_some() && KEY_METHOD.complete.is_some());
+    }
+
+    #[test]
+    fn a_server_without_secure_renegotiation_or_the_extended_master_secret_is_refused() {
+        assert!(ensure_safe_renegotiation(true, true).is_ok());
+        let no_ri = ensure_safe_renegotiation(false, true).unwrap_err();
+        assert!(no_ri.to_string().contains("RFC 5746"), "{no_ri}");
+        let no_ems = ensure_safe_renegotiation(true, false).unwrap_err();
+        assert!(no_ems.to_string().contains("RFC 7627"), "{no_ems}");
+        assert!(ensure_safe_renegotiation(false, false).is_err());
     }
 }
