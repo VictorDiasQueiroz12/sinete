@@ -21,7 +21,7 @@ use super::vault::{BoxFuture, NativeVault};
 use crate::ipc::protocol::{
     CertificateId, Event, NativeCertificateInfo, NativeInfo, NativeState, SessionEndReason,
 };
-use crate::portal::{NativeCertificate, NativeError, NativeList, SignInput};
+use crate::portal::{NativeCertificate, NativeError, NativeList, SignInput, clean_name};
 use crate::store::Record;
 
 /// What the engine calls when the session ends by itself (the Vault does not
@@ -116,6 +116,8 @@ fn off() -> NativeInfo {
     NativeInfo {
         state: NativeState::Off,
         certificates: Vec::new(),
+        organization: None,
+        person: None,
     }
 }
 
@@ -315,6 +317,8 @@ impl Native {
                 NativeInfo {
                     state: NativeState::NotReleased,
                     certificates: Vec::new(),
+                    organization: None,
+                    person: None,
                 },
             );
             return removed
@@ -395,6 +399,8 @@ impl Native {
                     installed: current.contains(&listed.id),
                 })
                 .collect(),
+            organization: list.organization.as_deref().and_then(clean_name),
+            person: list.person.as_deref().and_then(clean_name),
         };
         self.set_info(&mut state, info);
         Ok(report)

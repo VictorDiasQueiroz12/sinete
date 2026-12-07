@@ -921,8 +921,19 @@ impl App {
             });
         Released {
             address: self.address.clone(),
-            organization: user.map(|user| user.organization.clone()),
-            person: user.map(|user| strings::fill(s.logged_in_as, "name", &user.display_name)),
+            // What the Sinete said in the native list first; the status
+            // knows them only for the demonstration.
+            organization: self
+                .native
+                .as_ref()
+                .and_then(|native| native.organization.clone())
+                .or_else(|| user.map(|user| user.organization.clone())),
+            person: self
+                .native
+                .as_ref()
+                .and_then(|native| native.person.as_deref())
+                .or_else(|| user.map(|user| user.display_name.as_str()))
+                .map(|name| strings::fill(s.logged_in_as, "name", name)),
             computer,
             hint,
             lists_certificates,

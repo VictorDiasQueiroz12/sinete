@@ -322,6 +322,29 @@ fn denied_reason(reply: &Reply) -> String {
 // ---------------------------------------------------------------------------
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_list_names_the_organization_and_the_person_when_printable(pool: PgPool) {
+    let f = fixture(pool).await;
+    let list = f.list().await.json();
+    assert_eq!(list["organization"], "Fixture Org");
+    assert_eq!(list["person"], "Seeded");
+
+    // A name with a control character is left out, not repaired.
+    sqlx::query("UPDATE custody.console_users SET display_name = E'Ana\\x07Lima' WHERE id = $1")
+        .bind(f.user)
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE custody.console_organizations SET name = E'Org\\x1bX' WHERE id = $1")
+        .bind(f.organization)
+        .execute(&f.h.pool)
+        .await
+        .unwrap();
+    let list = f.list().await.json();
+    assert_eq!(list["released"], true);
+    assert!(list.get("person").is_none() && list.get("organization").is_none());
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_list_returns_only_certificates_with_a_native_grant(pool: PgPool) {
     let f = fixture(pool).await;
     // Native use is off for an organization that never turned it on.

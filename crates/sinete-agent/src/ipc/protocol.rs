@@ -330,6 +330,12 @@ pub struct NativeInfo {
     pub state: NativeState,
     /// The organization's certificates the person may use here.
     pub certificates: Vec<NativeCertificateInfo>,
+    /// The organization's display name, when the Sinete gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization: Option<String>,
+    /// The display name of the person signed in, when the Sinete gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
 }
 
 /// Identifier of a certificate, as assigned by the vault.

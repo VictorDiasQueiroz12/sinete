@@ -2278,6 +2278,8 @@ mod tests {
         NativeInfo {
             state,
             certificates,
+            organization: None,
+            person: None,
         }
     }
 
@@ -2345,6 +2347,20 @@ mod tests {
             assert_eq!(page.empty, Some(lang.strings().native_certs_none));
             let _ = app.view();
         }
+    }
+
+    #[test]
+    fn the_released_page_shows_the_names_the_native_list_carries() {
+        let mut app = paired_app();
+        let mut info = native_info(NativeState::Ready, Vec::new());
+        info.organization = Some("Empresa Ltda".into());
+        info.person = Some("Ana Lima".into());
+        let _ = app.update(reply(Call::Native, Response::Native(info)));
+        // The status has no user, as in the live agent.
+        let page = app.released(Instant::now());
+        assert_eq!(page.organization.as_deref(), Some("Empresa Ltda"));
+        assert_eq!(page.person.as_deref(), Some("Conectado como Ana Lima"));
+        let _ = app.view();
     }
 
     #[test]
