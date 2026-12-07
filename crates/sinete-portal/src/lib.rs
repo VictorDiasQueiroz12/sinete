@@ -35,7 +35,9 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::{Router, http::StatusCode, routing::get};
+use axum::Router;
+use axum::http::StatusCode;
+use axum::routing::get;
 use sinete_core::crypto::KekProvider;
 use tokio::net::TcpListener;
 use tonic::client::GrpcService;

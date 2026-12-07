@@ -34,9 +34,6 @@ pub(super) const NESTED_USE: &[(&str, usize)] = &[
     ("crates/sinete-agent/src/portal/pair.rs", 5),
     ("crates/sinete-agent/src/service.rs", 1),
     ("crates/sinete-agent/src/service/live.rs", 2),
-    ("crates/sinete-packs/src/vault_hosts.rs", 1),
-    ("crates/sinete-portal/src/lib.rs", 1),
-    ("crates/sinete-rc2-ffi/src/lib.rs", 1),
     ("crates/sinete-site/src/approval_keys.rs", 3),
     ("crates/sinete-site/src/auth.rs", 3),
     ("crates/sinete-site/src/custody_gateway.rs", 2),
@@ -81,7 +78,6 @@ pub(super) const NESTED_USE: &[(&str, usize)] = &[
     ("crates/sinete-vault/src/login/session.rs", 1),
     ("crates/sinete-vault/src/login/store.rs", 2),
     ("crates/sinete-vault/src/login/webauthn.rs", 2),
-    ("crates/sinete/src/admin.rs", 1),
 ];
 
 /// Item lines defined in non-leaf modules, per file (see `item_lines`).
@@ -134,14 +130,8 @@ pub(super) const BARE_CALLS: &[(&str, usize)] = &[
     ("crates/sinete-agent/src/service.rs", 4),
     ("crates/sinete-agent/src/service/live.rs", 1),
     ("crates/sinete-keys/src/a1/pkcs12.rs", 1),
-    ("crates/sinete-packs/src/packs.rs", 2),
-    ("crates/sinete-portal/src/ca.rs", 1),
-    ("crates/sinete-portal/src/grpc.rs", 1),
-    ("crates/sinete-portal/src/ledger.rs", 3),
     ("crates/sinete-portal/src/lib.rs", 2),
-    ("crates/sinete-portal/src/proxy/chooser.rs", 9),
-    ("crates/sinete-portal/src/proxy/mod.rs", 9),
-    ("crates/sinete-portal/src/proxy/tee.rs", 1),
+    ("crates/sinete-portal/src/proxy/mod.rs", 1),
     ("crates/sinete-rc2-ffi/src/lib.rs", 6),
     ("crates/sinete-site/src/approval_keys.rs", 17),
     ("crates/sinete-site/src/auth.rs", 1),
@@ -159,9 +149,6 @@ pub(super) const BARE_CALLS: &[(&str, usize)] = &[
     ("crates/sinete-site/src/usage.rs", 6),
     ("crates/sinete-site/src/usage/store.rs", 5),
     ("crates/sinete-site/src/vault.rs", 1),
-    ("crates/sinete-tasks/src/bundle.rs", 3),
-    ("crates/sinete-tasks/src/export.rs", 11),
-    ("crates/sinete-tasks/src/verify.rs", 3),
     ("crates/sinete-vault/src/custody/agent.rs", 1),
     ("crates/sinete-vault/src/custody/health.rs", 3),
     ("crates/sinete-vault/src/custody/http.rs", 18),
@@ -185,7 +172,6 @@ pub(super) const BARE_CALLS: &[(&str, usize)] = &[
     ("crates/sinete-vault/src/pg.rs", 2),
     ("crates/sinete-vault/src/server.rs", 3),
     ("crates/sinete-vault/src/service.rs", 1),
-    ("crates/sinete/src/admin.rs", 3),
     ("crates/sinete/src/main.rs", 1),
 ];
 

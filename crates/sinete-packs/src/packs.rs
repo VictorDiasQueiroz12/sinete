@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use crate::apps::{AppError, AppRegistry, Application, normalize_host};
+use crate::apps::{self, AppError, AppRegistry, Application};
 use crate::config::{AppConfig, PackRef};
 
 const MAX_PACK_BYTES: usize = 1024 * 1024;
@@ -198,7 +198,7 @@ fn valid_metadata(value: &str) -> bool {
 }
 
 fn normalize_pack_host(host: &str) -> Option<String> {
-    let host = normalize_host(host)?;
+    let host = apps::normalize_host(host)?;
     let (_, last_label) = host.rsplit_once('.')?;
     if host.len() > 253
         || !host
@@ -303,7 +303,7 @@ impl Pack {
                 }
             }
             for domain in &app.observe_domains {
-                if normalize_host(domain).is_none() {
+                if apps::normalize_host(domain).is_none() {
                     return Err(self.invalid(format!("{}: invalid domain {domain:?}", app.id)));
                 }
             }
