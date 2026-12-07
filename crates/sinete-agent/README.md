@@ -189,8 +189,9 @@ files. Extract it before running anything.
   `%LOCALAPPDATA%\Sinete\agent-ui.log` (the previous one is
   `agent-ui.log.1`); open it when the window does not appear or closes. The
   log holds the version, the start mode, the profile path and setup errors,
-  never keys, tokens or the proxy password. `sinete-agent.exe` prints to its
-  console.
+  never keys, tokens or the proxy password. `RUST_LOG` sets the level of
+  the app's own messages; in the file, other crates stay at `info` or below
+  whatever it says. `sinete-agent.exe` prints to its console.
 - **Unsigned.** The executables carry no Authenticode signature. SmartScreen
   warns on the first start ("Windows protected your PC"): check the
   checksum with `verify.ps1`, then choose **More info** and **Run anyway**.
@@ -199,6 +200,24 @@ files. Extract it before running anything.
 - **Check the download.** `.\verify.ps1 -Archive sinete-windows-x86_64-preview.zip -Checksums SHA256SUMS`
   compares the archive with the release's `SHA256SUMS`, the files with the
   bundled list and confirms both executables are x64.
+- **Tested.** CI runs on a `windows-2025` runner. The engine's and the
+  app's test suites pass, with fakes for the Console, the Edge and the
+  portal. The `package` workflow unpacks the shipped ZIP and runs its
+  executables: the version, the refusal of a missing profile, and the app
+  alive with a top-level window in demo mode and in real mode (real mode on
+  a missing profile, which shows the first-run message). Real Chrome and
+  Edge, installed on the runner and started headless, load a portal page
+  through the agent's proxy with the pinned portal CA, refuse a portal CA
+  that is not pinned, are refused for hosts outside the portal, and when the
+  session becomes invalid the whole browser process tree ends and the
+  temporary profile is removed.
+- **Not tested.** SmartScreen and antivirus behaviour (the executables are
+  unsigned), a browser profile with enterprise policies, a Windows that is
+  not in English, and a person typing the proxy password into the browser's
+  prompt (the tests answer it over the DevTools protocol). Real use from end
+  to end is not proven either: it needs a deployed Edge and a device
+  certificate, which today is an operator-provisioned PEM file with no
+  issuance tool and no key protection at rest.
 - **Not supported on Windows.** The background service and its local channel
   (`sinete-agent.exe --demo` is Linux and macOS only; the app runs the engine
   in its own process), and token mode (`sinete-ksp`, `sinete-pkcs11` are not
