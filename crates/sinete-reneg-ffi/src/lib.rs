@@ -30,6 +30,7 @@ use std::future::Future;
 use std::io;
 use std::pin::Pin;
 use std::ptr::{self, NonNull};
+use std::sync::OnceLock;
 use std::task::{Context, Poll, ready};
 
 use aws_lc_sys as lc;
@@ -116,6 +117,25 @@ struct State {
     key_failure: &'static str,
 }
 
+/// The ex_data index of the connection state, registered once.
+static STATE_INDEX: OnceLock<c_int> = OnceLock::new();
+
+/// The registered ex_data index, registering it on first use. (Two threads
+/// racing the first call may register two indices; one wins, the other
+/// stays unused.)
+fn state_index() -> io::Result<c_int> {
+    if let Some(index) = STATE_INDEX.get() {
+        return Ok(*index);
+    }
+    // SAFETY: Registers a new index with no callbacks.
+    let index =
+        unsafe { lc::SSL_get_ex_new_index(0, ptr::null_mut(), ptr::null_mut(), None, None) };
+    if index < 0 {
+        return Err(io::Error::other("cannot register the ex_data index"));
+    }
+    Ok(*STATE_INDEX.get_or_init(|| index))
+}
+
 /// The connection state of `ssl`.
 ///
 /// # Safety
@@ -124,9 +144,10 @@ struct State {
 /// inside a libssl call made by a method of that `Ssl` (which holds no
 /// reference to the state while libssl runs), so the reference is unique.
 unsafe fn state_of<'a>(ssl: *mut lc::SSL) -> Option<&'a mut State> {
-    // SAFETY: Slot 0 of the SSL's ex_data holds the `State` pointer set in
-    // `Ssl::new`; it stays valid until `Ssl` is dropped.
-    let slot = unsafe { lc::SSL_get_ex_data(ssl.cast_const(), 0) };
+    let index = *STATE_INDEX.get()?;
+    // SAFETY: The registered slot of the SSL's ex_data holds the `State`
+    // pointer set in `Ssl::new`; it stays valid until `Ssl` is dropped.
+    let slot = unsafe { lc::SSL_get_ex_data(ssl.cast_const(), index) };
     // SAFETY: Per the function contract the pointer is the unique `State`.
     unsafe { slot.cast::<State>().as_mut() }
 }
@@ -404,6 +425,7 @@ impl Ssl {
             .map(CString::new)
             .transpose()
             .map_err(|_| io::Error::other("server name has a NUL byte"))?;
+        let index = state_index()?;
         // SAFETY: `config.ctx` is a live context.
         let ssl = NonNull::new(unsafe { lc::SSL_new(config.ctx.as_ptr()) })
             .ok_or_else(|| io::Error::other("SSL_new failed"))?;
@@ -442,7 +464,7 @@ impl Ssl {
             lc::SSL_set_bio(raw, rbio, wbio);
             lc::SSL_set_connect_state(raw);
             lc::SSL_set_renegotiate_mode(raw, RENEGOTIATE_ONCE);
-            lc::SSL_set_ex_data(raw, 0, state.as_ptr().cast()) == 1
+            lc::SSL_set_ex_data(raw, index, state.as_ptr().cast()) == 1
                 && lc::SSL_set_alpn_protos(raw, ALPN_HTTP_1_1.as_ptr(), ALPN_HTTP_1_1.len()) == 0
                 && name
                     .as_ref()
