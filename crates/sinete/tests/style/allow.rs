@@ -7,8 +7,6 @@
 
 /// Non-test `use` statements with a `::` inside their braces, per file.
 pub(super) const NESTED_USE: &[(&str, usize)] = &[
-    ("crates/sinete-agent-fake-browser/src/main.rs", 1),
-    ("crates/sinete-agent-fake-browser/src/wrapper.rs", 1),
     ("crates/sinete-agent-testkit/src/browser.rs", 1),
     ("crates/sinete-agent-testkit/src/browser_client.rs", 5),
     ("crates/sinete-agent-testkit/src/console.rs", 5),
@@ -24,16 +22,6 @@ pub(super) const NESTED_USE: &[(&str, usize)] = &[
     ("crates/sinete-agent-testkit/src/websocket.rs", 3),
     ("crates/sinete-agent-ui/src/client.rs", 1),
     ("crates/sinete-agent-ui/src/mark.rs", 1),
-    ("crates/sinete-agent/src/cli.rs", 1),
-    ("crates/sinete-agent/src/ipc/codec.rs", 1),
-    ("crates/sinete-agent/src/main.rs", 1),
-    ("crates/sinete-agent/src/portal.rs", 5),
-    ("crates/sinete-agent/src/portal/browser.rs", 5),
-    ("crates/sinete-agent/src/portal/config.rs", 4),
-    ("crates/sinete-agent/src/portal/event.rs", 1),
-    ("crates/sinete-agent/src/portal/pair.rs", 5),
-    ("crates/sinete-agent/src/service.rs", 1),
-    ("crates/sinete-agent/src/service/live.rs", 2),
     ("crates/sinete-db/src/custody_ledger.rs", 1),
     ("crates/sinete-db/src/custody_quorum.rs", 1),
     ("crates/sinete-db/src/custody_sso.rs", 1),
@@ -117,7 +105,7 @@ pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
 ];
 
 /// Glob imports other than `use super::*` in test code, per file.
-pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[("crates/sinete-agent/src/ipc/codec.rs", 1)];
+pub(super) const GLOB_IMPORTS: &[(&str, usize)] = &[];
 
 /// Calls of free functions imported by name, per file (see `bare_function_calls`).
 pub(super) const BARE_CALLS: &[(&str, usize)] = &[
@@ -132,15 +120,6 @@ pub(super) const BARE_CALLS: &[(&str, usize)] = &[
     ("crates/sinete-agent-testkit/src/websocket.rs", 1),
     ("crates/sinete-agent-ui/src/client.rs", 1),
     ("crates/sinete-agent-ui/src/screens.rs", 21),
-    ("crates/sinete-agent/src/cli.rs", 1),
-    ("crates/sinete-agent/src/ipc/client.rs", 3),
-    ("crates/sinete-agent/src/main.rs", 5),
-    ("crates/sinete-agent/src/portal.rs", 3),
-    ("crates/sinete-agent/src/portal/browser.rs", 7),
-    ("crates/sinete-agent/src/portal/config.rs", 1),
-    ("crates/sinete-agent/src/portal/pair.rs", 4),
-    ("crates/sinete-agent/src/service.rs", 4),
-    ("crates/sinete-agent/src/service/live.rs", 1),
     ("crates/sinete-db/src/changes.rs", 3),
     ("crates/sinete-db/src/custody_quorum.rs", 2),
     ("crates/sinete-db/src/db.rs", 1),

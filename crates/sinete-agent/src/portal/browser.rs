@@ -1,39 +1,35 @@
-use std::{
-    convert::Infallible,
-    ffi::OsString,
-    fs,
-    future::Future,
-    net::{Ipv4Addr, SocketAddr},
-    path::{Path, PathBuf},
-    process::Stdio,
-    sync::Arc,
-    time::Duration,
-};
+use std::convert::Infallible;
+use std::ffi::OsString;
+use std::fs;
+use std::future::Future;
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
 
 use aws_lc_rs::hmac::{self, HMAC_SHA256};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use bytes::Bytes;
 use http::{Method, Request, Response, StatusCode, header};
 use http_body_util::Empty;
-use hyper::{body::Incoming, server::conn::http1, service::service_fn};
+use hyper::body::Incoming;
+use hyper::server::conn::http1;
+use hyper::service;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use secrecy::ExposeSecret;
-use tokio::{
-    io::copy_bidirectional,
-    net::{TcpListener, TcpStream},
-    process::Command,
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
-    task::JoinSet,
-    time::{Instant, sleep, sleep_until, timeout, timeout_at},
-};
+use tokio::io;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::process::Command;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::task::JoinSet;
+use tokio::time::{self, Instant};
 use url::Url;
 use zeroize::Zeroizing;
 
-use super::{
-    Edge, Error,
-    event::{self, EventSender, PortalEvent, ProxyCredentials},
-    pair::random_secret,
-};
+use super::event::{self, EventSender, PortalEvent, ProxyCredentials};
+use super::pair;
+use super::{Edge, Error};
 
 const MAX_CLIENTS: usize = 32;
 /// How long [`Profile::remove`] keeps trying after the browser is killed.
@@ -86,7 +82,7 @@ pub(super) async fn serve(
         return Err(Error::Browser);
     }
     let profile = Profile::create()?;
-    let password = random_secret::<12>()?;
+    let password = pair::random_secret::<12>()?;
     let auth = ProxyAuth::new(password.expose_secret())?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
         .await
@@ -122,7 +118,7 @@ pub(super) async fn serve(
                 _ => Err(Error::Browser),
             }
         }
-        () = sleep_until(until) => {
+        () = time::sleep_until(until) => {
             event::emit(events, PortalEvent::SessionExpired);
             Err(Error::Expired)
         }
@@ -155,7 +151,7 @@ impl Tree {
     async fn stop(&mut self) {
         let Some(pid) = self.0.take() else { return };
         let task = tokio::task::spawn_blocking(move || kill_tree(pid));
-        if timeout(TREE_KILL, task).await.is_err() {
+        if time::timeout(TREE_KILL, task).await.is_err() {
             tracing::warn!(pid, "taskkill did not finish; the browser may still run");
         }
     }
@@ -228,7 +224,7 @@ struct Profile(PathBuf);
 
 impl Profile {
     fn create() -> Result<Self, Error> {
-        let name = random_secret::<16>()?;
+        let name = pair::random_secret::<16>()?;
         let path = std::env::temp_dir().join(format!("sinete-browser-{}", name.expose_secret()));
         let builder = &mut fs::DirBuilder::new();
         #[cfg(unix)]
@@ -266,7 +262,7 @@ impl Profile {
                 }
                 return;
             }
-            sleep(PROFILE_POLL).await;
+            time::sleep(PROFILE_POLL).await;
         }
     }
 }
@@ -381,7 +377,7 @@ async fn connection(
     cancelled: watch::Receiver<()>,
 ) {
     let until = edge.session.until;
-    let service = service_fn(move |request| {
+    let service = service::service_fn(move |request| {
         handle(
             request,
             Arc::clone(&edge),
@@ -396,7 +392,7 @@ async fn connection(
         .header_read_timeout(Duration::from_secs(10))
         .serve_connection(TokioIo::new(stream), service)
         .with_upgrades();
-    let _ = timeout_at(until, server).await;
+    let _ = time::timeout_at(until, server).await;
 }
 
 async fn handle(
@@ -447,11 +443,11 @@ async fn handle(
         let _slot = slot;
         let tunnel = async {
             if let Ok(upgraded) = upgraded.await {
-                let _ = copy_bidirectional(&mut TokioIo::new(upgraded), &mut remote).await;
+                let _ = io::copy_bidirectional(&mut TokioIo::new(upgraded), &mut remote).await;
             }
         };
         tokio::select! {
-            _ = timeout_at(edge.session.until, tunnel) => {}
+            _ = time::timeout_at(edge.session.until, tunnel) => {}
             _ = cancelled.changed() => {}
         }
     });
@@ -538,7 +534,7 @@ mod tests {
 
     #[test]
     fn proxy_authentication_rejects_guesses_and_duplicate_credentials() {
-        let proof = random_secret::<12>().unwrap();
+        let proof = pair::random_secret::<12>().unwrap();
         let session = ProxyAuth::new(proof.expose_secret()).unwrap();
         let encoded = STANDARD.encode(format!("{PROXY_USER}:{}", proof.expose_secret()));
         let bearer = format!("Bearer {encoded}");

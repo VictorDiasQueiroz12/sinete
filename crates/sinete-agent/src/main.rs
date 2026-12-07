@@ -2,7 +2,8 @@
 
 mod cli;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::path::PathBuf;
+use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 
@@ -91,23 +92,24 @@ fn main() -> ExitCode {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 async fn demo() -> Result<(), sinete_agent::ipc::IpcError> {
-    use sinete_agent::service::{Service, fake_handler};
+    use sinete_agent::service::{self, Service};
 
     #[cfg(target_os = "linux")]
     let (dir, verifier) = {
-        use sinete_agent::ipc::paths::{prepare_socket_dir, runtime_dir};
+        use sinete_agent::ipc::paths;
         use sinete_agent::ipc::peer::LinuxPeerVerifier;
 
-        let (dir, session_uid) = prepare_socket_dir(&runtime_dir()?)?;
+        let (dir, session_uid) = paths::prepare_socket_dir(&paths::runtime_dir()?)?;
         (dir, LinuxPeerVerifier::new(session_uid))
     };
     #[cfg(target_os = "macos")]
     let (dir, verifier, _instance_guard) = {
         use sinete_agent::ipc::IpcError;
-        use sinete_agent::ipc::paths::{macos_demo_runtime_dir, prepare_macos_demo_socket_dir};
+        use sinete_agent::ipc::paths;
         use sinete_agent::ipc::peer::MacOsDemoPeerVerifier;
 
-        let (dir, session_uid) = prepare_macos_demo_socket_dir(&macos_demo_runtime_dir()?)?;
+        let (dir, session_uid) =
+            paths::prepare_macos_demo_socket_dir(&paths::macos_demo_runtime_dir()?)?;
         // Keep the directory lock until the listener drops and removes its socket.
         let instance_guard = std::fs::File::open(&dir)?;
         match instance_guard.try_lock() {
@@ -122,7 +124,7 @@ async fn demo() -> Result<(), sinete_agent::ipc::IpcError> {
         }
         (dir, MacOsDemoPeerVerifier::new(session_uid), instance_guard)
     };
-    let (handler, events) = fake_handler();
+    let (handler, events) = service::fake_handler();
     let service = Service::bind(&dir, verifier, handler, events)?;
     tracing::info!(socket = %service.socket_path().display(), "agent service listening");
     service
