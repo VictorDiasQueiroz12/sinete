@@ -101,6 +101,12 @@ pub struct PackApplication {
     /// Domains observed when the application runs in observation mode.
     #[serde(default)]
     pub observe_domains: Vec<String>,
+    /// The portal asks for the client certificate through a TLS 1.2
+    /// renegotiation after the first request (the host has no
+    /// CertificateRequest in its first handshake). The edge reaches such an
+    /// application with the renegotiating connector.
+    #[serde(default)]
+    pub renegotiates: bool,
 }
 
 /// A parsed and validated pack.
@@ -356,6 +362,7 @@ impl Pack {
                     connect_to: None,
                     certificate: None,
                     observation,
+                    renegotiates: app.renegotiates,
                     // Attach the observed domains once per application.
                     observe_domains: if observation && i == 0 {
                         app.observe_domains.clone()
@@ -447,6 +454,7 @@ mod tests {
             certificate: None,
             observation: false,
             listed: true,
+            renegotiates: false,
         };
         assert!(pack.allows(&app));
         app.port = 443;
@@ -510,6 +518,25 @@ mod tests {
         s.include_draft = true;
         assert_eq!(pack.app_configs(&s).unwrap().len(), 1);
         assert!(pack.app_configs(&selection(&["xx/b"])).is_err());
+    }
+
+    #[test]
+    fn renegotiation_is_a_pack_field_and_only_the_sao_paulo_entry_has_it() {
+        let pack = Pack::parse(BR_ICP).unwrap();
+        let renegotiating: Vec<&str> = pack
+            .applications
+            .iter()
+            .filter(|a| a.renegotiates)
+            .map(|a| a.id.as_str())
+            .collect();
+        assert_eq!(renegotiating, ["br/sp-nfse"]);
+        let mut selection = selection(&["br/sp-nfse", "br/ecac"]);
+        selection.include_draft = true;
+        let registry = AppRegistry::new(pack.app_configs(&selection).unwrap()).unwrap();
+        let sp = registry.resolve("nfe.prefeitura.sp.gov.br", 443).unwrap();
+        assert!(sp.renegotiates);
+        let ecac = registry.resolve("cav.receita.fazenda.gov.br", 443).unwrap();
+        assert!(!ecac.renegotiates);
     }
 
     #[test]

@@ -20,7 +20,7 @@ observation = []             # ids (among `applications`) in observation mode
 
 | Pack | Applications | Confirmed | Notes |
 |---|---|---|---|
-| `br-icp` | e-CAC, gov.br, eSocial, SEFAZ-SP NF-e | 5 of 6 | ICP-Brasil profile in `[certificate_profile]` |
+| `br-icp` | e-CAC, gov.br, eSocial, SEFAZ-SP NF-e, Prefeitura de São Paulo NFS-e | 5 of 7 | ICP-Brasil profile in `[certificate_profile]` |
 | `es-fnmt` | FNMT-RCM sede, AEAT sede, AEAT procedure hosts | 2 of 3 | FNMT policy OIDs in comments |
 | `eu-eidas` | none | — | EU trust list pointers and the ETSI qualified profile, as comments |
 | `pt` | Portal das Finanças, acesso.gov.pt, Autenticação.gov | 0 of 3 | Logins use Cartão de Cidadão / Chave Móvel Digital, not TLS client certificates |
@@ -56,7 +56,19 @@ port = 443                # optional, default 443
 status = "confirmed"      # required: "confirmed" or "draft"
 sources = ["https://..."] # required (https://) for confirmed; optional for draft
 observe_domains = ["portal.xx"]  # optional: domains recorded in observation mode
+renegotiates = false      # optional: the portal asks for the certificate in a TLS 1.2 renegotiation
 ```
+
+`renegotiates = true` marks a portal whose first handshake has no
+CertificateRequest: it sends a HelloRequest after the first request and asks
+for the certificate in the second handshake (IIS with per-path
+`SslNegotiateCert`). Rustls cannot do that, so the edge reaches only these
+applications with the renegotiating connector (`sinete-portal`
+`proxy::renegotiate`, backed by AWS-LC's libssl in `sinete-reneg-ffi`): TLS 1.2
+only, one renegotiation per connection, and only when the server asks. Every
+other application keeps the rustls connector. Measure a portal before setting
+the field (one request without credentials shows whether a HelloRequest
+follows); a wrong `true` only makes the connection TLS 1.2 only.
 
 The certificate profile fields are shaped for ICP-Brasil (holder data in
 `otherName` OIDs). Other profiles (Spanish NIF in `serialNumber`, Mexican RFC

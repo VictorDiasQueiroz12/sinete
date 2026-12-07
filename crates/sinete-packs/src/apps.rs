@@ -97,6 +97,9 @@ pub struct Application {
     /// False for an unlisted host tunneled in observation mode: such a
     /// tunnel never presents a client certificate.
     pub listed: bool,
+    /// The portal asks for the client certificate through a TLS 1.2
+    /// renegotiation after the first request. Never set on an unlisted host.
+    pub renegotiates: bool,
 }
 
 /// Why a host could not be resolved or the registry could not be built.
@@ -166,6 +169,7 @@ impl AppRegistry {
                 certificate: app.certificate.map(CertificateId::new),
                 observation: app.observation,
                 listed: true,
+                renegotiates: app.renegotiates,
             });
             for domain in &app.observe_domains {
                 let normalized = normalize_host(domain)
@@ -235,6 +239,7 @@ impl AppRegistry {
             certificate: None,
             observation: true,
             listed: false,
+            renegotiates: false,
         }))
     }
 
@@ -279,6 +284,7 @@ mod tests {
             certificate: None,
             observation: false,
             observe_domains: Vec::new(),
+            renegotiates: false,
         }
     }
 

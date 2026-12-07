@@ -32,6 +32,11 @@ pub struct AppConfig {
     /// client certificate, while `observation` is on.
     #[serde(default)]
     pub observe_domains: Vec<String>,
+    /// The portal asks for the client certificate through a TLS 1.2
+    /// renegotiation after the first request. The edge then reaches it with
+    /// the renegotiating connector (see `sinete-portal`), TLS 1.2 only.
+    #[serde(default)]
+    pub renegotiates: bool,
 }
 
 /// Applications taken from a country pack (`[[edge.proxy.packs]]`).
