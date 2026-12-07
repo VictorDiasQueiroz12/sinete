@@ -140,8 +140,17 @@ async fn the_lab_flags_are_hidden_but_work_and_the_address_is_required() {
         .output()
         .await
         .unwrap();
+    // The usage line still names the required `--sinete`; the option list
+    // must not.
     let shown = text(&help);
+    let options: Vec<&str> = shown
+        .lines()
+        .filter(|line| line.trim_start().starts_with('-'))
+        .collect();
     for hidden in ["--sinete", "--data-dir", "--extra-ca"] {
-        assert!(!shown.contains(hidden), "{hidden} is listed: {shown}");
+        assert!(
+            !options.iter().any(|line| line.contains(hidden)),
+            "{hidden} is listed: {shown}"
+        );
     }
 }
