@@ -11,6 +11,7 @@ using namespace System.Security.Cryptography.X509Certificates
 # usage: S0W_DLL=<path to sinete_ksp.dll> pwsh crates/sinete-ksp/spike/s0w.ps1
 
 $ErrorActionPreference = 'Continue'
+$global:harnessFailed = $false
 $spike = $PSScriptRoot
 $dllSource = (Resolve-Path $env:S0W_DLL).Path
 $temp = if ($env:RUNNER_TEMP) { $env:RUNNER_TEMP } else { $env:TEMP }
@@ -32,7 +33,7 @@ function Ksp-Lines { if (Test-Path $logFile) { @(Get-Content $logFile) } else { 
 function Ksp-Since($count) { $all = Ksp-Lines; if ($all.Count -gt $count) { $all[$count..($all.Count - 1)] } else { @() } }
 
 function New-TestCert {
-    param([string]$Subject, [bool]$IsCa, [bool]$PathLimit, [string]$EkuOid, [bool]$Loopback, $Issuer)
+    param([string]$Subject, [bool]$IsCa, [bool]$PathLimit, [string]$EkuOid, [bool]$Loopback, $Issuer, [int]$Days)
     $key = [RSA]::Create(2048)
     $req = [CertificateRequest]::new("CN=$Subject", $key, [HashAlgorithmName]::SHA256, [RSASignaturePadding]::Pkcs1)
     $req.CertificateExtensions.Add([X509BasicConstraintsExtension]::new($IsCa, $PathLimit, 0, $true))
@@ -50,7 +51,7 @@ function New-TestCert {
         $req.CertificateExtensions.Add($san.Build())
     }
     $notBefore = [DateTimeOffset]::UtcNow.AddHours(-1)
-    $notAfter = [DateTimeOffset]::UtcNow.AddDays(2)
+    $notAfter = [DateTimeOffset]::UtcNow.AddDays($Days)
     if ($null -ne $Issuer) {
         $serial = [byte[]]::new(16)
         [RandomNumberGenerator]::Fill($serial)
@@ -127,7 +128,7 @@ try {
     Note 'os' ((Get-CimInstance Win32_OperatingSystem).Caption + ' ' + (Get-CimInstance Win32_OperatingSystem).Version)
     Note 'is admin' ([Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
     $bcd = (& bcdedit /enum '{current}' 2>&1) | Out-String
-    Note 'testsigning in bcdedit' ($bcd -match 'testsigning\s+Yes')
+    Note 'bcdedit lines on signing' (($bcd -split "`n" | Where-Object { $_ -match 'testsigning|nointegritychecks|loadoptions|bootmenupolicy' } | ForEach-Object { $_.Trim() -replace '\s+', ' ' }) -join ' | ')
     try {
         $dg = Get-CimInstance -ClassName Win32_DeviceGuard -Namespace root\Microsoft\Windows\DeviceGuard
         Note 'device guard security services running' (($dg.SecurityServicesRunning) -join ',')
@@ -140,10 +141,10 @@ try {
     Note 'powershell' $PSVersionTable.PSVersion.ToString()
 
     Section 'Generated material (nothing is checked in)'
-    $root = New-TestCert 'Sinete S0w Test Root' $true $false $null $false $null
-    $inter = New-TestCert 'Sinete S0w Test Intermediate' $true $true $null $false $root.WithKey
-    $leaf = New-TestCert 'Sinete S0w Test Client' $false $false '1.3.6.1.5.5.7.3.2' $false $inter.WithKey
-    $server = New-TestCert 'localhost' $false $false '1.3.6.1.5.5.7.3.1' $true $root.WithKey
+    $root = New-TestCert 'Sinete S0w Test Root' $true $false $null $false $null 10
+    $inter = New-TestCert 'Sinete S0w Test Intermediate' $true $true $null $false $root.WithKey 5
+    $leaf = New-TestCert 'Sinete S0w Test Client' $false $false '1.3.6.1.5.5.7.3.2' $false $inter.WithKey 2
+    $server = New-TestCert 'localhost' $false $false '1.3.6.1.5.5.7.3.1' $true $root.WithKey 2
     [System.IO.File]::WriteAllBytes((Join-Path $data 'key.pk8'), $leaf.Key.ExportPkcs8PrivateKey())
     Save-Pem (Join-Path $work 'root.pem') $root.Cert.ExportCertificatePem()
     Save-Pem (Join-Path $work 'server.pem') $server.Cert.ExportCertificatePem()
@@ -305,6 +306,7 @@ try {
         $srv.Process | Stop-Process -Force -ErrorAction SilentlyContinue
     }
 }
+catch { $global:harnessFailed = $true; Write-Host "HARNESS ERROR: $($_ | Out-String)" }
 finally {
     Section 'Cleanup'
     foreach ($p in $started) { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
@@ -329,3 +331,4 @@ finally {
     Write-Host "`n=== Summary ==="
     $summary.GetEnumerator() | ForEach-Object { Write-Host ("{0}: {1}" -f $_.Key, $_.Value) }
 }
+if ($global:harnessFailed) { exit 1 }
