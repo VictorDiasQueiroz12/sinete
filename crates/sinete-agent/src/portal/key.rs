@@ -14,7 +14,7 @@
 //! memory only in a [`Zeroizing`] buffer and shown by neither `Debug` nor
 //! any error.
 
-use std::fmt;
+use std::fmt::{self, Write as _};
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -321,11 +321,13 @@ impl Store {
         {
             let folder = File::open(&self.dir).map_err(|_| Error::Store)?;
             folder.lock().map_err(|_| Error::Store)?;
-            Ok(FolderLock(Some(folder)))
+            Ok(FolderLock {
+                _held: Some(folder),
+            })
         }
         #[cfg(not(unix))]
         {
-            Ok(FolderLock(None))
+            Ok(FolderLock { _held: None })
         }
     }
 
@@ -356,13 +358,20 @@ impl Store {
 
 /// Holds the folder's advisory lock until dropped (closing the handle
 /// releases it).
-struct FolderLock(#[cfg_attr(not(unix), allow(dead_code))] Option<File>);
+struct FolderLock {
+    _held: Option<File>,
+}
 
 /// Random text for temporary names.
 fn unique_suffix() -> Result<String, Error> {
     let mut bytes = [0u8; 12];
     aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::Random)?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        // Writing to a `String` cannot fail.
+        let _ = write!(text, "{byte:02x}");
+    }
+    Ok(text)
 }
 
 /// Opens `path` for reading if it is a regular file and not a link; `None`
@@ -662,7 +671,7 @@ mod tests {
         let pem = key.to_pem();
         assert!(DeviceKey::from_pem(&pem).is_ok());
         assert!(DeviceKey::from_pem(&pem.replace("PRIVATE KEY", "CERTIFICATE")).is_err());
-        assert!(DeviceKey::from_pem(&format!("{}junk\n", &*pem)).is_err());
+        assert!(DeviceKey::from_pem(&format!("{}junk\n", *pem)).is_err());
         assert!(DeviceKey::from_pem(&pem.replace("-----END PRIVATE KEY-----\n", "")).is_err());
         assert!(DeviceKey::from_pem(&pem.replace('\n', "\r\n")).is_ok());
     }
