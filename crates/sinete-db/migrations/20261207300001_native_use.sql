@@ -23,11 +23,10 @@
 -- The device's public key. Nullable because a device recorded by the previous
 -- release has none; the backfill below finds it for the pairings that still
 -- exist, and a device left without one answers `401` on the native routes until
--- it pairs again. The check pins the key to the hash the device id came from.
+-- it pairs again. The Vault checks, at every proof, that the key is the one the
+-- device id was derived from.
 ALTER TABLE custody.devices
-    ADD COLUMN public_key bytea
-        CHECK (pg_catalog.octet_length(public_key) = 91
-               AND pg_catalog.sha256(public_key) = public_key_sha256);
+    ADD COLUMN public_key bytea CHECK (pg_catalog.octet_length(public_key) = 91);
 
 UPDATE custody.devices AS d
 SET public_key = p.public_key
@@ -39,8 +38,7 @@ FROM (
 ) AS p
 WHERE p.device_id = d.device_id AND pg_catalog.sha256(p.public_key) = d.public_key_sha256;
 
--- The Vault may fill the key of a device that has none, and only with the key
--- the check above ties to the recorded hash.
+-- The Vault may fill the key of a device that has none.
 GRANT UPDATE (public_key) ON custody.devices TO sinete_vault;
 
 -- Native use, per organization. An organization with no row has it off.

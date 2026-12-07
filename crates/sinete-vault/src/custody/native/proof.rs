@@ -13,9 +13,9 @@ use sqlx::{Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Failure, now_seconds, unavailable};
-use crate::login::device_key::{DeviceKey, PROOF_SIGNATURE_LEN, proof_message};
-use crate::login::pairing::{TOKEN_PREFIX, valid_device_id};
+use super::shared::{self, Failure, unavailable};
+use crate::login::device_key::{self, DeviceKey, PROOF_SIGNATURE_LEN};
+use crate::login::pairing::{self, TOKEN_PREFIX};
 
 /// How far a proof's timestamp may be from the Vault's clock, either way.
 const PROOF_SKEW_SECONDS: u64 = 60;
@@ -49,7 +49,8 @@ pub(in crate::custody) struct Proof<'a> {
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Session {
-    pub(super) session_id: Uuid,
+    #[sqlx(rename = "session_id")]
+    pub(super) id: Uuid,
     pub(super) organization_id: Uuid,
     pub(super) user_id: Uuid,
     pub(super) use_confirmed_until: Option<OffsetDateTime>,
@@ -79,8 +80,8 @@ pub(super) async fn authenticate(
     fields: &[&[u8]],
 ) -> Result<Access, Failure> {
     if !well_formed_token(proof.token)
-        || !valid_device_id(proof.device_id)
-        || proof.timestamp.abs_diff(now_seconds()) > PROOF_SKEW_SECONDS
+        || !pairing::valid_device_id(proof.device_id)
+        || proof.timestamp.abs_diff(shared::now_seconds()) > PROOF_SKEW_SECONDS
     {
         return Err(Failure::Unauthorized);
     }
@@ -118,7 +119,7 @@ pub(super) async fn authenticate(
         &nonce,
     ];
     parts.extend_from_slice(fields);
-    if !key.verifies(&proof_message(&parts), &signature) {
+    if !key.verifies(&device_key::proof_message(&parts), &signature) {
         return Err(Failure::Unauthorized);
     }
     // Only a proof that checked out reaches the table, so nobody who lacks the

@@ -9,7 +9,7 @@
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Failure, unavailable};
+use super::shared::{Failure, unavailable};
 
 /// Signatures one person may make per minute on one computer.
 pub(super) const SIGNATURES_PER_MINUTE: i32 = 60;

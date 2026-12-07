@@ -1304,11 +1304,4 @@ async fn the_pairing_stores_the_device_key_the_proof_is_checked_against(pool: Pg
     .unwrap();
     assert_eq!(stored.0.len(), 91);
     assert_eq!(sha256_of(&stored.0), stored.1);
-    // A key that does not hash to the recorded hash cannot be stored.
-    let wrong = sqlx::query("UPDATE custody.devices SET public_key = $1 WHERE device_id = $2")
-        .bind(vec![4_u8; 91])
-        .bind(dev("PC-1"))
-        .execute(&f.h.pool)
-        .await;
-    assert!(wrong.is_err());
 }
