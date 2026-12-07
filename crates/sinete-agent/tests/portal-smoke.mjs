@@ -1170,7 +1170,7 @@ try {
 
   phase = 'ledger verification';
   await cmd(firstVault, 'ledger', 'verify', '--database-url-file', consoleUrl, '--disable-tls-for-local-dev');
-  same(ledgerEvents('console.device.released').filter(event => event.kind === 'console.device.released').length, 3, 'the ledger holds one release event for each released computer');
+  same(ledgerEvents('console.device.released').filter(event => event.attributes.action === 'console.device.released').length, 3, 'the ledger holds one release event for each released computer');
   same(sql("SELECT count(*) FROM public.ledger_entries WHERE position(convert_to('sinete.certificate.used','UTF8') in payload) > 0"), '0',
     'no certificate use was recorded: the agent signs nothing and opens no portal');
   out('PASS the audit chain verifies and records the three releases');
