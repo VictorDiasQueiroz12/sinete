@@ -95,7 +95,7 @@ sleep 3
 if [ "$VARIANT" = control ]; then
   sec "control: the same identity imported into the login keychain (no token)"
   PW=$(openssl rand -hex 12)
-  "$OSSL" pkcs12 -export -inkey "$W/leaf.key" -in "$W/leaf.pem" -certfile "$W/inter.pem" -out "$W/leaf.p12" -passout "pass:$PW" 2>&1
+  "$OSSL" pkcs12 -export -inkey "$W/leaf.key" -in "$W/leaf.pem" -certfile "$W/inter.pem" -certpbe PBE-SHA1-3DES -keypbe PBE-SHA1-3DES -macalg sha1 -out "$W/leaf.p12" -passout "pass:$PW" 2>&1
   security import "$W/leaf.p12" -k "$HOME/Library/Keychains/login.keychain-db" -P "$PW" -A 2>&1 | tee -a "$OUT/summary.txt"
   security import "$W/inter.pem" -k "$HOME/Library/Keychains/login.keychain-db" -A 2>&1 | tee -a "$OUT/summary.txt"
   security find-identity -v 2>&1 | tee -a "$OUT/summary.txt"
