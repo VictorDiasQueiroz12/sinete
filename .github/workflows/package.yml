@@ -250,8 +250,6 @@ jobs:
       payload_id: ${{ steps.payload.outputs.artifact-id }}
     env:
       TARGET: x86_64-pc-windows-msvc
-      # Ship an offline installer without a separate VC runtime installer.
-      RUSTFLAGS: "-C target-feature=+crt-static"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -265,11 +263,23 @@ jobs:
 
       - name: Stage the release payload
         run: |
+          . ./deploy/windows-preview/msi/version.ps1
+          $version = Get-WorkspaceMsiVersion .
+          $resource = ./deploy/windows-preview/msi/version-resource.ps1 -OutputDirectory "${env:RUNNER_TEMP}/sinete"
+          # The embedded metadata identifies the publisher's own binaries.
+          # The static runtime keeps the MSI independent of a VC runtime installer.
+          $env:CARGO_ENCODED_RUSTFLAGS = '-C', 'target-feature=+crt-static', '-C', "link-arg=$resource" -join [char] 31
+          "CARGO_ENCODED_RUSTFLAGS=$env:CARGO_ENCODED_RUSTFLAGS" >> $env:GITHUB_ENV
           cargo build --release --locked --target $env:TARGET -p sinete-agent -p sinete-agent-ui -p sinete-ksp
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           New-Item -ItemType Directory unsigned-payload | Out-Null
           foreach ($file in @('sinete-agent.exe', 'sinete-agent-ui.exe', 'sinete-ksp-setup.exe', 'sinete_ksp.dll')) {
-              Copy-Item -LiteralPath "target/$env:TARGET/release/$file" -Destination unsigned-payload
+              $path = (Resolve-Path -LiteralPath "target/$env:TARGET/release/$file").Path
+              $metadata = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+              if ($metadata.ProductName -ne 'Sinete' -or $metadata.ProductVersion -ne "$version") {
+                  throw "Windows version information is missing from $file."
+              }
+              Copy-Item -LiteralPath $path -Destination unsigned-payload
           }
 
       - name: Build the unsigned MSI and older upgrade fixture

@@ -20,3 +20,11 @@ function ConvertTo-MsiVersion([string] $Version) {
     }
     return [version]::new($major, $minor, 1024 * $patch + $offset)
 }
+
+function Get-WorkspaceMsiVersion([string] $Repository) {
+    $manifest = Get-Content -Raw (Join-Path $Repository 'Cargo.toml')
+    if ($manifest -notmatch '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"') {
+        throw 'Cannot read the workspace version from Cargo.toml.'
+    }
+    return ConvertTo-MsiVersion $Matches[1]
+}

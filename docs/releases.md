@@ -92,8 +92,9 @@ Create two ZIP-root artifact configurations in the signing project:
 - `windows-msi` signs `sinete-windows-x86_64.msi` in the ZIP root.
 
 Use the same publicly trusted publisher certificate with SHA-256 Authenticode
-and RFC 3161 timestamps for both configurations. The workflow verifies the
-signed payload, packages it, signs the MSI and verifies the MSI with
+and RFC 3161 timestamps for both configurations. Enforce the `Sinete`
+product name and its mapped MSI ProductVersion in both signing configurations.
+The workflow verifies the signed payload, packages it, signs the MSI and verifies it with
 `signtool verify /pa /all /tw`. Hosted smoke installs the same MSI on Windows
 Server 2022 and 2025 and verifies the installed signatures. If a signing
 configuration is unavailable, the unsigned workflow artifact is available

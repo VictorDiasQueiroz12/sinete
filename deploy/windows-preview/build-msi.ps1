@@ -27,11 +27,7 @@ foreach ($file in $files) {
     finally { $reader.Dispose() }
 }
 
-$manifest = Get-Content -Raw (Join-Path $repo 'Cargo.toml')
-if ($manifest -notmatch '(?ms)^\[workspace\.package\][^\[]*?^version\s*=\s*"([^"]+)"') {
-    throw 'Cannot read the workspace version from Cargo.toml.'
-}
-$version = ConvertTo-MsiVersion $Matches[1]
+$version = Get-WorkspaceMsiVersion $repo.Path
 if ($UpgradeFixture) {
     # Build a distinct, older MSI even before the first public MSI release.
     $version = [version]::new($version.Major, $version.Minor, ($version.Build - 1))
