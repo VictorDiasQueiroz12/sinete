@@ -27,14 +27,15 @@ use std::time::{Duration, Instant, SystemTime};
 
 use iced::{Subscription, Task, Theme, window};
 use sinete_agent::ipc::protocol::{
-    CertificateId, DeviceFlowInfo, ErrorCode, Event, Notice, PickCertificateResponse, PickRequest,
-    Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
+    CertificateId, DeviceFlowInfo, ErrorCode, ErrorInfo, Event, Notice, PickCertificateResponse,
+    PickRequest, Request, Response, SessionEndReason, SessionInfo, StatusInfo, UsageReport,
 };
+use sinete_agent::portal::{self, Availability};
 
 use crate::browser;
-use crate::client::{self, AgentClient, ClientError, EventFeed};
+use crate::client::{self, AgentClient, AvailabilityFeed, ClientError, EventFeed};
 use crate::clock;
-use crate::setup::{self, Engine, Launch, SetupError};
+use crate::setup::{self, AddressProblem, Engine, Launch, Opened, SetupError};
 use crate::strings::{Lang, Strings};
 
 /// How often the app asks the agent for its status.
@@ -166,6 +167,15 @@ pub(crate) enum Message {
     ConfirmIdentity,
     /// Start the live engine again after the profile was fixed.
     RetrySetup,
+    /// The person typed in the address field.
+    AddressChanged(String),
+    /// Check the typed address and start pairing with it.
+    SubmitAddress,
+    /// What the Sinete offers this person changed (`None`: nothing is known
+    /// for the current session).
+    Availability(Option<Availability>),
+    /// Open the portal with this id, among several.
+    ChoosePortal(String),
     /// The user highlighted a certificate in the picker.
     SelectCertificate(CertificateId),
     /// Tick or untick "remember until the end of the day".
@@ -207,6 +217,9 @@ impl Message {
                 | Self::OpenPortal
                 | Self::ConfirmIdentity
                 | Self::RetrySetup
+                | Self::AddressChanged(_)
+                | Self::SubmitAddress
+                | Self::ChoosePortal(_)
         )
     }
 }
@@ -226,11 +239,22 @@ pub(crate) struct App {
     client: Option<Arc<dyn AgentClient>>,
     /// The live engine's events.
     feed: Option<EventFeed>,
+    /// What the Sinete offers this person, as the live engine learns it.
+    availability_feed: Option<AvailabilityFeed>,
     mode: Mode,
     /// Live mode: the profile in use, when a location is known.
     profile: Option<PathBuf>,
     /// Live mode: why the engine could not start.
     pub(crate) setup: Option<SetupError>,
+    /// Live mode: the address of the person's Sinete, typed or stored.
+    pub(crate) address: String,
+    /// Live mode: why the typed address did not lead to a pairing.
+    pub(crate) address_problem: Option<AddressProblem>,
+    /// Live mode: what the Sinete offers this person on this computer.
+    pub(crate) availability: Option<Availability>,
+    /// Live mode: the Sinete's certificates changed since this computer was
+    /// paired; the person pairs again.
+    pub(crate) security_changed: bool,
     /// Live mode: the paired device session.
     pub(crate) session: Option<Paired>,
     /// Live mode: the isolated browser.
@@ -269,6 +293,10 @@ impl fmt::Debug for App {
             .field("mode", &self.mode)
             .field("profile", &self.profile)
             .field("setup", &self.setup)
+            .field("address", &self.address)
+            .field("address_problem", &self.address_problem)
+            .field("availability", &self.availability)
+            .field("security_changed", &self.security_changed)
             .field("session", &self.session)
             .field("portal", &self.portal)
             .field("assurance", &self.assurance)
@@ -300,9 +328,14 @@ impl App {
         Self {
             client: None,
             feed: None,
+            availability_feed: None,
             mode,
             profile: None,
             setup: None,
+            address: String::new(),
+            address_problem: None,
+            availability: None,
+            security_changed: false,
             session: None,
             portal: PortalView::Closed,
             assurance: None,
@@ -353,6 +386,9 @@ impl App {
     fn attach(&mut self, engine: Engine) {
         self.client = Some(Arc::new(engine.client));
         self.feed = Some(engine.feed);
+        self.availability_feed = Some(engine.availability);
+        self.address = engine.address;
+        self.availability = None;
         self.setup = None;
     }
 
@@ -442,11 +478,7 @@ impl App {
             Message::Agent(event) => self.on_event(event),
             // Without an agent there is nothing to pair with.
             Message::StartLogin if self.client.is_none() => Task::none(),
-            Message::StartLogin => {
-                self.login = Login::Starting;
-                self.ended = None;
-                self.call(Call::StartLogin, Request::StartLogin)
-            }
+            Message::StartLogin => self.start_login(),
             Message::OpenBrowser => match &self.login {
                 Login::Waiting(info) => {
                     let url = info.verification_uri.clone();
@@ -462,29 +494,17 @@ impl App {
                 None => Task::none(),
             },
             Message::RetrySetup => self.retry_setup(),
-            Message::ToggleRemember(on) => {
-                self.remember = on
-                    && self
-                        .pick
-                        .as_ref()
-                        .is_some_and(|pick| pick.program.publisher.is_some());
-                Task::none()
-            }
+            Message::AddressChanged(text) => self.edit_address(text),
+            Message::SubmitAddress => self.submit_address(),
+            Message::Availability(availability) => self.on_availability(availability),
+            Message::ChoosePortal(id) => self.choose_portal(&id),
+            Message::ToggleRemember(on) => self.toggle_remember(on),
             Message::BrowserOpened(true) => Task::none(),
             Message::BrowserOpened(false) => {
                 self.error = Some(self.strings().browser_failed.to_owned());
                 Task::none()
             }
-            Message::SelectCertificate(id) => {
-                if self
-                    .pick
-                    .as_ref()
-                    .is_some_and(|pick| pick.candidates.iter().any(|c| c.id == id))
-                {
-                    self.selected = Some(id);
-                }
-                Task::none()
-            }
+            Message::SelectCertificate(id) => self.select_certificate(id),
             Message::ConfirmPick => self.confirm_pick(),
             Message::DeclinePick => match &self.pick {
                 Some(pick) => self.answer_pick(pick.id, None),
@@ -596,6 +616,7 @@ impl App {
             }
             SessionEndReason::Expired | SessionEndReason::Invalid => {
                 self.session = None;
+                self.availability = None;
                 self.close_portal();
                 self.login = Login::Idle;
                 self.login_deadline = None;
@@ -621,6 +642,120 @@ impl App {
             self.ended = None;
         }
         self.call(Call::OpenPortal, Request::OpenPortal)
+    }
+
+    /// Ticks or unticks "remember until the end of the day"; only signed
+    /// programs can be remembered.
+    fn toggle_remember(&mut self, on: bool) -> Task<Message> {
+        self.remember = on
+            && self
+                .pick
+                .as_ref()
+                .is_some_and(|pick| pick.program.publisher.is_some());
+        Task::none()
+    }
+
+    /// Highlights a certificate of the pending choice.
+    fn select_certificate(&mut self, id: CertificateId) -> Task<Message> {
+        if self
+            .pick
+            .as_ref()
+            .is_some_and(|pick| pick.candidates.iter().any(|c| c.id == id))
+        {
+            self.selected = Some(id);
+        }
+        Task::none()
+    }
+
+    /// Asks for a pairing code, from any screen ("Parear de novo" too).
+    fn start_login(&mut self) -> Task<Message> {
+        self.login = Login::Starting;
+        self.ended = None;
+        self.security_changed = false;
+        self.availability = None;
+        self.screen = Screen::Login;
+        self.call(Call::StartLogin, Request::StartLogin)
+    }
+
+    fn edit_address(&mut self, text: String) -> Task<Message> {
+        self.address = text;
+        self.address_problem = None;
+        Task::none()
+    }
+
+    /// The person pressed "Continuar" with an address: open the engine for
+    /// it and start pairing. The Sinete itself is asked when the pairing
+    /// starts, so a wrong address answers there.
+    fn submit_address(&mut self) -> Task<Message> {
+        let typed = self.address.trim().to_owned();
+        if typed.is_empty() {
+            return Task::none();
+        }
+        let Some(profile) = self.profile.clone() else {
+            return Task::none();
+        };
+        let opened = setup::open_address(&profile, &typed);
+        self.address_opened(opened)
+    }
+
+    fn address_opened(&mut self, opened: Result<Engine, Opened>) -> Task<Message> {
+        match opened {
+            Ok(engine) => {
+                self.address_problem = None;
+                self.attach(engine);
+                self.update(Message::StartLogin)
+            }
+            Err(Opened::Problem(problem)) => {
+                self.address_problem = Some(problem);
+                Task::none()
+            }
+            Err(Opened::Setup(error)) => {
+                self.setup = Some(error);
+                Task::none()
+            }
+        }
+    }
+
+    /// The Sinete did not answer for the address: back to the field, with
+    /// the address kept for editing.
+    fn back_to_address(&mut self, problem: AddressProblem) {
+        self.address_problem = Some(problem);
+        self.client = None;
+        self.feed = None;
+        self.availability_feed = None;
+        self.login = Login::Idle;
+        self.login_deadline = None;
+        self.screen = Screen::Status;
+        if let Some(profile) = self.profile.clone() {
+            self.setup = Some(SetupError::ProfileMissing(profile));
+        }
+    }
+
+    fn on_availability(&mut self, availability: Option<Availability>) -> Task<Message> {
+        if availability == Some(Availability::SecurityChanged) {
+            // The engine dropped the stored settings: pair again.
+            self.session = None;
+            self.close_portal();
+            self.security_changed = true;
+            self.availability = None;
+            self.screen = Screen::Status;
+            return self.update(Message::ShowWindow);
+        }
+        self.availability = availability;
+        Task::none()
+    }
+
+    /// The person picked one of several portals.
+    fn choose_portal(&mut self, id: &str) -> Task<Message> {
+        let chosen = self
+            .client
+            .as_ref()
+            .is_some_and(|client| client.select_portal(id));
+        if chosen {
+            self.open_portal()
+        } else {
+            Task::none()
+        }
     }
 
     fn retry_setup(&mut self) -> Task<Message> {
@@ -800,32 +935,54 @@ impl App {
             (Call::SetPaused, Response::Ack) => self.call(Call::Status, Request::Status),
             // An unsolicited answer is dropped.
             (_, Response::Ack | Response::PortalOpened) => Task::none(),
-            (call, Response::Error(error)) => {
-                let s = self.strings();
-                let message = match call {
-                    Call::StartLogin => {
-                        self.login = Login::Idle;
-                        self.login_deadline = None;
-                        format!("{}: {}", s.pair_failed, error.message)
-                    }
-                    Call::OpenPortal => {
-                        self.portal = PortalView::Closed;
-                        if error.code == ErrorCode::NotLoggedIn {
-                            self.session = None;
-                        }
-                        format!("{}: {}", s.portal_failed, error.message)
-                    }
-                    Call::Pick => {
-                        // The choice expired or was answered elsewhere.
-                        self.clear_pick();
-                        error.message
-                    }
-                    Call::Status | Call::Notices | Call::Usage | Call::SetPaused => error.message,
-                };
-                self.error = Some(message);
-                Task::none()
-            }
+            (call, Response::Error(error)) => self.on_call_error(call, &error),
         }
+    }
+
+    /// An error answer: what the person is told, and where the app goes.
+    /// The engine's messages are fixed texts, so the ones that mean
+    /// something to the person are recognised by them.
+    fn on_call_error(&mut self, call: Call, error: &ErrorInfo) -> Task<Message> {
+        let s = self.strings();
+        let message = match call {
+            Call::StartLogin => {
+                self.login = Login::Idle;
+                self.login_deadline = None;
+                if let Some(problem) = AddressProblem::from_engine_message(&error.message) {
+                    self.back_to_address(problem);
+                    return Task::none();
+                }
+                format!("{}: {}", s.pair_failed, error.message)
+            }
+            Call::OpenPortal => {
+                self.portal = PortalView::Closed;
+                if error.code == ErrorCode::NotLoggedIn {
+                    self.session = None;
+                }
+                if error.message == portal::Error::DeviceNotReleased.to_string() {
+                    // The waiting card says it; the engine also reports it
+                    // through the availability.
+                    self.availability = Some(Availability::NotReleased);
+                    return Task::none();
+                }
+                if error.message == portal::Error::SecurityChanged.to_string() {
+                    return self.on_availability(Some(Availability::SecurityChanged));
+                }
+                if error.message == portal::Error::EdgeDenied(403).to_string() {
+                    self.error = Some(s.portal_no_access.to_owned());
+                    return Task::none();
+                }
+                format!("{}: {}", s.portal_failed, error.message)
+            }
+            Call::Pick => {
+                // The choice expired or was answered elsewhere.
+                self.clear_pick();
+                error.message.clone()
+            }
+            Call::Status | Call::Notices | Call::Usage | Call::SetPaused => error.message.clone(),
+        };
+        self.error = Some(message);
+        Task::none()
     }
 
     fn clear_pick(&mut self) {
@@ -929,6 +1086,12 @@ impl App {
             subscriptions
                 .push(Subscription::run_with(feed.clone(), client::events).map(Message::Agent));
         }
+        if let Some(feed) = &self.availability_feed {
+            subscriptions.push(
+                Subscription::run_with(feed.clone(), client::availability)
+                    .map(Message::Availability),
+            );
+        }
         Subscription::batch(subscriptions)
     }
 
@@ -939,9 +1102,7 @@ impl App {
         let profile = error.profile().map(setup::display);
         let (title, detail) = match error {
             SetupError::NoProfileLocation => (s.setup_first_run, s.setup_no_location.to_owned()),
-            SetupError::ProfileMissing(_) => {
-                (s.setup_first_run, s.setup_profile_missing.to_owned())
-            }
+            SetupError::ProfileMissing(_) => (s.welcome_title, s.welcome_body.to_owned()),
             SetupError::ProfileUnreadable(_) => {
                 (s.setup_failed, s.setup_profile_unreadable.to_owned())
             }
@@ -966,12 +1127,52 @@ impl App {
     pub(crate) fn live_identity(&self) -> (&'static str, String) {
         let s = self.strings();
         match (&self.setup, &self.session) {
+            (Some(error), _) if error.asks_address() => (s.not_paired, s.welcome_hint.to_owned()),
             (Some(_), _) => (s.setup_title, s.setup_hint.to_owned()),
             (None, None) => (s.not_paired, s.pair_prompt.to_owned()),
             (None, Some(session)) => (
                 s.paired_title,
                 crate::strings::fill(s.device, "device", &session.device_id),
             ),
+        }
+    }
+
+    /// Whether the person is to type the address of their Sinete now.
+    pub(crate) fn asks_address(&self) -> bool {
+        self.is_live() && self.setup.as_ref().is_some_and(SetupError::asks_address)
+    }
+
+    /// What the screen says about the address the person typed, when it did
+    /// not lead to a pairing.
+    pub(crate) fn address_problem_text(&self) -> Option<&'static str> {
+        let s = self.strings();
+        self.address_problem.map(|problem| match problem {
+            AddressProblem::NotASinete => s.address_not_a_sinete,
+            AddressProblem::NoNetwork => s.address_no_network,
+            AddressProblem::NoBrowser => s.setup_no_browser,
+        })
+    }
+
+    /// Whether "Abrir portal" can be pressed: the Sinete offers exactly one
+    /// portal (with several, the person picks one instead).
+    pub(crate) fn can_open_portal(&self) -> bool {
+        matches!(&self.availability, Some(Availability::Portals(portals)) if portals.len() == 1)
+    }
+
+    /// What the paired computer's portal card says before any button: the
+    /// state of what the Sinete offers this person.
+    pub(crate) fn availability_text(&self) -> Option<(&'static str, Option<&'static str>)> {
+        let s = self.strings();
+        match &self.availability {
+            None => Some((s.availability_checking, None)),
+            Some(Availability::NotReleased | Availability::NoPortals) => {
+                Some((s.waiting_title, Some(s.waiting_body)))
+            }
+            Some(Availability::Portals(portals)) if portals.len() == 1 => {
+                Some((s.ready_title, None))
+            }
+            Some(Availability::Portals(_)) => Some((s.portals_title, None)),
+            Some(Availability::SecurityChanged) => Some((s.ended_security, None)),
         }
     }
 
@@ -1011,7 +1212,20 @@ impl App {
             texts.extend([title.to_owned(), detail]);
             texts.extend(file);
         }
+        texts.extend(self.address_problem_text().map(str::to_owned));
         texts.extend(self.ended_text().map(str::to_owned));
+        if self.security_changed {
+            texts.push(self.strings().ended_security.to_owned());
+        }
+        if self.session.is_some() {
+            if let Some((title, body)) = self.availability_text() {
+                texts.push(title.to_owned());
+                texts.extend(body.map(str::to_owned));
+            }
+            if let Some(Availability::Portals(portals)) = &self.availability {
+                texts.extend(portals.iter().map(|portal| portal.name().to_owned()));
+            }
+        }
         texts.extend(self.session_left(Instant::now()));
         texts.extend(self.assurance.clone());
         texts
@@ -1044,20 +1258,20 @@ mod tests {
     use super::*;
     use crate::client::CallFuture;
     use sinete_agent::ipc::protocol::{
-        CertificateKind, CertificateSummary, ErrorInfo, NoticeLevel, PickRequestId, ProgramInfo,
-        UserInfo,
+        CertificateKind, CertificateSummary, NoticeLevel, PickRequestId, ProgramInfo, UserInfo,
     };
     use sinete_agent::portal::{EDGE_ALPN, Portal, TOKEN_PREFIX};
     use sinete_agent_testkit::{
-        console::USER_CODE,
+        console::{PortalEntry, USER_CODE},
         lab::{self, Lab, LabSpec},
         pki::DEVICE_ID,
+        secrets,
     };
     // Only the portal-path test uses these, and it is Unix only.
     #[cfg(unix)]
     use sinete_agent::portal::PROXY_USER;
     #[cfg(unix)]
-    use sinete_agent_testkit::{browser_client, logs, secrets};
+    use sinete_agent_testkit::{browser_client, logs};
 
     /// An agent that is never reached in these tests: update is tested by
     /// feeding it replies directly.
@@ -1941,13 +2155,10 @@ mod tests {
         assert_eq!(app.setup, Some(SetupError::ProfileMissing(path.clone())));
         let texts = app.live_texts();
         assert!(
-            texts.iter().any(|text| text == s.setup_first_run),
+            texts.iter().any(|text| text == s.welcome_title),
             "{texts:?}"
         );
-        assert!(
-            texts.iter().any(|text| text == s.setup_profile_missing),
-            "{texts:?}"
-        );
+        assert!(texts.iter().any(|text| text == s.welcome_body), "{texts:?}");
         assert!(texts.contains(&setup::display(&path)), "{texts:?}");
         assert_no_demo_data(&app);
         // Nothing is asked of any agent.
@@ -2019,6 +2230,346 @@ mod tests {
         );
     }
 
+    /// A live app in the first run: nothing stored in its data folder.
+    fn first_run_app() -> App {
+        let dir = std::env::temp_dir().join(format!("sinete-ui-first-run-{}", std::process::id()));
+        App::live(
+            Some(dir.clone()),
+            Err(SetupError::ProfileMissing(dir)),
+            Lang::PtBr,
+        )
+    }
+
+    #[test]
+    fn first_run_screen_has_one_field() {
+        let mut app = first_run_app();
+        let s = Lang::PtBr.strings();
+        assert!(app.asks_address());
+        assert_eq!(
+            app.live_identity(),
+            (s.not_paired, s.welcome_hint.to_owned())
+        );
+        let texts = app.live_texts();
+        assert!(
+            texts.iter().any(|text| text == s.welcome_title),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|text| text == s.welcome_body), "{texts:?}");
+        // The only text the person enters is the address: the one input in
+        // the views, and one message that carries typed text.
+        assert_eq!(
+            include_str!("screens.rs").matches("text_input(").count(),
+            1,
+            "the views have one text field"
+        );
+        // Nothing to submit until something is typed.
+        assert_eq!(app.update(Message::SubmitAddress).units(), 0);
+        assert_eq!(app.update(Message::AddressChanged("   ".into())).units(), 0);
+        assert_eq!(app.update(Message::SubmitAddress).units(), 0);
+        assert!(app.address_problem.is_none() && app.asks_address());
+        let _ = app.update(Message::AddressChanged("sinete.example.test".into()));
+        assert_eq!(app.address, "sinete.example.test");
+        let _ = app.view();
+        assert_no_demo_data(&app);
+    }
+
+    #[test]
+    fn a_wrong_address_is_told_in_one_sentence_and_the_field_stays() {
+        let mut app = first_run_app();
+        let s = Lang::PtBr.strings();
+        let _ = app.update(Message::AddressChanged("http://sinete.example.test".into()));
+        assert_eq!(app.update(Message::SubmitAddress).units(), 0);
+        assert_eq!(app.address_problem, Some(AddressProblem::NotASinete));
+        assert!(app.asks_address());
+        assert_eq!(app.address, "http://sinete.example.test");
+        assert!(
+            app.live_texts()
+                .iter()
+                .any(|text| text == s.address_not_a_sinete)
+        );
+        assert!(app.error.is_none());
+        let _ = app.view();
+        // Editing clears the message.
+        let _ = app.update(Message::AddressChanged("sinete.example.test".into()));
+        assert!(app.address_problem.is_none());
+    }
+
+    #[test]
+    fn not_a_sinete_and_no_network_send_the_person_back_to_the_address() {
+        let s = Lang::PtBr.strings();
+        for (error, problem, text) in [
+            (
+                portal::Error::NotASinete,
+                AddressProblem::NotASinete,
+                s.address_not_a_sinete,
+            ),
+            (
+                portal::Error::NoNetwork,
+                AddressProblem::NoNetwork,
+                s.address_no_network,
+            ),
+        ] {
+            let mut app = app();
+            let dir = std::env::temp_dir().join("sinete-ui-back-to-address");
+            app.profile = Some(dir.clone());
+            app.address = "sinete.example.test".into();
+            let _ = app.update(Message::StartLogin);
+            assert_eq!(app.login, Login::Starting);
+            let _ = app.update(reply(
+                Call::StartLogin,
+                Response::Error(ErrorInfo::new(ErrorCode::Internal, error.to_string())),
+            ));
+            assert_eq!(app.address_problem, Some(problem));
+            assert!(app.asks_address());
+            assert_eq!(app.setup, Some(SetupError::ProfileMissing(dir)));
+            assert_eq!(app.screen, Screen::Status);
+            assert_eq!(app.login, Login::Idle);
+            assert!(app.error.is_none(), "the field says it, not a banner");
+            assert_eq!(app.address, "sinete.example.test");
+            assert!(app.live_texts().iter().any(|shown| shown == text));
+            let _ = app.view();
+        }
+        // Any other failure is a banner and keeps the engine.
+        let mut app = app();
+        let _ = app.update(Message::StartLogin);
+        let _ = app.update(reply(
+            Call::StartLogin,
+            Response::Error(ErrorInfo::new(
+                ErrorCode::Internal,
+                portal::Error::PairService.to_string(),
+            )),
+        ));
+        assert!(!app.asks_address() && app.address_problem.is_none());
+        assert!(app.error.is_some());
+    }
+
+    #[test]
+    fn waiting_for_an_administrator_is_one_screen_for_both_causes() {
+        let s = Lang::PtBr.strings();
+        let mut app = paired_app();
+        // Before the Sinete answers.
+        assert!(
+            app.live_texts()
+                .iter()
+                .any(|t| t == s.availability_checking)
+        );
+        assert!(!app.can_open_portal());
+        let _ = app.update(Message::Availability(Some(Availability::NotReleased)));
+        let not_released = app.live_texts();
+        assert!(not_released.iter().any(|t| t == s.waiting_title));
+        assert!(not_released.iter().any(|t| t == s.waiting_body));
+        assert!(!app.can_open_portal(), "\"Abrir portal\" is disabled");
+        let _ = app.view();
+        let _ = app.update(Message::Availability(Some(Availability::NoPortals)));
+        assert_eq!(app.live_texts(), not_released, "the person cannot tell");
+        assert!(!app.can_open_portal());
+        let _ = app.view();
+        // The session ending forgets the answer.
+        let _ = app.update(ended(SessionEndReason::Expired));
+        assert!(app.availability.is_none());
+    }
+
+    #[test]
+    fn a_computer_that_is_not_released_when_the_portal_opens_shows_the_waiting_screen() {
+        let mut app = paired_app();
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(reply(
+            Call::OpenPortal,
+            Response::Error(ErrorInfo::new(
+                ErrorCode::Internal,
+                portal::Error::DeviceNotReleased.to_string(),
+            )),
+        ));
+        assert!(matches!(app.portal, PortalView::Closed));
+        assert_eq!(app.availability, Some(Availability::NotReleased));
+        assert!(app.error.is_none(), "no raw message");
+        assert!(app.session.is_some());
+        let s = Lang::PtBr.strings();
+        assert!(app.live_texts().iter().any(|t| t == s.waiting_title));
+    }
+
+    #[test]
+    fn a_rule_that_is_still_missing_says_so_in_the_persons_words() {
+        let mut app = paired_app();
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(reply(
+            Call::OpenPortal,
+            Response::Error(ErrorInfo::new(
+                ErrorCode::Internal,
+                portal::Error::EdgeDenied(403).to_string(),
+            )),
+        ));
+        assert_eq!(
+            app.error.as_deref(),
+            Some(Lang::PtBr.strings().portal_no_access)
+        );
+        assert!(app.session.is_some());
+    }
+
+    #[test]
+    fn a_sinete_that_changed_its_security_asks_to_pair_again() {
+        let s = Lang::PtBr.strings();
+        let mut app = paired_app();
+        let _ = app.update(Message::Availability(Some(Availability::SecurityChanged)));
+        assert!(app.session.is_none());
+        assert!(app.security_changed);
+        assert!(matches!(app.portal, PortalView::Closed));
+        assert_eq!(app.live_identity().0, s.not_paired);
+        assert!(app.live_texts().iter().any(|t| t == s.ended_security));
+        let _ = app.view();
+        // "Parear de novo" asks for a new code at once and clears the notice.
+        assert!(app.update(Message::StartLogin).units() > 0);
+        assert!(!app.security_changed);
+        assert_eq!(app.login, Login::Starting);
+        assert_eq!(app.screen, Screen::Login);
+        // The same news from a refused open.
+        let mut app = paired_app();
+        let _ = app.update(Message::OpenPortal);
+        let _ = app.update(reply(
+            Call::OpenPortal,
+            Response::Error(ErrorInfo::new(
+                ErrorCode::Internal,
+                portal::Error::SecurityChanged.to_string(),
+            )),
+        ));
+        assert!(app.security_changed && app.session.is_none());
+        assert!(app.error.is_none());
+    }
+
+    #[test]
+    fn every_end_of_a_session_has_words_and_offers_pairing_again() {
+        let s = Lang::PtBr.strings();
+        // Code expired, session ended, computer removed.
+        for (reason, text) in [
+            (SessionEndReason::PairingFailed, s.ended_pairing),
+            (SessionEndReason::Expired, s.ended_expired),
+            (SessionEndReason::Invalid, s.ended_invalid),
+        ] {
+            let mut app = paired_app();
+            let _ = app.update(ended(reason));
+            assert_eq!(app.ended_text(), Some(text));
+            let _ = app.view();
+        }
+    }
+
+    /// Waits for the next answer of the Sinete that `keep` accepts.
+    async fn next_availability(
+        stream: &mut (impl iced::futures::Stream<Item = Option<Availability>> + Unpin),
+        keep: impl Fn(&Availability) -> bool,
+    ) -> Availability {
+        use iced::futures::StreamExt;
+
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match stream.next().await {
+                    Some(Some(answer)) if keep(&answer) => return answer,
+                    Some(_) => {}
+                    None => panic!("the engine stopped"),
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_typed_address_opens_the_engine_for_that_sinete() {
+        let lab = Lab::start(lab_spec()).await;
+        let typed = format!("https://{}/", lab.address());
+        let engine = setup::open_address_with(
+            lab.data_dir(),
+            &typed,
+            &[lab.browser.path().to_path_buf()],
+            Some(lab.extra_ca()),
+        )
+        .unwrap();
+        assert_eq!(engine.address, lab.address());
+    }
+
+    #[tokio::test]
+    async fn the_first_run_pairs_waits_for_the_administrator_and_asks_which_portal() {
+        use iced::futures::StreamExt;
+
+        let s = Lang::PtBr.strings();
+        let lab = Lab::start(lab_spec()).await;
+        lab.console.set_released(false);
+        lab.console.set_portals(vec![
+            PortalEntry::fake("a", "Portal A"),
+            PortalEntry::fake("b", "Portal B"),
+        ]);
+        let data = lab.data_dir().to_path_buf();
+        let mut app = App::live(
+            Some(data.clone()),
+            Err(SetupError::ProfileMissing(data.clone())),
+            Lang::PtBr,
+        );
+        assert!(app.asks_address());
+        let _ = app.update(Message::AddressChanged(lab.address().to_owned()));
+
+        // What `SubmitAddress` does with the typed address, with the lab's
+        // CA (the app never takes one) and a short wait between checks.
+        let portal = Portal::open(&app.address, &data, Some(lab.extra_ca()))
+            .unwrap()
+            .with_recheck_interval(Duration::from_millis(50));
+        let engine = setup::start_portal(portal, &data, &[lab.browser.path().to_path_buf()])
+            .unwrap_or_else(|_| panic!("the engine starts"));
+        let mut events = Box::pin(client::events(&engine.feed));
+        let mut available = Box::pin(client::availability(&engine.availability));
+        assert!(app.address_opened(Ok(engine)).units() > 0);
+        assert!(!app.asks_address() && app.setup.is_none());
+        assert_eq!(
+            (app.login.clone(), app.screen),
+            (Login::Starting, Screen::Login)
+        );
+
+        // The code appears; the person approves in the Sinete.
+        let client = app.client.clone().unwrap();
+        let answer = client.call(Request::StartLogin).await;
+        let _ = app.update(Message::Replied(Call::StartLogin, answer));
+        let Login::Waiting(code) = &app.login else {
+            panic!("expected the pairing code, got {:?}", app.login);
+        };
+        assert_eq!(code.user_code, USER_CODE);
+        let event = tokio::time::timeout(Duration::from_secs(30), events.next())
+            .await
+            .unwrap()
+            .unwrap();
+        let _ = app.update(Message::Agent(event));
+        assert!(app.session.is_some());
+
+        // Not released yet: the waiting screen, and no way to open.
+        let waiting = next_availability(&mut available, |a| *a == Availability::NotReleased).await;
+        let _ = app.update(Message::Availability(Some(waiting)));
+        assert!(app.live_texts().iter().any(|t| t == s.waiting_title));
+        assert!(!app.can_open_portal());
+        let _ = app.view();
+
+        // An administrator releases it; the app learns without being asked.
+        lab.console.set_released(true);
+        let several =
+            next_availability(&mut available, |a| matches!(a, Availability::Portals(_))).await;
+        let _ = app.update(Message::Availability(Some(several)));
+        let texts = app.live_texts();
+        for shown in [s.portals_title, "Portal A", "Portal B"] {
+            assert!(texts.iter().any(|t| t == shown), "{shown} in {texts:?}");
+        }
+        assert!(!app.can_open_portal(), "with several, the person picks");
+        let _ = app.view();
+
+        // A portal that is not on the list cannot be chosen; one that is
+        // starts the browser.
+        assert_eq!(app.update(Message::ChoosePortal("c".into())).units(), 0);
+        assert!(matches!(app.portal, PortalView::Closed));
+        assert!(app.update(Message::ChoosePortal("b".into())).units() > 0);
+        assert!(matches!(app.portal, PortalView::Opening));
+        let _ = app.view();
+        secrets::assert_absent(
+            "the app's texts",
+            &format!("{:?}{:?}", app.live_texts(), app.portal),
+            &lab.secrets(),
+        );
+    }
+
     /// The usual lab: the agent's own ALPN and token prefix.
     fn lab_spec() -> LabSpec {
         LabSpec::new(EDGE_ALPN, TOKEN_PREFIX)
@@ -2046,8 +2597,17 @@ mod tests {
         let answer = client.call(Request::StartLogin).await;
         assert!(matches!(&answer, Ok(Response::Error(_))), "{answer:?}");
         let _ = app.update(Message::Replied(Call::StartLogin, answer));
-        let error = app.error.clone().unwrap();
-        assert!(error.contains("no connection to Sinete"), "{error}");
+        // The address does not lead anywhere: back to the field, with the
+        // address kept and the person's words for it.
+        assert_eq!(app.address_problem, Some(AddressProblem::NoNetwork));
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(app.asks_address());
+        assert_eq!(app.address, lab.address());
+        assert!(
+            app.live_texts()
+                .iter()
+                .any(|text| text == Lang::PtBr.strings().address_no_network)
+        );
         assert_eq!(app.login, Login::Idle);
         assert!(app.session.is_none());
         assert_no_demo_data(&app);
@@ -2110,6 +2670,7 @@ mod tests {
         let lab = Lab::start(lab_spec()).await;
         let engine = lab_engine(&lab).unwrap();
         let mut events = Box::pin(client::events(&engine.feed));
+        let mut available = Box::pin(client::availability(&engine.availability));
         let mut app = App::live(Some(lab.data_dir().to_path_buf()), Ok(engine), Lang::PtBr);
         let client = app.client.clone().unwrap();
 
@@ -2125,6 +2686,20 @@ mod tests {
         assert!(matches!(event, Event::LoginCompleted(_)), "{event:?}");
         let _ = app.update(Message::Agent(event));
         assert!(app.session.is_some());
+
+        // The Sinete offers one portal: the app says the computer is ready
+        // and "Abrir portal" can be pressed.
+        let one =
+            next_availability(&mut available, |a| matches!(a, Availability::Portals(_))).await;
+        let _ = app.update(Message::Availability(Some(one)));
+        assert!(app.can_open_portal());
+        let texts = app.live_texts();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == Lang::PtBr.strings().ready_title),
+            "{texts:?}"
+        );
 
         // Open the portal: the answer carries nothing secret.
         let _ = app.update(Message::OpenPortal);

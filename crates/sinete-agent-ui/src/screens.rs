@@ -12,12 +12,14 @@
 use std::time::{Instant, SystemTime};
 
 use iced::widget::{
-    Column, button, checkbox, column, container, radio, row, rule, scrollable, space, text, tooltip,
+    Column, button, checkbox, column, container, radio, row, rule, scrollable, space, text,
+    text_input, tooltip,
 };
 use iced::{Alignment, Color, Element, Font, Length, Padding};
 use sinete_agent::ipc::protocol::{
     AccessPath, CertificateKind, CertificateSummary, NoticeLevel, PickRequest, UsageEntry, UserInfo,
 };
+use sinete_agent::portal::Availability;
 
 use crate::app::{App, Connection, Login, Message, PortalView, Screen};
 use crate::clock;
@@ -203,6 +205,9 @@ impl App {
     fn pill(&self, s: &'static Strings) -> (&'static str, theme::DarkPill) {
         if self.is_live() {
             return match (&self.setup, &self.session, &self.portal) {
+                (Some(error), _, _) if error.asks_address() => {
+                    (s.pill_unpaired, theme::PILL_WARN_ON_INK)
+                }
                 (Some(_), _, _) => (s.pill_setup, theme::PILL_BAD_ON_INK),
                 (None, None, _) => (s.pill_unpaired, theme::PILL_WARN_ON_INK),
                 (None, Some(_), PortalView::Open) => (s.pill_portal_open, theme::PILL_OK_ON_INK),
@@ -602,7 +607,9 @@ impl App {
     /// The live mode's status page.
     fn view_live(&self, s: &'static Strings) -> El<'_> {
         let mut content = column![].spacing(12);
-        if let Some(error) = &self.setup {
+        if self.asks_address() {
+            content = content.push(self.view_address(s));
+        } else if let Some(error) = &self.setup {
             content = content.push(self.view_setup(s, error));
         } else if let Some(session) = &self.session {
             content = content.push(
@@ -649,6 +656,53 @@ impl App {
         content.push(self.view_settings(s)).into()
     }
 
+    /// The first screen: one field for the address of the person's Sinete.
+    fn view_address(&self, s: &'static Strings) -> El<'_> {
+        let mut card = column![
+            label(s.welcome_title, 15.0, SEMIBOLD, theme::INK),
+            label(s.welcome_body, 13.0, REGULAR, theme::TEXT_SOFT),
+            text_input(s.address_placeholder, &self.address)
+                .on_input(Message::AddressChanged)
+                .on_submit(Message::SubmitAddress)
+                .padding(12)
+                .size(15),
+        ]
+        .spacing(12);
+        if let Some(problem) = self.address_problem_text() {
+            card = card.push(label(problem, 13.0, REGULAR, theme::BLOCKED.0));
+        }
+        let again = self.address_problem == Some(crate::setup::AddressProblem::NoNetwork);
+        card = card.push(
+            button(button_label(
+                if again {
+                    s.setup_retry
+                } else {
+                    s.address_continue
+                },
+                14.0,
+            ))
+            .width(Length::Fill)
+            .padding([12, 16])
+            .style(theme::primary)
+            .on_press_maybe((!self.address.trim().is_empty()).then_some(Message::SubmitAddress)),
+        );
+        // Where this computer keeps what it learns about the Sinete.
+        if let Some(folder) = self.setup.as_ref().and_then(|error| error.profile()) {
+            card = card.push(
+                column![
+                    label(s.setup_profile_label, 12.0, REGULAR, theme::MUTED),
+                    label(crate::setup::display(folder), 12.0, MONO, theme::INK),
+                ]
+                .spacing(4),
+            );
+        }
+        container(card)
+            .padding(16)
+            .width(Length::Fill)
+            .style(theme::card)
+            .into()
+    }
+
     fn view_setup<'a>(
         &'a self,
         s: &'static Strings,
@@ -690,23 +744,35 @@ impl App {
 
     fn view_pair(&self, s: &'static Strings) -> El<'_> {
         let mut card = column![].spacing(12);
-        if let Some(ended) = self.ended_text() {
+        let notice = if self.security_changed {
+            Some(s.ended_security)
+        } else {
+            self.ended_text()
+        };
+        if let Some(notice) = notice {
             card = card.push(
-                container(label(ended, 13.0, SEMIBOLD, theme::WARNING.0))
+                container(label(notice, 13.0, SEMIBOLD, theme::WARNING.0))
                     .padding([10, 12])
                     .width(Length::Fill)
                     .style(theme::banner(theme::WARNING)),
             );
         }
+        // After a session ended or the Sinete's security changed, one press
+        // asks for a new code; the first time, the person reads first.
+        let (start, message) = if notice.is_some() {
+            (s.pair_again, Message::StartLogin)
+        } else {
+            (s.pair_start, Message::Navigate(Screen::Login))
+        };
         card = card
             .push(label(s.pair_title, 15.0, SEMIBOLD, theme::INK))
             .push(label(s.pair_hint, 13.0, REGULAR, theme::TEXT_SOFT))
             .push(
-                button(button_label(s.pair_start, 14.0))
+                button(button_label(start, 14.0))
                     .width(Length::Fill)
                     .padding([12, 16])
                     .style(theme::primary)
-                    .on_press(Message::Navigate(Screen::Login)),
+                    .on_press(message),
             );
         container(card)
             .padding(16)
@@ -722,13 +788,7 @@ impl App {
                 if let Some(ended) = self.ended_text() {
                     card = card.push(label(ended, 13.0, REGULAR, theme::MUTED));
                 }
-                card = card.push(
-                    button(button_label(s.portal_open, 14.0))
-                        .width(Length::Fill)
-                        .padding([12, 16])
-                        .style(theme::primary)
-                        .on_press(Message::OpenPortal),
-                );
+                card = self.view_available(s, card);
             }
             PortalView::Opening => {
                 card = card.push(label(s.portal_opening, 13.0, REGULAR, theme::MUTED));
@@ -741,6 +801,50 @@ impl App {
             .width(Length::Fill)
             .style(theme::card)
             .into()
+    }
+
+    /// What the paired computer can do now, from what the Sinete offers this
+    /// person: wait, open the only portal, or pick one.
+    fn view_available<'a>(
+        &'a self,
+        s: &'static Strings,
+        card: Column<'a, Message>,
+    ) -> Column<'a, Message> {
+        let open = |enabled: bool| {
+            button(button_label(s.portal_open, 14.0))
+                .width(Length::Fill)
+                .padding([12, 16])
+                .style(theme::primary)
+                .on_press_maybe(enabled.then_some(Message::OpenPortal))
+        };
+        let Some((title, body)) = self.availability_text() else {
+            return card;
+        };
+        let mut card = card.push(label(title, 13.0, SEMIBOLD, theme::INK));
+        if let Some(body) = body {
+            card = card.push(label(body, 13.0, REGULAR, theme::TEXT_SOFT));
+        }
+        match &self.availability {
+            // The answer has not come yet, or nothing is released: the
+            // button is there but cannot be pressed.
+            None | Some(Availability::NotReleased | Availability::NoPortals) => {
+                card.push(open(self.can_open_portal()))
+            }
+            Some(Availability::Portals(portals)) if portals.len() == 1 => {
+                card.push(open(self.can_open_portal()))
+            }
+            Some(Availability::Portals(portals)) => portals.iter().fold(card, |card, portal| {
+                card.push(
+                    button(button_label(portal.name(), 14.0))
+                        .width(Length::Fill)
+                        .padding([12, 16])
+                        .style(theme::primary)
+                        .on_press(Message::ChoosePortal(portal.id().to_owned())),
+                )
+            }),
+            // The app already went back to pairing.
+            Some(Availability::SecurityChanged) => card,
+        }
     }
 
     // ----- login ----------------------------------------------------------

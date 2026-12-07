@@ -3,14 +3,16 @@
 Desktop app for the Sinete agent, built with [iced](https://iced.rs) 0.14.
 It runs as the user in one of two explicit modes:
 
-- **Real** (the default, `sinete-agent-ui [--config <agent.toml>]`): the
+- **Real** (the default, `sinete-agent-ui [--data-dir <folder>]`): the
   app runs the agent's portal engine (`sinete_agent::portal` behind
   `sinete_agent::service::PortalHandler`) in its own process and calls it
-  directly, with no socket. It pairs the computer through the Console, keeps
-  the device session, and opens the configured portal in an isolated
-  browser behind a loopback proxy. It never shows simulated data: if the
-  profile, the device identity, the browser or the Console fail, the screen
-  says so, with the profile path.
+  directly, with no socket. The person types only the address of their
+  Sinete; the app discovers the rest, pairs the computer with a code the
+  person confirms in the Sinete, waits for an administrator to release the
+  computer, and opens the portal the person picks in an isolated browser
+  behind a loopback proxy. It never shows simulated data: if the data
+  folder, the device identity, the browser or the Sinete fail, the screen
+  says so, with the folder path.
 - **Demo** (`--demo`): simulated data, with pairing and the portal
   disabled. On macOS and Linux it talks to the demo service
   (`sinete-agent --demo`) over its OS-authenticated socket
@@ -25,26 +27,28 @@ The device private key, the device session token and the ephemeral proxy
 password stay inside the engine; the app never sees them. The engine answers
 the isolated browser's proxy challenge itself over the browser's private
 control pipe, so nobody types the password. The app holds in memory only the
-paired session's device id and expiry. The app writes nothing to disk (on Windows, only its log, see below); the engine removes the browser's temporary
-profile when the browser closes. Quitting the app ends the session and
+paired session's device id and expiry. The app itself writes nothing to disk (on Windows, only its log, see below);
+the engine keeps the Sinete's settings, the device key and the device
+certificate in the data folder, and removes the browser's temporary profile
+when the browser closes. Quitting the app ends the session and
 closes the isolated browser.
 
-### Profile and browser
+### Data folder and browser
 
-The real mode reads the agent profile (`agent.toml`, see
-[the agent README](../sinete-agent/README.md)) from `--config <path>` or,
-without it, from the per-user default:
+There is no configuration file. The real mode keeps what it learns about the
+Sinete (its settings, the device key and the device certificate, one folder
+per Sinete address, see [the agent README](../sinete-agent/README.md)) in the
+data folder from `--data-dir <folder>` or, without it, the per-user default:
 
-| System | Default profile |
+| System | Default data folder |
 | --- | --- |
-| macOS | `~/Library/Application Support/Sinete/agent.toml` |
-| Linux | `$XDG_CONFIG_HOME/sinete/agent.toml`, or `~/.config/sinete/agent.toml` |
-| Windows | `%APPDATA%\Sinete\agent.toml` |
+| macOS | `~/Library/Application Support/Sinete` |
+| Linux | `$XDG_DATA_HOME/sinete`, or `~/.local/share/sinete` |
+| Windows | `%APPDATA%\Sinete` |
 
-Relative paths in the profile resolve from the profile's own directory, so
-the certificate files can sit next to it. The isolated browser is the
-profile's optional `browser` key (a Chromium-compatible executable that must
-exist) or else the first of these that exists; the `PATH` is not searched:
+The app never reads an extra CA (that is for the agent's `portal` command in
+labs). The isolated browser is the first of these that exists; the `PATH` is
+not searched:
 
 | System | Browsers tried, in order |
 | --- | --- |
@@ -62,21 +66,39 @@ list, "remember until the end of the day" for signed programs,
 Recusar/Assinar).
 
 The real mode keeps the header and replaces the tabs with one status page,
-because its agent has no usage, notices or pause yet:
+because its agent has no usage, notices or pause yet. The six steps of a
+first run, and what the person sees at each:
 
-- *First run / setup error*: what is missing or invalid, the profile path,
-  and *Tentar de novo*.
-- *Pairing* (dark screen): the Console's code, its countdown, and the
-  verification page, which opens in the default browser by itself (and with
-  *Abrir navegador*). A refused or expired pairing returns here with a
-  message.
-- *Paired*: device id, time left in the session, and *Abrir portal*. While
-  the isolated browser is open: the proxy user name and password to type
-  into its prompt. When a certificate rule asks for recent MFA, a card
-  opens the Console's confirmation page in the default browser. Closing the
-  isolated browser keeps the session and the portal can be opened again; an
-  expired or invalidated session (for example, a revoked device) closes the
-  browser and returns to pairing with "pareie de novo".
+- *Welcome* (first run): one field for the address of the Sinete and
+  *Continuar*. Nothing else is typed anywhere in the app. A typed
+  `http://` address, an address that does not answer as a Sinete, and a
+  discovery document that fails are all "this address does not answer as a
+  Sinete, check the spelling" and the field stays for editing. With no
+  network the message is "no connection" and the button reads *Tentar de
+  novo*. Setup problems of this computer (no browser, an unreadable data
+  folder, an invalid device identity) name the folder.
+- *Pairing* (dark screen, starts by itself after the address): the code, its
+  countdown, and the Sinete's *Computadores* page, which opens in the
+  default browser by itself (and with *Abrir Sinete*; *Copiar código* copies
+  the code). A refused or expired code returns here with a message.
+- *Paired, waiting for an administrator*: device id, time left in the
+  session, and the same words whether the computer is not released or no
+  rule names the person ("Aguardando o administrador"). *Abrir portal* is
+  disabled. The engine asks again every 15 seconds and the screen changes by
+  itself.
+- *Ready*: with one portal, "Este computador está pronto" and *Abrir portal*
+  (it opens that portal). With several, "Qual portal?" and one button per
+  portal name.
+- *Portal open*: nothing to type; the isolated browser's proxy challenge is
+  answered by the engine. When a certificate rule asks for recent MFA, a
+  card opens the Sinete's confirmation page in the default browser. Closing
+  the isolated browser keeps the session and the portal can be opened again.
+- *Ended*: an expired or invalidated session (for example, an administrator
+  removed the computer) closes the browser and returns to pairing, and so
+  does a Sinete that changed its security settings ("este Sinete mudou as
+  configurações de segurança"); the button reads *Parear de novo* and asks
+  for a new code at once. A refused portal ("sua empresa ainda não liberou
+  o acesso a este portal") is a banner and keeps the session.
 
 The theme is the brand's "Tinta e lacre" (`src/theme.rs`, see
 `assets/brand/README.md`). The mark and the line icons are drawn with the
@@ -113,8 +135,8 @@ The preview uses a private socket at `$TMPDIR/sinete-demo/agent.sock` and
 simulated agent state. It leaves login, portal access and the system proxy
 disabled. Stop the service with Ctrl-C.
 
-The real mode needs no service: put the profile at the default location (or
-pass `--config`) and run `target/debug/sinete-agent-ui`.
+The real mode needs no service and no file: run `target/debug/sinete-agent-ui`
+(optionally with `--data-dir <folder>`) and type the Sinete's address.
 
 #### Apple Silicon app bundle
 
@@ -126,21 +148,23 @@ deploy/macos-preview/package.sh target/debug target/macos-preview
 ```
 
 The output is `sinete-macos-arm64-preview.zip`. Extract it and open
-**Sinete Preview.app** on the development Mac. Its launcher takes the mode
-explicitly, as its first argument or `SINETE_PREVIEW_MODE`, and both must
-agree when given:
+**Sinete Preview.app** on the development Mac. A plain open starts the real
+device flow. Its launcher takes the mode as its first argument or
+`SINETE_PREVIEW_MODE`, and both must agree when given:
 
-- `--demo` or `SINETE_PREVIEW_MODE=demo`, and also a plain open with no
-  choice: starts the demo service in its own temporary directory, runs the
-  app with `--demo` and stops the service when the window closes. It uses
-  simulated data and is intended for testing the interface.
-- `--real` or `SINETE_PREVIEW_MODE=real`: runs only the app, without
-  `--demo` and without the demo service or its socket. Further arguments go
-  to the app, for example `--config <agent.toml>`.
+- `--real` or `SINETE_PREVIEW_MODE=real`, and also a plain open with no
+  choice: runs only the app, without `--demo` and without the demo service
+  or its socket. Further arguments go to the app, for example
+  `--data-dir <folder>`.
+- `--demo` or `SINETE_PREVIEW_MODE=demo`: starts the demo service in its own
+  temporary directory, runs the app with `--demo` and stops the service when
+  the window closes. It uses simulated data and is intended for testing the
+  interface. It takes no other arguments.
 
 ```sh
-open "Sinete Preview.app" --args --real
-"Sinete Preview.app/Contents/MacOS/SinetePreview" --real --config ~/agent.toml
+open "Sinete Preview.app"
+open "Sinete Preview.app" --args --demo
+"Sinete Preview.app/Contents/MacOS/SinetePreview" --data-dir ~/sinete-data
 ```
 
 The bundle has no Developer ID signature or notarization.
@@ -149,7 +173,7 @@ The bundle has no Developer ID signature or notarization.
 
 The release archive `sinete-windows-x86_64-preview.zip` has two launchers:
 `Sinete Preview - Demo.cmd` runs the simulated UI and `Sinete Preview -
-Real.cmd` runs the app on the real profile. Extract the archive before running
+Real.cmd` runs the app on the real device flow. Extract the archive before running
 a launcher. To run the same preview from source:
 
 ```powershell
@@ -160,10 +184,9 @@ cargo build --locked -p sinete-agent-ui --no-default-features
 The demo uses an in-process agent with simulated usage, notices and
 certificate selection. It requires no Windows service and performs no
 sign-in, portal access, certificate signing or system proxy changes.
-`sinete-agent-ui.exe` without `--demo` runs the real mode with the profile in
-`%APPDATA%\Sinete\agent.toml` (or `--config <path>`); the sample profile,
-path escaping, browser discovery, SmartScreen, what is not supported and the
-download check are in the
+`sinete-agent-ui.exe` without `--demo` runs the real mode with the data folder
+`%APPDATA%\Sinete` (or `--data-dir <folder>`); browser discovery, SmartScreen,
+what is not supported and the download check are in the
 [Windows section of the agent README](../sinete-agent/README.md#windows).
 
 A release build on Windows is a window program: a double-click opens no

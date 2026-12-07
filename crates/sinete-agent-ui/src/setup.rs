@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 
 use sinete_agent::portal::{self, Portal};
 
-use crate::client::{EventFeed, LocalAgent};
+use crate::client::{AvailabilityFeed, EventFeed, LocalAgent};
 
 /// How the app was asked to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,6 +356,50 @@ impl SetupError {
     pub(crate) fn is_first_run(&self) -> bool {
         matches!(self, Self::NoProfileLocation | Self::ProfileMissing(_))
     }
+
+    /// Whether the person is to type the address of their Sinete now: no
+    /// Sinete is stored in the data folder yet.
+    pub(crate) fn asks_address(&self) -> bool {
+        matches!(self, Self::ProfileMissing(_))
+    }
+}
+
+/// Why the address the person typed does not lead to a pairing. The
+/// screen says it in the person's words and keeps the address to edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddressProblem {
+    /// Not an address this agent accepts, or one that does not answer as a
+    /// Sinete (the person can only check the spelling).
+    NotASinete,
+    /// The address cannot be reached at all.
+    NoNetwork,
+    /// No compatible browser is installed.
+    NoBrowser,
+}
+
+impl AddressProblem {
+    /// What an engine message about a refused pairing start means, if it is
+    /// about the address. The engine's messages are fixed texts, so they
+    /// are matched against its own error cases.
+    pub(crate) fn from_engine_message(message: &str) -> Option<Self> {
+        [
+            (portal::Error::Address, Self::NotASinete),
+            (portal::Error::NotASinete, Self::NotASinete),
+            (portal::Error::NoNetwork, Self::NoNetwork),
+        ]
+        .into_iter()
+        .find(|(error, _)| error.to_string() == message)
+        .map(|(_, problem)| problem)
+    }
+}
+
+/// Why a typed address did not open an engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Opened {
+    /// The address is the problem; the person edits it.
+    Problem(AddressProblem),
+    /// Something else is wrong on this computer.
+    Setup(SetupError),
 }
 
 /// The engine of the real mode: the in-process agent and its events.
@@ -364,6 +408,10 @@ pub(crate) struct Engine {
     pub(crate) client: LocalAgent,
     /// The handler's events, for the app's subscription.
     pub(crate) feed: EventFeed,
+    /// What the Sinete offers this person, for the app's subscription.
+    pub(crate) availability: AvailabilityFeed,
+    /// The Sinete's address, as the engine normalised it.
+    pub(crate) address: String,
 }
 
 /// The data folder for the real mode: `--data-dir`, else the default
@@ -377,13 +425,45 @@ pub(crate) fn profile_path(data_dir: Option<PathBuf>) -> Result<PathBuf, SetupEr
 /// Opens the Sinete this computer was paired with, from the data folder
 /// `profile`, builds the portal engine and finds the browser.
 pub(crate) fn start(profile: &Path) -> Result<Engine, SetupError> {
+    start_with(profile, &system_browsers())
+}
+
+/// Where this computer may keep a browser: the fixed locations, and on
+/// Windows the registry when none of them holds one.
+fn system_browsers() -> Vec<PathBuf> {
     let var = |name: &str| std::env::var_os(name);
     let mut candidates = browser_candidates(Os::CURRENT, &var);
     // The registry is asked only when no fixed location holds a browser.
     if Os::CURRENT == Os::Windows && !candidates.iter().any(|path| path.is_file()) {
         candidates.extend(registry_browsers(&var));
     }
-    start_with(profile, &candidates)
+    candidates
+}
+
+/// Opens the engine for the address the person typed (first run, or after
+/// a wrong address), inside the data folder `profile`. Nothing is fetched
+/// yet: the Sinete answers when the pairing starts. The app never reads an
+/// extra CA.
+pub(crate) fn open_address(profile: &Path, typed: &str) -> Result<Engine, Opened> {
+    open_address_with(profile, typed, &system_browsers(), None)
+}
+
+/// [`open_address`] with an explicit list of browser locations and, for
+/// labs and tests only, the one CA to trust.
+pub(crate) fn open_address_with(
+    profile: &Path,
+    typed: &str,
+    candidates: &[PathBuf],
+    extra_ca: Option<&Path>,
+) -> Result<Engine, Opened> {
+    let portal = Portal::open(typed, profile, extra_ca).map_err(|error| match error {
+        portal::Error::Address => Opened::Problem(AddressProblem::NotASinete),
+        other => Opened::Setup(setup_error(profile, &other)),
+    })?;
+    start_portal(portal, profile, candidates).map_err(|error| match error {
+        SetupError::NoBrowser(_) => Opened::Problem(AddressProblem::NoBrowser),
+        other => Opened::Setup(other),
+    })
 }
 
 /// [`start`] with an explicit list of browser locations.
@@ -414,8 +494,15 @@ pub(crate) fn start_portal(
             },
             BrowserProblem::NoneFound => SetupError::NoBrowser(owned()),
         })?;
+    let address = portal.address().to_owned();
     let (client, feed) = LocalAgent::start(portal, browser);
-    Ok(Engine { client, feed })
+    let availability = client.availability_feed();
+    Ok(Engine {
+        client,
+        feed,
+        availability,
+        address,
+    })
 }
 
 fn setup_error(profile: &Path, error: &portal::Error) -> SetupError {
@@ -679,5 +766,58 @@ mod tests {
         ] {
             assert_eq!(parse_reg_executable(&bad), None, "{bad:?}");
         }
+    }
+
+    fn scratch_dir(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("sinete-ui-address-{name}-{}", std::process::id()))
+    }
+
+    #[test]
+    fn a_typed_address_the_agent_does_not_accept_is_a_wrong_address() {
+        let browser = [PathBuf::from("/no/such/browser")];
+        for typed in ["http://sinete.example.test", "sinete example", "", "a@b"] {
+            assert_eq!(
+                open_address_with(&scratch_dir("refused"), typed, &browser, None).err(),
+                Some(Opened::Problem(AddressProblem::NotASinete)),
+                "{typed:?}"
+            );
+        }
+        // Nothing was written for an address that was refused.
+        assert!(!scratch_dir("refused").exists());
+    }
+
+    #[test]
+    fn a_good_address_without_a_browser_says_so_and_keeps_the_address() {
+        assert_eq!(
+            open_address_with(&scratch_dir("no-browser"), "sinete.example.test", &[], None).err(),
+            Some(Opened::Problem(AddressProblem::NoBrowser))
+        );
+    }
+
+    #[test]
+    fn the_engine_messages_about_the_address_are_told_apart() {
+        for (error, problem) in [
+            (portal::Error::NotASinete, Some(AddressProblem::NotASinete)),
+            (portal::Error::Address, Some(AddressProblem::NotASinete)),
+            (portal::Error::NoNetwork, Some(AddressProblem::NoNetwork)),
+            (portal::Error::PairService, None),
+            (portal::Error::DeviceNotReleased, None),
+            (portal::Error::SecurityChanged, None),
+        ] {
+            assert_eq!(
+                AddressProblem::from_engine_message(&error.to_string()),
+                problem,
+                "{error}"
+            );
+        }
+        assert_eq!(AddressProblem::from_engine_message(""), None);
+    }
+
+    #[test]
+    fn only_a_missing_sinete_asks_for_the_address() {
+        let path = PathBuf::from("/data");
+        assert!(SetupError::ProfileMissing(path.clone()).asks_address());
+        assert!(!SetupError::NoProfileLocation.asks_address());
+        assert!(!SetupError::NoBrowser(path).asks_address());
     }
 }
