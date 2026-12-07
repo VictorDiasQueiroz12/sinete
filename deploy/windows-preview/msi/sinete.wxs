@@ -73,8 +73,8 @@
     <InstallExecuteSequence>
       <Custom Action="RegisterKspRollback" After="InstallFiles" Condition="NOT Installed" />
       <Custom Action="RegisterKsp" After="RegisterKspRollback" Condition="NOT Installed" />
-      <Custom Action="UnregisterKspRollback" Before="UnregisterKsp" Condition="REMOVE~=&quot;ALL&quot;" />
-      <Custom Action="UnregisterKsp" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="UnregisterKspRollback" Before="UnregisterKsp" Condition="Installed AND REMOVE~=&quot;ALL&quot;" />
+      <Custom Action="UnregisterKsp" Before="RemoveFiles" Condition="Installed AND REMOVE~=&quot;ALL&quot;" />
     </InstallExecuteSequence>
   </Package>
 </Wix>

@@ -9,8 +9,9 @@ release validation targets.
 The installer puts the app, CLI and KSP setup helper under
 `%ProgramFiles%\Sinete` and the CNG DLL in `%SystemRoot%\System32`. The HKLM
 Run entry launches the app, which hosts the agent, in each user's session at
-interactive sign-in. The Run key uses MSI's normal registry rollback and
-removal. It requires no service, scheduled task or stored Windows credential.
+interactive sign-in. Open an already running app from its tray icon. The Run
+key uses MSI's normal registry rollback and removal. It requires no service,
+scheduled task or stored Windows credential.
 
 Close Sinete from its tray and close Chrome and Edge before an upgrade or
 uninstall. Install the newer MSI over the old one to upgrade. Use
