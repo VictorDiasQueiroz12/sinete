@@ -32,7 +32,7 @@ const REQUEST: &str = "fake-request";
 
 /// Opens the pipe and serves it on a thread of its own, if the descriptors
 /// are there.
-pub fn start(dir: &Path, arguments: &[String]) {
+pub(crate) fn start(dir: &Path, arguments: &[String]) {
     let (Ok(reader), Ok(writer)) = (
         OpenOptions::new().read(true).open("/dev/fd/3"),
         OpenOptions::new().write(true).open("/dev/fd/4"),

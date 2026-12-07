@@ -251,9 +251,8 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Control<'_, R, W> {
                 }
                 Ok(())
             }
-            (Some(_), _) => Ok(()),
             (None, Some(id)) => self.replied(id, message.error.is_some()).await,
-            (None, None) => Ok(()),
+            (Some(_), _) | (None, None) => Ok(()),
         }
     }
 
