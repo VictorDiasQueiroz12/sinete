@@ -18,6 +18,8 @@
 //!    [`environment_reads`]).
 //! 7. The routes the vault and the console register are the routes of
 //!    `sinete_core::routes`, in both directions (see [`route_disagreements`]).
+//! 8. The vault and the console read only the request headers the gateway
+//!    forwards to them, class by class (see [`header_problems`]).
 //!
 //! All dependency kinds count the same: normal, build and dev. Today no
 //! workspace crate has a build or dev dependency on another workspace crate,
@@ -28,7 +30,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use sinete_core::routes::{Method, ROUTES, Route, Segment, Upstream};
+use sinete_core::routes::{Class, Method, ROUTES, Route, Segment, Upstream};
 
 const APACHE: &str = "Apache-2.0";
 const AGPL: &str = "AGPL-3.0-only";
@@ -1329,4 +1331,209 @@ fn a_route_only_an_upstream_knows_is_found() {
     }
     let nothing = route_disagreements(Upstream::Vault, &Vec::new());
     assert!(nothing.contains(&"POST /a1 is in the table but not served".to_owned()));
+}
+
+// ---------------------------------------------------------------------------
+// Rule 8: the request headers the vault and the console read.
+// ---------------------------------------------------------------------------
+
+/// The files that read request headers, and the classes whose requests reach
+/// them. A read in any other file fails until the file is listed, so that a
+/// reviewer sees which requests it serves.
+const HEADER_READERS: &[(&str, &[Class])] = &[
+    ("crates/sinete-vault/src/custody/http.rs", &[Class::Upload]),
+    (
+        "crates/sinete-vault/src/custody/login_http.rs",
+        &[Class::Login],
+    ),
+    (
+        "crates/sinete-vault/src/custody/login_passkeys_http.rs",
+        &[Class::Login],
+    ),
+    // `POST /devices` and the agent's calls. Cookie is read for both: the
+    // agent's calls are refused when they have one.
+    (
+        "crates/sinete-vault/src/custody/login_pairing_http.rs",
+        &[Class::Login, Class::Machine],
+    ),
+    ("crates/sinete-vault/src/login/session.rs", &[Class::Login]),
+    (
+        "crates/sinete-site/src/auth.rs",
+        &[Class::Page, Class::Download],
+    ),
+    (
+        "crates/sinete-site/src/http.rs",
+        &[Class::Page, Class::Download],
+    ),
+];
+
+/// Reads that are not of a request the gateway sends, as `(path, argument)`.
+/// Each line excuses one read.
+const OTHER_HEADER_READS: &[(&str, &str)] = &[
+    // The answer of the identity provider.
+    (
+        "crates/sinete-vault/src/login/fetch.rs",
+        "header::CONTENT_ENCODING",
+    ),
+    // The parameter of `single_header`, whose calls are scanned.
+    ("crates/sinete-vault/src/custody/http.rs", "name"),
+];
+
+/// Headers that frame the message. They are the connection's, and the gateway
+/// writes its own.
+const FRAMING: &[&str] = &["content-length", "transfer-encoding"];
+
+/// The arguments that name a header in the reads of `text`.
+///
+/// `get_all` and an argument `header::NAME` belong to header maps only. Other
+/// maps have `get`, `contains_key` and an index too, so those count when they
+/// are called on something named `headers` or name a header no other map would
+/// hold. A map under another name with a name built at run time is not found.
+fn header_arguments(text: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    for call in [".get(", ".get_all(", ".contains_key("] {
+        for (at, _) in text.match_indices(call) {
+            let receiver = text[..at].trim_end();
+            let Some(argument) = arguments(&text[at + call.len()..])
+                .and_then(|arguments| arguments.first().copied())
+            else {
+                continue;
+            };
+            if call == ".get_all("
+                || receiver.ends_with("headers")
+                || receiver.ends_with("headers()")
+                || argument.contains("header::")
+                || argument.starts_with("\"x-")
+                || argument.starts_with("\"sec-")
+            {
+                found.push(argument);
+            }
+        }
+    }
+    for (at, call) in text.match_indices("single_header(") {
+        if !text[..at].ends_with("fn ") {
+            let arguments = arguments(&text[at + call.len()..]).unwrap_or_default();
+            found.push(arguments.get(1).copied().unwrap_or("single_header"));
+        }
+    }
+    for index in ["headers[", "headers()["] {
+        for (at, _) in text.match_indices(index) {
+            let rest = &text[at + index.len()..];
+            found.push(rest.split(']').next().unwrap_or(rest));
+        }
+    }
+    for whole in ["headers.iter()", "headers().iter()", "TypedHeader"] {
+        if text.contains(whole) {
+            found.push(whole);
+        }
+    }
+    found
+}
+
+/// The header an argument names, in lower case.
+fn header_name(text: &str, argument: &str) -> Option<String> {
+    let argument = argument.trim_start_matches('&');
+    if argument.starts_with('"') {
+        return literal_at_start(argument).map(|name| name.to_lowercase());
+    }
+    if let Some((_, name)) = argument.rsplit_once("header::") {
+        return Some(name.to_lowercase().replace('_', "-"));
+    }
+    constant(text, argument).map(|name| name.to_lowercase())
+}
+
+/// Returns one message per header read in `sources` that the gateway does not
+/// forward to the file, or that the scan cannot read.
+fn header_problems(sources: &Sources) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (file, text) in sources {
+        let classes = HEADER_READERS
+            .iter()
+            .find(|(path, _)| path == file)
+            .map(|(_, classes)| *classes);
+        let mut excused: Vec<&str> = OTHER_HEADER_READS
+            .iter()
+            .filter(|(path, _)| path == file)
+            .map(|(_, argument)| *argument)
+            .collect();
+        for argument in header_arguments(text) {
+            if let Some(at) = excused.iter().position(|excuse| *excuse == argument) {
+                excused.remove(at);
+                continue;
+            }
+            let Some(name) = header_name(text, argument) else {
+                problems.push(format!("{file}: cannot tell which header {argument} is"));
+                continue;
+            };
+            let Some(classes) = classes else {
+                problems.push(format!("{file}: reads {name} and is not in HEADER_READERS"));
+                continue;
+            };
+            let forwarded = classes
+                .iter()
+                .any(|class| class.headers().contains(&name.as_str()));
+            if !forwarded && !FRAMING.contains(&name.as_str()) {
+                problems.push(format!("{file}: {name} is not forwarded to {classes:?}"));
+            }
+        }
+    }
+    problems
+}
+
+#[test]
+fn upstreams_read_only_their_class_headers() {
+    let mut all = sources("crates/sinete-vault/src");
+    all.extend(sources("crates/sinete-site/src"));
+    let problems = header_problems(&all);
+    assert!(problems.is_empty(), "headers:\n- {}", problems.join("\n- "));
+    for (file, _) in HEADER_READERS {
+        let text = all.iter().find(|(path, _)| path == file);
+        assert!(
+            text.is_some_and(|(_, text)| !header_arguments(text).is_empty()),
+            "{file} reads no header; remove it from HEADER_READERS"
+        );
+    }
+}
+
+#[test]
+fn a_header_the_gateway_does_not_forward_is_found() {
+    const UPLOAD: &str = "crates/sinete-vault/src/custody/http.rs";
+    const CONSOLE: &str = "crates/sinete-site/src/http.rs";
+    let problems = |file: &str, text: &str| header_problems(&vec![(file.into(), text.into())]);
+    for read in [
+        "request.headers().get(\"x-forwarded-for\")",
+        "headers\n    .get_all(\"x-forwarded-for\")",
+        "map.get(\"X-Forwarded-For\").or(map.get(\"x-forwarded-for\"))",
+        "headers.contains_key(\"X-Forwarded-For\")",
+        "headers[\"x-forwarded-for\"]",
+        "single_header(headers, HeaderName::from_static(\"x-forwarded-for\"))",
+        "const FROM: &str = \"x-forwarded-for\";\nheaders.get(FROM)",
+        "headers.get(header::FORWARDED)",
+        "headers.get(which)",
+        "headers.iter()",
+        "fn page(TypedHeader(host): TypedHeader<Host>)",
+    ] {
+        for file in [UPLOAD, CONSOLE] {
+            assert_eq!(
+                problems(file, read).len(),
+                1,
+                "{read}: {:?}",
+                problems(file, read)
+            );
+        }
+    }
+    // One read is excused, not every read that looks like it.
+    assert!(problems(UPLOAD, "headers.get_all(name)").is_empty());
+    let twice = "headers.get_all(name); headers.get(name)";
+    assert_eq!(problems(UPLOAD, twice).len(), 1);
+    // A header of another class.
+    assert_eq!(
+        problems(UPLOAD, "headers.get(header::COOKIE)"),
+        [format!("{UPLOAD}: cookie is not forwarded to [Upload]")]
+    );
+    assert!(problems(CONSOLE, "headers.get(header::COOKIE)").is_empty());
+    // A file nobody listed, and a map that has nothing to do with headers.
+    let other = "crates/sinete-site/src/new.rs";
+    assert_eq!(problems(other, "headers.get(header::COOKIE)").len(), 1);
+    assert!(problems(other, "fields.get(\"name\")").is_empty());
 }
