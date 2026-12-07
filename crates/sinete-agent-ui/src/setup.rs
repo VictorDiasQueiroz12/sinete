@@ -154,7 +154,7 @@ pub(crate) fn lock_installed_instance(launch: &Launch) -> std::io::Result<Instal
         return Ok(InstalledInstance::Unmanaged);
     }
     let folder = non_empty(&|name| std::env::var_os(name), "LOCALAPPDATA")
-        .map(|local| PathBuf::from(local).join("Sinete"))
+        .map(|local| local.join("Sinete"))
         .ok_or_else(|| Error::other("the Windows user data folder is unavailable"))?;
     fs::create_dir_all(&folder)?;
     let lock = OpenOptions::new()
