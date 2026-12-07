@@ -7,8 +7,8 @@ policy:
   operator: ""
   expectedRevision: ""
 image:
-  # Sinete image built from a revision that supports single-origin Custody.
-  reference: ""
+  # Override with the digest of the release that matches this chart.
+  reference: docker.io/ryro/sinete:edge
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

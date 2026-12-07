@@ -2,7 +2,7 @@
 #
 # Pull requests that touch what goes into the image (the paths below follow
 # .dockerignore): build and scan, nothing is pushed.
-# main and v* tags: build, scan, push to GHCR, then sign (cosign keyless),
+# main and v* tags: build, scan, push to Docker Hub, then sign (cosign keyless),
 # attach the SBOM and build provenance when GitHub attestations are available.
 name: image
 
@@ -33,7 +33,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  IMAGE: ghcr.io/ryro-hq/sinete
+  IMAGE: docker.io/${{ vars.DOCKERHUB_NAMESPACE }}/sinete
 
 jobs:
   build:
@@ -42,10 +42,15 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: write # push to GHCR (never used on pull requests)
     outputs:
       digest: ${{ steps.push.outputs.digest }}
     steps:
+      - name: Require the Docker Hub namespace
+        if: github.event_name == 'push' && vars.DOCKERHUB_NAMESPACE == ''
+        run: |
+          echo "::error::Set the DOCKERHUB_NAMESPACE repository variable before publishing the Sinete image."
+          exit 1
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -55,7 +60,7 @@ jobs:
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ${{ env.IMAGE }}
+          images: ${{ github.event_name == 'push' && env.IMAGE || 'sinete' }}
           tags: |
             type=raw,value=edge,enable={{is_default_branch}}
             type=sha,format=long
@@ -106,13 +111,13 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-      - name: Log in to GHCR
+      - name: Log in to Docker Hub
         if: github.event_name == 'push'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       # Same builder, same inputs: every layer comes from the build above.
       - name: Push
@@ -132,21 +137,20 @@ jobs:
   sign:
     name: sign and attest
     needs: build
-    if: needs.build.outputs.digest != ''
+    if: github.event_name == 'push' && needs.build.outputs.digest != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
-      packages: write # push signatures and attestations to GHCR
       id-token: write # Sigstore keyless (OIDC)
       attestations: write # store the attestations
     steps:
-      - name: Log in to GHCR
+      - name: Log in to Docker Hub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          registry: docker.io
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
@@ -162,6 +166,7 @@ jobs:
           subject-name: ${{ env.IMAGE }}
           subject-digest: ${{ needs.build.outputs.digest }}
           push-to-registry: true
+          create-storage-record: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: github.event.repository.visibility == 'public' || vars.ENABLE_PRIVATE_ATTESTATIONS == 'true'
