@@ -9,10 +9,8 @@ use std::time::Duration;
 use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::id::ActorId;
 use sinete_db::Db;
-use sinete_db::content::ContentStore;
 use sinete_db::ledger::LedgerStore;
 use sqlx::PgPool;
-use uuid::Uuid;
 
 use crate::bundle::{verify_bundle, write_bundle};
 use crate::checkpoint::{Checkpointer, CheckpointerConfig};
@@ -21,7 +19,6 @@ use crate::net_tests::{loopback_client, s3_client};
 use crate::signer::{CheckpointKeys, CheckpointSigner, LocalP256Signer};
 use crate::testing::{fake_otlp, fake_s3, fake_tsa};
 use crate::tsa_client::HttpTsaClient;
-use crate::upload::{ContentUploader, UploaderConfig};
 use crate::verify::{Problem, VerifyConfig, VerifyRange, verify_db};
 
 type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -137,69 +134,6 @@ async fn checkpoints_are_made_uploaded_and_verified(pool: PgPool) -> TestResult 
             .any(|p| matches!(p, Problem::Chain(_)))
     );
     assert_eq!(report.anchored_through, 0);
-    Ok(())
-}
-
-#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-async fn uploader_deletes_only_after_a_confirmed_put(pool: PgPool) -> TestResult {
-    let good = b"sealed".to_vec();
-    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, &good);
-    for (key, body, sha) in [
-        ("sessions/ok", good.clone(), digest.as_ref().to_vec()),
-        (
-            "sessions/corrupt",
-            b"edited".to_vec(),
-            digest.as_ref().to_vec(),
-        ),
-    ] {
-        sqlx::query(
-            "INSERT INTO content_staging (id, object_key, ciphertext, ciphertext_sha256) \
-             VALUES ($1, $2, $3, $4)",
-        )
-        .bind(Uuid::now_v7())
-        .bind(key)
-        .bind(body)
-        .bind(sha)
-        .execute(&pool)
-        .await?;
-    }
-    let (addr, state) = fake_s3("s3cr3t", true).await;
-    state.lock().unwrap().fail_puts = 1;
-    let up = ContentUploader::new(
-        Db::from_pool(pool.clone()),
-        s3_client(addr, "s3cr3t"),
-        UploaderConfig::new(Duration::from_secs(3600)),
-    );
-    let mut conn = console(&pool).await?;
-    let round = up.upload_once(&mut conn).await?;
-    assert_eq!((round.uploaded, round.failed), (0, 2));
-    // Make both due again.
-    sqlx::query("RESET ROLE").execute(&mut *conn).await?;
-    sqlx::query("UPDATE content_staging SET next_attempt_at = now()")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("SET ROLE sinete_console")
-        .execute(&mut *conn)
-        .await?;
-    let round = up.upload_once(&mut conn).await?;
-    assert_eq!((round.uploaded, round.failed), (1, 1));
-    let left: Vec<String> = sqlx::query_scalar("SELECT object_key FROM content_staging")
-        .fetch_all(&pool)
-        .await?;
-    assert_eq!(left, ["sessions/corrupt"]);
-    assert!(
-        state
-            .lock()
-            .unwrap()
-            .objects
-            .contains_key("/audit/sessions/ok")
-    );
-    assert!(
-        ContentStore
-            .claim(&mut conn, 10, Duration::ZERO)
-            .await?
-            .is_empty()
-    );
     Ok(())
 }
 

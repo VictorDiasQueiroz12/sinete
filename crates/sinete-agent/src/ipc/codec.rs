@@ -119,8 +119,8 @@ mod tests {
     use crate::ipc::protocol::{
         AccessPath, CertificateId, CertificateKind, CertificateSummary, DeviceFlowInfo, ErrorCode,
         ErrorInfo, Event, Notice, NoticeLevel, NoticeList, PickCertificateResponse, PickRequest,
-        PickRequestId, ProgramInfo, ProxyCredential, Request, Response, ServerMessage,
-        SessionEndReason, SessionInfo, StatusInfo, UsageEntry, UsageReport, UserInfo,
+        PickRequestId, ProgramInfo, Request, Response, SessionEndReason, SessionInfo, StatusInfo,
+        UsageEntry, UsageReport, UserInfo,
     };
 
     fn sample_pick() -> PickRequest {
@@ -158,14 +158,6 @@ mod tests {
             Request::SetPaused { paused: true },
             Request::OpenPortal,
         ]
-    }
-
-    fn sample_credential() -> ProxyCredential {
-        ProxyCredential {
-            proxy_address: "127.0.0.1:41234".into(),
-            username: "sinete".into(),
-            password: String::from("proxy-password-for-display").into(),
-        }
     }
 
     fn all_server_frames() -> Vec<ServerFrame> {
@@ -229,7 +221,7 @@ mod tests {
             ),
             ServerFrame::event(Event::PickCertificate(sample_pick())),
             ServerFrame::event(Event::PausedChanged { paused: true }),
-            ServerFrame::reply(7, Response::PortalOpened(sample_credential())),
+            ServerFrame::reply(7, Response::PortalOpened),
             ServerFrame::event(Event::LoginCompleted(SessionInfo {
                 device_id: "pc-1".into(),
                 expires_in_secs: 28_800,
@@ -286,43 +278,19 @@ mod tests {
             std::str::from_utf8(&body).unwrap(),
             r#"{"id":2,"request":{"type":"open_portal"}}"#
         );
-        let body = encode(&ServerFrame::reply(
-            3,
-            Response::PortalOpened(sample_credential()),
-        ))
-        .unwrap();
+        let body = encode(&ServerFrame::reply(3, Response::PortalOpened)).unwrap();
         assert_eq!(
             std::str::from_utf8(&body).unwrap(),
-            r#"{"message":{"type":"reply","data":{"id":3,"response":{"type":"portal_opened","data":{"proxy_address":"127.0.0.1:41234","username":"sinete","password":"proxy-password-for-display"}}}}}"#
+            r#"{"message":{"type":"reply","data":{"id":3,"response":{"type":"portal_opened"}}}}"#
         );
     }
 
     #[test]
-    fn proxy_password_is_only_in_its_own_field() {
-        let password = "proxy-password-for-display";
-        let frames = [
-            ServerFrame::reply(1, Response::PortalOpened(sample_credential())),
-            ServerFrame::event(Event::SessionEnded {
-                reason: SessionEndReason::BrowserClosed,
-            }),
-        ];
-        for frame in &frames {
-            let shown = format!("{frame:?} {frame:#?}");
-            assert!(!shown.contains(password), "{shown}");
-        }
-        let body = String::from_utf8(encode(&frames[0]).unwrap()).unwrap();
-        assert_eq!(body.matches(password).count(), 1);
-        assert!(body.contains(&format!(r#""password":"{password}""#)));
+    fn no_frame_carries_a_proxy_password_or_credential() {
         for frame in all_server_frames() {
             let body = String::from_utf8(encode(&frame).unwrap()).unwrap();
-            let opened = matches!(
-                &frame.message,
-                ServerMessage::Reply {
-                    response: Response::PortalOpened(_),
-                    ..
-                }
-            );
-            assert_eq!(body.contains(password), opened, "{body}");
+            assert!(!body.contains("password"), "{body}");
+            assert!(!body.contains("proxy_address"), "{body}");
         }
     }
 

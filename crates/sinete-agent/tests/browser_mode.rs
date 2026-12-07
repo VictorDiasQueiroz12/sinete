@@ -2,6 +2,12 @@
 //! loopback proxy, and a client that talks to the proxy as the browser
 //! would reaches the fake portal through the Edge. Runs on every operating
 //! system, with a fake browser that is a Rust executable, not a script.
+//!
+//! The fake browser answers the agent's control pipe through `/dev/fd/3` and
+//! `/dev/fd/4`, which exist on Unix only (a program cannot open a handle by
+//! number on Windows without `unsafe`); real Chrome and Edge cover Windows
+//! in `real_browser.rs`.
+#![cfg(unix)]
 // Test helpers outside `#[test]` functions may unwrap and panic too.
 #![allow(clippy::unwrap_used, clippy::panic, clippy::too_many_lines)]
 
@@ -9,8 +15,7 @@ mod common;
 
 use std::{env, time::Duration};
 
-use common::{basic, handler, login, next, open, spec, status};
-use secrecy::ExposeSecret;
+use common::{basic, handler, login, next, open, open_portal, spec, status};
 use sinete_agent::{
     ipc::protocol::{Event, Request, Response, SessionEndReason},
     portal::{PROXY_USER, Portal, PortalEvent},
@@ -26,10 +31,6 @@ use sinete_agent_testkit::{
     secrets, wait,
 };
 use tokio::sync::{broadcast, mpsc};
-
-fn portal_url() -> String {
-    format!("https://{PORTAL_HOST}/")
-}
 
 fn assert_no_more_events(received: &mut broadcast::Receiver<Event>) {
     assert!(
@@ -47,7 +48,7 @@ async fn launch_arguments(pin: bool) {
     let lab = Lab::start(spec).await;
     let (handler, mut received) = handler(&lab);
     login(&handler, &mut received).await;
-    let proxy = open(&handler).await;
+    let proxy = open(&handler, &lab.browser).await;
     let started = lab.browser.started().await;
 
     let profile = started.profile();
@@ -69,7 +70,8 @@ async fn launch_arguments(pin: bool) {
         "--disable-background-mode".to_owned(),
         "--disable-quic".to_owned(),
         "--proxy-bypass-list=<-loopback>".to_owned(),
-        format!("--proxy-server=http://{}", proxy.proxy_address),
+        format!("--proxy-server=http://{}", proxy.address),
+        "--remote-debugging-pipe".to_owned(),
     ];
     if pin {
         expected.push(format!(
@@ -78,17 +80,18 @@ async fn launch_arguments(pin: bool) {
         ));
     }
     let (last, rest) = started.arguments.split_last().unwrap();
-    assert_eq!(*last, portal_url(), "the portal URL comes last");
+    // The control channel opens the portal, once it can answer the proxy.
+    assert_eq!(*last, "about:blank", "a blank page comes last");
     let mut rest = rest.to_vec();
     rest.sort();
     expected.sort();
     assert_eq!(rest, expected, "{:?}", started.arguments);
-    assert!(proxy.proxy_address.starts_with("127.0.0.1:"));
+    assert!(proxy.address.starts_with("127.0.0.1:"));
 
     // No credential anywhere on the command line, where other users of the
     // machine can read it.
     let mut secrets = lab.secrets();
-    secrets.push(proxy.password.expose_secret().to_owned());
+    secrets.push(proxy.password.clone());
     secrets::assert_absent(
         "the browser's arguments",
         &started.arguments.join("\n"),
@@ -122,8 +125,8 @@ async fn a_client_through_the_proxy_reaches_the_portal_and_refusals_never_reach_
     let lab = Lab::start(spec()).await;
     let (handler, mut received) = handler(&lab);
     login(&handler, &mut received).await;
-    let proxy = open(&handler).await;
-    let address = proxy.proxy_address.as_str();
+    let proxy = open(&handler, &lab.browser).await;
+    let address = proxy.address.as_str();
     let (user, password) = basic(&proxy);
     let good = Some((user.as_str(), password.as_str()));
     let target = format!("{PORTAL_HOST}:443");
@@ -200,7 +203,7 @@ async fn closing_the_browser_ends_the_session_with_browser_closed_and_removes_th
     let lab = Lab::start(spec()).await;
     let (handler, mut received) = handler(&lab);
     login(&handler, &mut received).await;
-    let _proxy = open(&handler).await;
+    open_portal(&handler).await;
     let started = lab.browser.started().await;
     let profile = started.profile();
     assert!(profile.is_dir() && status(&handler).await.edge_connected);
@@ -257,7 +260,7 @@ async fn ends_with_the_profile_removed(ending: Ending) {
     }
     let (handler, mut received) = handler(&lab);
     login(&handler, &mut received).await;
-    let proxy = open(&handler).await;
+    open_portal(&handler).await;
     let started = lab.browser.started().await;
     let profile = started.profile();
     assert!(profile.join("Default").is_dir(), "the browser holds a file");
@@ -273,9 +276,10 @@ async fn ends_with_the_profile_removed(ending: Ending) {
         }
         Ending::Expired => Some(SessionEndReason::Expired),
         Ending::Invalid => {
+            let proxy = lab.browser.proxy().await;
             let (user, password) = basic(&proxy);
             let reply = browser_client::connect(
-                &proxy.proxy_address,
+                &proxy.address,
                 Some((&user, &password)),
                 &format!("{PORTAL_HOST}:443"),
             )
@@ -336,7 +340,7 @@ async fn session_expiry_kills_the_browser_and_is_reported_once() {
     let lab = Lab::start(spec).await;
     let (handler, mut received) = handler(&lab);
     login(&handler, &mut received).await;
-    let _proxy = open(&handler).await;
+    open_portal(&handler).await;
     let started = lab.browser.started().await;
     assert!(lab.browser.is_running());
 
@@ -371,13 +375,12 @@ async fn the_proxy_password_the_token_and_the_verifier_appear_in_no_debug_event_
         Response::LoginStarted(_)
     ));
     events.push(next(&mut received).await);
-    let proxy = open(&handler).await;
-    shown.push(format!("{proxy:?}{proxy:#?}"));
+    let proxy = open(&handler, &lab.browser).await;
     let (user, password) = basic(&proxy);
     assert_eq!(user, PROXY_USER);
     let started = lab.browser.started().await;
     let page = browser_client::fetch_page(
-        &proxy.proxy_address,
+        &proxy.address,
         Some((&user, &password)),
         lab.pki.portal_ca_pem(),
     )
@@ -413,7 +416,7 @@ async fn the_proxy_password_the_token_and_the_verifier_appear_in_no_debug_event_
 }
 
 #[tokio::test]
-async fn the_portal_engine_reports_the_proxy_credentials_and_the_browser_closing() {
+async fn the_portal_engine_reports_the_browser_starting_and_closing_and_never_the_credential() {
     let lab = Lab::start(spec()).await;
     let portal = Portal::load(&lab.config).unwrap();
     let (events, mut received) = mpsc::unbounded_channel();
@@ -427,32 +430,29 @@ async fn the_portal_engine_reports_the_proxy_credentials_and_the_browser_closing
         Ok(())
     });
     tokio::pin!(browse);
-    let credentials = loop {
+    loop {
         tokio::select! {
             Some(event) = received.recv() => {
-                if let PortalEvent::ProxyCredentials(credentials) = event {
-                    break credentials;
+                if matches!(event, PortalEvent::BrowserStarted) {
+                    break;
                 }
             }
             result = &mut browse => panic!("browse ended early: {result:?}"),
         }
-    };
-    assert_eq!(credentials.username(), PROXY_USER);
-    assert!(credentials.address().ip().is_loopback());
-    let password = credentials.password().expose_secret().to_owned();
-    let shown = format!("{credentials:?}");
-    secrets::assert_absent(
-        "the credentials' Debug",
-        &shown,
-        std::slice::from_ref(&password),
-    );
+    }
 
-    // The page is read while `browse` runs.
-    let address = credentials.address().to_string();
+    // What the browser learned from the engine over the pipe reads the page
+    // while `browse` runs.
+    let proxy = tokio::select! {
+        proxy = lab.browser.proxy() => proxy,
+        result = &mut browse => panic!("browse ended early: {result:?}"),
+    };
+    assert_eq!(proxy.username, PROXY_USER);
+    assert!(proxy.address.starts_with("127.0.0.1:"));
     let client = async {
         browser_client::fetch_page(
-            &address,
-            Some((PROXY_USER, password.as_str())),
+            &proxy.address,
+            Some((PROXY_USER, proxy.password.as_str())),
             lab.pki.portal_ca_pem(),
         )
         .await
@@ -465,7 +465,6 @@ async fn the_portal_engine_reports_the_proxy_credentials_and_the_browser_closing
     assert_eq!(page.unwrap().body, lab.portal.body());
 
     // The browser closing is what ends the engine, with the right event.
-    lab.browser.started().await;
     lab.browser.quit(0);
     let result = browse.await;
     assert!(result.is_ok(), "{result:?}");
@@ -476,8 +475,65 @@ async fn the_portal_engine_reports_the_proxy_credentials_and_the_browser_closing
         secrets::assert_absent(
             "an event's Debug",
             &format!("{event:?}"),
-            std::slice::from_ref(&password),
+            std::slice::from_ref(&proxy.password),
         );
     }
     assert!(closed, "BrowserClosed was not reported");
+}
+
+#[tokio::test]
+async fn proxy_without_credentials_gets_407() {
+    let lab = Lab::start(spec()).await;
+    let (handler, mut received) = handler(&lab);
+    login(&handler, &mut received).await;
+    open_portal(&handler).await;
+    let proxy = lab.browser.proxy().await;
+    let target = format!("{PORTAL_HOST}:443");
+    // The agent answers the browser's challenge only; any other client
+    // gets the challenge and nothing reaches the Edge.
+    let reply = browser_client::connect(&proxy.address, None, &target).await;
+    assert_eq!(reply.status(), 407, "{}", reply.head);
+    assert!(
+        reply
+            .header("proxy-authenticate")
+            .is_some_and(|challenge| challenge.starts_with("Basic")),
+        "{}",
+        reply.head
+    );
+    assert!(lab.edge.seen().is_empty());
+    assert_eq!(lab.portal.connections(), 0);
+    assert_no_more_events(&mut received);
+}
+
+#[tokio::test]
+async fn proxy_credential_is_not_in_arguments_events_or_ui_text() {
+    let logs = logs::capture();
+    let lab = Lab::start(spec()).await;
+    let (handler, mut received) = handler(&lab);
+    login(&handler, &mut received).await;
+    let response = handler.handle(Request::OpenPortal).await;
+    // The browser has the credential (it answered the challenge with it)...
+    let proxy = lab.browser.proxy().await;
+    let started = lab.browser.started().await;
+    assert!(!proxy.password.is_empty());
+    lab.browser.quit(0);
+    let ended = next(&mut received).await;
+    // ...and nothing the agent says, shows or logs holds it.
+    let shown = format!(
+        "{response:?}{response:#?}{ended:?}{ended:#?}{handler:?}{:?}{:?}",
+        status(&handler).await,
+        lab.browser.dir(),
+    );
+    let mut secrets = lab.secrets();
+    secrets.push(proxy.password.clone());
+    secrets::assert_absent("a reply, event or Debug text", &shown, &secrets);
+    secrets::assert_absent(
+        "the browser's arguments",
+        &started.arguments.join("\n"),
+        &secrets,
+    );
+    secrets::assert_absent("the captured log lines", &logs.text(), &secrets);
+    // The reply is the bare acknowledgement of the start.
+    assert!(matches!(response, Response::PortalOpened));
+    assert_no_more_events(&mut received);
 }

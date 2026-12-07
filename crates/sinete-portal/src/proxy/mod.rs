@@ -18,16 +18,19 @@
 //!    fails, every request in the tunnel gets `503`.
 //! 4. For each HTTP request the edge checks `Host`, resolves the client
 //!    certificate (the vault's `ListAllowedCertificates`; with several, the
-//!    [`chooser`] page), buffers the body (up to a limit), and **awaits the
-//!    recorder** before anything goes upstream. A recorder error means
-//!    `503` and nothing is forwarded.
+//!    [`chooser`] page) and **awaits the recorder** before anything goes
+//!    upstream. A recorder error means `503` and nothing is forwarded. The
+//!    request body is not read here: it streams to the portal as the browser
+//!    sends it, and only its bytes are counted.
 //! 5. On the first forwarded request the edge connects to the real portal,
 //!    verifying its certificate, and, if the portal requests a client
 //!    certificate, has the vault sign the handshake ([`crate::signer`]).
 //!    If the vault refuses, the browser gets the block page with the
 //!    vault's reason, which says that nothing was signed or sent.
-//! 6. The response head is recorded (credentials hashed) and returned; the
-//!    body streams through a bounded [`tee`] that records a copy.
+//! 6. The response streams back to the browser through a byte counter. When
+//!    the body ends, one record with the status, the byte counts and the
+//!    duration is written. No header, query string or body is ever recorded
+//!    (decision record G13).
 //!
 //! Portals that ask for the certificate in a TLS 1.2 renegotiation (marked
 //! `renegotiates` in the pack) are reached by [`renegotiate`].
@@ -40,13 +43,13 @@ pub mod chooser;
 mod connect;
 mod deps;
 mod error;
+mod meter;
 pub mod renegotiate;
 mod request;
 mod resolve;
 mod response;
 mod roots;
 mod server;
-pub mod tee;
 mod tunnel;
 pub mod upstream;
 

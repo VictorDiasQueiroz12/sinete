@@ -22,14 +22,17 @@ use std::convert::Infallible;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, Request, StatusCode};
 use http_body_util::{BodyExt, Full};
+use hyper::body::{Body, Frame};
 use hyper::client::conn::http1::SendRequest;
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
@@ -37,9 +40,8 @@ use rcgen::{BasicConstraints, CertificateParams, DnType, IsCa, Issuer, KeyPair, 
 use rustls::server::WebPkiClientVerifier;
 use rustls::{RootCertStore, ServerConfig};
 use rustls_pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use secrecy::SecretSlice;
+use secrecy::{SecretSlice, SecretString};
 use sinete_core::audit::EventKind;
-use sinete_core::crypto::LocalKekProvider;
 use sinete_core::signing::{KeyAlgorithm, SignatureAlgorithm, SigningKey};
 use sinete_proto::sinete::vault_server::{Vault, VaultServer};
 use sinete_proto::sinete::{
@@ -55,7 +57,6 @@ use sinete_packs::apps::{AppId, AppRegistry, Application, CertificateId};
 use sinete_packs::config::AppConfig;
 use sinete_packs::packs::ApplicationPack;
 use sinete_portal::ca::{DevCa, LeafIssuer};
-use sinete_portal::content::open_exchange;
 use sinete_portal::grpc::{
     DENIAL_DETAIL_KEY, DENIAL_EVENT_KEY, DENIAL_RULE_KEY, DENIAL_TITLE_KEY, GrpcRemoteSigner,
     StaticChains, VaultClientOptions,
@@ -64,8 +65,8 @@ use sinete_portal::identity::ClientAuth;
 use sinete_portal::ledger::{LedgerRecorder, MemoryAuditStore};
 use sinete_portal::proxy::{Proxy, ProxyDeps, RenegotiatingConnector, UpstreamConnector};
 use sinete_portal::recorder::{
-    RecordError, RequestRecord, RequestRecorder, ResponseBodyRecord, ResponseRecord, SessionInfo,
-    SessionRecorder, SessionSummary,
+    ExchangeRecord, RecordError, RequestRecord, RequestRecorder, SessionInfo, SessionRecorder,
+    SessionSummary,
 };
 use sinete_portal::signer::{BoxFuture, NoClientCert};
 
@@ -181,6 +182,8 @@ struct PortalLog {
     client_certs: Vec<Option<CertificateDer<'static>>>,
     cookies: Vec<String>,
     bodies: Vec<Vec<u8>>,
+    /// Bytes of the `/upload` request body received so far.
+    upload_received: usize,
     versions: Vec<rustls::ProtocolVersion>,
 }
 
@@ -243,6 +246,24 @@ async fn fake_portal(
                                 .unwrap()
                                 .cookies
                                 .push(c.to_str().unwrap().to_owned());
+                        }
+                        if path == "/upload" {
+                            // Read frame by frame, so a test can see what arrived
+                            // while the sender is still sending.
+                            let mut incoming = req.into_body();
+                            let mut total = 0usize;
+                            while let Some(frame) = incoming.frame().await {
+                                let frame = frame.unwrap();
+                                if let Some(data) = frame.data_ref() {
+                                    total += data.len();
+                                    log.lock().unwrap().upload_received = total;
+                                }
+                            }
+                            let res = hyper::Response::builder()
+                                .status(200)
+                                .body(Full::new(Bytes::from(total.to_string())))
+                                .unwrap();
+                            return Ok::<_, Infallible>(res);
                         }
                         let body = req.into_body().collect().await.unwrap().to_bytes();
                         log.lock().unwrap().bodies.push(body.to_vec());
@@ -631,23 +652,13 @@ impl SessionRecorder for ProbeSession {
             self.events
                 .lock()
                 .unwrap()
-                .push(format!("recorded {}", record.target));
+                .push(format!("recorded {}", record.path));
             Ok(())
         })
     }
 
-    fn record_response<'a>(
-        &'a self,
-        record: &'a ResponseRecord,
-    ) -> BoxFuture<'a, Result<(), RecordError>> {
-        self.inner.record_response(record)
-    }
-
-    fn record_response_body(
-        &self,
-        record: ResponseBodyRecord,
-    ) -> BoxFuture<'_, Result<(), RecordError>> {
-        self.inner.record_response_body(record)
+    fn record_exchange(&self, record: ExchangeRecord) -> BoxFuture<'_, Result<(), RecordError>> {
+        self.inner.record_exchange(record)
     }
 
     fn close(&self, summary: SessionSummary) -> BoxFuture<'_, Result<(), RecordError>> {
@@ -665,7 +676,6 @@ struct Opts {
     deny: Option<&'static str>,
     observation: bool,
     application_pack: Option<&'static str>,
-    max_recorded: Option<usize>,
     fail_ledger: bool,
     fail_requests: bool,
     /// Use the Apache httpd fixture as a portal that renegotiates, and mark
@@ -682,7 +692,6 @@ impl Default for Opts {
             deny: None,
             observation: false,
             application_pack: None,
-            max_recorded: None,
             fail_ledger: false,
             fail_requests: false,
             renegotiating: None,
@@ -703,7 +712,6 @@ struct Harness {
     portal: Arc<Mutex<PortalLog>>,
     vault: Arc<FakeVault>,
     store: Arc<MemoryAuditStore>,
-    kek: Arc<LocalKekProvider>,
     events: Events,
     agent: Option<Agent>,
     /// Keeps the Apache fixture alive.
@@ -798,9 +806,8 @@ async fn harness(opts: Opts) -> Harness {
 
     let store = Arc::new(MemoryAuditStore::new());
     store.fail_commits(opts.fail_ledger);
-    let kek = Arc::new(LocalKekProvider::generate("local:audit").unwrap());
     let recorder = Arc::new(Probe {
-        inner: LedgerRecorder::new(Arc::clone(&store), kek.clone()),
+        inner: LedgerRecorder::new(Arc::clone(&store)),
         events: Arc::clone(&events),
         fail_requests: AtomicBool::new(opts.fail_requests),
     });
@@ -837,13 +844,10 @@ async fn harness(opts: Opts) -> Harness {
         sessions: signer,
         recorder,
     };
-    let mut builder = Proxy::builder(apps, company, deps, client_auth)
+    let mut proxy = Proxy::builder(apps, company, deps, client_auth)
         .upstream_roots(roots(&[&portal_ca]))
-        .connect_override(OBSERVED_HOST, portal_addr.to_string());
-    if let Some(max) = opts.max_recorded {
-        builder = builder.max_recorded_response_body(max);
-    }
-    let mut proxy = builder.build();
+        .connect_override(OBSERVED_HOST, portal_addr.to_string())
+        .build();
     if let Some(text) = opts.application_pack {
         proxy = proxy.with_application_pack(ApplicationPack::from_toml(text).unwrap());
     }
@@ -858,7 +862,6 @@ async fn harness(opts: Opts) -> Harness {
         portal,
         vault,
         store,
-        kek,
         events,
         agent,
         _apache: apache,
@@ -950,6 +953,16 @@ async fn connect(
 /// The browser inside an open tunnel: TLS to `host`, trusting only the
 /// company CA.
 async fn browser(h: &Harness, io: Box<dyn Io>, host: &str) -> SendRequest<Full<Bytes>> {
+    browser_sending(h, io, host).await
+}
+
+/// The same browser, sending request bodies of type `B`.
+async fn browser_sending<B>(h: &Harness, io: Box<dyn Io>, host: &str) -> SendRequest<B>
+where
+    B: Body + Send + 'static,
+    B::Data: Send,
+    B::Error: Into<Box<dyn std::error::Error + Send + Sync>>,
+{
     let config = rustls::ClientConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -998,7 +1011,7 @@ async fn send(
     host: &str,
     method: &str,
     path: &str,
-    body: &'static [u8],
+    body: &[u8],
     extra: &[(&str, &str)],
 ) -> Reply {
     let mut req = Request::builder()
@@ -1013,7 +1026,7 @@ async fn send(
     // Collecting the previous body can finish before the dispatcher is ready again.
     sender.ready().await.unwrap();
     let res = sender
-        .send_request(req.body(Full::new(Bytes::from_static(body))).unwrap())
+        .send_request(req.body(Full::new(Bytes::copy_from_slice(body))).unwrap())
         .await
         .unwrap();
     let status = res.status();
@@ -1063,20 +1076,57 @@ fn contains(haystack: &[u8], needle: &str) -> bool {
         .any(|w| w == needle.as_bytes())
 }
 
-/// Waits until `n` objects are staged (response bodies are recorded after
-/// they were streamed).
-async fn staged(h: &Harness, n: usize) -> Vec<sinete_portal::ledger::StagedObject> {
+/// Waits until `n` ledger events are linked (the outcome of an exchange is
+/// recorded after its response body was streamed).
+async fn ledger_events(h: &Harness, n: usize) -> Vec<(EventKind, Vec<u8>)> {
     for _ in 0..200 {
-        let staged = h.store.staged();
-        if staged.len() >= n {
-            return staged;
+        let entries = h.store.entries();
+        if entries.len() >= n {
+            return entries;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!(
-        "expected {n} staged objects, got {}",
-        h.store.staged().len()
+        "expected {n} ledger events, got {}",
+        h.store.entries().len()
     );
+}
+
+/// A ledger event with its actor and attributes read back.
+struct Decoded {
+    actor: String,
+    attrs: HashMap<String, String>,
+}
+
+fn decoded_events(entries: &[(EventKind, Vec<u8>)]) -> Vec<Decoded> {
+    entries
+        .iter()
+        .map(|(_, payload)| {
+            let event = sinete_core::audit::decode(payload).unwrap();
+            Decoded {
+                actor: event.actor.as_str().to_owned(),
+                attrs: event.attributes.into_iter().collect(),
+            }
+        })
+        .collect()
+}
+
+/// A request body fed by a channel: it streams until the sender is dropped,
+/// and has no length known in advance.
+struct ChannelBody(tokio::sync::mpsc::Receiver<Bytes>);
+
+impl Body for ChannelBody {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|chunk| chunk.map(|bytes| Ok(Frame::data(bytes))))
+    }
 }
 
 // ----------------------------------------------------------------- tests
@@ -1120,18 +1170,18 @@ async fn allowed_flow_signs_via_grpc_and_records_first() {
     assert_eq!(
         *h.events.lock().unwrap(),
         vec![
-            "recorded /ecac/inicio?x=1".to_owned(),
+            "recorded /ecac/inicio".to_owned(),
             "portal /ecac/inicio".to_owned()
         ]
     );
 
-    // The ledger holds the session and the request, never credentials, the
-    // query or the token.
+    // The ledger holds the session, the request and its outcome, never
+    // credentials, the query or the token.
     drop(b);
-    let staged = staged(&h, 2).await;
-    let entries = h.store.entries();
+    let entries = ledger_events(&h, 3).await;
     assert_eq!(entries[0].0, EventKind::SessionOpened);
     assert_eq!(entries[1].0, EventKind::RequestForwarded);
+    assert_eq!(entries[2].0, EventKind::RequestForwarded);
     assert!(contains(&entries[1].1, "/ecac/inicio"));
     assert!(contains(&entries[1].1, "cert-1"));
     for (_, payload) in &entries {
@@ -1141,23 +1191,12 @@ async fn allowed_flow_signs_via_grpc_and_records_first() {
             "portal-secret-cookie",
             "x=1",
         ] {
-            assert!(!contains(payload, secret), "{secret} in the ledger");
+            assert!(
+                !contains(payload, secret),
+                "a secret value is in the ledger"
+            );
         }
     }
-    let (meta, _) =
-        open_exchange(h.kek.as_ref(), &staged[0].object_key, &staged[0].ciphertext).unwrap();
-    assert_eq!(meta["target"], "/ecac/inicio?x=1");
-    let cookie = meta["headers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|x| x["name"] == "cookie")
-        .unwrap();
-    assert_eq!(
-        cookie["sha256"],
-        sinete_portal::recorder::sha256_hex(BROWSER_COOKIE.as_bytes())
-    );
-    assert!(cookie.get("value").is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1478,7 +1517,7 @@ async fn chooser_flow_remembers_the_choice() {
     assert_eq!(
         *h.events.lock().unwrap(),
         vec![
-            "recorded /inicio?a=1".to_owned(),
+            "recorded /inicio".to_owned(),
             "portal /inicio".to_owned(),
             "recorded /outra".to_owned(),
             "portal /outra".to_owned(),
@@ -1544,89 +1583,238 @@ async fn observation_mode_still_obeys_vault_denials() {
     assert!(h.portal.lock().unwrap().bodies.is_empty());
 }
 
+/// A value that cannot occur by chance and differs on every run.
+fn marker(label: &str) -> String {
+    format!("{label}-{}", uuid::Uuid::now_v7().simple())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn bodies_are_staged_encrypted() {
+async fn no_body_or_query_string_is_ever_recorded() {
     let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let query = marker("query");
+    let body = marker("body");
+    let bearer = marker("bearer");
+    let header = marker("header");
+    let param = marker("jsessionid");
+    let form = format!("cpf=12345678909&senha={body}");
+    let reply = send(
+        &mut b,
+        PORTAL_HOST,
+        "POST",
+        &format!("/login;jsessionid={param}?cpf=12345678909&q={query}"),
+        form.as_bytes(),
+        &[
+            ("content-type", "application/x-www-form-urlencoded"),
+            ("authorization", &format!("Bearer {bearer}")),
+            ("x-custom", &header),
+        ],
+    )
+    .await;
+    assert_eq!(reply.status, StatusCode::OK);
+    // The portal got the whole body: nothing is withheld, only not recorded.
+    assert_eq!(
+        h.portal.lock().unwrap().bodies,
+        vec![form.clone().into_bytes()]
+    );
+    drop(b);
+
+    let entries = ledger_events(&h, 3).await;
+    // Every stored byte, scanned for each value that must never be stored:
+    // in the clear and as the SHA-256 of the value.
+    let secrets = [
+        query,
+        body.clone(),
+        form.clone(),
+        bearer,
+        header,
+        param,
+        "12345678909".to_owned(),
+        "hello from portal".to_owned(),
+        "browser-secret-cookie".to_owned(),
+        "portal-secret-cookie".to_owned(),
+        TOKEN.to_owned(),
+        sinete_portal::recorder::sha256_hex(form.as_bytes()),
+        sinete_portal::recorder::sha256_hex(body.as_bytes()),
+        sinete_portal::recorder::sha256_hex(BROWSER_COOKIE.as_bytes()),
+        sinete_portal::recorder::sha256_hex(PORTAL_SET_COOKIE.as_bytes()),
+    ];
+    for (_, payload) in &entries {
+        for secret in &secrets {
+            assert!(!contains(payload, secret), "a secret value was recorded");
+        }
+    }
+    // What is recorded: the path, without query or path parameters.
+    assert!(contains(&entries[1].1, "/login"));
+    assert!(!contains(&entries[1].1, "jsessionid"));
+    // The record comes first; the portal still gets the target as sent,
+    // path parameter included.
+    let order = h.events.lock().unwrap().clone();
+    assert_eq!(order.len(), 2);
+    assert_eq!(order[0], "recorded /login");
+    assert!(order[1].starts_with("portal /login"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn metadata_is_recorded_for_each_exchange() {
+    let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let before = sinete_portal::recorder::unix_millis();
+    assert_eq!(get(&mut b, "/ecac/inicio?x=1").await.status, StatusCode::OK);
+    let reply = send(&mut b, PORTAL_HOST, "POST", "/nfse/emitir", b"12345", &[]).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    drop(b);
+    let after = sinete_portal::recorder::unix_millis();
+
+    // Session opened, then a request and an outcome per exchange. The outcome
+    // of one exchange and the request of the next may be linked in either
+    // order, so the events are read by phase and sequence.
+    let events = decoded_events(&ledger_events(&h, 5).await);
+    let actor = sinete_portal::grpc::session_actor(&SecretString::from(TOKEN));
+    for event in &events {
+        assert_eq!(event.actor, actor, "the person is on every event");
+        assert_eq!(event.attrs["device"], "dev-pc");
+        assert_eq!(event.attrs["host"], PORTAL_HOST);
+        assert_eq!(event.attrs["app"], "br/test");
+        assert_eq!(event.attrs["session"].len(), 36);
+    }
+    let find = |phase: &str, sequence: &str| {
+        events
+            .iter()
+            .find(|e| {
+                e.attrs.get("phase").map(String::as_str) == Some(phase)
+                    && e.attrs.get("sequence").map(String::as_str) == Some(sequence)
+            })
+            .unwrap_or_else(|| panic!("no {phase} event for sequence {sequence}"))
+    };
+    for (sequence, method, path, request_bytes) in [
+        ("0", "GET", "/ecac/inicio", "0"),
+        ("1", "POST", "/nfse/emitir", "5"),
+    ] {
+        let request = find("request", sequence);
+        assert_eq!(request.attrs["method"], method);
+        assert_eq!(request.attrs["path"], path);
+        assert_eq!(request.attrs["certificate"], "cert-1");
+        let outcome = find("response", sequence);
+        assert_eq!(outcome.attrs["status"], "200");
+        assert_eq!(outcome.attrs["request_bytes"], request_bytes);
+        assert_eq!(outcome.attrs["response_bytes"], "17");
+        assert_eq!(outcome.attrs["complete"], "true");
+        // Start time and duration, within the test's window.
+        let started: u64 = outcome.attrs["started_unix_ms"].parse().unwrap();
+        assert!((before..=after).contains(&started));
+        assert_eq!(
+            request.attrs["started_unix_ms"],
+            outcome.attrs["started_unix_ms"]
+        );
+        assert!(outcome.attrs["duration_ms"].parse::<u64>().is_ok());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn long_responses_are_forwarded_whole_and_only_counted() {
+    let h = harness(Opts::default()).await;
+    let mut b = tunnel(&h, PORTAL_HOST).await;
+    let reply = get(&mut b, "/big").await;
+    assert_eq!(reply.status, StatusCode::OK);
+    assert_eq!(reply.body.len(), BIG_LEN);
+    let events = decoded_events(&ledger_events(&h, 3).await);
+    let outcome = events
+        .iter()
+        .find(|e| e.attrs.get("phase").map(String::as_str) == Some("response"))
+        .unwrap();
+    assert_eq!(outcome.attrs["response_bytes"], BIG_LEN.to_string());
+    assert_eq!(outcome.attrs["complete"], "true");
+    assert!(!outcome.attrs.contains_key("truncated"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn large_request_bodies_stream_to_the_portal() {
+    const CHUNK: usize = 1024 * 1024;
+    // 18 MiB: over the 16 MiB the proxy used to buffer, and then refuse with 413.
+    const CHUNKS: usize = 18;
+    let h = harness(Opts::default()).await;
+    let (code, _, text, io) = connect(&h, &format!("{PORTAL_HOST}:443"), Some(TOKEN)).await;
+    assert_eq!(code, 200, "{text}");
+    let mut sender = browser_sending::<ChannelBody>(&h, io, PORTAL_HOST).await;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(1);
+    let request = Request::builder()
+        .method("POST")
+        .uri("/upload")
+        .header("host", PORTAL_HOST)
+        .header("cookie", BROWSER_COOKIE)
+        .body(ChannelBody(rx))
+        .unwrap();
+    sender.ready().await.unwrap();
+    let response = tokio::spawn(async move {
+        let res = sender.send_request(request).await.unwrap();
+        let status = res.status();
+        (status, res.into_body().collect().await.unwrap().to_bytes())
+    });
+
+    let chunk = Bytes::from(vec![b'u'; CHUNK]);
+    tx.send(chunk.clone()).await.unwrap();
+    // The portal has the first chunk while the browser is still sending: a
+    // proxy that buffered the body first would never get here.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while h.portal.lock().unwrap().upload_received < CHUNK {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the portal got nothing while the body was still being sent");
+    assert!(!response.is_finished());
+
+    for _ in 1..CHUNKS {
+        tx.send(chunk.clone()).await.unwrap();
+    }
+    drop(tx);
+    let (status, body) = response.await.unwrap();
+    assert_eq!(status, StatusCode::OK);
+    let total = CHUNK * CHUNKS;
+    assert_eq!(body.as_ref(), total.to_string().as_bytes());
+    assert_eq!(h.portal.lock().unwrap().upload_received, total);
+
+    // Counted, not kept.
+    let events = decoded_events(&ledger_events(&h, 3).await);
+    let outcome = events
+        .iter()
+        .find(|e| e.attrs.get("phase").map(String::as_str) == Some("response"))
+        .unwrap();
+    assert_eq!(outcome.attrs["request_bytes"], total.to_string());
+    assert_eq!(outcome.attrs["status"], "200");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_recording_failure_blocks_the_exchange() {
+    let h = harness(Opts {
+        fail_requests: true,
+        ..Opts::default()
+    })
+    .await;
     let mut b = tunnel(&h, PORTAL_HOST).await;
     let reply = send(
         &mut b,
         PORTAL_HOST,
         "POST",
-        "/login",
-        b"cpf=12345678909&senha=hunter2",
-        &[("content-type", "application/x-www-form-urlencoded")],
+        "/login?x=1",
+        b"cpf=12345678909",
+        &[],
     )
     .await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(
-        h.portal.lock().unwrap().bodies,
-        vec![b"cpf=12345678909&senha=hunter2".to_vec()]
-    );
-    let staged = staged(&h, 2).await;
-    for object in &staged {
-        assert!(!contains(&object.ciphertext, "hunter2"));
-        assert!(!contains(&object.ciphertext, "hello from portal"));
+    assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE);
+    // Nothing reached the portal, and the vault was not asked to sign.
+    assert!(h.events.lock().unwrap().is_empty());
+    {
+        let portal = h.portal.lock().unwrap();
+        assert!(portal.client_certs.is_empty());
+        assert!(portal.bodies.is_empty());
+        assert_eq!(portal.upload_received, 0);
     }
-    let request = staged
-        .iter()
-        .find(|o| o.object_key.ends_with("-request"))
-        .unwrap();
-    let (meta, body) =
-        open_exchange(h.kek.as_ref(), &request.object_key, &request.ciphertext).unwrap();
-    assert_eq!(body.as_slice(), b"cpf=12345678909&senha=hunter2");
-    assert_eq!(meta["method"], "POST");
-    let response = staged
-        .iter()
-        .find(|o| o.object_key.ends_with("-response"))
-        .unwrap();
-    let (meta, body) =
-        open_exchange(h.kek.as_ref(), &response.object_key, &response.ciphertext).unwrap();
-    assert_eq!(body.as_slice(), b"hello from portal");
-    assert_eq!(meta["status"], 200);
-    assert_eq!(meta["truncated"], false);
-    // Another key cannot open it, nor can another object name.
-    let other = LocalKekProvider::generate("local:audit").unwrap();
-    assert!(open_exchange(&other, &request.object_key, &request.ciphertext).is_err());
-    assert!(open_exchange(h.kek.as_ref(), &response.object_key, &request.ciphertext).is_err());
-    for (_, payload) in h.store.entries() {
-        assert!(!contains(&payload, "hunter2"));
-        assert!(!contains(&payload, "12345678909"));
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn long_responses_are_forwarded_whole_and_recorded_truncated() {
-    let h = harness(Opts {
-        max_recorded: Some(1024),
-        ..Opts::default()
-    })
-    .await;
-    let mut b = tunnel(&h, PORTAL_HOST).await;
-    let reply = get(&mut b, "/big").await;
-    assert_eq!(reply.status, StatusCode::OK);
-    assert_eq!(reply.body.len(), BIG_LEN);
-    let staged = staged(&h, 2).await;
-    let response = staged
-        .iter()
-        .find(|o| o.object_key.ends_with("-response"))
-        .unwrap();
-    let (meta, body) =
-        open_exchange(h.kek.as_ref(), &response.object_key, &response.ciphertext).unwrap();
-    assert_eq!(body.len(), 1024);
-    assert_eq!(meta["truncated"], true);
-    assert_eq!(meta["complete"], true);
-    assert_eq!(meta["body_len"], BIG_LEN);
-    assert_eq!(
-        meta["body_sha256"],
-        sinete_portal::recorder::sha256_hex(&vec![b'x'; BIG_LEN])
-    );
-    let event = h
-        .store
-        .entries()
-        .into_iter()
-        .find(|(_, p)| contains(p, "response"))
-        .unwrap();
-    assert!(contains(&event.1, "truncated"));
+    assert!(h.vault.signs.lock().unwrap().is_empty());
+    // And nothing of the exchange is in the ledger: only the session opening.
+    let kinds: Vec<EventKind> = h.store.entries().into_iter().map(|(k, _)| k).collect();
+    assert_eq!(kinds, vec![EventKind::SessionOpened]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

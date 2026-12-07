@@ -8,9 +8,8 @@
 //! - [`ca`]: the company CA that mints leaf certificates for portal hosts.
 //! - [`signer`]: remote signing of TLS client handshakes by the vault.
 //! - [`grpc`]: the production signer, over the vault's gRPC service.
-//! - [`recorder`]: recording of every session and request.
-//! - [`content`]: encryption of recorded bodies.
-//! - [`ledger`]: the production recorder (ledger + `content_staging`).
+//! - [`recorder`]: recording of every session and exchange, metadata only.
+//! - [`ledger`]: the production recorder (one ledger event per record).
 //! - [`proxy`]: the `CONNECT` proxy that ties them together.
 //!
 //! Host-to-application resolution, observation mode and the country packs
@@ -21,7 +20,6 @@
 
 pub mod ca;
 pub mod config;
-pub mod content;
 mod deps;
 mod error;
 pub mod grpc;

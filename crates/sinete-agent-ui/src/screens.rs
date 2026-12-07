@@ -3,9 +3,9 @@
 //!
 //! The live mode reuses the home header and the login screen, and shows one
 //! status page instead of the tabs: the setup error, the pairing prompt, or
-//! the session with the portal, the proxy credentials and the identity
-//! confirmation. The live agent has no usage, notices or pause, so those
-//! tabs and the footer are not shown.
+//! the session with the portal and the identity confirmation. The live
+//! agent has no usage, notices or pause, so those tabs and the footer are
+//! not shown.
 //!
 //! Views only read [`App`]; every decision is in [`App::update`].
 
@@ -19,7 +19,7 @@ use sinete_agent::ipc::protocol::{
     AccessPath, CertificateKind, CertificateSummary, NoticeLevel, PickRequest, UsageEntry, UserInfo,
 };
 
-use crate::app::{App, Connection, Login, Message, OpenPortal, PortalView, Screen};
+use crate::app::{App, Connection, Login, Message, PortalView, Screen};
 use crate::clock;
 use crate::fonts::{BOLD, MONO, REGULAR, SEMIBOLD};
 use crate::mark::{self, Glyph, Surface};
@@ -205,7 +205,7 @@ impl App {
             return match (&self.setup, &self.session, &self.portal) {
                 (Some(_), _, _) => (s.pill_setup, theme::PILL_BAD_ON_INK),
                 (None, None, _) => (s.pill_unpaired, theme::PILL_WARN_ON_INK),
-                (None, Some(_), PortalView::Open(_)) => (s.pill_portal_open, theme::PILL_OK_ON_INK),
+                (None, Some(_), PortalView::Open) => (s.pill_portal_open, theme::PILL_OK_ON_INK),
                 (None, Some(_), _) => (s.pill_paired, theme::PILL_OK_ON_INK),
             };
         }
@@ -733,7 +733,8 @@ impl App {
             PortalView::Opening => {
                 card = card.push(label(s.portal_opening, 13.0, REGULAR, theme::MUTED));
             }
-            PortalView::Open(open) => card = card.push(view_credentials(s, open)),
+            // Nothing to type: the engine answers the proxy itself.
+            PortalView::Open => {}
         }
         container(card)
             .padding(16)
@@ -1033,37 +1034,6 @@ impl App {
         .on_press(pick)
         .into()
     }
-}
-
-/// The proxy credentials, for the user to type into the browser's prompt:
-/// the password in monospaced groups, with no copy button.
-fn view_credentials<'a>(s: &'static Strings, open: &'a OpenPortal) -> El<'a> {
-    let field = |name: &'static str, value: El<'a>| {
-        row![text(name).size(13).color(theme::MUTED).width(80), value,]
-            .spacing(12)
-            .align_y(Alignment::Center)
-    };
-    let mut groups = row![].spacing(10);
-    for group in open.password_groups() {
-        groups = groups.push(label(group, 20.0, MONO, theme::INK));
-    }
-    column![
-        label(s.portal_prompt, 13.0, REGULAR, theme::TEXT_SOFT),
-        field(
-            s.portal_user,
-            label(open.username.as_str(), 20.0, MONO, theme::INK)
-        ),
-        field(s.portal_password, groups.into()),
-        label(s.portal_password_hint, 12.0, REGULAR, theme::MUTED),
-        label(
-            strings::fill(s.portal_proxy, "address", &open.proxy_address),
-            12.0,
-            MONO,
-            theme::MUTED
-        ),
-    ]
-    .spacing(10)
-    .into()
 }
 
 /// A certificate rule asks for recent MFA: the confirmation page opens in

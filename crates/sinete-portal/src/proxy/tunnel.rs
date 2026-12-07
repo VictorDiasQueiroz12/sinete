@@ -3,9 +3,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bytes::Bytes;
 use http::{Response, StatusCode};
-use http_body_util::Full;
 use hyper::client::conn::http1::SendRequest;
 use hyper::service;
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -50,7 +48,7 @@ impl ResolvesServerCert for TunnelCert {
 
 /// The connection to the portal, with the resolver that signs on it.
 pub(super) struct Upstream {
-    pub(super) sender: SendRequest<Full<Bytes>>,
+    pub(super) sender: SendRequest<ProxyBody>,
     /// Keeps the vault's answer when a signature made after the connection
     /// was opened (a renegotiation) is refused.
     pub(super) client_cert: Option<Arc<RemoteClientCert>>,

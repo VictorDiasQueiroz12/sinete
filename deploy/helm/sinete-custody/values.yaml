@@ -102,7 +102,6 @@ secrets:
   consoleGrpcIdentity: sinete-custody-console-grpc-identity
   edgeDatabase: sinete-custody-edge-db
   edgeGrpcIdentity: sinete-custody-edge-grpc-identity
-  edgeAuditKey: sinete-custody-edge-audit-key
   edgeListenerTls: sinete-custody-edge-listener-tls
   edgeDeviceCa: sinete-custody-edge-device-ca
   edgeProxyCa: sinete-custody-edge-proxy-ca
