@@ -1047,12 +1047,12 @@ mod tests {
         CertificateKind, CertificateSummary, ErrorInfo, NoticeLevel, PickRequestId, ProgramInfo,
         UserInfo,
     };
+    use sinete_agent::portal::{EDGE_ALPN, Portal, TOKEN_PREFIX};
     use sinete_agent_testkit::{
         console::USER_CODE,
         lab::{self, Lab, LabSpec},
         pki::DEVICE_ID,
     };
-    use sinete_agent::portal::Portal;
     // Only the portal-path test uses these, and it is Unix only.
     #[cfg(unix)]
     use sinete_agent::portal::PROXY_USER;
