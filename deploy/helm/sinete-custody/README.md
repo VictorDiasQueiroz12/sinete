@@ -346,7 +346,6 @@ Secrets also apply to Compose as separate per-process mounts.
 | `vaultGrpcTls` | `ca.crt`, `tls.crt`, `tls.key` for the internal Vault gRPC identity. |
 | `consoleGrpcIdentity` | `ca.crt`, `tls.crt`, `tls.key` for the Console gRPC client. |
 | `edgeGrpcIdentity` | `ca.crt`, `tls.crt`, `tls.key` for the Edge gRPC client. |
-| `edgeAuditKey` | `key` with a separate raw 32-byte key for Edge's encrypted audit content. |
 | `edgeDatabase` | `url` with the Edge runtime database URL. |
 | `edgeListenerTls` | `tls.crt`, `tls.key` for the public Edge hostname, with serverAuth EKU. |
 | `edgeDeviceCa` | `ca.crt` for the managed device certificates with clientAuth EKU and URI SAN `urn:sinete:device:<id>`. |
@@ -394,7 +393,7 @@ its user, certificate version and portal. An ordinary rule accepts a live
 SSO session. When the published rule requires MFA, the user confirms their
 own identity through SSO. Roll certificate and key consumers with their
 `secretRevision` settings after coordinating trust changes. Preserve the
-Vault wrapping key and the separate Edge audit key.
+Vault wrapping key.
 
 ## Upgrading
 

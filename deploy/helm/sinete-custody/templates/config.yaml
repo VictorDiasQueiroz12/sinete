@@ -129,7 +129,6 @@ applications = {{ .Values.agent.applications | toJson }}
 vault_endpoint = {{ printf "https://%s:7411" (include "sinete-custody.serviceHost" (dict "root" $ "component" "vault")) | toJson }}
 
 [edge_services.identity]
-kek_file = "/run/secrets/sinete/audit/key"
 ca_file = "/run/secrets/sinete/grpc/ca.crt"
 certificate_file = "/run/secrets/sinete/grpc/tls.crt"
 private_key_file = "/run/secrets/sinete/grpc/tls.key"

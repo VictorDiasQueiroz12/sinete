@@ -259,9 +259,6 @@
         "edgeGrpcIdentity": {
           "type": "string"
         },
-        "edgeAuditKey": {
-          "type": "string"
-        },
         "edgeListenerTls": {
           "type": "string"
         },

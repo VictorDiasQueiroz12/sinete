@@ -61,9 +61,10 @@ prints the portal's HTTP status. To save a successful response body, pass
 
 For interactive use, pass `--browser <path-to-Chromium-executable>` with
 Chrome or a compatible Chromium browser. The agent builds a temporary browser
-profile and a loopback proxy that accepts only the configured portal. Use the
-ephemeral proxy credentials printed to your terminal when the browser prompts.
-Use the displayed confirmation address in your usual browser when the
+profile and a loopback proxy that accepts only the configured portal. The
+proxy asks for a random password; the agent answers it over the browser's
+private control pipe (`--remote-debugging-pipe`), so nobody types or sees it
+and no terminal is needed. Use the displayed confirmation address in your usual browser when the
 certificate rule asks for MFA, then reload the portal in the isolated
 browser. Close the isolated browser or stop the agent to end the local proxy.
 
@@ -215,15 +216,14 @@ files. Extract it before running anything.
   executables: the version, the refusal of a missing profile, and the app
   alive with a top-level window in demo mode and in real mode (real mode on
   a missing profile, which shows the first-run message). Real Chrome and
-  Edge, installed on the runner and started headless, load a portal page
-  through the agent's proxy with the pinned portal CA, refuse a portal CA
-  that is not pinned, are refused for hosts outside the portal, and when the
-  session becomes invalid the whole browser process tree ends and the
-  temporary profile is removed.
+  Edge load a portal page with the proxy challenge answered over the
+  browser's control pipe: on Windows the agent starts `sinete-agent.exe` as
+  a launcher that hands the pipe's two handles to the browser
+  (`--remote-debugging-io-pipes`), so the bundle must keep both executables
+  side by side.
 - **Not tested.** SmartScreen and antivirus behaviour (the executables are
   unsigned), a browser profile with enterprise policies, a Windows that is
-  not in English, and a person typing the proxy password into the browser's
-  prompt (the tests answer it over the DevTools protocol). Real use from end
+  not in English. Real use from end
   to end is not proven either: it needs a deployed Edge and a device
   certificate, which today is an operator-provisioned PEM file with no
   issuance tool and no key protection at rest.

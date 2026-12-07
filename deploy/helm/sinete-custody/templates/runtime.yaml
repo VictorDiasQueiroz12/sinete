@@ -34,7 +34,6 @@
 {{- $edgeSecrets = list
     (dict "name" $s.edgeDatabase "items" (dict "url" "db/url"))
     (dict "name" $s.edgeGrpcIdentity "items" (dict "ca.crt" "grpc/ca.crt" "tls.crt" "grpc/tls.crt" "tls.key" "grpc/tls.key"))
-    (dict "name" $s.edgeAuditKey "items" (dict "key" "audit/key"))
     (dict "name" $s.edgeListenerTls "items" (dict "tls.crt" "listener/tls.crt" "tls.key" "listener/tls.key"))
     (dict "name" $s.edgeDeviceCa "items" (dict "ca.crt" "devices/ca.crt"))
     (dict "name" $s.edgeProxyCa "items" (dict "ca.crt" "proxy/ca.crt" "ca.key" "proxy/ca.key"))

@@ -1,47 +1,36 @@
-//! Recording of proxied sessions, requests and responses.
+//! Recording of proxied sessions and exchanges: metadata only.
+//!
+//! The Edge never records the content of portal traffic (decision record
+//! G13). Nothing of a body, a query string or a header reaches a record:
+//! not stored, not hashed, not counted beyond a length. What is recorded for
+//! each exchange is who (session, person, device), what (portal application,
+//! host, method, path without query, the certificate that signed, if any),
+//! and how it went (status, byte counts, start time, duration).
 //!
 //! The proxy opens a [`SessionRecorder`] for each tunnel
 //! ([`RequestRecorder::open_session`]) before it serves anything in it, and
 //! awaits [`SessionRecorder::record_request`] before it forwards a request.
-//! If either fails, nothing is forwarded (fail closed). Response bodies are
-//! streamed to the browser through a bounded tee
-//! ([`crate::proxy::tee`]); what it captured is handed to
-//! [`SessionRecorder::record_response_body`] once the body ends (or the
-//! browser goes away), with a `truncated` flag if the body was longer than
-//! the limit.
+//! If either fails, nothing is forwarded (fail closed). The exchange's
+//! outcome ([`ExchangeRecord`]) is recorded once the response body has ended
+//! (or the browser went away): the bytes already reached the browser by then,
+//! so a failure there is logged, not enforced.
 //!
-//! The production recorder is [`crate::ledger::LedgerRecorder`]: metadata in
-//! the ledger, bodies encrypted into `content_staging`.
+//! The production recorder is [`crate::ledger::LedgerRecorder`]: one ledger
+//! event per record.
 //!
-//! Credentials never reach a record in clear: the values of `Cookie`,
-//! `Set-Cookie`, `Authorization` and `Proxy-Authorization` are replaced by
-//! their SHA-256, so the history can still show that two requests carried
-//! the same session without holding the session itself. Bodies may hold
-//! credentials (login forms); they are only ever stored encrypted.
-//!
-//! Records implement neither `Debug` nor `Serialize`: the request target,
-//! headers and bodies may carry personal data and must not end up in logs.
+//! Records implement neither `Debug` nor `Serialize`: the path and the host
+//! are browsing data and must not end up in logs.
 
 use std::fmt::Write as _;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 
 use aws_lc_rs::digest;
-use bytes::Bytes;
-use http::HeaderMap;
 use uuid::Uuid;
 
 use crate::identity::DeviceIdentity;
 use crate::signer::BoxFuture;
 use sinete_packs::apps::{AppId, CertificateId};
-
-/// Headers whose values are recorded only as a SHA-256.
-pub const SENSITIVE_HEADERS: &[&str] = &[
-    "cookie",
-    "set-cookie",
-    "authorization",
-    "proxy-authorization",
-];
 
 /// Id of one proxied session (one browser tunnel). Version 7 UUID.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,24 +62,6 @@ impl Default for SessionId {
     }
 }
 
-/// A recorded header value.
-#[derive(Clone, PartialEq, Eq)]
-pub enum RecordedValue {
-    /// The value as sent (lossy UTF-8).
-    Plain(String),
-    /// Lowercase hex SHA-256 of the raw value; used for credentials.
-    Sha256(String),
-}
-
-/// One recorded header.
-#[derive(Clone)]
-pub struct RecordedHeader {
-    /// Lowercase header name.
-    pub name: String,
-    /// The value, or its hash.
-    pub value: RecordedValue,
-}
-
 /// A tunnel, as recorded when it opens.
 #[derive(Clone)]
 pub struct SessionInfo {
@@ -114,7 +85,8 @@ pub struct SessionInfo {
     pub trace_id: String,
 }
 
-/// A request, as recorded before it is forwarded.
+/// A request, as recorded before it is forwarded. No header, no query
+/// string and no body.
 #[derive(Clone)]
 pub struct RequestRecord {
     /// Proxied session.
@@ -127,51 +99,35 @@ pub struct RequestRecord {
     pub host: String,
     /// HTTP method.
     pub method: String,
-    /// Path and query.
-    pub target: String,
-    /// Headers, credentials hashed.
-    pub headers: Vec<RecordedHeader>,
-    /// The whole body (bounded by the proxy's request limit).
-    pub body: Bytes,
-    /// Lowercase hex SHA-256 of the body.
-    pub body_sha256: String,
-    /// Body length in bytes.
-    pub body_len: u64,
-    /// Certificate the tunnel authenticates with, if any.
+    /// Path without the query string and without path parameters
+    /// (see [`recorded_path`]).
+    pub path: String,
+    /// Certificate the tunnel authenticates with, if any. The Vault's
+    /// identifier binds the certificate version.
     pub certificate: Option<CertificateId>,
+    /// When the request arrived, in milliseconds since the Unix epoch.
+    pub started_unix_ms: u64,
 }
 
-/// A response, as recorded before it is returned to the browser.
+/// How an exchange ended, as recorded once its response body is done.
 #[derive(Clone)]
-pub struct ResponseRecord {
+pub struct ExchangeRecord {
     /// Proxied session.
     pub session: SessionId,
     /// Sequence of the request this answers.
     pub sequence: u64,
-    /// Application.
-    pub app: AppId,
-    /// HTTP status code.
+    /// HTTP status code the browser got.
     pub status: u16,
-    /// Headers, credentials (`Set-Cookie`) hashed.
-    pub headers: Vec<RecordedHeader>,
-}
-
-/// A response body, as captured by the tee after it was streamed.
-#[derive(Clone)]
-pub struct ResponseBodyRecord {
-    /// The response this body belongs to.
-    pub response: ResponseRecord,
-    /// The captured bytes: the whole body, or its first
-    /// `max_recorded_response_body` bytes if `truncated`.
-    pub captured: Bytes,
-    /// Bytes streamed to the browser in total.
-    pub body_len: u64,
-    /// Lowercase hex SHA-256 of all streamed bytes (not only the captured
-    /// ones).
-    pub body_sha256: String,
-    /// The body was longer than the capture limit.
-    pub truncated: bool,
-    /// The body ended normally (false: upstream error or browser gone).
+    /// Bytes of request body sent to the portal.
+    pub request_bytes: u64,
+    /// Bytes of response body sent to the browser.
+    pub response_bytes: u64,
+    /// When the request arrived, in milliseconds since the Unix epoch.
+    pub started_unix_ms: u64,
+    /// Time from the request's arrival to the end of the response body.
+    pub duration_ms: u64,
+    /// The response body ended normally (false: the portal failed, the vault
+    /// refused, or the browser went away).
     pub complete: bool,
 }
 
@@ -207,19 +163,9 @@ pub trait SessionRecorder: Send + Sync + 'static {
         record: &'a RequestRecord,
     ) -> BoxFuture<'a, Result<(), RecordError>>;
 
-    /// Records a response head. The proxy returns it to the browser only
-    /// after `Ok`.
-    fn record_response<'a>(
-        &'a self,
-        record: &'a ResponseRecord,
-    ) -> BoxFuture<'a, Result<(), RecordError>>;
-
-    /// Records a response body after it was streamed. Failures can only be
-    /// logged: the bytes already reached the browser.
-    fn record_response_body(
-        &self,
-        record: ResponseBodyRecord,
-    ) -> BoxFuture<'_, Result<(), RecordError>>;
+    /// Records how an exchange ended, after its response was streamed.
+    /// Failures can only be logged: the bytes already reached the browser.
+    fn record_exchange(&self, record: ExchangeRecord) -> BoxFuture<'_, Result<(), RecordError>>;
 
     /// Records that the tunnel closed.
     fn close(&self, summary: SessionSummary) -> BoxFuture<'_, Result<(), RecordError>>;
@@ -241,21 +187,40 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex(digest::digest(&digest::SHA256, data).as_ref())
 }
 
-/// Turns headers into recorded headers, hashing [`SENSITIVE_HEADERS`].
+/// Milliseconds since the Unix epoch (0 if the clock is before it).
 #[must_use]
-pub fn record_headers(headers: &HeaderMap) -> Vec<RecordedHeader> {
-    headers
-        .iter()
-        .map(|(name, value)| {
-            let name = name.as_str().to_owned();
-            let value = if SENSITIVE_HEADERS.contains(&name.as_str()) {
-                RecordedValue::Sha256(sha256_hex(value.as_bytes()))
-            } else {
-                RecordedValue::Plain(String::from_utf8_lossy(value.as_bytes()).into_owned())
-            };
-            RecordedHeader { name, value }
-        })
-        .collect()
+pub fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}
+
+/// Longest path kept in a record, in bytes.
+const MAX_RECORDED_PATH: usize = 2048;
+
+/// The part of a request target that may be recorded: the path, without the
+/// query string and without path parameters (`;name=value` on a segment,
+/// where some servers carry the session id), cut at `MAX_RECORDED_PATH`
+/// bytes.
+#[must_use]
+pub fn recorded_path(target: &str) -> String {
+    let path = target.split(['?', '#']).next().unwrap_or("/");
+    let mut out = String::with_capacity(path.len().min(MAX_RECORDED_PATH));
+    for (i, segment) in path.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        out.push_str(segment.split(';').next().unwrap_or_default());
+    }
+    if out.is_empty() {
+        out.push('/');
+    }
+    let mut end = out.len().min(MAX_RECORDED_PATH);
+    while !out.is_char_boundary(end) {
+        end -= 1;
+    }
+    out.truncate(end);
+    out
 }
 
 #[derive(Default)]
@@ -263,8 +228,7 @@ struct MemoryLog {
     sessions: Vec<SessionInfo>,
     closed: Vec<(SessionId, SessionSummary)>,
     requests: Vec<RequestRecord>,
-    responses: Vec<ResponseRecord>,
-    bodies: Vec<ResponseBodyRecord>,
+    exchanges: Vec<ExchangeRecord>,
 }
 
 /// A recorder that keeps records in memory, unencrypted. **Tests and
@@ -312,16 +276,10 @@ impl MemoryRecorder {
         self.read(|l| l.requests.clone()).unwrap_or_default()
     }
 
-    /// Responses recorded so far.
+    /// Exchange outcomes recorded so far.
     #[must_use]
-    pub fn responses(&self) -> Vec<ResponseRecord> {
-        self.read(|l| l.responses.clone()).unwrap_or_default()
-    }
-
-    /// Response bodies recorded so far.
-    #[must_use]
-    pub fn bodies(&self) -> Vec<ResponseBodyRecord> {
-        self.read(|l| l.bodies.clone()).unwrap_or_default()
+    pub fn exchanges(&self) -> Vec<ExchangeRecord> {
+        self.read(|l| l.exchanges.clone()).unwrap_or_default()
     }
 }
 
@@ -359,26 +317,9 @@ impl SessionRecorder for MemorySession {
         })
     }
 
-    fn record_response<'a>(
-        &'a self,
-        record: &'a ResponseRecord,
-    ) -> BoxFuture<'a, Result<(), RecordError>> {
+    fn record_exchange(&self, record: ExchangeRecord) -> BoxFuture<'_, Result<(), RecordError>> {
         Box::pin(async move {
-            self.log
-                .lock()
-                .map_err(poisoned)?
-                .responses
-                .push(record.clone());
-            Ok(())
-        })
-    }
-
-    fn record_response_body(
-        &self,
-        record: ResponseBodyRecord,
-    ) -> BoxFuture<'_, Result<(), RecordError>> {
-        Box::pin(async move {
-            self.log.lock().map_err(poisoned)?.bodies.push(record);
+            self.log.lock().map_err(poisoned)?.exchanges.push(record);
             Ok(())
         })
     }
@@ -398,34 +339,6 @@ impl SessionRecorder for MemorySession {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use http::HeaderValue;
-
-    #[test]
-    fn hashes_credentials_and_keeps_the_rest() {
-        let mut h = HeaderMap::new();
-        h.insert("cookie", HeaderValue::from_static("SESSION=s3cr3t"));
-        h.insert("authorization", HeaderValue::from_static("Bearer tok"));
-        h.insert("set-cookie", HeaderValue::from_static("a=b"));
-        h.insert("proxy-authorization", HeaderValue::from_static("Basic x"));
-        h.insert("accept", HeaderValue::from_static("text/html"));
-        let recorded = record_headers(&h);
-        for r in &recorded {
-            match (r.name.as_str(), &r.value) {
-                ("accept", RecordedValue::Plain(v)) => assert_eq!(v, "text/html"),
-                ("cookie", RecordedValue::Sha256(v)) => {
-                    assert_eq!(v, &sha256_hex(b"SESSION=s3cr3t"));
-                }
-                (
-                    "authorization" | "set-cookie" | "proxy-authorization",
-                    RecordedValue::Sha256(v),
-                ) => {
-                    assert_eq!(v.len(), 64);
-                }
-                (name, _) => panic!("unexpected recording of {name}"),
-            }
-        }
-        assert_eq!(recorded.len(), 5);
-    }
 
     #[test]
     fn sha256_matches_known_vector() {
@@ -433,5 +346,27 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn recorded_path_drops_query_fragment_and_path_parameters() {
+        for (target, path) in [
+            ("/ecac/inicio?x=1", "/ecac/inicio"),
+            ("/a/b;jsessionid=abc123/c?y=2#frag", "/a/b/c"),
+            ("/login;jsessionid=abc", "/login"),
+            ("/", "/"),
+            ("", "/"),
+            ("/a?b=/c", "/a"),
+        ] {
+            assert_eq!(recorded_path(target), path, "{target}");
+        }
+    }
+
+    #[test]
+    fn recorded_path_is_bounded_on_a_character_boundary() {
+        let long = format!("/{}", "é".repeat(MAX_RECORDED_PATH));
+        let path = recorded_path(&long);
+        assert!(path.len() <= MAX_RECORDED_PATH);
+        assert!(path.starts_with("/é"));
     }
 }

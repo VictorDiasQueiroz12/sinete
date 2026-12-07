@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use sinete_core::crypto::KekProvider;
 use tonic::client::GrpcService;
 use tonic::codegen::{Body, Bytes, StdError};
 
@@ -26,9 +25,7 @@ impl EdgeDeps {
     ///   `tonic::transport::Channel` already configured with the edge's
     ///   mTLS identity and the vault's CA;
     /// - `db`: a pool connected as the `sinete_edge` role
-    ///   (`sinete_db::Process::Edge`);
-    /// - `audit_kek`: the audit KEK provider that wraps the per-session
-    ///   content keys (not the certificates' KEK).
+    ///   (`sinete_db::Process::Edge`).
     ///
     /// The vault is both the [`ProxyDeps::signer`] and the
     /// [`ProxyDeps::sessions`] verifier.
@@ -37,12 +34,7 @@ impl EdgeDeps {
     ///
     /// # Errors
     /// Reserved for failures constructing the configured dependencies.
-    pub fn production<T>(
-        vault: T,
-        db: sinete_db::Db,
-        audit_kek: Arc<dyn KekProvider>,
-        config: &Config,
-    ) -> Result<Self, EdgeError>
+    pub fn production<T>(vault: T, db: sinete_db::Db, config: &Config) -> Result<Self, EdgeError>
     where
         T: GrpcService<tonic::body::Body> + Clone + Send + Sync + 'static,
         T::Future: Send,
@@ -63,7 +55,7 @@ impl EdgeDeps {
             proxy: ProxyDeps {
                 signer: Arc::clone(&signer) as _,
                 sessions: signer,
-                recorder: Arc::new(PostgresRecorder::postgres(db, audit_kek)),
+                recorder: Arc::new(PostgresRecorder::postgres(db)),
             },
         })
     }

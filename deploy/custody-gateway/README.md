@@ -365,7 +365,7 @@ database login only the `sinete_edge` role and database `CONNECT`.
 
 | Directory | Additional files |
 |---|---|
-| `edge/` | `postgres-ca.crt` and `db-url` for PostgreSQL, `audit.key` with 32 raw bytes for encrypted audit content. |
+| `edge/` | `postgres-ca.crt` and `db-url` for PostgreSQL. |
 | `edge/grpc/`, `console/grpc/`, `vault/grpc/` | Distinct `tls.crt` and `tls.key` for the Edge, Console and Vault identities, plus their internal `ca.crt`. Use the identities issued by Sinete's internal PKI. |
 | `edge/listener/` | `tls.crt` and `tls.key` for the public Edge DNS name with serverAuth EKU. |
 | `edge/devices/` | `ca.crt` for managed device certificates with clientAuth EKU and URI SAN `urn:sinete:device:<id>`. |
@@ -418,7 +418,7 @@ Use an approved portal and a synthetic A1 for the first test. Verify pairing,
 an allowed TLS client-authentication operation, refusal after withdrawal, and
 a rule that requires fresh confirmation. Recreate the consuming containers
 after rotating certificates or updating the application pack, with trust
-updated at both ends. Keep the Vault wrapping key and Edge audit key stable
+updated at both ends. Keep the Vault wrapping key stable
 when replacing containers.
 
 ## Upgrading
