@@ -121,10 +121,12 @@ pub(crate) async fn require_room_to_wait(
 /// recorded keeps its release and its history; while it is unreleased its name,
 /// system and address are refreshed from this pairing, so the administrator
 /// sees the computer as it presented itself last. A released device is never
-/// renamed by a later pairing.
+/// renamed by a later pairing. A record of the same device id with another key
+/// hash is left alone and the pairing is refused.
 ///
 /// # Errors
-/// Storage errors.
+/// [`PairingError::Input`] when the recorded key hash for this device id is not
+/// `key`'s; storage errors.
 pub(crate) async fn record_pairing(
     tx: &mut Transaction<'_, Postgres>,
     organization: Uuid,
@@ -132,14 +134,15 @@ pub(crate) async fn record_pairing(
     key: &DeviceKey,
     described: &Described<'_>,
 ) -> Result<(), PairingError> {
-    sqlx::query(
+    let written = sqlx::query(
         "INSERT INTO custody.devices AS d
              (organization_id, device_id, public_key_sha256, name, os, remote_addr, first_paired_by)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
          ON CONFLICT (organization_id, device_id) DO UPDATE
          SET name = EXCLUDED.name, os = EXCLUDED.os, remote_addr = EXCLUDED.remote_addr,
              paired_at = pg_catalog.clock_timestamp()
-         WHERE d.released_at IS NULL AND d.revoked_at IS NULL",
+         WHERE d.released_at IS NULL AND d.revoked_at IS NULL
+           AND d.public_key_sha256 = EXCLUDED.public_key_sha256",
     )
     .bind(organization)
     .bind(key.id())
@@ -150,21 +153,45 @@ pub(crate) async fn record_pairing(
     .bind(person)
     .execute(&mut **tx)
     .await?;
+    if written.rows_affected() == 0 {
+        // Nothing written: either the device is released or revoked, which
+        // keeps its record, or the record belongs to another key.
+        let same_key: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM custody.devices
+                            WHERE organization_id = $1 AND device_id = $2
+                              AND public_key_sha256 = $3)",
+        )
+        .bind(organization)
+        .bind(key.id())
+        .bind(&key.sha256()[..])
+        .fetch_one(&mut **tx)
+        .await?;
+        if !same_key {
+            return Err(PairingError::Input);
+        }
+    }
     Ok(())
 }
 
-/// Whether the device with this key hash was revoked.
+/// Whether the device with this key hash was revoked in the organization of
+/// the person behind browser session `session`, the organization the pairing
+/// belongs to. Another organization's record of the same key does not count.
 ///
 /// # Errors
 /// Storage errors.
 pub(crate) async fn is_revoked(
     tx: &mut Transaction<'_, Postgres>,
+    session: Uuid,
     sha256: &[u8; 32],
 ) -> Result<bool, PairingError> {
     Ok(sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM custody.devices
-                        WHERE public_key_sha256 = $1 AND revoked_at IS NOT NULL)",
+        "SELECT EXISTS (SELECT 1 FROM custody.devices AS d
+                        JOIN custody.console_users AS u ON u.organization_id = d.organization_id
+                        JOIN custody.console_sessions AS s ON s.user_id = u.id
+                        WHERE s.id = $1 AND d.public_key_sha256 = $2
+                          AND d.revoked_at IS NOT NULL)",
     )
+    .bind(session)
     .bind(&sha256[..])
     .fetch_one(&mut **tx)
     .await?)

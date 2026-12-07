@@ -2482,3 +2482,89 @@ async fn confirming_an_old_computer_again_does_not_reorder_the_waiting_list(pool
     );
     assert_eq!(waiting().await, expected);
 }
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn a_record_of_the_same_device_id_with_another_key_is_not_refreshed(pool: PgPool) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    pair_unreleased(&h, &app, &person, "PC-1").await;
+    // Make the stored record belong to another key.
+    sqlx::query("UPDATE custody.devices SET public_key_sha256 = $1, name = 'Original'")
+        .bind(&random32()[..])
+        .execute(&h.pool)
+        .await
+        .unwrap();
+
+    let again = begin_pairing(&h, &app, "PC-1").await;
+    let reply = approve(&h, &app, &person, &again).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    let name: String = sqlx::query_scalar("SELECT name FROM custody.devices")
+        .fetch_one(&h.pool)
+        .await
+        .unwrap();
+    assert_eq!(name, "Original", "the record was not refreshed");
+    assert_eq!(
+        redeem(&h, &app, &again.id, &again.verifier).await.status,
+        StatusCode::ACCEPTED,
+        "the pairing was not bound"
+    );
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn another_organizations_revocation_of_the_same_key_does_not_revoke_this_pairing(
+    pool: PgPool,
+) {
+    let h = Harness::new(pool, true).await;
+    let app = h.replica().await;
+    let person = h.seed(&Seed::new()).await;
+    let sha256 = digest(&SHA256, &computer("PC-1").1).as_ref().to_vec();
+
+    // Another organization holds a revoked record of the same key.
+    let organization = Uuid::now_v7();
+    let user = Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO custody.console_organizations (id, name, origin)
+         VALUES ($1, 'Other', 'https://other.example.test')",
+    )
+    .bind(organization)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
+         VALUES ($1, $2, 'other', 'Other', FALSE)",
+    )
+    .bind(user)
+    .bind(organization)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO custody.devices
+            (organization_id, device_id, public_key_sha256, name, os, first_paired_by,
+             revoked_at, revoked_by)
+         VALUES ($1, $2, $3, 'Elsewhere', 'OS', $4, clock_timestamp(), $4)",
+    )
+    .bind(organization)
+    .bind(dev("PC-1"))
+    .bind(&sha256)
+    .bind(user)
+    .execute(&h.pool)
+    .await
+    .unwrap();
+
+    // The person confirms the code, then stops qualifying, so the token is not
+    // issued. The answer is "unknown", not "revoked": nothing here was revoked.
+    let pairing = begin_pairing(&h, &app, "PC-1").await;
+    assert_eq!(
+        approve(&h, &app, &person, &pairing).await.status,
+        StatusCode::SEE_OTHER
+    );
+    sqlx::query("UPDATE custody.console_oidc_links SET last_oidc_admitted = FALSE")
+        .execute(&h.pool)
+        .await
+        .unwrap();
+    let reply = redeem(&h, &app, &pairing.id, &pairing.verifier).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}

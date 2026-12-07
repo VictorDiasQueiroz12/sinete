@@ -293,11 +293,13 @@ pub(crate) async fn redeem(
     let issued = issue(&mut tx, pair_id, session, binding, token_hash.as_ref()).await?;
     let Some((device, user, organization, expires_at)) = issued else {
         // The pairing is gone, no longer qualifies, or its device was revoked.
-        return Ok(if devices::is_revoked(&mut tx, key.sha256()).await? {
-            Redeemed::Revoked
-        } else {
-            Redeemed::Unknown
-        });
+        return Ok(
+            if devices::is_revoked(&mut tx, session, key.sha256()).await? {
+                Redeemed::Revoked
+            } else {
+                Redeemed::Unknown
+            },
+        );
     };
     if device != key.id() {
         return Ok(Redeemed::Unknown);
