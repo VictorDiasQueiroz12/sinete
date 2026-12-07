@@ -710,14 +710,11 @@ async fn native_sign_without_grant_is_denied_and_recorded(pool: PgPool) {
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
-    // The plan's `native_sign_needs_fresh_sso_for_provider_session`: in the
-    // Vault `provider_session` is the signed-in session itself (the agent
-    // session is valid), and `verified_mfa` needs a recent confirmation of the
-    // person's identity (`use_confirmed_until`), as for portal rules.
     let f = fixture(pool).await;
     f.set_native_use(true).await;
     f.grant(f.cert, Some(f.user), "verified_mfa").await;
     let digest = sha256_of(b"needs confirmation");
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], false);
     let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "confirmation_required");
     let denials = f.events_of(EventKind::PolicyDenied).await;
@@ -727,6 +724,7 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
     assert_eq!(denial.get("usage_audience"), Some("person"));
 
     f.confirm_identity().await;
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], true);
     let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(reply.status, StatusCode::OK);
 
@@ -743,11 +741,14 @@ async fn native_sign_applies_the_confirmation_of_the_grant(pool: PgPool) {
     let reply = f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest).await;
     assert_eq!(denied_reason(&reply), "confirmation_required");
 
-    // A session that has ended is not a session at all.
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], false);
+
+    // A live session suffices for provider_session even after MFA expires.
     sqlx::query("UPDATE custody.native_use_grants SET confirmation = 'provider_session'")
         .execute(&f.h.pool)
         .await
         .unwrap();
+    assert_eq!(f.list().await.json()["certificates"][0]["ready"], true);
     assert_eq!(
         f.sign(&f.id_at(1).await, "rsa-pss-sha256", &digest)
             .await
