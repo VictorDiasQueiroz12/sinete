@@ -1,10 +1,10 @@
 # Decision record for the Vault-centric rewrite
 
-Status: parts A to D proposed; part E (as built) added on 2026-12-06
+Status: parts A to D proposed; part E (as built) added on 2026-12-06; part F (the front door, plan 0004) added on 2026-12-07
 
 This record lists the decisions that ADRs 0011 to 0014, the protocol draft
 (`docs/protocol/protocol.md`), the plans in this directory and
-`docs/threat-model-v2.md` refer to as P<n>, A<n>, B<n>, C<n>, D<n> and E<n>. Later parts
+`docs/threat-model-v2.md` refer to as P<n>, A<n>, B<n>, C<n>, D<n>, E<n> and F<n>. Later parts
 override earlier ones where they differ. Parts A to D are decisions; nothing
 in them is implemented or measured by this record. Part E records what the code
 on `v2` does for the login step (plan 0003) and where it departs from the plan
@@ -102,6 +102,8 @@ B22. Licensing. ADR 0010, the CLA, the trademark policy and the Apache-2.0 `sine
 B23. Provenance. A citation the author did not open must be either verified now or marked inline "(from the code survey, not re-read)". The statement of which lines were read must be true.
 
 B24. Smoke scripts. `crates/sinete-agent/tests/portal-smoke.mjs` is not run by CI. Plans must not say it is. Acceptance that depends on it must say it is run by hand.
+
+Note of 2026-12-07 on B24: the smoke script runs in CI now, as the job `smoke` (`.github/workflows/ci.yml`, `docs/ci.md`); the text above is kept as written on 2026-12-06. `deploy/custody-gateway/smoke.sh` is still not run by CI.
 
 ## Part C
 
@@ -240,6 +242,46 @@ E25. Console behaviour that differs from the plan after L11. `/admin/sso` shows 
 E26. L12 (shared rate limits) is not done in this release. Login budgets (`AuthBudget`) and the permits of E8 are per process. With two Vault replicas a client that spreads its requests gets up to twice the stated rate. Plan D10 accepted this until L12.
 
 E27. Conditions of plan 5.2 not met by a test or a run. No test seeds an organization, users, links, a live session, a pairing, an agent session and a quorum passkey and migrates them with `v2`'s migrations (the CI job `upgrade` runs the previous release's tests; `an_agent_session_the_console_wrote_before_the_migration_validates_as_the_vault` covers one piece). Nobody has rehearsed the lab through a real identity provider, measured the session lookup to size `database_max_connections`, or run an old Console against the new database outside the `upgrade` job. The K1 to K3 contract migrations are for the following release (D5); plan 0003 says which reads of the Console they must not break. Amendment (2026-12-06): the seeded-database check now exists as `crates/sinete-vault/src/login/upgrade_tests.rs`, in the normal `test` job. It brings a fresh database to the previous release's schema with the real migrator (`MIGRATOR.run_to` the last migration of `main` at 114b490, `20261128010011`; the 24 migrations of that prefix are pinned by version and SHA-384, so editing one, removing one or inserting another among them fails the test), seeds it with copies of the previous release's console and owner statements run as the roles that ran them, migrates it with `Db::migrate`, and asserts as the Vault role what the plan's 5.2 item 3 lists: the cookie-hash lookup of both sessions, the active registration and fingerprint, the agent token through `custody.agent_session`, the approved and pending pairings through the Vault's `redeem`, `counts` backfilled for the quorum member's passkey and not for a non-member's or a former member's, `custody.vault_approver`, and the passkey counter advancing once and refused on replay. It also asserts that no seeded row changed and that the previous console's statements still run and its limits still hold. Open from E27 as before: the lab rehearsal, the pool sizing and the old Console outside the `upgrade` job.
+
+## Part F: the product's front door (plan 0004)
+
+Taken on 2026-12-07 by the lead under the owner's delegation, on an independent review of plan 0004. The owner decided that the gateway's limits are to be fixed in the product. Three items await the owner's confirmation: F5 (one release, rollback is the previous release); that TLS ended by the platform stops being a supported layout (it amends A2, and ADR 0012 decision 3); and F10 as part of this step. Each item below was decided; the plan says where it is applied.
+
+F1. The NGINX gateway goes. A security boundary of the product should be code the product tests, in one language; a platform should need nothing but a TCP load balancer or a passthrough route; and the deployment loses a second program with its own configuration language. Considered and rejected: generating NGINX's maps from the typed route table, and a Rust layer-4 splitter in front of NGINX.
+
+F2. The front role is the first form of the exposed part of B1 and B17: its own subcommand `sinete front`, its own configuration scope and its own Deployment, with no database login, no KEK, no audit key, no proxy CA key and no certificate private key other than the public TLS key (and its client key towards the Console and the Vault). It is not part of `sinete all`. It replaces the gateway Deployment one for one; the tunnel process (`edge`) keeps its role. C5's exception for the listener key is now standing on every installation.
+
+F3. HTTP parsing. The analysis rests on what `hyper` and `httparse` do at the versions in `Cargo.lock`, read from their source. The front door does not rely on the library to refuse ambiguous framing: it reads the request head itself, bounded in size and time, and validates the raw bytes before the library sees them (one `Content-Length` at most and none with `Transfer-Encoding`; only `chunked`; no bare LF; no folding; no space before the colon; no repeated singleton header; origin-form only; no control characters). A failing request gets `400` and the connection closes. Every request is re-serialized towards the upstream from the validated parts. A framing error found while a body streams closes the upstream connection. The smuggling matrix is a table of raw inputs with the expected outcome of each.
+
+F4. An upstream connection is not shared between client connections: one upstream connection per client connection and upstream, closed with it. This costs latency and is accepted.
+
+F5. One release and no selector (P9). The work lands on an integration branch where NGINX and the front door coexist and the same generated case file runs against both; the last slice deletes NGINX; the branch merges to `main` as a whole, as `v2` did. No release ships an `entry` switch. Rollback is the previous release.
+
+F6. Agreement tests run in both directions. The case file is generated from the typed table and replayed against NGINX, and a second test reads NGINX's maps and checks that every route they accept is in the table. Every deliberate difference from NGINX is a named, listed exception with its reason, and the test fails on an unlisted difference.
+
+F7. The table rows follow what NGINX does today: six static assets, the certificate id pattern as it is, any query on the `usage` routes, exactly `application/octet-stream` on upload, and `Host` and SNI compared case-insensitively.
+
+F8. The Console's header allow-list includes `X-Sinete-Workspace`. A test in `sinete-site` lists every request header the Console reads and fails when the front door's allow-list for the Console lacks one.
+
+F9. Timeouts are set per route class. The download route (assets up to 256 MiB) has no total deadline, only limits on idle time between reads and writes.
+
+F10. The Console authenticates its caller. This is kept in this step as a security fix: today any workload that reaches the Console's port is served. The front door presents a client certificate, the Console requires it, and probes move to a plain health listener. The upgrade notes say so and `portal-smoke.mjs` changes with it.
+
+F11. Availability. At least two replicas by default, a PodDisruptionBudget and anti-affinity in the chart; graceful shutdown that stops accepting after a drain delay, drains with a deadline, with `preStop` and a termination grace period sized to it. In the front crate the lints `unwrap_used`, `expect_used`, `panic`, `indexing_slicing` and `arithmetic_side_effects` are denied, not warned. The head validator and the route matcher get fuzz targets that run in CI for a bounded time.
+
+F12. Resources. A stated memory budget per connection times the connection cap, and a container limit derived from it; a cap on requests per connection and on connection lifetime; keep-alive figures corrected to what the library enforces. The client address is stated per topology: preserved with `externalTrafficPolicy: Local`, lost behind a passthrough gateway that does not send PROXY protocol, as at Musa.
+
+F13. A proxy in front. The product cannot prevent an operator from putting an HTTP proxy in front; with F3 the front door is strict on its own, so the plan says what is and is not tested and no longer says "refused by the design".
+
+F14. Observability. Counters by outcome and refusal reason; a connection-level log line by default (peer address as seen, SNI, ALPN, outcome; no path and no header), because no hop records who connected today; refusal logs rate-limited; a warning well before the certificate expires; readiness does not fail on a certificate that is merely close to expiry.
+
+F15. Overload on the machine routes answers `429` with `Retry-After`, because the released agents treat anything other than `202`, `200` or `429` on the pairing token route as an expired pairing.
+
+F16. Compose. The front door runs as the image's user (65532, not NGINX's 101); the upgrade notes give the ownership change of the key files and the renamed directory and variables.
+
+F17. From the review of Musa's cluster: a passthrough path can cut a connection that is silent for an hour, an AWS NLB cuts one after 350 seconds, and a passthrough listener may cap simultaneous connections per backend. The agent tunnel gets a keep-alive below 350 seconds as a requirement of the plan, on the agent and in the tunnel process, both in the same release.
+
+F18. Libraries (owner, 2026-12-07: use the tokio stack and only solid Rust libraries that fit together). The front door is built only on the stack the workspace already runs on and adds no new third-party crate: `tokio`, `hyper` (its HTTP/1 server and client connection types used directly), `hyper-util`, `http`, `http-body-util`, `bytes`, `rustls` with `tokio-rustls` and `aws-lc-rs` (one TLS stack, the ClientHello read with rustls's own acceptor API), `httparse` for the raw-head validator (the parser `hyper` itself uses, so the front door and the upstreams, which are axum on hyper, read a head with the same parser), `tower` only where a layer already exists, and `tracing`. Not used in the front door: another HTTP framework or proxy library, a second TLS implementation, `axum-server`, `reqwest`. The plan lists each crate it uses and each it considered and left out.
 
 ## Part G: the agent's first run (plan 0005)
 
