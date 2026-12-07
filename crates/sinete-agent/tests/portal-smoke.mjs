@@ -1185,13 +1185,13 @@ try {
   const firstRun = await pairAgent(mainDir, member, 'draft-only');
   mainDevice = firstRun.device;
   const folder = sineteFolder(mainDir);
-  same(readdirSync(folder).sort(), ['device-cert.pem', 'device-key.pem', 'site.json'], 'the agent keeps its settings, key and certificate and no other file');
   same(statSync(join(folder, 'device-key.pem')).mode & 0o777, 0o600, 'the device key file is closed to other users');
   same(statSync(folder).mode & 0o777, 0o700, 'the Sinete folder is closed to other users');
   check(readFileSync(join(folder, 'device-key.pem'), 'utf8').includes('PRIVATE KEY'), 'the key lives on the computer');
   same(sql('SELECT count(*) FROM custody.devices WHERE device_id = ' + quote(mainDevice) + ' AND released_at IS NULL'), '1',
     'the Vault knows the computer by the id it derived, and it waits for release');
   await agentSays(firstRun, notReleased, 'draft-only: the agent says the computer waits for an administrator');
+  same(readdirSync(folder).sort(), ['device-cert.pem', 'device-key.pem', 'site.json'], 'the agent keeps its settings, key and certificate and no other file');
   same(relay.held() + hits, 0, 'a computer nobody released reaches no Edge and no portal');
   const certificatePem = shellFile('main-device.pem', readFileSync(join(folder, 'device-cert.pem')));
   check(run(openssl, ['x509', '-in', certificatePem, '-noout', '-ext', 'subjectAltName,extendedKeyUsage']).includes('URI:urn:sinete:device:' + mainDevice),
