@@ -21,6 +21,7 @@ guard let leaf = cert("leaf.der"), let inter = cert("inter.der") else {
 
 var registered = false
 for attempt in 1...60 where !registered {
+    print("HOST attempt \(attempt) calling driverConfigurations")
     let drivers = TKTokenDriver.Configuration.driverConfigurations
     print("HOST attempt \(attempt) drivers=\(Array(drivers.keys))")
     if let drv = drivers[extID] {

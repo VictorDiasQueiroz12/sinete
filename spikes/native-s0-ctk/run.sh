@@ -2,7 +2,7 @@
 # Spike S0 (plan 0006), first half: how far a CTK persistent token gets with
 # ad hoc signing on a hosted macOS runner. Always exits 0 after the build;
 # the findings are the logs in out/<variant>/.
-# usage: run.sh <plan|sandbox-min|group-only>
+# usage: run.sh <plan|sandbox-min|group-only|ext-kc|kc-own>
 set -uo pipefail
 VARIANT=${1:?variant}
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -62,12 +62,15 @@ EXC='<key>com.apple.security.temporary-exception.files.absolute-path.read-only</
 <key>com.apple.security.network.client</key><true/>'
 GROUP='<key>com.apple.security.application-groups</key><array><string>group.dev.ryro.sinete.s0</string></array>'
 KC='<key>keychain-access-groups</key><array><string>dev.ryro.sinete.s0</string><string>com.apple.token</string></array>'
+KC1='<key>keychain-access-groups</key><array><string>dev.ryro.sinete.s0</string></array>'
 wrap() { printf '<?xml version="1.0" encoding="UTF-8"?>\n<plist version="1.0"><dict>\n%s\n</dict></plist>\n' "$1"; }
 SB='<key>com.apple.security.app-sandbox</key><true/>'
 case "$VARIANT" in
   plan) wrap "$SB $GROUP $KC $EXC" > "$BUILD/ext.ent"; wrap "$GROUP $KC" > "$BUILD/app.ent" ;;
   group-only) wrap "$SB $GROUP $EXC" > "$BUILD/ext.ent"; wrap "$GROUP" > "$BUILD/app.ent" ;;
   sandbox-min) wrap "$SB $EXC" > "$BUILD/ext.ent"; wrap "" > "$BUILD/app.ent" ;;
+  ext-kc) wrap "$SB $KC1 $EXC" > "$BUILD/ext.ent"; wrap "" > "$BUILD/app.ent" ;;
+  kc-own) wrap "$SB $KC1 $EXC" > "$BUILD/ext.ent"; wrap "$KC1" > "$BUILD/app.ent" ;;
 esac
 cat "$BUILD/ext.ent" "$BUILD/app.ent" | tee -a "$OUT/summary.txt" >/dev/null
 run codesign --force -s - --entitlements "$BUILD/ext.ent" "$EXT" | tee -a "$OUT/codesign.txt"
@@ -143,7 +146,7 @@ if [ -x "$CHROME" ]; then
     SPID=$!
     sleep 2
     UD=$(mktemp -d)
-    timeout 60 "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$UD" \
+    perl -e 'alarm 60; exec @ARGV' -- "$CHROME" --headless=new --disable-gpu --no-first-run --user-data-dir="$UD" \
       --ignore-certificate-errors --virtual-time-budget=15000 --dump-dom https://127.0.0.1:8443/ \
       > "$OUT/chrome-$ver.txt" 2> "$OUT/chrome-$ver.err"
     echo "chrome exit=$?" | tee -a "$OUT/summary.txt"
