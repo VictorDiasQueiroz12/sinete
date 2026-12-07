@@ -2466,7 +2466,14 @@ mod tests {
         let second = app.confirms[1].clone();
         assert_eq!(
             app.confirm_question(&second),
-            "Permitir que um programa deste computador use o certificado Matriz e-CNPJ pelos próximos 10 minutos?"
+            crate::strings::fill_all(
+                Lang::PtBr.strings().confirm_question,
+                &[
+                    ("program", Lang::PtBr.strings().confirm_unknown_program),
+                    ("certificate", "Matriz e-CNPJ"),
+                    ("minutes", "10"),
+                ]
+            )
         );
         let _ = app.view();
         // Answering takes the first off; the agent closing the second does too.
@@ -2503,7 +2510,14 @@ mod tests {
             .join(" ")
             .to_lowercase();
         // The page has names and dates: no id, token, key or digest.
-        for word in ["sat.", "vault-cert-id-1", "token", "private", "senha", "password"] {
+        for word in [
+            "sat.",
+            "vault-cert-id-1",
+            "token",
+            "private",
+            "senha",
+            "password",
+        ] {
             assert!(!shown.contains(word), "{word} in {shown}");
         }
     }
