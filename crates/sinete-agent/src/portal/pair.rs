@@ -285,7 +285,7 @@ pub(super) async fn start(
 
 /// The computer's host name for the approval page: printable, short, and
 /// never empty. It is display only and untrusted; the Sinete escapes it.
-async fn computer_name() -> String {
+pub async fn computer_name() -> String {
     let from_command = async {
         let output = tokio::process::Command::new("hostname")
             .stdin(Stdio::null())
