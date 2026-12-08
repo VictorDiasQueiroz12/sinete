@@ -200,7 +200,7 @@ mod native_lab {
     use tokio::sync::broadcast;
     use tokio::time::{self, MissedTickBehavior};
 
-    use super::{Error, Portal, PortalEvent, portal, show, show_code, terminal};
+    use super::{Error, Portal, PortalEvent, portal};
 
     pub(super) async fn run(
         address: &str,
@@ -221,7 +221,7 @@ mod native_lab {
         let handler = PortalHandler::with_native(portal, events, engine);
         match handler.handle(Request::StartLogin).await {
             Response::LoginStarted(flow) => {
-                show_code(
+                super::show_code(
                     &portal::computer_name().await,
                     &flow.user_code,
                     &flow.verification_uri,
@@ -238,7 +238,7 @@ mod native_lab {
             tokio::select! {
                 event = received.recv() => match event {
                     Ok(Event::LoginCompleted(session)) => {
-                        terminal(format_args!(
+                        super::terminal(format_args!(
                             "Session opened for computer {}; it ends in {} s.",
                             session.device_id, session.expires_in_secs
                         ))?;
@@ -246,25 +246,25 @@ mod native_lab {
                         session_open = true;
                     }
                     Ok(Event::ConfirmUse(confirm)) => {
-                        terminal(format_args!(
+                        super::terminal(format_args!(
                             "ConfirmUse {:?}: certificate {:?}, caller {:?}",
                             confirm.id, confirm.certificate, confirm.program
                         ))?;
                         let answer = ConfirmUseAnswer { request: confirm.id, allow: allow_uses };
                         let response = handler.handle(Request::ConfirmUse(answer)).await;
-                        terminal(format_args!(
+                        super::terminal(format_args!(
                             "ConfirmUse {:?}: allow={}, response={response:?}",
                             answer.request, answer.allow
                         ))?;
                     }
                     Ok(Event::SessionEnded { reason }) => {
                         if reason == SessionEndReason::Invalid {
-                            show(&PortalEvent::SessionInvalid)?;
+                            super::show(&PortalEvent::SessionInvalid)?;
                         }
                         return Err(Error::NativeLab(format!("Session ended: {reason:?}")));
                     }
                     Ok(Event::NativeChanged(info)) if info.state == NativeState::NotReleased => {
-                        show(&PortalEvent::DeviceNotReleased)?;
+                        super::show(&PortalEvent::DeviceNotReleased)?;
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(skipped)) => {
@@ -287,7 +287,7 @@ mod native_lab {
                     write!(line, " {:?} ({:?})", cert.label, cert.id.0)
                         .map_err(|_| portal::Error::Output)?;
                 }
-                terminal(format_args!("{line}"))
+                super::terminal(format_args!("{line}"))
             }
             Response::Error(error) => Err(Error::NativeLab(error.message)),
             _ => Err(Error::NativeLab("unexpected native-status response".into())),
