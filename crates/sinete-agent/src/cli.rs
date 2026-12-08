@@ -195,7 +195,9 @@ mod native_lab {
     use sinete_agent::ipc::protocol::{
         ConfirmUseAnswer, Event, NativeState, Request, Response, SessionEndReason,
     };
-    use sinete_agent::native::{Broker, Gateway, Native, PeerPolicy, WindowsBroker, WindowsInstaller};
+    use sinete_agent::native::{
+        Broker, Gateway, Native, PeerPolicy, WindowsBroker, WindowsInstaller,
+    };
     use sinete_agent::service::{Handler, PortalHandler};
     use tokio::sync::broadcast;
     use tokio::time::{self, MissedTickBehavior};

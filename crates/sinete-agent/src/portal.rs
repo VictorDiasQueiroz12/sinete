@@ -43,7 +43,6 @@ pub use self::native::{
 pub use self::opener::{
     MAX_URL_LEN, OpenerOs, is_safe_url, open_default_browser, open_url, opener_command,
 };
-#[cfg(windows)]
 #[doc(hidden)]
 pub use self::pair::computer_name;
 pub use self::pair::{Pairing, Session, TOKEN_PREFIX};

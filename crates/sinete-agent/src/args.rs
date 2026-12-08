@@ -71,12 +71,18 @@ mod tests {
         let default = Cli::try_parse_from(args).unwrap();
         assert!(matches!(
             default.command,
-            Some(Command::NativeLab { allow_uses: false, .. })
+            Some(Command::NativeLab {
+                allow_uses: false,
+                ..
+            })
         ));
         let allowed = Cli::try_parse_from(args.into_iter().chain(["--allow-uses"])).unwrap();
         assert!(matches!(
             allowed.command,
-            Some(Command::NativeLab { allow_uses: true, .. })
+            Some(Command::NativeLab {
+                allow_uses: true,
+                ..
+            })
         ));
     }
 }
