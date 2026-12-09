@@ -31,6 +31,16 @@ Plan 0005 shipped first (G2) and left this plan to be revised (plan 0005, sectio
 
 At alpha.8 the NGINX gateway sends `127.0.0.1` as the client address for every client, because its `stream` hop opens a new connection to the HTTPS listener. Pull request #109 fixes that and sends the header on the login routes as well. It also adds a loopback listener on 8445, which takes the PROXY header off before the Edge, and raises `worker_connections` to 512 because a tunnel then takes four connections. The requirements below count #109 as merged. S1 builds on that fix: without it the agreement tests would hold the front door to the wrong value.
 
+## What alpha.9 changed for this plan
+
+`v0.1.0-alpha.9` shipped plan 0006 (the native certificate, part H) before this plan was revised again. This section lists what is known to differ; the rest of the plan has not been re-read against alpha.9.
+
+| Change in alpha.9 | Effect on this plan |
+|---|---|
+| `POST /agent/portals` is gone; `POST /agent/native/certificates` and `POST /agent/native/sign` are new machine routes (JSON, 3 KiB at the Vault) | 4.6: the machine class lists the two native routes instead of the portal list. S1's table already does. |
+| The agent opens no portal and no tunnel (H2); the Edge is kept dormant and off by default in the chart (H3) | 2.3, 4.3, 4.12 and H18 describe splicing ALPN `sinete-edge` to a tunnel the released agent no longer opens. Whether the front door still splices it while the Edge is dormant is open question 18. |
+| Gate 2 names "one certificate use through the tunnel", which the alpha.9 agent no longer makes | F19 needs restating for native use; part of open question 18. |
+
 ## When this starts, and what it waits for
 
 No code of this plan starts before two gates, both outside this repository, have passed (F19):
@@ -853,6 +863,7 @@ Counts: 41 requirements (G1 to G41) and 22 properties (H1 to H22), 63 rows. Rows
 15. The drain delay runs in the process and the chart has no `preStop` (4.10). F11 names `preStop`. Confirm the change.
 16. Behind a passthrough gateway the Vault's pairing budgets are shared by all clients (4.10). Accept it for this step, or bring PROXY protocol from a configured source into it?
 17. S1 starts before gate 2 is shown to have passed ("When this starts"). S1 adds a table and tests and changes no behaviour. Confirm, or hold it. Needs the owner.
+18. Since alpha.9 the agent opens no tunnel and the Edge is dormant (H2, H3). Does the front door still splice ALPN `sinete-edge` to the Edge, or does that part wait for the decision on the Edge after one production release of native use? And what does gate 2 require now: pairing from a Mac and one native signature? Needs the owner.
 
 ## Unverified
 
