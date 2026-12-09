@@ -431,8 +431,14 @@ pub const ROUTES: &[Route] = &[
         Class::Machine,
     ),
     write(
-        "agent-portals",
-        &[Lit("agent"), Lit("portals")],
+        "native-certificates",
+        &[Lit("agent"), Lit("native"), Lit("certificates")],
+        Media::Json,
+        Class::Machine,
+    ),
+    write(
+        "native-sign",
+        &[Lit("agent"), Lit("native"), Lit("sign")],
         Media::Json,
         Class::Machine,
     ),

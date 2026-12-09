@@ -64,7 +64,8 @@ fn the_vault_routes_are_in_the_table() {
         ("POST", "/devices", "devices-write"),
         ("POST", "/agent/pair/start", "pair-start"),
         ("POST", "/agent/pair/token", "pair-token"),
-        ("POST", "/agent/portals", "agent-portals"),
+        ("POST", "/agent/native/certificates", "native-certificates"),
+        ("POST", "/agent/native/sign", "native-sign"),
     ] {
         assert_eq!(id(method, target), Some(name), "{method} {target}");
         let found = routes::find(method, target.as_bytes());
