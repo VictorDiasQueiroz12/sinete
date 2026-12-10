@@ -14,7 +14,8 @@ class SiteTest(unittest.TestCase):
 
     def test_built_site(self):
         self.assertEqual(list(check_site(self.output)), [])
-        self.assertTrue((self.output / "brand/sinete-mark.svg").is_file())
+        self.assertTrue((self.output / "sinete-logo.svg").is_file())
+        self.assertTrue((self.output / "ryro-logo.png").is_file())
         self.assertTrue((self.output / "brand/Geist-Regular.ttf").is_file())
         self.assertTrue((self.output / "brand/OFL.txt").is_file())
         self.assertFalse((self.output / "build.py").exists())

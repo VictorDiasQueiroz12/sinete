@@ -7,7 +7,6 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BRAND = ("favicon.svg", "sinete-mark.svg", "sinete-mark-dark.svg")
 FONTS = ("Geist-Regular.ttf", "Geist-SemiBold.ttf", "Geist-Bold.ttf", "GeistMono-Medium.ttf", "OFL.txt")
 
 
@@ -75,12 +74,10 @@ def check_site(output):
 
 
 def build_site(output):
-    """Copy only public files and shared branding assets to the output."""
+    """Copy only public files and the shared fonts to the output."""
     (output / "brand").mkdir(parents=True, exist_ok=True)
     for file in sorted((ROOT / "website/public").iterdir()):
         copyfile(file, output / file.name)
-    for name in BRAND:
-        copyfile(ROOT / "assets/brand" / name, output / "brand" / name)
     for name in FONTS:
         copyfile(ROOT / "crates/sinete-agent-ui/fonts" / name, output / "brand" / name)
 

@@ -3,11 +3,12 @@
 The public product site lives here, not in the Custody Console
 (`crates/sinete-site`). Edit the HTML in `public/` to review copy without
 running the Vault, agent or identity provider. The build uses Python 3.9+
-and the shared marks in [`assets/brand`](../assets/brand/) and the project's
-[Geist fonts](../crates/sinete-agent-ui/fonts/) (including their license).
-It needs no packages or network access. The warm paper palette, engraving
-and Vault-centered map follow the [design concept][concept], not its
-console routes or service claims.
+and reuses the project's [Geist fonts](../crates/sinete-agent-ui/fonts/)
+(including their license). It needs no packages or network access.
+The supplied Punho and Ryro marks in `public/` are used here without
+changing the [Console or desktop marks](../assets/brand/). The warm paper
+palette, engraving and Vault-centered map follow the [design concept][concept],
+not its console routes or service claims.
 
 ```sh
 python3 website/build.py
