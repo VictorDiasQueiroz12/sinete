@@ -5,6 +5,25 @@
     document.querySelector(".guide-menu").open = false;
   }
 
+  const search = document.querySelector("#guide-filter");
+  if (search) {
+    const normalize = (text) => text.toLowerCase().normalize("NFKD").replace(/\p{M}/gu, "");
+    const guides = [...document.querySelectorAll("[data-guide]")].map((item) => [item, normalize(item.dataset.guide)]);
+    const status = document.querySelector(".no-guides");
+    const noMatches = document.querySelector("#no-guide-matches").textContent;
+    search.addEventListener("input", () => {
+      const terms = normalize(search.value.trim()).split(/\s+/);
+      let found = false;
+      for (const [item, text] of guides) {
+        const matches = terms.every((term) => text.includes(term));
+        item.hidden = !matches;
+        found ||= matches;
+      }
+      status.textContent = found ? "" : noMatches;
+    });
+    document.querySelector(".guide-filter").hidden = false;
+  }
+
   const key = "sinete.docs.language";
   const choices = new Map(
     [...document.querySelectorAll("[data-language]")].map((link) => [link.dataset.language, link]),

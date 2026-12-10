@@ -1,0 +1,4 @@
+32efd2002e944a326f906ed599a8d5982eb7330a0000d9799c289dc38187676b  sinete-v0.1.0-alpha.8-x86_64-unknown-linux-gnu.tar.gz
+1ebfe85c6e812443098881ddc0b7996d542415f8e7fa554faf9d25b0c03d6e58  sinete-v0.1.0-alpha.8-x86_64-unknown-linux-musl.tar.gz
+45fc83f7608982a4486908148c2543dc5f07fc81a45cf8a6d74521791797b120  sinete-macos-arm64-preview.zip
+f532c70d3209b9293e7480dbe6eb2d34b81fc6405b76c14d693337252460b0b3  sinete-windows-x86_64-preview.zip

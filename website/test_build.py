@@ -19,6 +19,8 @@ class SiteTest(unittest.TestCase):
         self.assertTrue((self.output / "ryro-logo.png").is_file())
         self.assertTrue((self.output / "brand/Geist-Regular.ttf").is_file())
         self.assertTrue((self.output / "brand/OFL.txt").is_file())
+        self.assertTrue((self.output / "brand/GuideJP.woff2").is_file())
+        self.assertTrue((self.output / "brand/GuideSC.woff2").is_file())
         self.assertFalse((self.output / "build.py").exists())
 
     def test_guide_navigation_in_every_locale(self):
@@ -39,6 +41,25 @@ class SiteTest(unittest.TestCase):
                     for section, _ in PAGES[guide]:
                         self.assertIn(f'href="#{section}"', page)
                         self.assertIn(f'id="{section}"', page)
+
+    def test_getting_started_stays_in_the_site(self):
+        root = self.output / "docs"
+        for locale in LANGUAGES:
+            with self.subTest(locale=locale):
+                start = (root / locale / "start.html").read_text(encoding="utf-8")
+                for href in ("hosting.html#compose", "hosting.html#helm", "downloads.html"):
+                    self.assertIn(f'href="{href}"', start)
+                hosting = (root / locale / "hosting.html").read_text(encoding="utf-8")
+                for command in ("compose.yaml run --rm migrate", "--set stage=migration",
+                                "--set stage=policy", "--set stage=runtime"):
+                    self.assertIn(command, hosting)
+                for name in ("hosting", "access", "certificates", "pairing", "audit", "downloads"):
+                    page = (root / locale / f"{name}.html").read_text(encoding="utf-8")
+                    self.assertIn('class="procedure"', page)
+                    self.assertNotIn("--disable-tls-for-local-dev", page)
+                downloads = (root / locale / "downloads.html").read_text(encoding="utf-8")
+                self.assertIn("Get-FileHash -Algorithm SHA256", downloads)
+                self.assertIn("f532c70d3209b9293e7480dbe6eb2d34b81fc6405b76c14d693337252460b0b3", downloads)
 
     def test_rejects_broken_paths_and_fragments(self):
         (self.output / "broken.html").write_text(
@@ -68,6 +89,15 @@ class SiteTest(unittest.TestCase):
         self.assertIn("must not contain <form>", errors[0])
         self.assertIn("must not contain <input>", errors[1])
         self.assertIn("unsupported external URL", errors[2])
+
+    def test_only_documentation_can_have_a_local_filter(self):
+        search = '<input id="guide-filter" type="search" autocomplete="off" aria-controls="guide-list">'
+        controls = '<ul id="guide-list"><li>Guide</li></ul>'
+        (self.output / "not-a-guide.html").write_text(search + controls, encoding="utf-8")
+        (self.output / "docs/wrong.html").write_text(
+            search.replace('type="search"', 'type="password"') + controls, encoding="utf-8",
+        )
+        self.assertEqual(len(list(check_site(self.output))), 2)
 
 
 if __name__ == "__main__":

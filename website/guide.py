@@ -5,6 +5,8 @@ from json import loads
 from pathlib import Path
 from string import Template
 
+from reference import COMMIT
+
 
 HERE = Path(__file__).resolve().parent
 LANGUAGES = {
@@ -20,22 +22,23 @@ LANGUAGES = {
     "ja": ("ja", "日本語"),
 }
 REPO = "https://github.com/ryro-hq/sinete"
-RELEASE = f"{REPO}/blob/v0.1.0-alpha.8"
 ASSETS = f"{REPO}/releases/download/v0.1.0-alpha.8"
-IMAGE = "ghcr.io/ryro-hq/sinete:0.1.0-alpha.8"
+IMAGE = "ghcr.io/ryro-hq/sinete@sha256:0e07dd811dd1e7ddddc2c4641632dfca6bda719102672b9a6392161fed8986a7"
 SOURCE = f"{REPO}/blob/b53948d2922958adca6a9d6080415bc7b055b73b"
 UPGRADE = f"{SOURCE}/docs/upgrade.md#010-alpha8-to-010-alpha9"
 LINKS = {
-    "compose": f"{RELEASE}/deploy/custody-gateway/README.md#compose-on-a-vps",
-    "helm": f"{RELEASE}/deploy/helm/sinete-custody/README.md#prepare-the-cluster-and-database",
-    "lab": f"{RELEASE}/deploy/local-sso/README.md",
-    "oidc": f"{RELEASE}/deploy/custody-gateway/README.md#configure-oidc",
-    "import": f"{RELEASE}/deploy/local-sso/README.md#certificates-and-history",
-    "alpha8_pair": f"{RELEASE}/crates/sinete-agent/README.md#first-run",
-    "native_pair": f"{SOURCE}/crates/sinete-agent/README.md#first-run",
+    "compose": "hosting.html#compose",
+    "helm": "hosting.html#helm",
+    "archive": f"{REPO}/archive/{COMMIT}.tar.gz",
+    "lab": "certificates.html#local-lab",
+    "oidc": "access.html#operator",
+    "import": "certificates.html#console-import",
+    "alpha8_pair": "pairing.html#preview-install",
+    "recovery": "pairing.html#recover-device",
+    "sample": "access.html#oidc-sample",
     "native": UPGRADE,
     "pilot": f"{REPO}/issues/138",
-    "ledger": f"{RELEASE}/docs/upgrade.md#check-after-1",
+    "ledger": "audit.html#verify-command",
     "native_event": f"{SOURCE}/docs/protocol/protocol.md#post-agentnativesign",
     "releases": f"{REPO}/releases/tag/v0.1.0-alpha.8",
     "checksums": f"{ASSETS}/SHA256SUMS",
@@ -56,13 +59,13 @@ LINKS = {
 PAGES = {
     "start": (("installation", ("compose", "helm", "downloads")),
               ("roles", ()), ("demo", ("walkthrough", "demo"))),
-    "hosting": (("compose", ("compose",)), ("helm", ("helm",)),
-                ("managed", ("plan",))),
-    "access": (("operator", ("oidc",)), ("sign-in", ("certificates", "pairing"))),
-    "certificates": (("first-certificate", ("lab", "import")),
+    "hosting": (("compose", ("archive", "oidc")), ("helm", ("archive", "oidc")),
+                 ("managed", ("plan",))),
+    "access": (("operator", ("sample",)), ("sign-in", ("certificates", "pairing"))),
+    "certificates": (("first-certificate", ("lab", "import", "archive")),
                      ("native-grants", ("native", "pairing"))),
-    "pairing": (("install", ("downloads", "alpha8_pair")), ("pair", ("native_pair",)),
-                ("release", ("certificates",)), ("recovery", ("native_pair", "pilot"))),
+    "pairing": (("install", ("downloads", "alpha8_pair")), ("pair", ()),
+                ("release", ("certificates",)), ("recovery", ("recovery", "pilot"))),
     "audit": (("review", ("import",)), ("verify", ("ledger",)),
               ("native-evidence", ("native_event", "native"))),
     "downloads": (("windows", ("windows",)), ("other", ("mac", "linux_gnu", "linux_musl")),
@@ -70,6 +73,56 @@ PAGES = {
 }
 ROLE_PAGES = ("hosting", "certificates", "pairing", "audit")
 LABELS = ("skip", "docs", "guides", "contents", "language", "next_guide", "english_source", "release_status")
+# Attach release data to the localized action it belongs to. No commands in translation files.
+DETAILS = {
+    ("hosting", "compose"): ("compose", (
+        ("compose-plan", None), ("compose-files", "compose_files"), ("compose-roles", None),
+        ("compose-migrate", "compose:0"), ("compose-policy", "compose:1"), ("compose-start", "compose:2"),
+    )),
+    ("hosting", "helm"): ("helm", (
+        ("helm-network", None), ("helm-secrets", "helm_files"), ("helm-values", None),
+        ("helm-migrate", "helm:0"), ("helm-policy", "helm:1"), ("helm-start", "helm:2"),
+        ("helm-check", None),
+    )),
+    ("access", "operator"): ("oidc", (("oidc-provider", None), ("oidc-sample", "oidc"))),
+    ("certificates", "first-certificate"): ("certificate", (("local-lab", "lab:0"), ("console-import", None))),
+    ("pairing", "install"): ("preview", (("preview-install", None),)),
+    ("pairing", "recovery"): ("recovery", (("recover-device", None),)),
+    ("audit", "verify"): ("verify", (("verify-command", "ledger"),)),
+    ("downloads", "verify"): ("download", (("check-file", "verify-download"), ("published-digests", "checksums"))),
+}
+
+
+def procedure(copy, locale, slug, section, reference):
+    if (slug, section) not in DETAILS:
+        return ""
+    name, steps = DETAILS[slug, section]
+    text = copy["procedures"][name]
+    if len(text) != len(steps) or any(len(row) != 2 or not all(row) for row in text):
+        raise ValueError(f"Invalid procedure {name} for {locale}")
+    first, second = map(escape, copy["table"])
+    items = []
+    for (anchor, key), (title, body) in zip(steps, text):
+        caption = escape(title, quote=True)
+        example = ""
+        if key in {"compose_files", "helm_files"}:
+            cells = [
+                f'<tr><th scope="row"><code>{escape(row)}</code></th><td>'
+                + " ".join(f"<code>{escape(file)}</code>" for file in names) + "</td></tr>"
+                for row, names in reference[key]
+            ]
+            table = "".join(cells)
+            example = (f'<table class="guide-matrix" aria-label="{caption}">'
+                       f'<thead><tr><th scope="col">{first}</th><th scope="col">{second}</th></tr></thead>'
+                       f'<tbody>{table}</tbody></table>')
+        elif key:
+            ref, _, index = key.partition(":")
+            snippet = reference[ref] if not index else reference[ref][int(index)]
+            example = f'<pre tabindex="0" aria-label="{caption}"><code>{escape(snippet)}</code></pre>'
+            if key == "checksums":
+                example = f'<details class="guide-config"><summary>{caption}</summary>{example}</details>'
+        items.append(f'<li id="{anchor}"><h3>{caption}</h3><p>{escape(body)}</p>{example}</li>')
+    return f'<ol class="procedure">{"".join(items)}</ol>'
 
 
 def rows(data, slug):
@@ -85,12 +138,12 @@ def rows(data, slug):
     return intro, blocks
 
 
-def render(template, directory, locale, copy, slug, *, detect=False):
+def render(template, directory, locale, copy, slug, reference, *, detect=False):
     """Render one guide; the unlocalized entry page also detects preferences."""
     base = "../" if detect else "../../"
     guide_base = "" if detect else "../"
     here = "en/" if detect else ""
-    lang, _ = LANGUAGES[locale]
+    lang, language_name = LANGUAGES[locale]
     labels = dict(zip(LABELS, map(escape, copy["labels"])))
     if len(labels) != len(LABELS) or len(copy["labels"]) != len(LABELS):
         raise ValueError(f"Missing labels in {locale}")
@@ -102,12 +155,12 @@ def render(template, directory, locale, copy, slug, *, detect=False):
         url = LINKS[key]
         if url.startswith("/"):
             return f"{base}{url[1:]}"
-        if url.endswith(".html") and "/" not in url:
+        if url.split("#", 1)[0].endswith(".html") and "/" not in url:
             return f"{here}{url}"
         return url
 
-    def link(url, label, attrs=""):
-        return f'<a href="{escape(url, quote=True)}"{attrs}>{escape(label)}</a>'
+    def link(url, label, attrs="", decoration=""):
+        return f'<a href="{escape(url, quote=True)}"{attrs}>{escape(label)}{decoration}</a>'
 
     def locale_path(key):
         return f"{guide_base}{key}/{slug}.html"
@@ -128,9 +181,10 @@ def render(template, directory, locale, copy, slug, *, detect=False):
             note = f' <span class="source-language">{labels["english_source"]}</span>' if english and locale != "en" else ""
             attrs = ' hreflang="en"' if english else ""
             refs.append(f"<li>{link(url, name, attrs)}{note}</li>")
-        section_content = '<p><code>sinete ledger verify --help</code></p>' if slug == "audit" and section == "verify" else ""
+        section_content = ""
         if refs:
             section_content += f'<ul class="guide-links">{"".join(refs)}</ul>'
+        section_content += procedure(copy, locale, slug, section, reference)
         if section == "roles":
             section_content += f'<ul class="role-shelf" role="list">{role_cards}</ul>'
         content.append(f'<section id="{section}"><h2>{escape(heading)}</h2><p>{escape(paragraph)}</p>{section_content}</section>')
@@ -147,20 +201,30 @@ def render(template, directory, locale, copy, slug, *, detect=False):
     ]
     alternates.append(f'<link rel="alternate" hreflang="x-default" href="{guide_base}index.html">' if slug == "start"
                       else f'<link rel="alternate" hreflang="x-default" href="{locale_path("en")}">')
-    guides = "".join(
-        f'<li><a href="{here}{key}.html"{current}>{names[key]}</a></li>'
-        for key, current in ((key, ' aria-current="page"' if key == slug else "") for key in PAGES)
-    )
-    languages = "".join(
-        f'<li>{link(locale_path(key), name, f" lang={tag} hreflang={tag} data-language={key}" + (" aria-current=page" if key == locale else ""))}</li>'
-        for key, (tag, name) in LANGUAGES.items()
-    )
+    guides = []
+    for key in PAGES:
+        text = [row[0] for row in translations[key]]
+        for (guide, _), (name, _) in DETAILS.items():
+            if guide == key:
+                text.extend(row[0] for row in copy["procedures"][name])
+        terms = escape(" ".join(text), quote=True)
+        current = ' aria-current="page"' if key == slug else ""
+        guides.append(f'<li data-guide="{terms}"><a href="{here}{key}.html"{current}>{names[key]}</a></li>')
+    languages = []
+    for key, (tag, name) in LANGUAGES.items():
+        attrs = f' lang="{tag}" hreflang="{tag}" data-language="{key}"'
+        check = ""
+        if key == locale:
+            attrs += ' aria-current="page"'
+            check = f'<svg class="icon" aria-hidden="true"><use href="{base}icons.svg#check"/></svg>'
+        languages.append(f'<li>{link(locale_path(key), name, attrs, check)}</li>')
     page = template.substitute(
-        **labels, base=base, lang=lang, locale=locale, title=escape(title), intro=escape(intro),
+        **labels, base=base, lang=lang, language_name=escape(language_name), title=escape(title), intro=escape(intro),
         home=f"{here}start.html", alternate="\n  ".join(alternates),
         detect=" data-detect-language" if detect else "", release=escape(copy["status"]),
         image=f'<p><code>{link(LINKS["releases"], IMAGE)}</code></p>' if slug == "hosting" else "",
-        guides_list=guides, toc="".join(toc), languages=languages, content="\n".join(content), next_link=next_link,
+        guides_list="".join(guides), toc="".join(toc), languages="".join(languages), content="\n".join(content), next_link=next_link,
+        filter=escape(copy["search"][0], quote=True), no_matches=escape(copy["search"][1]),
     )
     filename = "index.html" if detect else f"{slug}.html"
     (directory / filename).write_text(page, encoding="utf-8")
@@ -170,6 +234,25 @@ def build_guides(output):
     """Build the entry page and all locale/guide combinations."""
     directory = output / "docs"
     template = Template((HERE / "guide.html").read_text(encoding="utf-8"))
+    reference = loads((HERE / "reference-alpha8.json").read_text(encoding="utf-8"))
+    if reference["commit"] != COMMIT:
+        raise ValueError("Regenerate the alpha.8 reference from the pinned source")
+    reference["checksums"] = (HERE / "checksums-alpha8.txt").read_text(encoding="utf-8").strip()
+    reference["ledger"] = (
+        "sinete ledger verify \\\n"
+        "  --database-url-file /path/to/reader-db-url \\\n"
+        "  --database-ca-file /path/to/postgres-ca.crt"
+    )
+    reference["verify-download"] = (
+        "# Windows · PowerShell\n"
+        "Get-FileHash -Algorithm SHA256 -Path .\\sinete-windows-x86_64-preview.zip\n\n"
+        "# Linux\n"
+        "sha256sum --check --ignore-missing SHA256SUMS\n\n"
+        "# macOS\n"
+        "shasum -a 256 sinete-macos-arm64-preview.zip\n\n"
+        "# GitHub CLI\n"
+        "gh attestation verify sinete-windows-x86_64-preview.zip --repo ryro-hq/sinete"
+    )
     for locale in LANGUAGES:
         copy = loads((HERE / "guides" / f"{locale}.json").read_text(encoding="utf-8"))
         if set(copy["pages"]) != set(PAGES):
@@ -177,6 +260,6 @@ def build_guides(output):
         localized = directory / locale
         localized.mkdir(parents=True, exist_ok=True)
         for slug in PAGES:
-            render(template, localized, locale, copy, slug)
+            render(template, localized, locale, copy, slug, reference)
         if locale == "en":
-            render(template, directory, locale, copy, "start", detect=True)
+            render(template, directory, locale, copy, "start", reference, detect=True)

@@ -1,0 +1,161 @@
+{
+  "commit": "aab4935b9d50444da5661736a4a97a86b116c6d0",
+  "compose_files": [
+    [
+      "gateway/",
+      [
+        "public.crt",
+        "public.key",
+        "console-ca.crt",
+        "vault-ca.crt",
+        "vault-client.crt",
+        "vault-client.key"
+      ]
+    ],
+    [
+      "console/",
+      [
+        "oidc.toml",
+        "server.crt",
+        "server.key",
+        "vault-ca.crt",
+        "client.crt",
+        "client.key",
+        "postgres-ca.crt",
+        "db-url",
+        "releases/"
+      ]
+    ],
+    [
+      "vault/",
+      [
+        "server.crt",
+        "server.key",
+        "client-ca.crt",
+        "postgres-ca.crt",
+        "db-url",
+        "wrapping.key"
+      ]
+    ],
+    [
+      "migration/",
+      [
+        "db-url",
+        "postgres-ca.crt"
+      ]
+    ]
+  ],
+  "compose": [
+    "docker compose -f deploy/custody-gateway/compose.yaml config --quiet\ndocker compose -f deploy/custody-gateway/compose.yaml run --rm migrate",
+    "docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \\\n  --config /etc/sinete/vault.toml check-policy\ndocker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \\\n  policy-status --database-url-file /run/sinete/db-url \\\n  --database-ca-file /run/sinete/postgres-ca.crt\n\ndocker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps \\\n  --volume \"$SINETE_CUSTODY_STATE/migration:/run/sinete-operator:ro\" vault \\\n  --config /etc/sinete/vault.toml activate-policy \\\n  --database-url-file /run/sinete-operator/db-url \\\n  --database-ca-file /run/sinete-operator/postgres-ca.crt \\\n  --operator alice-ops --expected-revision 0\n\ndocker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \\\n  --config /etc/sinete/vault.toml check-policy \\\n  --database-url-file /run/sinete/db-url \\\n  --database-ca-file /run/sinete/postgres-ca.crt",
+    "docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps console \\\n  --config /etc/sinete/console.toml doctor\ndocker compose -f deploy/custody-gateway/compose.yaml up -d"
+  ],
+  "helm_files": [
+    [
+      "gatewayPublicTls",
+      [
+        "tls.crt",
+        "tls.key"
+      ]
+    ],
+    [
+      "gatewayConsoleCa",
+      [
+        "ca.crt"
+      ]
+    ],
+    [
+      "gatewayVaultClient",
+      [
+        "ca.crt",
+        "tls.crt",
+        "tls.key"
+      ]
+    ],
+    [
+      "consoleTls",
+      [
+        "tls.crt",
+        "tls.key"
+      ]
+    ],
+    [
+      "consoleVaultClient",
+      [
+        "ca.crt",
+        "tls.crt",
+        "tls.key"
+      ]
+    ],
+    [
+      "consoleDatabase",
+      [
+        "url"
+      ]
+    ],
+    [
+      "oidcPolicy",
+      [
+        "oidc.toml"
+      ]
+    ],
+    [
+      "oidcClientSecret",
+      [
+        "client-secret"
+      ]
+    ],
+    [
+      "oidcCa",
+      [
+        "ca.crt"
+      ]
+    ],
+    [
+      "vaultTls",
+      [
+        "tls.crt",
+        "tls.key"
+      ]
+    ],
+    [
+      "vaultClientCa",
+      [
+        "ca.crt"
+      ]
+    ],
+    [
+      "vaultDatabase",
+      [
+        "url"
+      ]
+    ],
+    [
+      "vaultKek",
+      [
+        "key"
+      ]
+    ],
+    [
+      "migrationDatabase",
+      [
+        "url"
+      ]
+    ],
+    [
+      "postgresCa",
+      [
+        "ca.crt"
+      ]
+    ]
+  ],
+  "helm": [
+    "helm upgrade --install sinete-schema deploy/helm/sinete-custody \\\n  --namespace custody --create-namespace --reset-values \\\n  --values my-values.yaml --set stage=migration \\\n  --wait --wait-for-jobs --timeout 22m",
+    "helm upgrade --install sinete-policy deploy/helm/sinete-custody \\\n  --namespace custody --reset-values --values my-values.yaml \\\n  --set stage=policy --set-string policy.operator=alice-ops \\\n  --set-string policy.expectedRevision=0 --wait --wait-for-jobs --timeout 22m",
+    "helm upgrade --install sinete deploy/helm/sinete-custody \\\n  --namespace custody --reset-values --values my-values.yaml \\\n  --set stage=runtime \\\n  --wait --timeout 10m"
+  ],
+  "lab": [
+    "bash deploy/local-sso/lab.sh prepare\ndocker build --target runtime -t sinete:local-sso .\nbash deploy/local-sso/lab.sh compose up -d\nbash deploy/local-sso/lab.sh compose run --rm policy"
+  ],
+  "oidc": "[oidc]\nissuer = \"https://sso.example.com/realms/example\"\nclient_id = \"sinete-custody\"\norganization = \"Example Organization\"\n\n\n[admission]\nclaim = \"sinete_groups\"\nany_of = [\"sinete-users\"]\n\n[roles]\nclaim = \"sinete_roles\"\nadmin = [\"sinete-admin\"]\nauditor = [\"sinete-auditor\"]\n\n[assurance]\nlogin = \"provider_session\"\nprivileged = \"verified_mfa\"\naccepted_acr = [\"urn:example:acr:mfa\"]\nmax_age_seconds = 300"
+}

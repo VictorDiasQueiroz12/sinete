@@ -10,11 +10,13 @@ from guide import build_guides
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = ("Geist-Regular.ttf", "Geist-SemiBold.ttf", "Geist-Bold.ttf", "GeistMono-Medium.ttf", "OFL.txt")
+GUIDE_FONTS = ("GuideSC.woff2", "GuideJP.woff2", "OFL-Noto-Sans-CJK.txt")
 
 
 class Page(HTMLParser):
-    def __init__(self):
+    def __init__(self, *, guide_search=False):
         super().__init__()
+        self.guide_search = guide_search
         self.ids = set()
         self.refs = []
         self.errors = []
@@ -27,7 +29,13 @@ class Page(HTMLParser):
             if not name or name in self.ids:
                 self.errors.append((line, f"empty or duplicate id: {name!r}"))
             self.ids.add(name)
-        if tag in {"form", "input", "textarea", "select", "iframe", "object", "embed"}:
+        allowed_filter = (
+            tag == "input" and self.guide_search and attrs.get("type") == "search"
+            and attrs.get("id") == "guide-filter" and attrs.get("autocomplete") == "off"
+            and attrs.get("aria-controls") == "guide-list"
+            and set(attrs) <= {"id", "type", "autocomplete", "aria-controls", "placeholder"}
+        )
+        if tag in {"form", "input", "textarea", "select", "iframe", "object", "embed"} and not allowed_filter:
             self.errors.append((line, f"public pages must not contain <{tag}>"))
         if "contenteditable" in attrs:
             self.errors.append((line, "public pages must not accept editable content"))
@@ -47,7 +55,7 @@ def check_site(output):
     output = output.resolve()
     pages = {}
     for file in sorted(item for item in output.rglob("*") if item.suffix in {".html", ".svg"}):
-        page = Page()
+        page = Page(guide_search=file.suffix == ".html" and file.relative_to(output).parts[0] == "docs")
         page.feed(file.read_text(encoding="utf-8"))
         page.close()
         pages[file] = page
@@ -82,6 +90,8 @@ def build_site(output):
         copyfile(file, output / file.name)
     for name in FONTS:
         copyfile(ROOT / "crates/sinete-agent-ui/fonts" / name, output / "brand" / name)
+    for name in GUIDE_FONTS:
+        copyfile(ROOT / "website/fonts" / name, output / "brand" / name)
     build_guides(output)
 
 

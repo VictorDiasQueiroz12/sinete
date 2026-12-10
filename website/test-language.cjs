@@ -22,7 +22,11 @@ function run({ languages = [], saved = null, neutral = true, blocked = false, co
   };
   const menu = { open: true };
   runInNewContext(code, {
-    document: { querySelector: () => menu, querySelectorAll: () => links, body: { hasAttribute: () => neutral } },
+    document: {
+      querySelector: (selector) => selector === ".guide-menu" ? menu : null,
+      querySelectorAll: () => links,
+      body: { hasAttribute: () => neutral },
+    },
     navigator: { languages }, localStorage, location, URL,
     matchMedia: () => ({ matches: compact }),
   });
@@ -37,6 +41,38 @@ test("matches all supported languages in preference order under a path prefix", 
       [`https://example.invalid/project/docs/${locale}/start.html#roles`]);
   }
   assert.deepEqual(run({ languages: ["en-GB", "es-ES"] }).redirects, []);
+});
+
+test("filters guide headings locally and restores the list when cleared", () => {
+  let onInput;
+  const items = ["Hospedagem e implantação Configure Helm", "Revisar a auditoria"].map((guide) => ({
+    hidden: false, dataset: { guide },
+  }));
+  const search = { value: "", addEventListener(event, listener) { assert.equal(event, "input"); onInput = listener; } };
+  const filter = { hidden: true };
+  const status = { textContent: "" };
+  const elements = { "#guide-filter": search, ".guide-filter": filter, ".no-guides": status,
+    "#no-guide-matches": { textContent: "Nenhum guia encontrado." } };
+  runInNewContext(code, {
+    document: {
+      querySelector: (selector) => elements[selector],
+      querySelectorAll: (selector) => selector === "[data-guide]" ? items : [],
+      body: { hasAttribute: () => false },
+    },
+    matchMedia: () => ({ matches: false }),
+  });
+  assert.equal(filter.hidden, false);
+  search.value = "IMPLANTACAO helm";
+  onInput();
+  assert.deepEqual(items.map((item) => item.hidden), [false, true]);
+  search.value = "unrelated";
+  onInput();
+  assert.deepEqual(items.map((item) => item.hidden), [true, true]);
+  assert.equal(status.textContent, "Nenhum guia encontrado.");
+  search.value = "";
+  onInput();
+  assert.deepEqual(items.map((item) => item.hidden), [false, false]);
+  assert.equal(status.textContent, "");
 });
 
 test("uses English when nothing matches, including unsupported traditional Chinese", () => {

@@ -1,19 +1,22 @@
-Sinete is distributed under two open source licenses. Each crate declares its
-own in its Cargo.toml.
+Sinete code is distributed under two open source licenses. Each crate declares
+its own in its Cargo.toml. Bundled fonts retain their respective licenses.
 
 AGPL-3.0-only (LICENSES/AGPL-3.0-only.txt)
   The server: crates/sinete, crates/sinete-vault, crates/sinete-portal,
   crates/sinete-site, crates/sinete-db, crates/sinete-rc2-ffi,
   crates/sinete-reneg-ffi, crates/sinete-tasks, crates/sinete-packs,
   crates/sinete-keys.
-  It is also the license of every file in this repository that is not listed
-  under Apache-2.0 below, such as documentation, deployment files and country
-  packs.
+  It is also the license for Sinete documentation, deployment files and
+  country packs, and for other files not identified below.
 
 Apache-2.0 (LICENSES/Apache-2.0.txt)
   Shared and PC-side code: crates/sinete-core, crates/sinete-agent,
   crates/sinete-agent-ui, crates/sinete-ksp, crates/sinete-pkcs11.
   The wire contracts: proto/ and crates/sinete-proto.
+
+SIL Open Font License 1.1
+  Geist font files: crates/sinete-agent-ui/fonts/OFL.txt.
+  Noto Sans CJK font subsets: website/fonts/OFL-Noto-Sans-CJK.txt.
 
 Anyone who offers a modified Sinete server as a network service must publish
 those changes. The parts that run on users' PCs, the core types they share

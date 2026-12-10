@@ -1,6 +1,48 @@
 {
   "labels": ["Skip to content", "Documentation", "Guides", "On this page", "Language", "Next guide", "(English)", "Release status"],
   "roles": ["Operator", "Administrator", "Member", "Auditor"],
+  "search": ["Filter guides", "No matching guides."],
+  "table": ["Directory or Secret", "Required keys and files"],
+  "procedures": {
+    "compose": [
+      ["Prepare the host", "Extract the alpha.8 source archive and run the commands below from its root. Use Docker Compose 2.24.4+, PostgreSQL 18 with verified TLS, a trusted public HTTPS hostname and an OIDC provider."],
+      ["Provision TLS and the state directory", "Store these files outside the checkout, with private keys readable only by the corresponding service. Use serverAuth leaves with DNS SANs console and vault. The gateway and Console client leaves need clientAuth and DNS SANs sinete-custody-gateway and sinete-custody-console; both are issued by the dedicated CA trusted by the Vault. Create console/releases/ even if empty."],
+      ["Set inputs and database roles", "Set SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (absolute path), SINETE_CUSTODY_IMAGE (use the release digest), SINETE_CUSTODY_KEK_ID (stable UUID), SINETE_CUSTODY_BIND and SINETE_GATEWAY_CONFIG_DIR (absolute path to deploy/custody-gateway). Keep the 32-byte wrapping key and its UUID in protected backups. Grant distinct runtime logins membership in the NOLOGIN roles sinete_console, sinete_vault and sinete_edge as applicable, plus CONNECT; only the migration login owns schema objects. Set up OIDC before running policy activation."],
+      ["Validate the configuration and migrate", "Verify the rendered configuration and migrate with the schema owner before starting runtime services."],
+      ["Validate and activate SSO", "The first activation expects revision 0. On an existing installation, use the revision reported by policy-status, and replace the example operator label. Stop if policy checks fail."],
+      ["Check and start the runtime", "Run the read-only Console check, then start the services. Open the configured HTTPS address and verify the first administrator sign-in. Do not publish Console or Vault ports separately."]
+    ],
+    "helm": [
+      ["Prepare networking and PostgreSQL", "Work from the extracted alpha.8 source root. Use Kubernetes 1.29+ with NetworkPolicy enforcement, a TCP load balancer forwarding port 443 without TLS termination, DNS pointing to the gateway and PostgreSQL 18 with verified TLS. Restrict OIDC and database egress to the endpoints that need it."],
+      ["Create the Secrets", "Create the referenced Secrets in the namespace of the release that consumes them. Use distinct keys and a stable 32-byte wrapping key. The optional oidcCa, oidcClientSecret and postgresCa Secrets are for a private CA or confidential client as appropriate. With the example release names, server DNS SANs are sinete-custody-console.custody.svc.cluster.local and sinete-custody-vault.custody.svc.cluster.local. Use dedicated client leaves with the same SANs and clientAuth as the Compose guide."],
+      ["Prepare my-values.yaml", "Start from deploy/helm/sinete-custody/ci/values.yaml and replace the examples. Set image.reference to the release digest, publicHost to your DNS name, vault.kekId to a stable UUID, secrets to your Secret names, and narrowly scope PostgreSQL and OIDC settings. Give the schema owner and runtime logins separate credentials, as in the Compose guide."],
+      ["Install the migration stage", "Wait for the migration Job to succeed with the schema-owner Secret."],
+      ["Install the policy stage", "Replace the example operator and use the current policy revision; only a first activation uses 0. Do not proceed until the Job succeeds."],
+      ["Install the runtime stage", "Use the same chart, image and values. The runtime does not activate the policy."],
+      ["Check the rollout", "At the public HTTPS hostname, verify ordinary sign-in, denial of a non-admitted user and administrator reauthentication. Check /admin/sso for the expected active revision. Check Vault readiness only on the private mTLS service with an authorized client."]
+    ],
+    "oidc": [
+      ["Register the client", "Use Authorization Code with PKCE S256, exact callback https://YOUR_HOST/auth/oidc/callback and RS256 ID tokens. Use the provider's exact HTTPS issuer; discovery, token and JWKS endpoints must share that origin. Keep verified TLS and the required assurance enabled."],
+      ["Configure admission, roles and MFA", "Replace the example values. For Compose, write console/oidc.toml inside the external state directory. For Helm, store the sample as the oidc.toml key of secrets.oidcPolicy. The Vault reads the policy; the Console does not. Use signed array claims for admission and roles, and match accepted_acr only to verified MFA. For a confidential client, keep its secret in a protected file. Activate the policy using the Compose or Helm steps."]
+    ],
+    "certificate": [
+      ["Start the disposable local lab", "On a development machine, use the alpha.8 source, Docker Compose, Bash, Python 3.9+, OpenSSL and the GitHub CLI. Start the loopback-only lab with disposable secrets. Never apply its demo settings to a real deployment."],
+      ["Import and release a synthetic A1", "At https://console.localhost:7443 in the local lab, sign in using the sinete-admin test account. Open the certificate inventory, choose the upload option and supply only a synthetic PFX or P12 and its test password. After import, release the pending entry and check the history."]
+    ],
+    "preview": [
+      ["Start the alpha.8 Windows preview", "Verify and extract the complete ZIP. If your organization permits the unsigned build, open Sinete Preview - Real.cmd from the extracted folder for pairing; Sinete Preview - Demo.cmd is synthetic. Do not bypass security controls. This preview does not install the native certificate provider."]
+    ],
+    "recovery": [
+      ["Revoke the old device first", "Remove the lost or retired device in your installation's Computers page. Perform pairing on the replacement and ask your administrator to verify and release it; certificate access remains subject to policy."]
+    ],
+    "verify": [
+      ["Verify with a database reader", "Run the release's CLI in an authorized operator environment. Replace the paths with the protected reader connection file and the trusted PostgreSQL CA. An error means verification failed; do not infer success from a single visible history entry."]
+    ],
+    "download": [
+      ["Compare the chosen file to the release hash", "The first command is a Windows example; compare the printed hash with the matching filename. On systems with sha256sum, the second verifies files present beside SHA256SUMS. The final command verifies GitHub provenance for the Windows ZIP; use the actual filename for other assets."],
+      ["Show the published alpha.8 hashes", "These are the values from the published SHA256SUMS. If any value differs, stop and do not run the downloaded file."]
+    ]
+  },
   "status": "Alpha.8 is a published prerelease. The native Windows flow described for alpha.9 is a source baseline, not a public MSI or a qualified Windows pilot.",
   "pages": {
     "start": [
@@ -11,24 +53,24 @@
     ],
     "hosting": [
       ["Hosting and deployment", "Deploy Custody on infrastructure your organization controls. Match the deployment files, runtime and migration instructions to the release you choose."],
-      ["Docker Compose", "Prepare a trusted HTTPS hostname, PostgreSQL, the wrapping key and an OIDC provider. Follow the release guide through migration, policy activation and the first administrator sign-in.", "Compose on a VPS — alpha.8"],
-      ["Kubernetes and Helm", "Prepare the cluster, database and deployment secrets. Follow the chart guide to apply migrations and the SSO policy before verifying the rollout.", "Helm installation — alpha.8"],
+      ["Docker Compose", "Prepare a trusted HTTPS hostname, PostgreSQL, the wrapping key and an OIDC provider. Follow these steps through migration, policy activation and the first administrator sign-in.", "Download alpha.8 source files", "Configure work sign-in"],
+      ["Kubernetes and Helm", "Prepare the cluster, database and deployment secrets. Apply the migration, policy and runtime stages in order, then verify the rollout.", "Download alpha.8 source files", "Configure work sign-in"],
       ["Managed hosting", "Managed hosting is not publicly available. Proposed deployment changes in the roadmap are not instructions for a current release.", "Adoption roadmap"]
     ],
     "access": [
       ["SSO and roles", "People sign in on their organization's Sinete hostname with their work identity. The public website does not authenticate users."],
-      ["Operator: configure the identity provider", "Configure OIDC and map admission separately from the administrator and auditor roles. Activate the policy and verify sign-in with the provider's required assurance.", "Configure OIDC — alpha.8"],
+      ["Operator: configure the identity provider", "Configure OIDC and map admission separately from the administrator and auditor roles. Activate the policy and verify sign-in with the provider's required assurance.", "View the OIDC sample"],
       ["Member, administrator and auditor", "Open the HTTPS address your administrator supplied. Administrators manage inventory and access; auditors review scoped history. A member's sign-in does not release a computer or grant a certificate.", "Administrator certificate guide", "Member pairing guide"]
     ],
     "certificates": [
       ["A1 inventory and grants", "Import and release a certificate in your organization's Custody Console. Never send a real certificate or password to this public site."],
-      ["Administrator: import a first certificate", "Use a synthetic A1 bundle in the local lab. Open the dedicated upload page from the Console, follow the import, and release the pending inventory entry. Certificate release is not device release.", "Local SSO lab — alpha.8", "Certificate import and history — alpha.8"],
+      ["Administrator: import a first certificate", "Use a synthetic A1 bundle in the local lab. Open the dedicated upload page from the Console, follow the import, and release the pending inventory entry. Certificate release is not device release.", "Start the local lab", "Import and release the certificate", "Download alpha.8 source files"],
       ["Native access: four separate decisions", "In the alpha.9 source flow, the member confirms pairing; an administrator releases the device, enables native use for the organization, and publishes a grant for that certificate. Existing portal rules do not confer native access.", "Native grants and organization switch — alpha.9 source", "Pairing and release guide"]
     ],
     "pairing": [
       ["Pair and release a Windows computer", "Use an agent that matches your organization's deployment. The alpha.8 Windows ZIP is a preview, not the native MSI described by alpha.9 source."],
       ["Member: install or open the agent", "Verify the release download first. For alpha.8 follow the tagged ZIP setup and your organization's Windows policy. For the native flow, an administrator installs a matching MSI only when qualified and available for that deployment.", "Download and verify", "First run — alpha.8"],
-      ["Member: pair the computer", "Enter your organization's address in the agent. Sign in on that installation and confirm the pairing code in its Computers page, not here.", "First run — alpha.9 source"],
+      ["Member: pair the computer", "Enter your organization's address in the agent. Sign in on that installation and confirm the pairing code in its Computers page, not here."],
       ["Administrator: release the device", "Check the pending device details in Computers, then release it. For alpha.9 native use, device release alone does not turn on native use or grant a certificate.", "Native grant requirements"],
       ["Member and administrator: recover access", "If the session expired, pair again. If the computer was lost or replaced, revoke the old device and pair the replacement. A device with a new key requires administrator release. Use your identity provider for account recovery.", "Agent session and device recovery — alpha.9 source", "Windows pilot tracking"]
     ],

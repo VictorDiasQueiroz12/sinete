@@ -1,6 +1,39 @@
 {
   "labels": ["Zum Inhalt", "Dokumentation", "Anleitungen", "Auf dieser Seite", "Sprache", "Nächste Anleitung", "(Englisch)", "Versionsstatus"],
   "roles": ["Betreiber", "Administrator", "Mitglied", "Auditor"],
+  "search": ["Anleitungen filtern", "Keine passende Anleitung gefunden."],
+  "table": ["Verzeichnis oder Secret", "Erforderliche Schlüssel und Dateien"],
+  "procedures": {
+    "compose": [
+      ["Host vorbereiten", "Entpacken Sie den Alpha.8-Quellcode und arbeiten Sie aus seinem Stammverzeichnis. Nutzen Sie Docker Compose 2.24.4+, PostgreSQL 18 mit verifiziertem TLS, einen vertrauenswürdigen HTTPS-Namen und einen OIDC-Anbieter."],
+      ["Dateien und Zertifikate bereitstellen", "Halten Sie private Schlüssel außerhalb des Quellcodes und nur für den jeweiligen Dienst lesbar. Die Server brauchen serverAuth und DNS-SANs console bzw. vault. Die Clients brauchen clientAuth und SANs sinete-custody-gateway bzw. sinete-custody-console von der CA des Tresors. Legen Sie console/releases/ auch ohne Inhalt an."],
+      ["Eingaben und Datenbankrollen setzen", "Setzen Sie SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (absolut), SINETE_CUSTODY_IMAGE (Digest), SINETE_CUSTODY_KEK_ID (stabile UUID), SINETE_CUSTODY_BIND und SINETE_GATEWAY_CONFIG_DIR (absoluter Pfad zu deploy/custody-gateway). Sichern Sie 32-Byte-Schlüssel und UUID. Geben Sie den getrennten Laufzeitkonten CONNECT und die jeweiligen NOLOGIN-Rollen sinete_console, sinete_vault oder sinete_edge. Nur das Migrationskonto besitzt das Schema. Konfigurieren Sie OIDC vor der Aktivierung."],
+      ["Konfiguration prüfen und migrieren", "Prüfen Sie die Konfiguration und migrieren Sie mit dem Schema-Eigentümer, bevor die Dienste starten."],
+      ["SSO aktivieren", "Ersetzen Sie den Beispieloperator. Die erste Aktivierung erwartet Revision 0; sonst gilt die Revision aus policy-status. Stoppen Sie bei einem Prüffehler."],
+      ["Dienste prüfen und starten", "Führen Sie die schreibgeschützte Diagnose aus und starten Sie die Dienste. Prüfen Sie die erste Administratoranmeldung an der HTTPS-Adresse. Veröffentlichen Sie Console- und Vault-Ports nicht separat."]
+    ],
+    "helm": [
+      ["Cluster und Datenbank vorbereiten", "Verwenden Sie Alpha.8, Kubernetes 1.29+, NetworkPolicies, einen TCP-Load-Balancer auf 443 ohne TLS-Terminierung, DNS zum Gateway und PostgreSQL 18 mit verifiziertem TLS."],
+      ["Secrets anlegen", "Legen Sie die Secrets in den nutzenden Namespaces an. Nutzen Sie getrennte Schlüssel und einen stabilen 32-Byte-Schlüssel. oidcCa, oidcClientSecret und postgresCa sind optional. Beispiel-SANs: sinete-custody-console.custody.svc.cluster.local und sinete-custody-vault.custody.svc.cluster.local. Verwenden Sie die Client-SANs und clientAuth aus dem Compose-Abschnitt."],
+      ["my-values.yaml vorbereiten", "Starten Sie mit deploy/helm/sinete-custody/ci/values.yaml. Ersetzen Sie die Beispiele und setzen Sie image.reference auf den Digest, publicHost, vault.kekId, Secrets und enge PostgreSQL/OIDC-Ziele. Trennen Sie Schema-Eigentümer und Laufzeitkonten."],
+      ["Migration installieren", "Warten Sie auf den erfolgreichen Abschluss des Migrationsjobs."],
+      ["Richtlinie installieren", "Ersetzen Sie den Beispieloperator und verwenden Sie die aktuelle Revision. Nur die erste Aktivierung erwartet 0. Warten Sie auf den Erfolg des Jobs."],
+      ["Laufzeit installieren", "Verwenden Sie dasselbe Chart, Image und dieselben Werte. Die Laufzeit aktiviert keine Richtlinie."],
+      ["Bereitstellung prüfen", "Testen Sie über HTTPS die erlaubte Anmeldung, die Ablehnung nicht zugelassener Konten und die erneute Administratorauthentifizierung. Prüfen Sie die aktive Revision unter /admin/sso."]
+    ],
+    "oidc": [
+      ["Client registrieren", "Verwenden Sie Authorization Code mit PKCE S256, den exakten HTTPS-Rückruf /auth/oidc/callback am eigenen Host und RS256-Token. Discovery, Token und JWKS verwenden den Ursprung des HTTPS-Issuers. Behalten Sie TLS-Prüfung und die geforderte Sicherheitsstufe bei."],
+      ["Zutritt, Rollen und MFA konfigurieren", "Ersetzen Sie die Beispiele. Compose nutzt console/oidc.toml im Zustandsverzeichnis; Helm den Schlüssel oidc.toml in secrets.oidcPolicy. Der Tresor liest die Richtlinie. Nutzen Sie signierte Listen für Zutritt und Rollen; accepted_acr muss verifiziertes MFA bedeuten. Vertrauliche Client-Secrets bleiben in geschützten Dateien."]
+    ],
+    "certificate": [
+      ["Lokales Einweglabor starten", "Verwenden Sie auf einem Entwicklungsrechner Alpha.8, Docker Compose, Bash, Python 3.9+, OpenSSL und GitHub CLI. Nutzen Sie nur Loopback und Wegwerfsecrets. Übernehmen Sie keine Laborkonfiguration in den Betrieb."],
+      ["Fiktives A1 importieren und freigeben", "Melden Sie sich im Labor unter https://console.localhost:7443 als sinete-admin an. Importieren Sie nur ein fiktives PFX oder P12 mit Testpasswort aus dem Inventar, geben Sie den Eintrag frei und prüfen Sie den Verlauf."]
+    ],
+    "preview": [["Windows-Vorschau Alpha.8 öffnen", "Prüfen und entpacken Sie das ganze ZIP. Erlaubt Ihre Richtlinie das unsignierte Paket, öffnen Sie Sinete Preview - Real.cmd für die Kopplung. Sinete Preview - Demo.cmd ist fiktiv. Umgehen Sie keine Sicherheitskontrollen. Das ZIP installiert keinen nativen Anbieter."]],
+    "recovery": [["Altes Gerät widerrufen", "Widerrufen Sie das verlorene oder ausgemusterte Gerät in Ihrer Installation. Koppeln Sie den Ersatz und lassen Sie ihn vom Administrator prüfen und freigeben. Die Richtlinie bestimmt weiterhin den Zertifikatszugriff."]],
+    "verify": [["Mit einem Lesekonto prüfen", "Verwenden Sie das CLI derselben Version, die geschützte Verbindungsdatei des Lesekontos und die vertrauenswürdige PostgreSQL-CA. Ein Fehler bedeutet, dass die Verifizierung fehlgeschlagen ist."]],
+    "download": [["Datei mit der Prüfsumme vergleichen", "Der erste Befehl zeigt unter Windows die Prüfsumme zum Dateinamen an. Der zweite prüft auf Systemen mit sha256sum die Dateien neben SHA256SUMS. Der letzte prüft die Herkunft des Windows-ZIP; passen Sie den Namen für andere Dateien an."], ["Veröffentlichte Prüfsummen für Alpha.8 anzeigen", "Bei einer Abweichung von SHA256SUMS verwenden Sie die Datei nicht."]]
+  },
   "status": "Alpha.8 ist eine veröffentlichte Vorabversion. Der native Ablauf von Alpha.9 steht im Quellcode; es gibt weder eine öffentliche MSI-Datei noch einen qualifizierten Windows-Piloten.",
   "pages": {
     "start": [
@@ -11,24 +44,24 @@
     ],
     "hosting": [
       ["Hosting und Bereitstellung", "Betreiben Sie Custody auf Infrastruktur Ihrer Organisation. Verwenden Sie Bereitstellungsdateien, Image und Migrationen derselben Version."],
-      ["Docker Compose", "Bereiten Sie einen vertrauenswürdigen HTTPS-Host, PostgreSQL, den Schutzschlüssel und einen OIDC-Anbieter vor. Folgen Sie der Anleitung für Migrationen, Richtlinienaktivierung und die erste Administratoranmeldung.", "Compose auf einem VPS — Alpha.8"],
-      ["Kubernetes und Helm", "Bereiten Sie Cluster, Datenbank und Secrets vor. Wenden Sie die Migrationen und die SSO-Richtlinie an, bevor Sie die Bereitstellung prüfen.", "Helm-Installation — Alpha.8"],
+      ["Docker Compose", "Bereiten Sie einen vertrauenswürdigen HTTPS-Host, PostgreSQL, den Schutzschlüssel und einen OIDC-Anbieter vor. Folgen Sie der Anleitung für Migrationen, Richtlinienaktivierung und die erste Administratoranmeldung.", "Alpha.8-Quellcode herunterladen", "Arbeitsanmeldung einrichten"],
+      ["Kubernetes und Helm", "Bereiten Sie Cluster, Datenbank und Secrets vor. Wenden Sie die Migrationen und die SSO-Richtlinie an, bevor Sie die Bereitstellung prüfen.", "Alpha.8-Quellcode herunterladen", "Arbeitsanmeldung einrichten"],
       ["Verwaltetes Hosting", "Es gibt kein öffentliches verwaltetes Angebot. Die Vorschläge der Roadmap sind keine Anleitung für eine aktuelle Version.", "Roadmap"]
     ],
     "access": [
       ["SSO und Rollen", "Melden Sie sich mit Ihrer beruflichen Identität bei der Installation Ihrer Organisation an. Diese öffentliche Website authentifiziert niemanden."],
-      ["Betreiber: Identitätsanbieter einrichten", "Richten Sie OIDC ein und trennen Sie den Zutritt von Administrator- und Auditorrollen. Aktivieren Sie die Richtlinie und prüfen Sie die Anmeldung mit der vorgeschriebenen Sicherheitsstufe.", "OIDC einrichten — Alpha.8"],
+      ["Betreiber: Identitätsanbieter einrichten", "Richten Sie OIDC ein und trennen Sie den Zutritt von Administrator- und Auditorrollen. Aktivieren Sie die Richtlinie und prüfen Sie die Anmeldung mit der vorgeschriebenen Sicherheitsstufe.", "OIDC-Beispiel anzeigen"],
       ["Mitglied, Administrator und Auditor", "Öffnen Sie die bereitgestellte HTTPS-Adresse. Administratoren verwalten Bestand und Rechte; Auditoren prüfen den für sie sichtbaren Verlauf. Eine Anmeldung gibt weder ein Gerät noch ein Zertifikat frei.", "Zertifikatsanleitung", "Anleitung zur Kopplung"]
     ],
     "certificates": [
       ["A1-Bestand und Berechtigungen", "Importieren Sie Zertifikate in der Konsole Ihrer Organisation und geben Sie sie dort frei. Senden Sie keine echten Zertifikate oder Passwörter an diese Website."],
-      ["Administrator: erstes A1-Zertifikat importieren", "Nutzen Sie ein fiktives A1-Zertifikat im lokalen Labor. Öffnen Sie den Upload aus der Konsole und geben Sie den ausstehenden Eintrag frei. Die Gerätefreigabe ist ein eigener Schritt.", "SSO-Labor — Alpha.8", "Import und Verlauf — Alpha.8"],
+      ["Administrator: erstes A1-Zertifikat importieren", "Nutzen Sie ein fiktives A1-Zertifikat im lokalen Labor. Öffnen Sie den Upload aus der Konsole und geben Sie den ausstehenden Eintrag frei. Die Gerätefreigabe ist ein eigener Schritt.", "Labor starten", "Zertifikat importieren und freigeben", "Alpha.8-Quellcode herunterladen"],
       ["Nativer Zugriff: vier getrennte Entscheidungen", "Im Alpha.9-Quellcode bestätigt das Mitglied die Kopplung. Ein Administrator gibt das Gerät frei, aktiviert die native Nutzung für die Organisation und erteilt die Zertifikatsberechtigung. Portalregeln gewähren keinen nativen Zugriff.", "Native Nutzung und Berechtigungen — Alpha.9", "Kopplung und Freigabe"]
     ],
     "pairing": [
       ["Windows-Gerät koppeln und freigeben", "Verwenden Sie einen Agenten passend zur Installation. Das Alpha.8-ZIP ist eine Vorschau, nicht das native MSI aus dem Alpha.9-Quellcode."],
       ["Mitglied: Agenten installieren oder öffnen", "Prüfen Sie den Download und beachten Sie die Windows-Sicherheitsrichtlinie der Organisation. Ein Administrator installiert ein passendes natives MSI erst, wenn es verfügbar und qualifiziert ist.", "Herunterladen und prüfen", "Erster Start — Alpha.8"],
-      ["Mitglied: Kopplung bestätigen", "Geben Sie im Agenten die Adresse der Organisation ein. Melden Sie sich dort an und bestätigen Sie den Code auf der Geräteseite, nicht auf dieser Website.", "Erster Start — Alpha.9-Quellcode"],
+      ["Mitglied: Kopplung bestätigen", "Geben Sie im Agenten die Adresse der Organisation ein. Melden Sie sich dort an und bestätigen Sie den Code auf der Geräteseite, nicht auf dieser Website."],
       ["Administrator: Gerät freigeben", "Prüfen Sie das ausstehende Gerät und geben Sie es frei. In Alpha.9 aktiviert die Freigabe keine native Nutzung und gewährt kein Zertifikat.", "Voraussetzungen für nativen Zugriff"],
       ["Mitglied und Administrator: Zugriff wiederherstellen", "Koppeln Sie nach Sitzungsablauf erneut. Widerrufen Sie bei Verlust oder Austausch das alte Gerät und koppeln Sie das neue. Ein neuer Geräteschlüssel erfordert eine Freigabe. Zur Kontowiederherstellung wenden Sie sich an den Identitätsanbieter.", "Gerätewiederherstellung — Alpha.9-Quellcode", "Windows-Pilot"]
     ],

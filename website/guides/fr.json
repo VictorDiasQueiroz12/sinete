@@ -1,6 +1,39 @@
 {
   "labels": ["Aller au contenu", "Documentation", "Guides", "Sur cette page", "Langue", "Guide suivant", "(en anglais)", "État de la version"],
   "roles": ["Opérateur", "Administrateur", "Membre", "Auditeur"],
+  "search": ["Filtrer les guides", "Aucun guide trouvé."],
+  "table": ["Répertoire ou Secret", "Clés et fichiers nécessaires"],
+  "procedures": {
+    "compose": [
+      ["Préparer l’hôte", "Extrayez le code alpha.8 et travaillez à sa racine. Utilisez Docker Compose 2.24.4+, PostgreSQL 18 avec TLS vérifié, un nom HTTPS de confiance et un fournisseur OIDC."],
+      ["Préparer les fichiers et l’identité TLS", "Gardez les clés hors du dépôt, lisibles par le service concerné seulement. Les certificats serveur ont serverAuth et des SAN DNS console et vault. Les clients exigent clientAuth et les SAN sinete-custody-gateway et sinete-custody-console, émis par l’autorité dédiée reconnue par le coffre. Créez console/releases/ même vide."],
+      ["Configurer les entrées et les rôles PostgreSQL", "Définissez SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (chemin absolu), SINETE_CUSTODY_IMAGE (digest), SINETE_CUSTODY_KEK_ID (UUID stable), SINETE_CUSTODY_BIND et SINETE_GATEWAY_CONFIG_DIR (chemin absolu de deploy/custody-gateway). Sauvegardez la clé de 32 octets et son UUID. Séparez les comptes d’exécution avec CONNECT et les rôles NOLOGIN sinete_console, sinete_vault et sinete_edge concernés. Seul le compte de migration possède le schéma. Configurez OIDC avant l’activation."],
+      ["Vérifier et migrer", "Validez la configuration et lancez la migration avec le propriétaire du schéma avant le démarrage des services."],
+      ["Activer la politique SSO", "Remplacez l’opérateur d’exemple. La première activation attend la révision 0 ; sinon utilisez la révision de policy-status. Arrêtez si la vérification échoue."],
+      ["Vérifier et démarrer", "Lancez le diagnostic en lecture seule, démarrez les services et testez la première connexion administrateur à l’adresse HTTPS. N’exposez pas les ports de la console ou du coffre séparément."]
+    ],
+    "helm": [
+      ["Préparer le cluster", "Depuis la racine alpha.8, prévoyez Kubernetes 1.29+, des NetworkPolicies, un répartiteur TCP sur 443 sans terminaison TLS, le DNS vers la passerelle et PostgreSQL 18 avec TLS vérifié."],
+      ["Créer les Secrets", "Créez-les dans l’espace de noms qui les utilise, avec des clés distinctes et une clé stable de 32 octets. oidcCa, oidcClientSecret et postgresCa sont optionnels. Pour les noms d’exemple, les SAN serveur sont sinete-custody-console.custody.svc.cluster.local et sinete-custody-vault.custody.svc.cluster.local. Utilisez les SAN clients et clientAuth du guide Compose."],
+      ["Préparer my-values.yaml", "Partez de deploy/helm/sinete-custody/ci/values.yaml et remplacez les exemples. Renseignez le digest dans image.reference, publicHost, vault.kekId, les Secrets et les destinations PostgreSQL/OIDC limitées. Séparez les comptes du propriétaire et des services."],
+      ["Installer l’étape de migration", "Attendez la réussite du Job de migration avant de poursuivre."],
+      ["Installer l’étape de politique", "Remplacez l’opérateur et utilisez la révision courante. Seule la première activation attend 0. Attendez la réussite du Job."],
+      ["Installer l’étape d’exécution", "Utilisez le même chart, la même image et les mêmes valeurs. Cette étape n’active pas la politique."],
+      ["Vérifier le déploiement", "Testez sur l’URL HTTPS la connexion admise, le refus d’un compte non admis et la réauthentification administrateur. Vérifiez la révision active sur /admin/sso."]
+    ],
+    "oidc": [
+      ["Enregistrer le client", "Utilisez Authorization Code avec PKCE S256, le rappel HTTPS exact /auth/oidc/callback sur votre hôte et des jetons RS256. Découverte, jeton et JWKS doivent partager l’origine de l’émetteur HTTPS. Gardez la vérification TLS et le niveau d’assurance requis."],
+      ["Configurer admission, rôles et MFA", "Remplacez les exemples. En Compose, utilisez console/oidc.toml dans le répertoire d’état ; en Helm, la clé oidc.toml de secrets.oidcPolicy. Le coffre lit la politique. Utilisez des listes signées et réservez accepted_acr au MFA vérifié. Stockez tout secret OIDC dans un fichier protégé."]
+    ],
+    "certificate": [
+      ["Démarrer le laboratoire local jetable", "Sur un poste de développement, utilisez alpha.8, Docker Compose, Bash, Python 3.9+, OpenSSL et GitHub CLI. Limitez le laboratoire à la boucle locale avec des secrets jetables. Ne réutilisez pas sa configuration en production."],
+      ["Importer et valider un A1 fictif", "Connectez-vous à https://console.localhost:7443 avec sinete-admin. Depuis l’inventaire, importez uniquement un PFX ou P12 fictif et son mot de passe de test. Validez l’entrée en attente et consultez l’historique."]
+    ],
+    "preview": [["Ouvrir la préversion Windows alpha.8", "Vérifiez et extrayez l’intégralité du ZIP. Si votre politique autorise le logiciel non signé, ouvrez Sinete Preview - Real.cmd pour l’association ; Sinete Preview - Demo.cmd est fictif. Ne contournez pas les protections. Le ZIP n’installe pas le fournisseur natif."]],
+    "recovery": [["Révoquer l’ancien poste", "Révoquez le poste perdu ou retiré dans votre installation. Associez le nouveau et demandez à l’administrateur de le vérifier et de le valider. L’usage du certificat reste soumis à la politique."]],
+    "verify": [["Vérifier avec un accès en lecture", "Utilisez le CLI de la même version, le fichier de connexion protégé du compte lecteur et l’autorité PostgreSQL de confiance. Une erreur signifie que la vérification a échoué."]],
+    "download": [["Comparer le fichier à son empreinte", "La première commande affiche le SHA-256 sous Windows ; comparez-le au nom correspondant. La deuxième vérifie les fichiers présents à côté de SHA256SUMS avec sha256sum. La dernière vérifie la provenance du ZIP Windows ; adaptez le nom pour un autre fichier."], ["Afficher les empreintes publiées pour alpha.8", "N’utilisez pas un fichier dont l’empreinte diffère de SHA256SUMS."]]
+  },
   "status": "Alpha.8 est une préversion publiée. Le parcours natif d’alpha.9 est décrit dans le code source ; aucun MSI public ni pilote Windows qualifié n’est disponible.",
   "pages": {
     "start": [
@@ -11,24 +44,24 @@
     ],
     "hosting": [
       ["Hébergement et déploiement", "Déployez Custody sur une infrastructure maîtrisée par votre organisation. Alignez les fichiers de déploiement, l’image et les migrations sur la version choisie."],
-      ["Docker Compose", "Préparez une adresse HTTPS de confiance, PostgreSQL, la clé de protection et un fournisseur OIDC. Suivez le guide pour migrer, activer la politique et vérifier la première connexion administrateur.", "Compose sur un VPS — alpha.8"],
-      ["Kubernetes et Helm", "Préparez le cluster, la base et les secrets. Appliquez les migrations et la politique SSO avant de vérifier le déploiement.", "Installation Helm — alpha.8"],
+      ["Docker Compose", "Préparez une adresse HTTPS de confiance, PostgreSQL, la clé de protection et un fournisseur OIDC. Suivez les étapes pour migrer, activer la politique et vérifier la première connexion administrateur.", "Télécharger le code alpha.8", "Configurer la connexion professionnelle"],
+      ["Kubernetes et Helm", "Préparez le cluster, la base et les secrets. Appliquez les migrations et la politique SSO avant de vérifier le déploiement.", "Télécharger le code alpha.8", "Configurer la connexion professionnelle"],
       ["Hébergement géré", "Aucune offre gérée n’est publiquement disponible. Les propositions de la feuille de route ne sont pas les instructions d’une version actuelle.", "Feuille de route d’adoption"]
     ],
     "access": [
       ["SSO et rôles", "Connectez-vous à l’installation de votre organisation avec votre identité professionnelle. Ce site public ne vous authentifie pas."],
-      ["Opérateur : configurer le fournisseur", "Configurez OIDC en distinguant l’admission des rôles administrateur et auditeur. Activez la politique, puis vérifiez la connexion au niveau d’assurance requis.", "Configurer OIDC — alpha.8"],
+      ["Opérateur : configurer le fournisseur", "Configurez OIDC en distinguant l’admission des rôles administrateur et auditeur. Activez la politique, puis vérifiez la connexion au niveau d’assurance requis.", "Voir l’exemple OIDC"],
       ["Membre, administrateur et auditeur", "Ouvrez l’adresse HTTPS fournie. L’administrateur gère l’inventaire et les accès ; l’auditeur consulte l’historique autorisé. La connexion ne valide pas un poste et ne donne aucun droit sur un certificat.", "Guide des certificats", "Guide d’association"]
     ],
     "certificates": [
       ["Inventaire A1 et autorisations", "Importez et validez les certificats dans la console de votre organisation. N’envoyez ni certificat réel ni mot de passe à ce site public."],
-      ["Administrateur : importer un premier A1", "Utilisez un A1 fictif dans le laboratoire local. Ouvrez la page d’importation depuis la console et validez l’élément en attente. Cela ne valide pas le poste.", "Laboratoire SSO — alpha.8", "Importation et historique — alpha.8"],
+      ["Administrateur : importer un premier A1", "Utilisez un A1 fictif dans le laboratoire local. Ouvrez la page d’importation depuis la console et validez l’élément en attente. Cela ne valide pas le poste.", "Démarrer le laboratoire", "Importer et valider le certificat", "Télécharger le code alpha.8"],
       ["Accès natif : quatre décisions distinctes", "Dans le code alpha.9, le membre confirme l’association. L’administrateur valide le poste, active l’usage natif pour l’organisation et publie une autorisation pour le certificat. Les règles de portail n’ouvrent pas l’accès natif.", "Activation et droits natifs — code alpha.9", "Association et validation du poste"]
     ],
     "pairing": [
       ["Associer et valider un poste Windows", "Utilisez un agent compatible avec votre installation. Le ZIP alpha.8 est une préversion, pas le MSI natif du code alpha.9."],
       ["Membre : installer ou ouvrir l’agent", "Vérifiez le téléchargement et respectez la politique Windows de l’organisation. Pour l’usage natif, un administrateur installe le MSI correspondant seulement s’il est disponible et qualifié.", "Télécharger et vérifier", "Premier démarrage — alpha.8"],
-      ["Membre : confirmer l’association", "Saisissez l’adresse de l’organisation dans l’agent. Connectez-vous à cette installation et confirmez le code sur la page des ordinateurs, jamais sur ce site.", "Premier démarrage — code alpha.9"],
+      ["Membre : confirmer l’association", "Saisissez l’adresse de l’organisation dans l’agent. Connectez-vous à cette installation et confirmez le code sur la page des ordinateurs, jamais sur ce site."],
       ["Administrateur : valider le poste", "Contrôlez les informations du poste en attente et validez-le. Dans alpha.9, cela n’active pas l’usage natif et ne donne pas accès à un certificat.", "Conditions d’accès natif"],
       ["Membre et administrateur : rétablir l’accès", "Réassociez le poste si la session a expiré. En cas de perte ou de remplacement, révoquez l’ancien poste et associez le nouveau. Une nouvelle clé de poste exige une validation. Pour le compte, passez par le fournisseur d’identité.", "Récupération du poste — code alpha.9", "Pilote Windows"]
     ],

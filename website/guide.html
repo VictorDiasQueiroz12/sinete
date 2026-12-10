@@ -23,17 +23,32 @@
       </div>
       <div class="mast-actions">
         <details class="guide-language">
-          <summary>$language</summary>
-          <ul>$languages</ul>
+          <summary>
+            <span class="locale-icon"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#globe"/></svg></span>
+            <span class="locale-caption"><small>$language</small><strong>$language_name</strong></span>
+            <svg class="icon locale-arrow" aria-hidden="true"><use href="${base}icons.svg#chevron"/></svg>
+          </summary>
+          <div class="locale-panel">
+            <p>$language</p>
+            <ul role="list">$languages</ul>
+          </div>
         </details>
       </div>
     </div>
   </header>
   <div class="frame guide-layout">
     <aside class="guide-sidebar">
+      <p class="guide-heading"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#book"/></svg>$docs</p>
       <details class="guide-menu" open>
         <summary>$guides</summary>
-        <nav aria-label="$guides"><ul>$guides_list</ul></nav>
+        <div class="guide-filter" hidden>
+          <label for="guide-filter" class="sr-only">$filter</label>
+          <svg class="icon" aria-hidden="true"><use href="${base}icons.svg#search"/></svg>
+          <input id="guide-filter" type="search" autocomplete="off" aria-controls="guide-list" placeholder="$filter">
+        </div>
+        <nav aria-label="$guides"><ul id="guide-list">$guides_list</ul></nav>
+        <p class="no-guides" role="status"></p>
+        <span id="no-guide-matches" hidden>$no_matches</span>
         <a class="guide-repo" href="https://github.com/ryro-hq/sinete"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#github"/></svg>ryro-hq / sinete</a>
       </details>
     </aside>
@@ -59,7 +74,7 @@
       </div>
       <div class="guide-footer-links">
         <a href="$home">$docs</a>
-        <a href="https://github.com/ryro-hq/sinete">GitHub</a>
+        <a href="https://github.com/ryro-hq/sinete"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#github"/></svg>GitHub</a>
       </div>
     </div>
   </footer>

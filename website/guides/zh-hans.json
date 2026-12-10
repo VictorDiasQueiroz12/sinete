@@ -1,6 +1,39 @@
 {
   "labels": ["跳转到正文", "文档", "指南", "本页内容", "语言", "下一篇指南", "（英文）", "版本状态"],
   "roles": ["运维人员", "管理员", "成员", "审计员"],
+  "search": ["筛选指南", "没有找到匹配的指南。"],
+  "table": ["目录或 Secret", "所需的键和文件"],
+  "procedures": {
+    "compose": [
+      ["准备主机", "解压 alpha.8 源代码并在根目录运行命令。使用 Docker Compose 2.24.4 或更新版本、启用 TLS 验证的 PostgreSQL 18、可信的公共 HTTPS 主机名和 OIDC 提供商。"],
+      ["准备状态目录和证书", "将私钥保存在源代码目录外，仅允许对应服务读取。服务器证书需具备 serverAuth，DNS SAN 分别为 console 和 vault。网关和控制台的客户端证书需具备 clientAuth，SAN 分别为 sinete-custody-gateway 和 sinete-custody-console，并由保险库信任的专用 CA 签发。即使为空，也要创建 console/releases/。"],
+      ["设置参数和数据库角色", "设置 SINETE_CUSTODY_HOST、SINETE_CUSTODY_STATE（绝对路径）、SINETE_CUSTODY_IMAGE（镜像摘要）、SINETE_CUSTODY_KEK_ID（固定 UUID）、SINETE_CUSTODY_BIND 和 SINETE_GATEWAY_CONFIG_DIR（deploy/custody-gateway 的绝对路径）。安全备份 32 字节密钥和 UUID。各运行账户应拥有 CONNECT 和对应的 NOLOGIN 角色 sinete_console、sinete_vault 或 sinete_edge；仅迁移账户拥有数据库架构。激活前先配置 OIDC。"],
+      ["检查配置并迁移", "验证生成的配置后，以架构所有者身份迁移，再启动运行服务。"],
+      ["启用 SSO", "替换示例操作者。首次激活的预期修订号为 0；已有安装使用 policy-status 返回的修订号。检查失败时停止。"],
+      ["检查并启动服务", "运行只读诊断，再启动服务并通过 HTTPS 验证管理员首次登录。不要单独公开控制台或保险库端口。"]
+    ],
+    "helm": [
+      ["准备集群", "使用 alpha.8 源代码、Kubernetes 1.29 或更新版本、NetworkPolicies、转发 443 端口且不终止 TLS 的 TCP 负载均衡器、指向网关的 DNS 和启用 TLS 验证的 PostgreSQL 18。"],
+      ["创建 Secret", "在使用它们的命名空间中创建 Secret，使用独立密钥和固定的 32 字节密钥。oidcCa、oidcClientSecret 和 postgresCa 可选。示例服务器 SAN 为 sinete-custody-console.custody.svc.cluster.local 和 sinete-custody-vault.custody.svc.cluster.local；客户端 SAN 和 clientAuth 与 Compose 相同。"],
+      ["准备 my-values.yaml", "以 deploy/helm/sinete-custody/ci/values.yaml 为起点并替换示例。设置 image.reference 镜像摘要、publicHost、vault.kekId 和 Secret 名称，限制 PostgreSQL 与 OIDC 目标。数据库架构所有者和运行账户应分开。"],
+      ["安装迁移阶段", "等待迁移 Job 成功后再继续。"],
+      ["安装策略阶段", "替换操作者并使用当前修订号；只有首次激活使用 0。等待 Job 成功。"],
+      ["安装运行阶段", "使用相同的 Chart、镜像和配置值。运行阶段不会激活策略。"],
+      ["验证部署", "通过公共 HTTPS 验证正常登录、拒绝未获准账户和管理员重新认证。在 /admin/sso 检查活动修订号。"]
+    ],
+    "oidc": [
+      ["注册客户端", "使用 Authorization Code、PKCE S256、主机上准确的 HTTPS 回调路径 /auth/oidc/callback 和 RS256 ID 令牌。发现、令牌和 JWKS 端点须与 HTTPS 发行方同源。保留 TLS 验证和要求的认证强度。"],
+      ["设置准入、角色和 MFA", "替换示例。Compose 使用状态目录的 console/oidc.toml；Helm 使用 secrets.oidcPolicy 的 oidc.toml 键。策略由保险库读取。准入和角色使用已签名的列表；accepted_acr 仅匹配已验证的 MFA。机密客户端密钥应保存在受保护的文件中。"]
+    ],
+    "certificate": [
+      ["启动一次性本地实验环境", "使用 alpha.8 源代码、Docker Compose、Bash、Python 3.9+、OpenSSL 和 GitHub CLI。实验只限回环地址，使用一次性密钥。不要将实验配置用于真实部署。"],
+      ["导入并批准虚构的 A1 证书", "在 https://console.localhost:7443 以 sinete-admin 登录。从库存打开导入页面，只使用虚构的 PFX 或 P12 和测试密码。批准待处理条目并查看历史。"]
+    ],
+    "preview": [["运行 alpha.8 Windows 预览版", "验证并解压完整 ZIP。若组织策略允许未签名软件，运行 Sinete Preview - Real.cmd 配对；Sinete Preview - Demo.cmd 使用虚构数据。不要绕过安全控制。ZIP 不会安装原生证书提供程序。"]],
+    "recovery": [["撤销旧设备", "在组织部署中撤销丢失或停用的电脑。配对替代设备并请管理员检查和批准。证书访问仍受策略约束。"]],
+    "verify": [["使用只读账户验证", "使用同一版本的 CLI、受到保护的只读连接文件和可信的 PostgreSQL CA。出现错误表示验证失败。"]],
+    "download": [["将文件与发布哈希核对", "第一条命令在 Windows 中显示哈希，请按文件名核对。第二条在支持 sha256sum 的系统上验证 SHA256SUMS 同目录中存在的文件。最后一条验证 Windows ZIP 的来源，验证其他文件时替换文件名。"], ["查看 alpha.8 已发布的哈希", "如果哈希与 SHA256SUMS 不符，不要使用下载的文件。"]]
+  },
   "status": "alpha.8 是已发布的预发布版本。alpha.9 原生流程仅见于源代码，尚无公开的 MSI，也没有通过验证的 Windows 试点。",
   "pages": {
     "start": [
@@ -11,24 +44,24 @@
     ],
     "hosting": [
       ["托管与部署", "在组织控制的基础设施上部署 Custody。部署文件、运行镜像和迁移步骤应与所选版本一致。"],
-      ["Docker Compose", "准备受信任的 HTTPS 主机名、PostgreSQL、密钥保护用的封装密钥及 OIDC 提供商。按照指南执行迁移、启用策略并验证管理员首次登录。", "在 VPS 上使用 Compose — alpha.8"],
-      ["Kubernetes 与 Helm", "准备集群、数据库和部署机密。应用迁移和 SSO 策略后检查部署结果。", "Helm 安装 — alpha.8"],
+      ["Docker Compose", "准备受信任的 HTTPS 主机名、PostgreSQL、密钥保护用的封装密钥及 OIDC 提供商。按照步骤执行迁移、启用策略并验证管理员首次登录。", "下载 alpha.8 源代码", "配置工作账户登录"],
+      ["Kubernetes 与 Helm", "准备集群、数据库和部署机密。应用迁移和 SSO 策略后检查部署结果。", "下载 alpha.8 源代码", "配置工作账户登录"],
       ["托管服务", "目前没有公开可用的托管服务。路线图中的提案不是当前版本的部署说明。", "采用路线图"]
     ],
     "access": [
       ["单点登录与角色", "使用工作身份登录组织部署的 Sinete。此公共网站不进行身份验证。"],
-      ["运维人员：配置身份提供商", "配置 OIDC，将准入规则与管理员、审计员角色分开。启用策略并按要求的认证强度验证登录。", "配置 OIDC — alpha.8"],
+      ["运维人员：配置身份提供商", "配置 OIDC，将准入规则与管理员、审计员角色分开。启用策略并按要求的认证强度验证登录。", "查看 OIDC 示例"],
       ["成员、管理员和审计员", "打开管理员提供的 HTTPS 地址。管理员管理库存及权限，审计员查看权限范围内的历史记录。成员登录不会批准设备或授予证书访问权。", "证书指南", "配对指南"]
     ],
     "certificates": [
       ["A1 证书库存与授权", "在组织的控制台中导入并批准证书。请勿将真实证书或密码发送到此公共网站。"],
-      ["管理员：导入首个 A1 证书", "在本地实验环境中使用虚构的 A1 证书。从控制台打开导入页面，并批准待处理的证书条目。证书批准与设备批准不同。", "本地 SSO 实验环境 — alpha.8", "导入与历史记录 — alpha.8"],
+      ["管理员：导入首个 A1 证书", "在本地实验环境中使用虚构的 A1 证书。从控制台打开导入页面，并批准待处理的证书条目。证书批准与设备批准不同。", "启动本地实验", "导入并批准证书", "下载 alpha.8 源代码"],
       ["原生访问的四项独立决定", "在 alpha.9 源代码描述的流程中，成员确认配对；管理员批准设备、为组织启用原生使用，并发布该证书的授权。旧门户规则不授予原生权限。", "原生开关与授权 — alpha.9 源代码", "配对与设备批准"]
     ],
     "pairing": [
       ["配对并批准 Windows 电脑", "使用与组织部署版本匹配的代理。alpha.8 的 Windows ZIP 是预览版，并非 alpha.9 源代码所述的原生 MSI。"],
       ["成员：安装或打开代理", "先验证下载并遵循组织的 Windows 安全策略。原生使用所需的 MSI 只有在可用并验证适用于该部署后才由管理员安装。", "下载与验证", "首次运行 — alpha.8"],
-      ["成员：确认配对", "在代理中输入组织的地址。登录该部署，在电脑管理页面确认配对码，不要在此网站输入。", "首次运行 — alpha.9 源代码"],
+      ["成员：确认配对", "在代理中输入组织的地址。登录该部署，在电脑管理页面确认配对码，不要在此网站输入。"],
       ["管理员：批准设备", "检查待处理的设备信息并批准设备。在 alpha.9 中，仅批准设备不会开启原生使用，也不会授予证书权限。", "原生授权条件"],
       ["成员和管理员：恢复访问", "会话过期后重新配对。电脑丢失或更换时撤销旧设备，再配对新设备。新设备密钥需要批准。账户恢复由身份提供商处理。", "设备与会话恢复 — alpha.9 源代码", "Windows 试点"]
     ],

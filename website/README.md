@@ -28,13 +28,28 @@ Open <http://127.0.0.1:8000/docs/>. The default entry uses the browser's
 preferred languages, not geolocation, and falls back to English. The
 language menu works without JavaScript; when storage is available, an
 explicit choice is remembered on this browser. Locale-specific URLs never
-redirect, so the same guide can be shared in a specific language.
+redirect, so the same guide can be shared in a specific language. The guide
+filter matches localized titles and headings on the page without submitting,
+sending or storing the query. Without JavaScript, it shows the complete guide
+list instead.
 
 Edit `guides/en.json` and the corresponding localized copy. `guide.py` owns
 the shared guide structure, section IDs, and release/source links. Update
 those links only after checking the published artifacts and their
-`SHA256SUMS`. Operational commands live in the release documentation;
-the guides explain what to do, which role owns it, and where to go next.
+`SHA256SUMS`. The guides show the release's deployment commands and
+configuration in the site. `reference-alpha8.json` is a generated snapshot
+of the relevant blocks in the published Git tree, not another place to edit
+commands. Regenerate it with `python3 website/reference.py` after fetching
+the tag locally. `checksums-alpha8.txt` is an exact copy of the release's
+published checksum file. Neither publishing nor viewing the guides needs a
+GitHub sign-in or a live connection to a Vault.
+
+The Japanese and Simplified Chinese guides use local subsets of
+[Noto CJK Sans 2.004][noto] (SIL Open Font License 1.1; the license ships with
+the fonts). If those translations add characters, regenerate the subsets
+with `python3 website/subset_fonts.py /path/to/otfs` using FontTools with WOFF2
+support and the JP/SC regular OpenType files under `Sans/SubsetOTF`. The normal site
+build uses the checked-in subsets and does not need FontTools.
 
 ## Review checklist
 
@@ -58,3 +73,4 @@ the guides explain what to do, which role owns it, and where to go next.
   organization address supplied by its administrator.
 
 [concept]: https://sinete-cofre-digital.workspace-mu-2880.chatgpt.site/
+[noto]: https://github.com/notofonts/noto-cjk/tree/523d033d6cb47f4a80c58a35753646f5c3608a78

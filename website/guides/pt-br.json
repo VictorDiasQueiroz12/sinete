@@ -1,6 +1,48 @@
 {
   "labels": ["Ir para o conteúdo", "Documentação", "Guias", "Nesta página", "Idioma", "Próximo guia", "(em inglês)", "Status da versão"],
   "roles": ["Operador", "Administrador", "Membro", "Auditor"],
+  "search": ["Filtrar guias", "Nenhum guia encontrado."],
+  "table": ["Diretório ou Secret", "Chaves e arquivos necessários"],
+  "procedures": {
+    "compose": [
+      ["Prepare o host", "Extraia o código-fonte da alpha.8 e execute os comandos a partir da raiz. Use Docker Compose 2.24.4 ou superior, PostgreSQL 18 com TLS verificado, um nome público HTTPS confiável e um provedor OIDC."],
+      ["Prepare o diretório de estado e a PKI", "Guarde os arquivos fora do código, com chaves privadas legíveis apenas pelo serviço correspondente. Os certificados de servidor precisam de serverAuth e SAN DNS console e vault. Os certificados cliente do gateway e do Console precisam de clientAuth, com SANs sinete-custody-gateway e sinete-custody-console, emitidos pela CA dedicada que o Cofre confia. Crie console/releases/ mesmo que fique vazio."],
+      ["Defina as entradas e os papéis no banco", "Defina SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (caminho absoluto), SINETE_CUSTODY_IMAGE (digest da versão), SINETE_CUSTODY_KEK_ID (UUID estável), SINETE_CUSTODY_BIND e SINETE_GATEWAY_CONFIG_DIR (caminho absoluto de deploy/custody-gateway). Guarde a chave de 32 bytes e o UUID em backup protegido. Separe os logins de execução, conceda CONNECT e o papel NOLOGIN correspondente (sinete_console, sinete_vault ou sinete_edge). Só o login de migração deve ser dono do esquema. Configure o OIDC antes de ativar a política."],
+      ["Valide a configuração e migre", "Valide a configuração renderizada e execute a migração com o proprietário do esquema antes de subir os serviços."],
+      ["Valide e ative o SSO", "Na primeira ativação, a revisão esperada é 0. Em uma instalação existente, use a revisão retornada por policy-status. Substitua o identificador de operador do exemplo e não continue se as verificações falharem."],
+      ["Verifique e inicialize os serviços", "Rode a checagem somente leitura do Console, depois suba os serviços. Abra o endereço HTTPS configurado e teste o primeiro login administrativo. Não publique portas separadas do Console ou Cofre."]
+    ],
+    "helm": [
+      ["Prepare a rede e o PostgreSQL", "Use a raiz do código da alpha.8. Prepare Kubernetes 1.29 ou superior com NetworkPolicies, um balanceador TCP para a porta 443 sem terminar TLS, DNS apontando para o gateway e PostgreSQL 18 com TLS verificado. Restrinja o tráfego de saída aos destinos necessários."],
+      ["Crie os Secrets", "Crie os Secrets no namespace que os consome. Use chaves distintas e uma chave de proteção estável de 32 bytes. oidcCa, oidcClientSecret e postgresCa são opcionais para CA privada ou cliente confidencial. Com os nomes de exemplo, os SANs de servidor são sinete-custody-console.custody.svc.cluster.local e sinete-custody-vault.custody.svc.cluster.local. Use certificados cliente dedicados com os mesmos SANs e clientAuth do guia Compose."],
+      ["Prepare my-values.yaml", "Use deploy/helm/sinete-custody/ci/values.yaml como ponto de partida e substitua os exemplos. Defina image.reference com o digest da versão, publicHost com o DNS, vault.kekId com UUID estável e secrets com os nomes dos Secrets. Restrinja os destinos PostgreSQL e OIDC. Use credenciais separadas para o dono do esquema e os serviços, como no Compose."],
+      ["Instale a etapa de migração", "Espere o Job terminar com sucesso usando o Secret do proprietário do esquema."],
+      ["Instale a etapa da política", "Substitua o operador de exemplo e use a revisão atual. Só a primeira ativação usa 0. Prossiga apenas depois que o Job concluir com sucesso."],
+      ["Instale a etapa de execução", "Use o mesmo chart, imagem e valores. Essa etapa não ativa a política."],
+      ["Verifique a implantação", "No endereço HTTPS público, teste login comum, recusa de uma identidade não admitida e reautenticação administrativa. Confira a revisão ativa em /admin/sso. Consulte a prontidão do Cofre só pelo serviço mTLS privado com uma identidade autorizada."]
+    ],
+    "oidc": [
+      ["Registre o cliente", "Use Authorization Code com PKCE S256, o callback exato https://SEU_HOST/auth/oidc/callback e ID tokens RS256. Use o emissor HTTPS exato do provedor: descoberta, token e JWKS devem compartilhar a origem do emissor. Mantenha a verificação TLS e o nível de autenticação exigido."],
+      ["Mapeie admissão, papéis e MFA", "Substitua os valores de exemplo. No Compose, salve em console/oidc.toml no diretório de estado. No Helm, grave o conteúdo na chave oidc.toml de secrets.oidcPolicy. O Cofre lê a política; o Console não. Use claims de listas assinadas para admissão e papéis e preencha accepted_acr apenas com classes MFA verificadas. Guarde o segredo de cliente confidencial em arquivo protegido e ative a política pelo Compose ou Helm."]
+    ],
+    "certificate": [
+      ["Suba o laboratório local descartável", "Em uma máquina de desenvolvimento, use o código da alpha.8, Docker Compose, Bash, Python 3.9+, OpenSSL e o GitHub CLI. Suba o laboratório apenas em loopback com segredos descartáveis. Não aplique a configuração de demonstração em uma instalação real."],
+      ["Importe e libere um A1 fictício", "No laboratório em https://console.localhost:7443, entre com a conta de teste sinete-admin. Abra o inventário, selecione a opção de importação e forneça apenas um PFX ou P12 fictício e sua senha de teste. Libere a entrada pendente e confira o histórico."]
+    ],
+    "preview": [
+      ["Abra a prévia Windows da alpha.8", "Verifique e extraia todo o ZIP. Se sua organização permitir a versão não assinada, abra Sinete Preview - Real.cmd na pasta extraída para parear; Sinete Preview - Demo.cmd usa dados fictícios. Não contorne controles de segurança. A prévia não instala o provedor nativo de certificados."]
+    ],
+    "recovery": [
+      ["Revogue primeiro o dispositivo antigo", "Revogue o computador perdido ou aposentado em Computadores na instalação real. Pareie o substituto e peça ao administrador para verificar e liberar o novo dispositivo. O acesso aos certificados continua sujeito à política."]
+    ],
+    "verify": [
+      ["Verifique com um leitor do banco", "Use o CLI da mesma versão em ambiente autorizado. Substitua os caminhos pelo arquivo protegido de conexão do leitor e pela CA confiável do PostgreSQL. Se o comando falhar, a verificação não passou; uma linha visível no histórico não prova a cadeia."]
+    ],
+    "download": [
+      ["Compare o arquivo com o hash da release", "No Windows, use o primeiro comando e compare a saída com o nome correspondente. Em sistemas com sha256sum, o segundo comando verifica os arquivos presentes ao lado de SHA256SUMS. O último valida a procedência no GitHub para o ZIP Windows; troque o nome ao verificar outro arquivo."],
+      ["Ver os hashes publicados da alpha.8", "Estes valores vêm do SHA256SUMS publicado. Se houver divergência, não use o arquivo baixado."]
+    ]
+  },
   "status": "A alpha.8 é uma pré-versão publicada. O fluxo nativo da alpha.9 está no código-fonte, mas não tem MSI público nem piloto Windows qualificado.",
   "pages": {
     "start": [
@@ -11,24 +53,24 @@
     ],
     "hosting": [
       ["Hospedagem e implantação", "Implante o Sinete Custody em infraestrutura sob controle da organização. Use os arquivos, a imagem e as migrações da mesma versão."],
-      ["Docker Compose", "Prepare o endereço HTTPS confiável, o PostgreSQL, a chave de proteção e o provedor OIDC. Siga o guia da versão para migrar, ativar a política e testar o primeiro login administrativo.", "Compose em um VPS — alpha.8"],
-      ["Kubernetes e Helm", "Prepare o cluster, o banco e os segredos. Aplique migrações e política SSO conforme o guia do chart antes de verificar a implantação.", "Instalação com Helm — alpha.8"],
+      ["Docker Compose", "Prepare o endereço HTTPS confiável, o PostgreSQL, a chave de proteção e o provedor OIDC. Siga os passos abaixo para migrar, ativar a política e testar o primeiro login administrativo.", "Baixar código-fonte da alpha.8", "Configurar o login de trabalho"],
+      ["Kubernetes e Helm", "Prepare o cluster, o banco e os segredos. Instale as etapas de migração, política e execução nessa ordem e verifique a implantação.", "Baixar código-fonte da alpha.8", "Configurar o login de trabalho"],
       ["Hospedagem gerenciada", "A hospedagem gerenciada não está disponível publicamente. As propostas do roteiro não são instruções para uma versão atual.", "Roteiro de adoção"]
     ],
     "access": [
       ["SSO e papéis", "O login ocorre no endereço Sinete da organização, com a identidade de trabalho. Este site público não autentica ninguém."],
-      ["Operador: configure o provedor", "Configure OIDC, separando critérios de admissão dos papéis de administrador e auditor. Ative a política e verifique o login com o nível de autenticação exigido.", "Configurar OIDC — alpha.8"],
+      ["Operador: configure o provedor", "Configure OIDC, separando critérios de admissão dos papéis de administrador e auditor. Ative a política e verifique o login com o nível de autenticação exigido.", "Ver exemplo de OIDC"],
       ["Membro, administrador e auditor", "Use o endereço HTTPS fornecido. Administradores gerenciam inventário e acesso; auditores revisam o histórico permitido. O login do membro não libera o computador nem concede um certificado.", "Guia de certificados", "Guia de pareamento"]
     ],
     "certificates": [
       ["Inventário A1 e permissões", "Importe e libere o certificado no Console da organização. Nunca envie certificados reais ou senhas a este site público."],
-      ["Administrador: primeiro certificado", "Use um A1 fictício no laboratório local. Abra a página de importação pelo Console e depois libere o item pendente do inventário. Isso não libera o computador.", "Laboratório SSO — alpha.8", "Importação e histórico — alpha.8"],
+      ["Administrador: primeiro certificado", "Use um A1 fictício no laboratório local. Abra a página de importação pelo Console e depois libere o item pendente do inventário. Isso não libera o computador.", "Subir o laboratório local", "Importar e liberar o certificado", "Baixar código-fonte da alpha.8"],
       ["Uso nativo: quatro decisões separadas", "No fluxo do código alpha.9, o membro confirma o pareamento. Um administrador libera o dispositivo, ativa o uso nativo na organização e publica a permissão para o certificado. Regras de portal não concedem uso nativo.", "Uso nativo e permissões — código alpha.9", "Pareamento e liberação"]
     ],
     "pairing": [
       ["Parear e liberar um computador Windows", "Use um agente compatível com a versão da organização. O ZIP do Windows da alpha.8 é uma prévia, não o MSI nativo descrito no código alpha.9."],
       ["Membro: instale ou abra o agente", "Verifique o download e siga a política de segurança do Windows da sua organização. Para uso nativo, um administrador instala o MSI correspondente somente quando ele estiver disponível e qualificado para a implantação.", "Baixar e verificar", "Primeira execução — alpha.8"],
-      ["Membro: confirme o pareamento", "Digite o endereço da organização no agente. Entre nessa instalação e confirme o código em Computadores, nunca neste site.", "Primeira execução — código alpha.9"],
+      ["Membro: confirme o pareamento", "Digite o endereço da organização no agente. Entre nessa instalação e confirme o código em Computadores, nunca neste site."],
       ["Administrador: libere o dispositivo", "Verifique os dados do dispositivo pendente em Computadores e libere-o. Na alpha.9, a liberação não ativa o uso nativo nem concede um certificado.", "Requisitos do uso nativo"],
       ["Membro e administrador: recupere o acesso", "Se a sessão expirou, pareie novamente. Se o computador foi perdido ou substituído, revogue o antigo e pareie o novo. Uma chave de dispositivo nova exige liberação. Para recuperar a conta, use o provedor de identidade.", "Recuperação de sessão e dispositivo — código alpha.9", "Piloto Windows"]
     ],
