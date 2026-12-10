@@ -457,11 +457,26 @@ jobs:
           if ($list -match 'Sinete Key Storage Provider') { throw 'the provider is still listed' }
           exit 0
 
+  website:
+    name: public website
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and check internal links
+        run: python3 website/build.py
+      - name: Test the site checks
+        run: python3 -m unittest discover -s website
+
   # Single required check for branch protection: add jobs above, not here.
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, musl, typos, pc-linux, pc-macos, pc-windows]
+    needs: [fmt, clippy, test, upgrade, docs, msrv, deny, musl, typos, pc-linux, pc-macos, pc-windows, website]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
