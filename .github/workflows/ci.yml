@@ -471,6 +471,8 @@ jobs:
         run: python3 website/build.py
       - name: Test the site checks
         run: python3 -m unittest discover -s website
+      - name: Test documentation language selection
+        run: node --test website/test-language.cjs
 
   # Single required check for branch protection: add jobs above, not here.
   ci-ok:

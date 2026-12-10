@@ -1,0 +1,49 @@
+{
+  "labels": ["Przejdź do treści", "Dokumentacja", "Poradniki", "Na tej stronie", "Język", "Następny poradnik", "(po angielsku)", "Status wydania"],
+  "roles": ["Operator", "Administrator", "Członek", "Audytor"],
+  "status": "Alpha.8 to opublikowana wersja wstępna. Natywny proces alpha.9 jest opisany w kodzie źródłowym — bez publicznego MSI i bez zweryfikowanego pilotażu Windows.",
+  "pages": {
+    "start": [
+      ["Pierwsze kroki", "Sinete przechowuje klucze prywatne ICP-Brasil A1 w sejfie. Członkowie korzystają z zatwierdzonych certyfikatów bez otrzymania pliku ani hasła. Sejf zapisuje decyzje dotyczące podpisu."],
+      ["Znajdź swoją instalację", "Poproś administratora o adres HTTPS organizacji. Jeśli obsługujesz instalację, wybierz instrukcję dla swojej wersji.", "Konfiguracja Compose", "Konfiguracja Helm", "Opublikowane pliki"],
+      ["Zacznij od swojej roli", "Operator wdraża Custody, administrator zarządza certyfikatami i dostępem, członek paruje komputer, a audytor sprawdza dowody."],
+      ["Zobacz demonstrację", "Przewodnik i demo logowania korzystają z danych fikcyjnych. Nie łączą się z sejfem ani dostawcą tożsamości.", "Przewodnik demonstracyjny", "Demo logowania"]
+    ],
+    "hosting": [
+      ["Hosting i wdrożenie", "Wdróż Custody w infrastrukturze organizacji. Dopasuj pliki wdrożeniowe, obraz i migracje do tej samej wersji."],
+      ["Docker Compose", "Przygotuj zaufany adres HTTPS, PostgreSQL, klucz zabezpieczający i dostawcę OIDC. Wykonaj migracje, aktywuj politykę i sprawdź pierwsze logowanie administratora.", "Compose na VPS — alpha.8"],
+      ["Kubernetes i Helm", "Przygotuj klaster, bazę danych i sekrety. Zastosuj migracje oraz politykę SSO przed sprawdzeniem wdrożenia.", "Instalacja Helm — alpha.8"],
+      ["Hosting zarządzany", "Hosting zarządzany nie jest publicznie dostępny. Propozycje z planu rozwoju nie stanowią instrukcji dla bieżącej wersji.", "Plan wdrożenia produktu"]
+    ],
+    "access": [
+      ["SSO i role", "Zaloguj się kontem służbowym w instalacji swojej organizacji. Ta publiczna strona nikogo nie uwierzytelnia."],
+      ["Operator: skonfiguruj dostawcę", "Skonfiguruj OIDC, rozdzielając dopuszczenie od ról administratora i audytora. Aktywuj politykę i sprawdź wymagany poziom uwierzytelnienia.", "Konfiguracja OIDC — alpha.8"],
+      ["Członek, administrator i audytor", "Użyj podanego adresu HTTPS. Administrator zarządza inwentarzem i dostępem; audytor widzi historię w swoim zakresie. Logowanie nie dopuszcza komputera ani nie przyznaje certyfikatu.", "Poradnik certyfikatów", "Poradnik parowania"]
+    ],
+    "certificates": [
+      ["Inwentarz A1 i uprawnienia", "Importuj i dopuszczaj certyfikaty w konsoli organizacji. Nie wysyłaj prawdziwych certyfikatów ani haseł na tę stronę."],
+      ["Administrator: zaimportuj pierwszy A1", "Użyj fikcyjnego A1 w lokalnym laboratorium. Otwórz stronę importu w konsoli i dopuść oczekujący wpis. To nie dopuszcza komputera.", "Laboratorium SSO — alpha.8", "Import i historia — alpha.8"],
+      ["Dostęp natywny: cztery osobne decyzje", "W kodzie alpha.9 członek potwierdza parowanie. Administrator dopuszcza urządzenie, włącza użycie natywne dla organizacji i publikuje uprawnienie do certyfikatu. Reguły portali nie dają dostępu natywnego.", "Użycie natywne i uprawnienia — kod alpha.9", "Parowanie i dopuszczenie"]
+    ],
+    "pairing": [
+      ["Parowanie i dopuszczenie komputera Windows", "Użyj agenta zgodnego z instalacją. ZIP alpha.8 to wersja podglądowa, nie natywny MSI opisany w kodzie alpha.9."],
+      ["Członek: zainstaluj lub otwórz agenta", "Sprawdź pobrany plik i przestrzegaj polityki Windows organizacji. Administrator instaluje natywny MSI tylko wtedy, gdy pasuje do wdrożenia, jest dostępny i został zweryfikowany.", "Pobierz i zweryfikuj", "Pierwsze uruchomienie — alpha.8"],
+      ["Członek: potwierdź parowanie", "Podaj agentowi adres organizacji. Zaloguj się w tej instalacji i potwierdź kod na stronie urządzeń, nie tutaj.", "Pierwsze uruchomienie — kod alpha.9"],
+      ["Administrator: dopuść urządzenie", "Sprawdź dane oczekującego urządzenia i dopuść je. W alpha.9 nie włącza to użycia natywnego ani dostępu do certyfikatu.", "Wymagania dostępu natywnego"],
+      ["Członek i administrator: odzyskaj dostęp", "Po wygaśnięciu sesji sparuj urządzenie ponownie. Po utracie lub wymianie odwołaj stare urządzenie i sparuj nowe. Nowy klucz wymaga dopuszczenia urządzenia. Konto odzyskaj u dostawcy tożsamości.", "Odzyskiwanie urządzenia — kod alpha.9", "Pilotaż Windows"]
+    ],
+    "audit": [
+      ["Przegląd i weryfikacja audytu", "Sejf rejestruje użycie certyfikatu w dzienniku, którego modyfikacje są wykrywalne. Sprawdź decyzję w konsoli i osobno zweryfikuj łańcuch."],
+      ["Audytor: znajdź zdarzenie", "Otwórz historię jako audytor. W laboratorium użyj fikcyjnego certyfikatu i porównaj decyzję, czas, konto, urządzenie oraz certyfikat, jeśli je zapisano.", "Historia laboratorium — alpha.8"],
+      ["Operator: zweryfikuj łańcuch", "Użyj przykładu dla swojej wersji i autoryzowanego dostępu do bazy. Porównaj wynik z testowym zdarzeniem. Sam widoczny wiersz nie potwierdza łańcucha.", "Przykład weryfikacji — alpha.8"],
+      ["Czego dowodzi zdarzenie natywne", "W kodzie alpha.9 zdarzenie sukcesu potwierdza, że sejf autoryzował i wykonał podpis. Zawiera konto, urządzenie, wersję certyfikatu, uprawnienie i odcisk skrótu. Sejf nie identyfikuje samodzielnie portalu ani dokumentu. Informację o programie deklaruje agent.", "Dowód podpisu natywnego — kod alpha.9", "Natywne zdarzenie testowe — kod alpha.9"]
+    ],
+    "downloads": [
+      ["Pliki do pobrania i weryfikacja", "Pobieraj tylko opublikowane pliki z GitHub Releases. Te pliki należą do wersji wstępnej alpha.8."],
+      ["Wersja podglądowa Windows x64", "ZIP nie jest podpisany ani nie jest natywnym MSI. Jeśli Windows ostrzega, przestrzegaj polityki organizacji.", "Podglądowy ZIP Windows x64"],
+      ["Pliki macOS i Linux", "Podgląd Apple Silicon nie jest podpisany ani notaryzowany; nie obsługuje natywnych certyfikatów macOS. Archiwa Linux x86-64 są serwerowe. Nie deklarujemy obsługi A3.", "Podgląd macOS Apple Silicon", "Serwer Linux x86-64 · glibc", "Serwer Linux x86-64 · musl"],
+      ["Zweryfikuj pobrany plik", "Porównaj SHA-256 z SHA256SUMS tej samej wersji (Get-FileHash w Windows). Informacje o wydaniu opisują weryfikację pochodzenia. Suma nie zastępuje podpisu platformy.", "SHA256SUMS alpha.8", "Informacje o wydaniu i weryfikacja"],
+      ["Kod źródłowy nie jest publicznym plikiem instalacyjnym", "Alpha.9 opisuje natywny wybór certyfikatu Windows zamiast dawnego programu do portali. Tag źródła ani artefakt CI nie są publicznym wydaniem.", "Aktualizacja — kod alpha.9", "Pilotaż Windows"]
+    ]
+  }
+}

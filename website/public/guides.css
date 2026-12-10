@@ -1,0 +1,77 @@
+.guide-body { min-height: 100vh; display: flex; flex-direction: column; }
+.guide-body .footer { margin-top: auto; }
+.guide-footer-links { display: flex; gap: 1rem; margin-inline-start: auto; }
+.guide-footer-links a { color: var(--on-dark); font-size: .88rem; text-decoration: none; }
+.guide-footer-links a:hover { text-decoration: underline; }
+.guide-layout {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(0, 3.1fr) minmax(8rem, .9fr);
+  align-items: start;
+  gap: clamp(1rem, 3vw, 2.6rem);
+  padding: clamp(1.6rem, 4.5vw, 3.8rem) 0 3rem;
+}
+.guide-language { position: relative; }
+.guide-language summary { padding: .43rem .7rem; border: 1px solid var(--line); border-radius: .4rem; background: var(--surface); color: var(--ink); }
+.guide-language ul {
+  position: absolute;
+  z-index: 2;
+  inset-inline-end: 0;
+  min-width: 10rem;
+  margin: .45rem 0 0;
+  border: 1px solid var(--line);
+  border-radius: .4rem;
+  padding: .35rem;
+  background: var(--surface);
+  box-shadow: 0 .7rem 1.2rem #3c312825;
+  list-style: none;
+}
+.guide-language li a, .guide-sidebar nav a { display: block; border-radius: .3rem; padding: .42rem .6rem; color: var(--nav-text); text-decoration: none; }
+.guide-language li a:hover, .guide-sidebar nav a:hover, .guide-sidebar nav a[aria-current] { background: var(--wash); color: var(--rust); }
+.guide-language li a[aria-current] { font-weight: 700; color: var(--rust); }
+.guide-sidebar, .guide-toc { position: sticky; top: 1.25rem; font-size: .87rem; }
+.guide-sidebar summary, .guide-toc p { color: var(--ink); font-weight: 600; }
+.guide-sidebar summary { padding: .35rem 0; }
+.guide-sidebar ul, .guide-toc ul { margin: .65rem 0 1rem; padding: 0; list-style: none; }
+.guide-sidebar nav a[aria-current] { border-inline-start: .16rem solid var(--rust); font-weight: 600; }
+.guide-repo { display: inline-flex; align-items: center; gap: .4rem; padding-top: .65rem; border-top: 1px solid var(--line); color: var(--nav-text); }
+.guide-toc { border-inline-start: 1px solid var(--line); padding-inline-start: 1rem; }
+.guide-toc li { margin-top: .55rem; }
+.guide-toc a, .guide-crumbs a { color: var(--muted-copper); }
+.guide-crumbs { display: flex; flex-wrap: wrap; gap: .45rem; margin-bottom: 1rem; color: var(--nav-text); font-size: .84rem; }
+.guide-main { min-width: 0; overflow-wrap: break-word; }
+.guide-main h1 { font-size: clamp(2rem, 4.6vw, 3.55rem); letter-spacing: -.055em; }
+.guide-intro { margin-top: 1rem; color: var(--soft); font-size: 1.04rem; }
+.release-notice {
+  margin: 1.4rem 0;
+  border: 1px solid var(--line);
+  border-inline-start: .25rem solid var(--rust);
+  border-radius: .35rem;
+  padding: .8rem 1rem;
+  background: var(--surface);
+  font-size: .9rem;
+}
+.release-notice strong { color: var(--rust); }
+.release-notice p { margin: .25rem 0 0; }
+.guide-main section { padding: 1.35rem 0 .55rem; scroll-margin-top: 1rem; }
+.guide-main h2 { margin-bottom: .6rem; font-size: clamp(1.35rem, 2.6vw, 2rem); letter-spacing: -.035em; }
+.guide-links { margin: .65rem 0 .85rem; padding-inline-start: 1.15rem; }
+.guide-links li + li { margin-top: .3rem; }
+.source-language { color: var(--soft); font-size: .78rem; }
+.role-shelf { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .65rem; margin: .9rem 0; padding: 0; list-style: none; }
+.role-shelf a { display: grid; height: 100%; border: 1px solid var(--line); border-radius: .45rem; padding: .65rem .85rem; background: var(--surface); color: var(--muted-copper); font-size: .85rem; text-decoration: none; }
+.role-shelf a:hover { border-color: var(--rust); text-decoration: underline; }
+.role-shelf strong { color: var(--ink); font-size: 1rem; }
+.guide-next { margin-top: 1.5rem; border-top: 1px solid var(--line); padding-top: .8rem; color: var(--soft); font-size: .87rem; }
+.guide-next a { display: block; font-size: 1rem; font-weight: 600; }
+
+@media (max-width: 65rem) {
+  .guide-layout { grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr); }
+  .guide-toc { position: static; grid-column: 2; }
+}
+@media (max-width: 40rem) {
+  .guide-layout { grid-template-columns: minmax(0, 1fr); gap: 1.2rem; }
+  .guide-sidebar, .guide-toc { position: static; grid-column: 1; }
+  .guide-sidebar { border: 1px solid var(--line); border-radius: .45rem; padding: .4rem .9rem; background: var(--surface); }
+  .guide-repo { margin-bottom: .35rem; }
+  .role-shelf { grid-template-columns: minmax(0, 1fr); }
+}

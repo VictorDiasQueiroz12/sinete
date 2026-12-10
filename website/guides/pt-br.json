@@ -1,0 +1,49 @@
+{
+  "labels": ["Ir para o conteúdo", "Documentação", "Guias", "Nesta página", "Idioma", "Próximo guia", "(em inglês)", "Status da versão"],
+  "roles": ["Operador", "Administrador", "Membro", "Auditor"],
+  "status": "A alpha.8 é uma pré-versão publicada. O fluxo nativo da alpha.9 está no código-fonte, mas não tem MSI público nem piloto Windows qualificado.",
+  "pages": {
+    "start": [
+      ["Primeiros passos", "O Sinete mantém as chaves privadas ICP-Brasil A1 no Cofre. Membros usam certificados autorizados sem receber o arquivo ou a senha; o Cofre registra as decisões de assinatura."],
+      ["Encontre sua instalação", "Se sua organização usa o Sinete, peça ao administrador o endereço HTTPS. Se você opera a instalação, siga o guia da versão escolhida.", "Configuração com Compose", "Configuração com Helm", "Downloads publicados"],
+      ["Comece pelo seu papel", "Operadores implantam o Cofre; administradores gerenciam certificados e acesso; membros pareiam computadores; auditores conferem as evidências."],
+      ["Explore a demonstração", "O fluxo interativo e o login de demonstração usam dados fictícios e não acessam seu Cofre nem seu provedor de identidade.", "Fluxo demonstrativo", "Login de demonstração"]
+    ],
+    "hosting": [
+      ["Hospedagem e implantação", "Implante o Sinete Custody em infraestrutura sob controle da organização. Use os arquivos, a imagem e as migrações da mesma versão."],
+      ["Docker Compose", "Prepare o endereço HTTPS confiável, o PostgreSQL, a chave de proteção e o provedor OIDC. Siga o guia da versão para migrar, ativar a política e testar o primeiro login administrativo.", "Compose em um VPS — alpha.8"],
+      ["Kubernetes e Helm", "Prepare o cluster, o banco e os segredos. Aplique migrações e política SSO conforme o guia do chart antes de verificar a implantação.", "Instalação com Helm — alpha.8"],
+      ["Hospedagem gerenciada", "A hospedagem gerenciada não está disponível publicamente. As propostas do roteiro não são instruções para uma versão atual.", "Roteiro de adoção"]
+    ],
+    "access": [
+      ["SSO e papéis", "O login ocorre no endereço Sinete da organização, com a identidade de trabalho. Este site público não autentica ninguém."],
+      ["Operador: configure o provedor", "Configure OIDC, separando critérios de admissão dos papéis de administrador e auditor. Ative a política e verifique o login com o nível de autenticação exigido.", "Configurar OIDC — alpha.8"],
+      ["Membro, administrador e auditor", "Use o endereço HTTPS fornecido. Administradores gerenciam inventário e acesso; auditores revisam o histórico permitido. O login do membro não libera o computador nem concede um certificado.", "Guia de certificados", "Guia de pareamento"]
+    ],
+    "certificates": [
+      ["Inventário A1 e permissões", "Importe e libere o certificado no Console da organização. Nunca envie certificados reais ou senhas a este site público."],
+      ["Administrador: primeiro certificado", "Use um A1 fictício no laboratório local. Abra a página de importação pelo Console e depois libere o item pendente do inventário. Isso não libera o computador.", "Laboratório SSO — alpha.8", "Importação e histórico — alpha.8"],
+      ["Uso nativo: quatro decisões separadas", "No fluxo do código alpha.9, o membro confirma o pareamento. Um administrador libera o dispositivo, ativa o uso nativo na organização e publica a permissão para o certificado. Regras de portal não concedem uso nativo.", "Uso nativo e permissões — código alpha.9", "Pareamento e liberação"]
+    ],
+    "pairing": [
+      ["Parear e liberar um computador Windows", "Use um agente compatível com a versão da organização. O ZIP do Windows da alpha.8 é uma prévia, não o MSI nativo descrito no código alpha.9."],
+      ["Membro: instale ou abra o agente", "Verifique o download e siga a política de segurança do Windows da sua organização. Para uso nativo, um administrador instala o MSI correspondente somente quando ele estiver disponível e qualificado para a implantação.", "Baixar e verificar", "Primeira execução — alpha.8"],
+      ["Membro: confirme o pareamento", "Digite o endereço da organização no agente. Entre nessa instalação e confirme o código em Computadores, nunca neste site.", "Primeira execução — código alpha.9"],
+      ["Administrador: libere o dispositivo", "Verifique os dados do dispositivo pendente em Computadores e libere-o. Na alpha.9, a liberação não ativa o uso nativo nem concede um certificado.", "Requisitos do uso nativo"],
+      ["Membro e administrador: recupere o acesso", "Se a sessão expirou, pareie novamente. Se o computador foi perdido ou substituído, revogue o antigo e pareie o novo. Uma chave de dispositivo nova exige liberação. Para recuperar a conta, use o provedor de identidade.", "Recuperação de sessão e dispositivo — código alpha.9", "Piloto Windows"]
+    ],
+    "audit": [
+      ["Revisar e verificar a auditoria", "O Cofre grava o uso de certificados em um registro que evidencia alterações. Revise a decisão no Console e verifique a cadeia separadamente."],
+      ["Auditor: encontre o evento", "Abra o Histórico da instalação com o papel de auditor. No laboratório, faça um teste com um certificado fictício e compare decisão, horário, conta, dispositivo e certificado, quando registrados.", "Histórico do laboratório — alpha.8"],
+      ["Operador: verifique a cadeia", "Siga o exemplo de verificação da sua versão, com acesso autorizado ao banco. Compare o resultado com o evento de teste; uma linha no Histórico não valida a cadeia.", "Exemplo de verificação — alpha.8"],
+      ["O que um evento nativo demonstra", "No código alpha.9, um evento de sucesso registra que o Cofre autorizou e realizou uma assinatura nativa, com conta, dispositivo, versão do certificado, permissão e impressão digital do resumo. Não identifica por si só o portal ou documento por trás do resumo. A identidade do programa, se presente, é informada pelo agente.", "Evidência de assinatura — código alpha.9", "Evento de teste nativo — código alpha.9"]
+    ],
+    "downloads": [
+      ["Downloads e verificação", "Baixe apenas ativos de releases públicas do GitHub. Estes arquivos são da pré-versão alpha.8; confira a compatibilidade com sua instalação."],
+      ["Prévia Windows x64", "O ZIP não é assinado e não é o MSI nativo. O Windows pode exibir um alerta; siga a política da sua organização.", "ZIP de prévia Windows x64"],
+      ["Arquivos macOS e Linux", "A prévia Apple Silicon não tem assinatura nem notarização e não oferece certificados nativos no macOS. Os arquivos Linux x86-64 são para servidores, não agentes de desktop. Não há oferta A3 anunciada aqui.", "Prévia macOS Apple Silicon", "Servidor Linux x86-64 · glibc", "Servidor Linux x86-64 · musl"],
+      ["Verifique o download", "Compare o SHA-256 do arquivo com o SHA256SUMS da mesma release. No Windows, use Get-FileHash. Consulte as notas para verificar a procedência da compilação quando disponível. Um hash correto não substitui uma assinatura de plataforma.", "SHA256SUMS da alpha.8", "Notas da release e verificação"],
+      ["Código-fonte não é distribuição", "A alpha.9 descreve o seletor nativo de certificados do Windows, não o antigo iniciador de portais. Tag de código ou artefato de CI não é release pública. Consulte o piloto Windows antes de confirmar suporte.", "Atualização alpha.9 — código-fonte", "Piloto Windows"]
+    ]
+  }
+}

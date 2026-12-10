@@ -13,6 +13,7 @@ not its console routes or service claims.
 ```sh
 python3 website/build.py
 python3 -m unittest discover -s website
+node --test website/test-language.cjs
 python3 -m http.server 8000 --bind 127.0.0.1 --directory target/website
 ```
 
@@ -20,6 +21,20 @@ Open <http://127.0.0.1:8000/>. To publish, serve only `target/website/`
 from a public static HTTPS origin, separate from all organization
 installations. The site uses relative URLs and can also be served under a
 path prefix. CI builds and validates the site; it does not deploy it.
+
+## Documentation
+
+Open <http://127.0.0.1:8000/docs/>. The default entry uses the browser's
+preferred languages, not geolocation, and falls back to English. The
+language menu works without JavaScript; when storage is available, an
+explicit choice is remembered on this browser. Locale-specific URLs never
+redirect, so the same guide can be shared in a specific language.
+
+Edit `guides/en.json` and the corresponding localized copy. `guide.py` owns
+the shared guide structure, section IDs, and release/source links. Update
+those links only after checking the published artifacts and their
+`SHA256SUMS`. Operational commands live in the release documentation;
+the guides explain what to do, which role owns it, and where to go next.
 
 ## Review checklist
 

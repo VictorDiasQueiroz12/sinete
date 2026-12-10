@@ -5,6 +5,8 @@ from pathlib import Path
 from shutil import copyfile
 from urllib.parse import unquote, urlsplit
 
+from guide import build_guides
+
 
 ROOT = Path(__file__).resolve().parents[1]
 FONTS = ("Geist-Regular.ttf", "Geist-SemiBold.ttf", "Geist-Bold.ttf", "GeistMono-Medium.ttf", "OFL.txt")
@@ -80,6 +82,7 @@ def build_site(output):
         copyfile(file, output / file.name)
     for name in FONTS:
         copyfile(ROOT / "crates/sinete-agent-ui/fonts" / name, output / "brand" / name)
+    build_guides(output)
 
 
 def main():

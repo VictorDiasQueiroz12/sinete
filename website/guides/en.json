@@ -1,0 +1,49 @@
+{
+  "labels": ["Skip to content", "Documentation", "Guides", "On this page", "Language", "Next guide", "(English)", "Release status"],
+  "roles": ["Operator", "Administrator", "Member", "Auditor"],
+  "status": "Alpha.8 is a published prerelease. The native Windows flow described for alpha.9 is a source baseline, not a public MSI or a qualified Windows pilot.",
+  "pages": {
+    "start": [
+      ["Getting started", "Sinete keeps ICP-Brasil A1 private keys in the Vault. Members use approved certificates without receiving the file or password; the Vault records signing decisions."],
+      ["Find your installation", "If your organization runs Sinete, ask your administrator for its HTTPS address. If you operate it, start with the deployment guide for your release.", "Compose setup", "Helm setup", "Published downloads"],
+      ["Start with your role", "Operators deploy Custody. Administrators manage certificates and access. Members pair computers. Auditors review and verify the evidence."],
+      ["Explore the demo", "The walkthrough and demonstration sign-in are synthetic. Neither contacts a Vault or your identity provider.", "Synthetic walkthrough", "Demo sign-in"]
+    ],
+    "hosting": [
+      ["Hosting and deployment", "Deploy Custody on infrastructure your organization controls. Match the deployment files, runtime and migration instructions to the release you choose."],
+      ["Docker Compose", "Prepare a trusted HTTPS hostname, PostgreSQL, the wrapping key and an OIDC provider. Follow the release guide through migration, policy activation and the first administrator sign-in.", "Compose on a VPS — alpha.8"],
+      ["Kubernetes and Helm", "Prepare the cluster, database and deployment secrets. Follow the chart guide to apply migrations and the SSO policy before verifying the rollout.", "Helm installation — alpha.8"],
+      ["Managed hosting", "Managed hosting is not publicly available. Proposed deployment changes in the roadmap are not instructions for a current release.", "Adoption roadmap"]
+    ],
+    "access": [
+      ["SSO and roles", "People sign in on their organization's Sinete hostname with their work identity. The public website does not authenticate users."],
+      ["Operator: configure the identity provider", "Configure OIDC and map admission separately from the administrator and auditor roles. Activate the policy and verify sign-in with the provider's required assurance.", "Configure OIDC — alpha.8"],
+      ["Member, administrator and auditor", "Open the HTTPS address your administrator supplied. Administrators manage inventory and access; auditors review scoped history. A member's sign-in does not release a computer or grant a certificate.", "Administrator certificate guide", "Member pairing guide"]
+    ],
+    "certificates": [
+      ["A1 inventory and grants", "Import and release a certificate in your organization's Custody Console. Never send a real certificate or password to this public site."],
+      ["Administrator: import a first certificate", "Use a synthetic A1 bundle in the local lab. Open the dedicated upload page from the Console, follow the import, and release the pending inventory entry. Certificate release is not device release.", "Local SSO lab — alpha.8", "Certificate import and history — alpha.8"],
+      ["Native access: four separate decisions", "In the alpha.9 source flow, the member confirms pairing; an administrator releases the device, enables native use for the organization, and publishes a grant for that certificate. Existing portal rules do not confer native access.", "Native grants and organization switch — alpha.9 source", "Pairing and release guide"]
+    ],
+    "pairing": [
+      ["Pair and release a Windows computer", "Use an agent that matches your organization's deployment. The alpha.8 Windows ZIP is a preview, not the native MSI described by alpha.9 source."],
+      ["Member: install or open the agent", "Verify the release download first. For alpha.8 follow the tagged ZIP setup and your organization's Windows policy. For the native flow, an administrator installs a matching MSI only when qualified and available for that deployment.", "Download and verify", "First run — alpha.8"],
+      ["Member: pair the computer", "Enter your organization's address in the agent. Sign in on that installation and confirm the pairing code in its Computers page, not here.", "First run — alpha.9 source"],
+      ["Administrator: release the device", "Check the pending device details in Computers, then release it. For alpha.9 native use, device release alone does not turn on native use or grant a certificate.", "Native grant requirements"],
+      ["Member and administrator: recover access", "If the session expired, pair again. If the computer was lost or replaced, revoke the old device and pair the replacement. A device with a new key requires administrator release. Use your identity provider for account recovery.", "Agent session and device recovery — alpha.9 source", "Windows pilot tracking"]
+    ],
+    "audit": [
+      ["Review and verify audit history", "The Vault records certificate use in a tamper-evident ledger. Review a decision in the Console and verify the ledger separately."],
+      ["Auditor: find the event", "Open your installation's History with your auditor account. In the local lab, make a test request with a synthetic certificate and compare the decision, time, account, device and certificate where recorded.", "Local lab history — alpha.8"],
+      ["Operator: verify the chain", "Use the ledger verification command documented for your release with the required authorized database access. Compare the result with the test event; a visible history row alone does not verify the chain.", "Ledger verification example — alpha.8"],
+      ["What a native event proves", "For alpha.9 source, a successful event records that the Vault authorized and performed a native signature, with the account, device, certificate version, grant and a fingerprint of the digest. It does not independently identify the portal or document behind the digest. A program identity, if present, is a claim reported by the agent.", "Native signing evidence — alpha.9 source", "Check the native test event — alpha.9 source"]
+    ],
+    "downloads": [
+      ["Downloads and verification", "Download only published GitHub Release assets. These files belong to the alpha.8 prerelease; check compatibility with your installation before using them."],
+      ["Windows x64 preview", "The ZIP is unsigned and is not the native Windows MSI. Windows may show a warning; follow your organization's security policy.", "Windows x64 preview ZIP"],
+      ["macOS and Linux assets", "The Apple Silicon preview is unsigned and not notarized; it does not offer native macOS certificates. Linux x86-64 archives are for servers, not desktop agents. No A3 capability is claimed here.", "macOS Apple Silicon preview", "Linux x86-64 server · glibc", "Linux x86-64 server · musl"],
+      ["Verify what you download", "Compare the SHA-256 of the selected file against SHA256SUMS from the same release (on Windows, use Get-FileHash). Follow the release notes to verify build provenance where available. A matching hash is not a platform signature.", "Alpha.8 SHA256SUMS", "Release notes and verification"],
+      ["Source is not a download", "Alpha.9 describes the native Windows certificate picker rather than the earlier portal launcher. A source tag or CI artifact is not a public release. Check the Windows pilot before making deployment claims.", "Alpha.9 source upgrade notes", "Windows pilot tracking"]
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "labels": ["Zum Inhalt", "Dokumentation", "Anleitungen", "Auf dieser Seite", "Sprache", "Nächste Anleitung", "(Englisch)", "Versionsstatus"],
+  "roles": ["Betreiber", "Administrator", "Mitglied", "Auditor"],
+  "status": "Alpha.8 ist eine veröffentlichte Vorabversion. Der native Ablauf von Alpha.9 steht im Quellcode; es gibt weder eine öffentliche MSI-Datei noch einen qualifizierten Windows-Piloten.",
+  "pages": {
+    "start": [
+      ["Erste Schritte", "Sinete verwahrt private ICP-Brasil-A1-Schlüssel im Tresor. Mitglieder verwenden freigegebene Zertifikate ohne Datei oder Passwort. Der Tresor protokolliert die Signaturentscheidung."],
+      ["Die eigene Installation finden", "Fragen Sie Ihren Administrator nach der HTTPS-Adresse Ihrer Organisation. Wenn Sie Sinete betreiben, folgen Sie der Anleitung für Ihre Version.", "Compose-Einrichtung", "Helm-Einrichtung", "Veröffentlichte Downloads"],
+      ["Nach Rolle einsteigen", "Betreiber stellen Custody bereit, Administratoren verwalten Zertifikate und Zugriffe, Mitglieder koppeln Geräte und Auditoren prüfen Nachweise."],
+      ["Demo ansehen", "Rundgang und Demo-Anmeldung verwenden fiktive Daten. Sie verbinden sich nicht mit dem Tresor oder dem Identitätsanbieter.", "Rundgang mit Testdaten", "Demo-Anmeldung"]
+    ],
+    "hosting": [
+      ["Hosting und Bereitstellung", "Betreiben Sie Custody auf Infrastruktur Ihrer Organisation. Verwenden Sie Bereitstellungsdateien, Image und Migrationen derselben Version."],
+      ["Docker Compose", "Bereiten Sie einen vertrauenswürdigen HTTPS-Host, PostgreSQL, den Schutzschlüssel und einen OIDC-Anbieter vor. Folgen Sie der Anleitung für Migrationen, Richtlinienaktivierung und die erste Administratoranmeldung.", "Compose auf einem VPS — Alpha.8"],
+      ["Kubernetes und Helm", "Bereiten Sie Cluster, Datenbank und Secrets vor. Wenden Sie die Migrationen und die SSO-Richtlinie an, bevor Sie die Bereitstellung prüfen.", "Helm-Installation — Alpha.8"],
+      ["Verwaltetes Hosting", "Es gibt kein öffentliches verwaltetes Angebot. Die Vorschläge der Roadmap sind keine Anleitung für eine aktuelle Version.", "Roadmap"]
+    ],
+    "access": [
+      ["SSO und Rollen", "Melden Sie sich mit Ihrer beruflichen Identität bei der Installation Ihrer Organisation an. Diese öffentliche Website authentifiziert niemanden."],
+      ["Betreiber: Identitätsanbieter einrichten", "Richten Sie OIDC ein und trennen Sie den Zutritt von Administrator- und Auditorrollen. Aktivieren Sie die Richtlinie und prüfen Sie die Anmeldung mit der vorgeschriebenen Sicherheitsstufe.", "OIDC einrichten — Alpha.8"],
+      ["Mitglied, Administrator und Auditor", "Öffnen Sie die bereitgestellte HTTPS-Adresse. Administratoren verwalten Bestand und Rechte; Auditoren prüfen den für sie sichtbaren Verlauf. Eine Anmeldung gibt weder ein Gerät noch ein Zertifikat frei.", "Zertifikatsanleitung", "Anleitung zur Kopplung"]
+    ],
+    "certificates": [
+      ["A1-Bestand und Berechtigungen", "Importieren Sie Zertifikate in der Konsole Ihrer Organisation und geben Sie sie dort frei. Senden Sie keine echten Zertifikate oder Passwörter an diese Website."],
+      ["Administrator: erstes A1-Zertifikat importieren", "Nutzen Sie ein fiktives A1-Zertifikat im lokalen Labor. Öffnen Sie den Upload aus der Konsole und geben Sie den ausstehenden Eintrag frei. Die Gerätefreigabe ist ein eigener Schritt.", "SSO-Labor — Alpha.8", "Import und Verlauf — Alpha.8"],
+      ["Nativer Zugriff: vier getrennte Entscheidungen", "Im Alpha.9-Quellcode bestätigt das Mitglied die Kopplung. Ein Administrator gibt das Gerät frei, aktiviert die native Nutzung für die Organisation und erteilt die Zertifikatsberechtigung. Portalregeln gewähren keinen nativen Zugriff.", "Native Nutzung und Berechtigungen — Alpha.9", "Kopplung und Freigabe"]
+    ],
+    "pairing": [
+      ["Windows-Gerät koppeln und freigeben", "Verwenden Sie einen Agenten passend zur Installation. Das Alpha.8-ZIP ist eine Vorschau, nicht das native MSI aus dem Alpha.9-Quellcode."],
+      ["Mitglied: Agenten installieren oder öffnen", "Prüfen Sie den Download und beachten Sie die Windows-Sicherheitsrichtlinie der Organisation. Ein Administrator installiert ein passendes natives MSI erst, wenn es verfügbar und qualifiziert ist.", "Herunterladen und prüfen", "Erster Start — Alpha.8"],
+      ["Mitglied: Kopplung bestätigen", "Geben Sie im Agenten die Adresse der Organisation ein. Melden Sie sich dort an und bestätigen Sie den Code auf der Geräteseite, nicht auf dieser Website.", "Erster Start — Alpha.9-Quellcode"],
+      ["Administrator: Gerät freigeben", "Prüfen Sie das ausstehende Gerät und geben Sie es frei. In Alpha.9 aktiviert die Freigabe keine native Nutzung und gewährt kein Zertifikat.", "Voraussetzungen für nativen Zugriff"],
+      ["Mitglied und Administrator: Zugriff wiederherstellen", "Koppeln Sie nach Sitzungsablauf erneut. Widerrufen Sie bei Verlust oder Austausch das alte Gerät und koppeln Sie das neue. Ein neuer Geräteschlüssel erfordert eine Freigabe. Zur Kontowiederherstellung wenden Sie sich an den Identitätsanbieter.", "Gerätewiederherstellung — Alpha.9-Quellcode", "Windows-Pilot"]
+    ],
+    "audit": [
+      ["Auditverlauf prüfen und verifizieren", "Der Tresor protokolliert Zertifikatsnutzung so, dass Änderungen erkennbar sind. Prüfen Sie die Entscheidung in der Konsole und verifizieren Sie die Protokollkette separat."],
+      ["Auditor: Ereignis finden", "Öffnen Sie den Verlauf mit der Auditorrolle. Testen Sie im Labor mit einem fiktiven Zertifikat und vergleichen Sie Entscheidung, Zeit, Konto, Gerät und Zertifikat, sofern erfasst.", "Laborverlauf — Alpha.8"],
+      ["Betreiber: Kette verifizieren", "Nutzen Sie das Beispiel für Ihre Version mit autorisiertem Datenbankzugriff. Gleichen Sie das Ergebnis mit dem Testereignis ab. Eine sichtbare Zeile bestätigt die Kette nicht.", "Beispiel zur Verifizierung — Alpha.8"],
+      ["Was ein natives Ereignis belegt", "Im Alpha.9-Quellcode belegt ein Erfolgsereignis, dass der Tresor eine native Signatur autorisiert und ausgeführt hat. Es enthält Konto, Gerät, Zertifikatsversion, Berechtigung und einen Fingerabdruck des Digests. Portal oder Dokument werden nicht unabhängig identifiziert; Programmdaten stammen vom Agenten.", "Nativer Signaturnachweis — Alpha.9", "Natives Testereignis — Alpha.9"]
+    ],
+    "downloads": [
+      ["Downloads und Verifizierung", "Laden Sie nur veröffentlichte GitHub-Release-Dateien herunter. Diese Dateien gehören zur Vorabversion Alpha.8."],
+      ["Windows-x64-Vorschau", "Das ZIP ist nicht signiert und kein natives MSI. Beachten Sie bei Windows-Warnungen die Sicherheitsrichtlinie Ihrer Organisation.", "Windows-x64-Vorschau als ZIP"],
+      ["macOS- und Linux-Dateien", "Die Apple-Silicon-Vorschau ist weder signiert noch notarisiert und bietet keine nativen macOS-Zertifikate. Linux-x86-64-Archive sind für Server, nicht für Desktops. A3 wird hier nicht angeboten.", "macOS Apple Silicon (Vorschau)", "Linux-x86-64-Server · glibc", "Linux-x86-64-Server · musl"],
+      ["Download verifizieren", "Vergleichen Sie SHA-256 mit SHA256SUMS derselben Version (unter Windows mit Get-FileHash). Die Versionshinweise erklären die Herkunftsprüfung. Eine Prüfsumme ersetzt keine Plattformsignatur.", "Alpha.8 SHA256SUMS", "Versionshinweise und Verifizierung"],
+      ["Quellcode ist kein veröffentlichter Download", "Alpha.9 beschreibt die native Windows-Zertifikatsauswahl statt des alten Portalstarters. Ein Quellcode-Tag oder CI-Artefakt ist kein öffentliches Release.", "Upgrade — Alpha.9-Quellcode", "Windows-Pilot"]
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "labels": ["Sari la conținut", "Documentație", "Ghiduri", "Pe această pagină", "Limbă", "Ghidul următor", "(în engleză)", "Starea versiunii"],
+  "roles": ["Operator", "Administrator", "Membru", "Auditor"],
+  "status": "Alpha.8 este o versiune preliminară publicată. Fluxul nativ alpha.9 apare în codul sursă; nu există un MSI public sau un pilot Windows validat.",
+  "pages": {
+    "start": [
+      ["Primii pași", "Sinete păstrează cheile private ICP-Brasil A1 în seif. Membrii folosesc certificate autorizate fără a primi fișierul sau parola. Seiful înregistrează decizia de semnare."],
+      ["Găsește instalarea organizației", "Cere administratorului adresa HTTPS. Dacă operezi instalarea, urmează ghidul versiunii alese.", "Configurare cu Compose", "Configurare cu Helm", "Descărcări publicate"],
+      ["Începe cu rolul tău", "Operatorul instalează Custody, administratorul gestionează certificatele și accesul, membrul asociază calculatorul, iar auditorul verifică dovezile."],
+      ["Explorează demonstrația", "Turul și autentificarea demonstrativă folosesc date fictive și nu contactează seiful sau furnizorul de identitate.", "Tur demonstrativ", "Autentificare demonstrativă"]
+    ],
+    "hosting": [
+      ["Găzduire și implementare", "Implementează Custody pe infrastructura organizației. Folosește fișierele, imaginea și migrările aceleiași versiuni."],
+      ["Docker Compose", "Pregătește adresa HTTPS de încredere, PostgreSQL, cheia de protecție și furnizorul OIDC. Urmează ghidul pentru migrare, activarea politicii și prima autentificare a administratorului.", "Compose pe un VPS — alpha.8"],
+      ["Kubernetes și Helm", "Pregătește clusterul, baza de date și secretele de implementare. Aplică migrările și politica SSO înainte de verificarea instalării.", "Instalare cu Helm — alpha.8"],
+      ["Găzduire administrată", "Găzduirea administrată nu este disponibilă public. Propunerile din planul de dezvoltare nu sunt instrucțiuni pentru o versiune curentă.", "Plan de adoptare"]
+    ],
+    "access": [
+      ["SSO și roluri", "Autentifică-te la instalarea organizației cu contul de serviciu. Site-ul public nu autentifică utilizatori."],
+      ["Operator: configurează furnizorul", "Configurează OIDC separând admiterea de rolurile de administrator și auditor. Activează politica și verifică autentificarea la nivelul de securitate cerut.", "Configurarea OIDC — alpha.8"],
+      ["Membru, administrator și auditor", "Folosește adresa HTTPS furnizată. Administratorul gestionează inventarul și accesul; auditorul consultă istoricul permis. Autentificarea nu aprobă calculatorul și nu acordă acces la un certificat.", "Ghidul certificatelor", "Ghidul de asociere"]
+    ],
+    "certificates": [
+      ["Inventar A1 și permisiuni", "Importă și aprobă certificatele în consola organizației. Nu trimite certificate reale sau parole pe acest site."],
+      ["Administrator: importă primul A1", "Folosește un A1 fictiv în laboratorul local. Deschide pagina de import din consolă și aprobă intrarea în așteptare. Aceasta nu aprobă calculatorul.", "Laborator SSO — alpha.8", "Import și istoric — alpha.8"],
+      ["Acces nativ: patru decizii separate", "În codul alpha.9, membrul confirmă asocierea. Administratorul aprobă dispozitivul, activează utilizarea nativă pentru organizație și publică permisiunea pentru certificat. Regulile portalurilor nu acordă acces nativ.", "Activare și permisiuni native — cod alpha.9", "Asociere și aprobare"]
+    ],
+    "pairing": [
+      ["Asocierea și aprobarea unui calculator Windows", "Folosește agentul compatibil cu instalarea. ZIP-ul alpha.8 este o versiune preliminară, nu fișierul MSI nativ din codul alpha.9."],
+      ["Membru: instalează sau deschide agentul", "Verifică fișierul și respectă politica Windows a organizației. Pentru utilizarea nativă, administratorul instalează MSI-ul potrivit numai dacă este disponibil și validat.", "Descărcare și verificare", "Prima rulare — alpha.8"],
+      ["Membru: confirmă asocierea", "Introdu adresa organizației în agent. Autentifică-te acolo și confirmă codul în pagina de calculatoare, nu pe acest site.", "Prima rulare — cod alpha.9"],
+      ["Administrator: aprobă dispozitivul", "Verifică datele dispozitivului în așteptare și aprobă-l. În alpha.9, aprobarea nu activează utilizarea nativă și nu acordă acces la un certificat.", "Cerințe pentru acces nativ"],
+      ["Membru și administrator: recuperează accesul", "Dacă sesiunea a expirat, asociază din nou dispozitivul. Dacă a fost pierdut sau înlocuit, revocă-l pe cel vechi și asociază-l pe cel nou. O cheie nouă cere aprobare. Pentru cont, folosește furnizorul de identitate.", "Recuperarea dispozitivului — cod alpha.9", "Pilotul Windows"]
+    ],
+    "audit": [
+      ["Consultarea și verificarea auditului", "Seiful înregistrează utilizarea certificatelor într-un registru care permite detectarea modificărilor. Consultă decizia în consolă și verifică separat lanțul."],
+      ["Auditor: găsește evenimentul", "Deschide istoricul cu rolul de auditor. În laborator testează cu un certificat fictiv și compară decizia, ora, contul, dispozitivul și certificatul, dacă au fost înregistrate.", "Istoricul laboratorului — alpha.8"],
+      ["Operator: verifică lanțul", "Urmează exemplul de verificare al versiunii folosind acces autorizat la baza de date. Compară rezultatul cu testul; o intrare vizibilă nu validează lanțul.", "Exemplu de verificare — alpha.8"],
+      ["Ce dovedește un eveniment nativ", "În codul alpha.9, un eveniment reușit arată că seiful a autorizat și efectuat semnarea nativă. Înregistrează contul, dispozitivul, versiunea certificatului, permisiunea și amprenta rezumatului. Nu identifică independent portalul sau documentul. Datele despre program sunt declarate de agent.", "Dovada semnării native — cod alpha.9", "Eveniment nativ de test — cod alpha.9"]
+    ],
+    "downloads": [
+      ["Descărcare și verificare", "Descarcă numai fișiere publicate prin GitHub Releases. Aceste fișiere aparțin versiunii preliminare alpha.8."],
+      ["Versiune de previzualizare Windows x64", "ZIP-ul nu este semnat și nu este MSI-ul nativ. Dacă Windows avertizează, respectă politica de securitate a organizației.", "ZIP Windows x64"],
+      ["Fișiere macOS și Linux", "Previzualizarea Apple Silicon nu are semnătură sau notarizare și nu oferă certificate native macOS. Arhivele Linux x86-64 sunt pentru servere, nu pentru desktop. Nu se anunță suport A3.", "Previzualizare macOS Apple Silicon", "Server Linux x86-64 · glibc", "Server Linux x86-64 · musl"],
+      ["Verifică fișierul", "Compară SHA-256 cu SHA256SUMS din aceeași versiune (Get-FileHash pe Windows). Notele descriu verificarea provenienței. Suma de control nu înlocuiește o semnătură de platformă.", "SHA256SUMS alpha.8", "Note de versiune și verificare"],
+      ["Codul sursă nu este o distribuție publică", "Alpha.9 descrie selectorul nativ de certificate Windows, nu vechiul lansator de portaluri. O etichetă de sursă sau un artefact CI nu este o versiune publică.", "Actualizare — cod alpha.9", "Pilotul Windows"]
+    ]
+  }
+}

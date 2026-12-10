@@ -3,6 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from build import build_site, check_site
+from guide import LANGUAGES, PAGES
 
 
 class SiteTest(unittest.TestCase):
@@ -19,6 +20,25 @@ class SiteTest(unittest.TestCase):
         self.assertTrue((self.output / "brand/Geist-Regular.ttf").is_file())
         self.assertTrue((self.output / "brand/OFL.txt").is_file())
         self.assertFalse((self.output / "build.py").exists())
+
+    def test_guide_navigation_in_every_locale(self):
+        root = self.output / "docs"
+        entry = (root / "index.html").read_text(encoding="utf-8")
+        self.assertIn("data-detect-language", entry)
+        self.assertIn('href="en/pairing.html"', entry)
+        for locale, (tag, _) in LANGUAGES.items():
+            self.assertEqual({file.stem for file in (root / locale).glob("*.html")}, set(PAGES))
+            for guide in PAGES:
+                with self.subTest(locale=locale, guide=guide):
+                    page = (root / locale / f"{guide}.html").read_text(encoding="utf-8")
+                    self.assertIn(f'<html lang="{tag}">', page)
+                    self.assertNotIn("data-detect-language", page)
+                    self.assertIn(f'href="{guide}.html" aria-current="page"', page)
+                    for other in LANGUAGES:
+                        self.assertIn(f'href="../{other}/{guide}.html"', page)
+                    for section, _ in PAGES[guide]:
+                        self.assertIn(f'href="#{section}"', page)
+                        self.assertIn(f'id="{section}"', page)
 
     def test_rejects_broken_paths_and_fragments(self):
         (self.output / "broken.html").write_text(

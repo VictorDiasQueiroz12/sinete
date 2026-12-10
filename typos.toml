@@ -16,6 +16,8 @@ extend-exclude = [
     # User-facing copy in Portuguese and Spanish, and design mockups.
     "**/strings.rs",
     "docs/design/",
+    # Localized copy is reviewed in its own languages, not by the English checker.
+    "website/guides/{de,es,fr,ja,pl,pt-br,ro,uk,zh-hans}.json",
 ]
 
 [default.extend-words]

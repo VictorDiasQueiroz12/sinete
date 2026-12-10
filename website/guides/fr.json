@@ -1,0 +1,49 @@
+{
+  "labels": ["Aller au contenu", "Documentation", "Guides", "Sur cette page", "Langue", "Guide suivant", "(en anglais)", "État de la version"],
+  "roles": ["Opérateur", "Administrateur", "Membre", "Auditeur"],
+  "status": "Alpha.8 est une préversion publiée. Le parcours natif d’alpha.9 est décrit dans le code source ; aucun MSI public ni pilote Windows qualifié n’est disponible.",
+  "pages": {
+    "start": [
+      ["Premiers pas", "Sinete conserve les clés privées ICP-Brasil A1 dans le coffre. Les membres utilisent des certificats autorisés sans recevoir le fichier ni le mot de passe ; le coffre consigne les décisions de signature."],
+      ["Trouver votre installation", "Demandez l’adresse HTTPS de votre organisation à votre administrateur. Si vous exploitez Sinete, suivez le guide de la version choisie.", "Installation avec Compose", "Installation avec Helm", "Téléchargements publiés"],
+      ["Suivre le parcours de votre rôle", "L’opérateur déploie Custody, l’administrateur gère les certificats et les accès, le membre associe un poste et l’auditeur vérifie les preuves."],
+      ["Explorer la démonstration", "Le parcours et la connexion de démonstration utilisent des données fictives, sans contacter le coffre ni le fournisseur d’identité.", "Parcours de démonstration", "Connexion de démonstration"]
+    ],
+    "hosting": [
+      ["Hébergement et déploiement", "Déployez Custody sur une infrastructure maîtrisée par votre organisation. Alignez les fichiers de déploiement, l’image et les migrations sur la version choisie."],
+      ["Docker Compose", "Préparez une adresse HTTPS de confiance, PostgreSQL, la clé de protection et un fournisseur OIDC. Suivez le guide pour migrer, activer la politique et vérifier la première connexion administrateur.", "Compose sur un VPS — alpha.8"],
+      ["Kubernetes et Helm", "Préparez le cluster, la base et les secrets. Appliquez les migrations et la politique SSO avant de vérifier le déploiement.", "Installation Helm — alpha.8"],
+      ["Hébergement géré", "Aucune offre gérée n’est publiquement disponible. Les propositions de la feuille de route ne sont pas les instructions d’une version actuelle.", "Feuille de route d’adoption"]
+    ],
+    "access": [
+      ["SSO et rôles", "Connectez-vous à l’installation de votre organisation avec votre identité professionnelle. Ce site public ne vous authentifie pas."],
+      ["Opérateur : configurer le fournisseur", "Configurez OIDC en distinguant l’admission des rôles administrateur et auditeur. Activez la politique, puis vérifiez la connexion au niveau d’assurance requis.", "Configurer OIDC — alpha.8"],
+      ["Membre, administrateur et auditeur", "Ouvrez l’adresse HTTPS fournie. L’administrateur gère l’inventaire et les accès ; l’auditeur consulte l’historique autorisé. La connexion ne valide pas un poste et ne donne aucun droit sur un certificat.", "Guide des certificats", "Guide d’association"]
+    ],
+    "certificates": [
+      ["Inventaire A1 et autorisations", "Importez et validez les certificats dans la console de votre organisation. N’envoyez ni certificat réel ni mot de passe à ce site public."],
+      ["Administrateur : importer un premier A1", "Utilisez un A1 fictif dans le laboratoire local. Ouvrez la page d’importation depuis la console et validez l’élément en attente. Cela ne valide pas le poste.", "Laboratoire SSO — alpha.8", "Importation et historique — alpha.8"],
+      ["Accès natif : quatre décisions distinctes", "Dans le code alpha.9, le membre confirme l’association. L’administrateur valide le poste, active l’usage natif pour l’organisation et publie une autorisation pour le certificat. Les règles de portail n’ouvrent pas l’accès natif.", "Activation et droits natifs — code alpha.9", "Association et validation du poste"]
+    ],
+    "pairing": [
+      ["Associer et valider un poste Windows", "Utilisez un agent compatible avec votre installation. Le ZIP alpha.8 est une préversion, pas le MSI natif du code alpha.9."],
+      ["Membre : installer ou ouvrir l’agent", "Vérifiez le téléchargement et respectez la politique Windows de l’organisation. Pour l’usage natif, un administrateur installe le MSI correspondant seulement s’il est disponible et qualifié.", "Télécharger et vérifier", "Premier démarrage — alpha.8"],
+      ["Membre : confirmer l’association", "Saisissez l’adresse de l’organisation dans l’agent. Connectez-vous à cette installation et confirmez le code sur la page des ordinateurs, jamais sur ce site.", "Premier démarrage — code alpha.9"],
+      ["Administrateur : valider le poste", "Contrôlez les informations du poste en attente et validez-le. Dans alpha.9, cela n’active pas l’usage natif et ne donne pas accès à un certificat.", "Conditions d’accès natif"],
+      ["Membre et administrateur : rétablir l’accès", "Réassociez le poste si la session a expiré. En cas de perte ou de remplacement, révoquez l’ancien poste et associez le nouveau. Une nouvelle clé de poste exige une validation. Pour le compte, passez par le fournisseur d’identité.", "Récupération du poste — code alpha.9", "Pilote Windows"]
+    ],
+    "audit": [
+      ["Consulter et vérifier l’audit", "Le coffre consigne l’usage dans un registre qui permet de détecter les altérations. Consultez la décision en console et vérifiez la chaîne séparément."],
+      ["Auditeur : trouver l’événement", "Ouvrez l’historique avec le rôle auditeur. Dans le laboratoire, utilisez un certificat fictif et comparez, si disponibles, la décision, l’heure, le compte, le poste et le certificat.", "Historique du laboratoire — alpha.8"],
+      ["Opérateur : vérifier la chaîne", "Suivez l’exemple de votre version avec un accès autorisé à la base. Comparez le résultat à l’événement de test ; une ligne visible ne valide pas la chaîne.", "Exemple de vérification — alpha.8"],
+      ["Ce que prouve un événement natif", "Dans le code alpha.9, un événement réussi montre que le coffre a autorisé et effectué la signature native. Il consigne le compte, le poste, la version du certificat, l’autorisation et l’empreinte du condensat. Le coffre n’identifie pas le portail ni le document sous-jacent ; l’identité du programme est déclarée par l’agent.", "Preuve de signature native — code alpha.9", "Événement natif de test — code alpha.9"]
+    ],
+    "downloads": [
+      ["Téléchargements et vérification", "Téléchargez uniquement les fichiers GitHub Releases publiés. Ces fichiers appartiennent à la préversion alpha.8."],
+      ["Préversion Windows x64", "Le ZIP n’est pas signé et ne constitue pas le MSI natif. Si Windows affiche un avertissement, respectez la politique de votre organisation.", "ZIP Windows x64"],
+      ["macOS et Linux", "La préversion Apple Silicon n’est ni signée ni notariée et ne propose pas de certificats natifs macOS. Les archives Linux x86-64 sont destinées aux serveurs, pas aux postes. A3 n’est pas annoncé ici.", "Préversion macOS Apple Silicon", "Serveur Linux x86-64 · glibc", "Serveur Linux x86-64 · musl"],
+      ["Vérifier le fichier", "Comparez le SHA-256 à SHA256SUMS de la même version (Get-FileHash sous Windows). Les notes indiquent comment vérifier la provenance du binaire. Une empreinte ne remplace pas une signature de plateforme.", "SHA256SUMS alpha.8", "Notes de version et vérification"],
+      ["Le code source n’est pas une publication", "Alpha.9 décrit le sélecteur natif Windows plutôt que l’ancien lanceur de portails. Une étiquette source ou un artefact CI ne constitue pas une version publique.", "Mise à niveau — code alpha.9", "Pilote Windows"]
+    ]
+  }
+}

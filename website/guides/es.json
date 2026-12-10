@@ -1,0 +1,49 @@
+{
+  "labels": ["Saltar al contenido", "Documentación", "Guías", "En esta página", "Idioma", "Siguiente guía", "(en inglés)", "Estado de la versión"],
+  "roles": ["Operador", "Administrador", "Miembro", "Auditor"],
+  "status": "Alpha.8 es una versión preliminar publicada. El flujo nativo de alpha.9 se describe en el código fuente; no hay un MSI público ni un piloto de Windows validado.",
+  "pages": {
+    "start": [
+      ["Primeros pasos", "Sinete conserva las claves privadas ICP-Brasil A1 en la bóveda. Los miembros usan certificados autorizados sin recibir el archivo ni la contraseña; la bóveda registra la decisión de firma."],
+      ["Encuentra tu instalación", "Pide al administrador la dirección HTTPS de tu organización. Si operas la instalación, sigue la documentación de la versión elegida.", "Configuración con Compose", "Configuración con Helm", "Descargas publicadas"],
+      ["Empieza por tu rol", "El operador despliega Custody; el administrador gestiona certificados y accesos; el miembro vincula equipos; el auditor revisa las evidencias."],
+      ["Explora la demostración", "El recorrido y el inicio de sesión de demostración usan datos ficticios. No se conectan a la bóveda ni al proveedor de identidad.", "Recorrido de demostración", "Inicio de sesión de demostración"]
+    ],
+    "hosting": [
+      ["Alojamiento y despliegue", "Despliega Custody en infraestructura controlada por tu organización. Usa archivos, imagen y migraciones de la misma versión."],
+      ["Docker Compose", "Prepara un host HTTPS de confianza, PostgreSQL, la clave de protección y el proveedor OIDC. Sigue la guía para migrar, activar la política y comprobar el primer acceso administrativo.", "Compose en un VPS — alpha.8"],
+      ["Kubernetes y Helm", "Prepara el clúster, la base de datos y los secretos. Aplica las migraciones y la política de SSO antes de verificar el despliegue.", "Instalación con Helm — alpha.8"],
+      ["Alojamiento gestionado", "No hay un servicio gestionado público. Las propuestas del plan no son instrucciones para una versión actual.", "Plan de adopción"]
+    ],
+    "access": [
+      ["SSO y roles", "Inicia sesión con tu identidad laboral en la instalación de tu organización. Este sitio público no autentica usuarios."],
+      ["Operador: configura el proveedor", "Configura OIDC y separa la admisión de los roles de administrador y auditor. Activa la política y verifica el acceso con el nivel de autenticación exigido.", "Configurar OIDC — alpha.8"],
+      ["Miembro, administrador y auditor", "Abre la dirección HTTPS proporcionada. Los administradores gestionan el inventario y el acceso; los auditores revisan el historial autorizado. Iniciar sesión no habilita el equipo ni concede un certificado.", "Guía de certificados", "Guía de vinculación"]
+    ],
+    "certificates": [
+      ["Inventario A1 y permisos", "Importa y habilita certificados en la consola de tu organización. No envíes certificados ni contraseñas reales a este sitio."],
+      ["Administrador: importa el primer A1", "Usa un A1 ficticio en el laboratorio local. Abre la página de carga desde la consola y habilita la entrada pendiente. Habilitar el certificado no habilita el equipo.", "Laboratorio SSO — alpha.8", "Importación e historial — alpha.8"],
+      ["Acceso nativo: cuatro decisiones distintas", "En el código de alpha.9, el miembro confirma la vinculación. Un administrador habilita el equipo, activa el uso nativo para la organización y publica el permiso del certificado. Las reglas de portal no conceden acceso nativo.", "Permisos y activación nativa — código alpha.9", "Vinculación y aprobación del equipo"]
+    ],
+    "pairing": [
+      ["Vincula y habilita un equipo Windows", "Usa un agente compatible con tu instalación. El ZIP de alpha.8 es una vista previa, no el MSI nativo del código alpha.9."],
+      ["Miembro: instala o abre el agente", "Verifica la descarga y sigue la política de Windows de la organización. Para uso nativo, un administrador instala el MSI correspondiente solo cuando esté disponible y validado.", "Descargar y verificar", "Primera ejecución — alpha.8"],
+      ["Miembro: confirma la vinculación", "Indica al agente la dirección de la organización. Inicia sesión allí y confirma el código en la sección de equipos, no en este sitio.", "Primera ejecución — código alpha.9"],
+      ["Administrador: habilita el equipo", "Revisa los datos del equipo pendiente y habilítalo. En alpha.9 eso no activa el uso nativo ni concede un certificado.", "Requisitos de acceso nativo"],
+      ["Miembro y administrador: recupera el acceso", "Si caduca la sesión, vincula el equipo otra vez. Si se pierde o sustituye, revoca el anterior y vincula el nuevo. Una nueva clave del dispositivo requiere autorización. Usa el proveedor de identidad para recuperar la cuenta.", "Recuperación del agente — código alpha.9", "Piloto de Windows"]
+    ],
+    "audit": [
+      ["Revisión y verificación de auditoría", "La bóveda registra el uso en un libro de registro que permite detectar alteraciones. La revisión en la consola y la verificación de la cadena son independientes."],
+      ["Auditor: localiza el evento", "Abre el historial con tu rol de auditor. En el laboratorio, prueba con un certificado ficticio y compara la decisión, el momento, la cuenta, el equipo y el certificado cuando figuren.", "Historial del laboratorio — alpha.8"],
+      ["Operador: verifica la cadena", "Usa el ejemplo de verificación de la versión con acceso autorizado a la base de datos. Compara el resultado con el evento de prueba; una fila visible no valida la cadena.", "Ejemplo de verificación — alpha.8"],
+      ["Qué prueba un evento nativo", "En el código de alpha.9, un evento de éxito indica que la bóveda autorizó y realizó la firma nativa. Registra cuenta, equipo, versión del certificado, permiso y huella del resumen. No identifica por sí mismo el portal o documento. La identidad del programa, si consta, la declara el agente.", "Evidencia nativa — código alpha.9", "Evento nativo de prueba — código alpha.9"]
+    ],
+    "downloads": [
+      ["Descargas y verificación", "Descarga únicamente archivos de GitHub Releases publicados. Estos activos pertenecen a la versión preliminar alpha.8."],
+      ["Vista previa Windows x64", "El ZIP no está firmado ni es el MSI nativo. Ante avisos de Windows, sigue la política de seguridad de tu organización.", "ZIP de vista previa Windows x64"],
+      ["macOS y Linux", "La vista previa Apple Silicon no está firmada ni notarizada y no ofrece certificados nativos de macOS. Los archivos Linux x86-64 son para servidor, no para el escritorio. No se anuncia A3.", "Vista previa macOS Apple Silicon", "Servidor Linux x86-64 · glibc", "Servidor Linux x86-64 · musl"],
+      ["Verifica la descarga", "Compara el SHA-256 con SHA256SUMS de la misma versión (Get-FileHash en Windows). Las notas explican cómo comprobar la procedencia. Una suma no equivale a una firma de plataforma.", "SHA256SUMS de alpha.8", "Notas y verificación"],
+      ["El código fuente no es un paquete publicado", "Alpha.9 describe el selector nativo de certificados de Windows, no el antiguo lanzador de portales. Una etiqueta o un artefacto de CI no es una versión pública.", "Actualización — código alpha.9", "Piloto de Windows"]
+    ]
+  }
+}
