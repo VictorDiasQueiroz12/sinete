@@ -15,6 +15,8 @@ class SiteTest(unittest.TestCase):
     def test_built_site(self):
         self.assertEqual(list(check_site(self.output)), [])
         self.assertTrue((self.output / "brand/sinete-mark.svg").is_file())
+        self.assertTrue((self.output / "brand/Geist-Regular.ttf").is_file())
+        self.assertTrue((self.output / "brand/OFL.txt").is_file())
         self.assertFalse((self.output / "build.py").exists())
 
     def test_rejects_broken_paths_and_fragments(self):
@@ -22,15 +24,17 @@ class SiteTest(unittest.TestCase):
             '<a href="missing.html">Missing page</a>\n'
             '<a href="index.html#missing">Missing fragment</a>\n'
             '<a href="../outside.html">Outside the site</a>\n'
-            '<button aria-controls="missing">Missing control target</button>',
+            '<button aria-controls="missing">Missing control target</button>\n'
+            '<svg><use href="icons.svg#missing"/></svg>',
             encoding="utf-8",
         )
         errors = list(check_site(self.output))
-        self.assertEqual(len(errors), 4)
+        self.assertEqual(len(errors), 5)
         self.assertIn("missing local target", errors[0])
         self.assertIn("missing fragment", errors[1])
         self.assertIn("missing local target", errors[2])
         self.assertIn("missing fragment", errors[3])
+        self.assertIn("missing fragment", errors[4])
 
     def test_rejects_credential_surface_and_external_resources(self):
         (self.output / "unsafe.html").write_text(

@@ -3,8 +3,11 @@
 The public product site lives here, not in the Custody Console
 (`crates/sinete-site`). Edit the HTML in `public/` to review copy without
 running the Vault, agent or identity provider. The build uses Python 3.9+
-and the shared SVGs in [`assets/brand`](../assets/brand/); it needs no packages
-or network access.
+and the shared marks in [`assets/brand`](../assets/brand/) and the project's
+[Geist fonts](../crates/sinete-agent-ui/fonts/) (including their license).
+It needs no packages or network access. The warm paper palette, engraving
+and Vault-centered map follow the [design concept][concept], not its
+console routes or service claims.
 
 ```sh
 python3 website/build.py
@@ -23,8 +26,9 @@ path prefix. CI builds and validates the site; it does not deploy it.
   check for horizontal overflow, clipped text or overlapping controls.
 - Start at the keyboard skip link, check visible focus, and use Tab plus Enter
   or Space to select each walkthrough step. Check that only the selected step
-  is displayed and that its selection and title are announced. Operate the
-  demo sign-in disclosure from the keyboard too.
+  is displayed and that its selection and title are announced. Start the tour
+  at Install, step through to Review or select a node directly. Operate the
+  mobile menu and the demo sign-in disclosure from the keyboard too.
 - Disable JavaScript: all five steps, including the sample review record,
   must remain readable in order. Check both pages with a basic accessibility
   scan and review heading order, landmarks and contrast.
@@ -36,3 +40,5 @@ path prefix. CI builds and validates the site; it does not deploy it.
 - Keep demo data fictional. Neither page takes input, contacts an identity
   provider or a Vault, or stores a session. Real sign-in starts at the
   organization address supplied by its administrator.
+
+[concept]: https://sinete-cofre-digital.workspace-mu-2880.chatgpt.site/

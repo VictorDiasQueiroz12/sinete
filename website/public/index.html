@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="description" content="Share access to ICP-Brasil A1 certificates without sharing their private keys. From the Windows agent to the Sinete audit log.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="theme-color" content="#f6f3ed">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Sinete — Keep certificate keys in the Vault</title>
   <link rel="icon" href="brand/favicon.svg">
   <link rel="stylesheet" href="site.css">
@@ -14,186 +15,270 @@
   <a class="skip-link" href="#content">Skip to content</a>
   <header class="mast">
     <div class="frame mast-inner">
-      <a class="brand" href="index.html"><img src="brand/sinete-mark.svg" width="30" height="30" alt="">sinete</a>
-      <nav aria-label="Primary">
+      <a class="brand" href="index.html"><span class="maker" aria-hidden="true">RY<br>RO</span><img src="brand/sinete-mark.svg" width="25" height="25" alt="">Sinete</a>
+      <nav class="mast-nav" aria-label="Primary">
+        <a href="#hosting">Hosting</a>
         <a href="#roles">Docs</a>
         <a href="#downloads">Downloads</a>
-        <a href="#hosting">Hosting</a>
-        <a href="https://github.com/ryro-hq/sinete">GitHub</a>
-        <a class="button outline" href="demo-sign-in.html">Demo sign-in</a>
       </nav>
+      <div class="mast-actions">
+        <a class="github" href="https://github.com/ryro-hq/sinete"><svg class="icon" aria-hidden="true"><use href="icons.svg#github"/></svg><span>GitHub</span></a>
+        <a class="button night" href="demo-sign-in.html">Demo sign-in</a>
+        <details class="mobile-menu">
+          <summary aria-label="Site navigation"><svg class="icon" aria-hidden="true"><use href="icons.svg#menu"/></svg></summary>
+          <nav aria-label="Mobile">
+            <a href="#hosting">Hosting</a>
+            <a href="#roles">Docs</a>
+            <a href="#downloads">Downloads</a>
+          </nav>
+        </details>
+      </div>
     </div>
   </header>
 
   <main id="content" tabindex="-1">
-    <section class="hero" aria-labelledby="headline">
+    <div class="showcase">
       <div class="frame">
-        <p class="eyebrow pill">Open source <span aria-hidden="true">·</span> ICP-Brasil A1</p>
-        <h1 id="headline">Share access to certificates.<br> <em>Keep the keys in the Vault.</em></h1>
-        <p class="lede">Give your team access to approved A1 certificates in compatible Windows apps without handing out the certificate file or its password. The Vault authorizes each use, signs with the private key it holds, and records the decision in a tamper-evident ledger.</p>
-        <div class="actions">
-          <a class="button primary" href="#walkthrough">Explore the walkthrough <span aria-hidden="true">↓</span></a>
-          <a class="button outline" href="#roles">Find your starting point</a>
+        <section class="hero" aria-labelledby="headline">
+          <a class="pill product-pill" href="https://github.com/ryro-hq/sinete"><svg class="icon" aria-hidden="true"><use href="icons.svg#code"/></svg>Open source <span aria-hidden="true"></span> ICP-Brasil A1</a>
+          <h1 id="headline">Share access to certificates.<em>Keep the keys in the Vault.</em></h1>
+          <p class="lede">Connect the Windows agent. Use approved A1 certificates without the file or password. The Vault signs and records each decision.</p>
+          <div class="actions">
+            <a class="button primary" href="#walkthrough"><svg class="icon" aria-hidden="true"><use href="icons.svg#play"/></svg>Explore the demo</a>
+            <a class="button outline" href="demo-sign-in.html">Demo sign-in</a>
+          </div>
+        </section>
+      </div>
+
+      <section class="frame workbench" id="walkthrough" aria-labelledby="walkthrough-title" aria-describedby="walkthrough-note">
+        <div class="workbench-head">
+          <h2 id="walkthrough-title"><svg class="icon" aria-hidden="true"><use href="icons.svg#flow"/></svg>From agent to audit log</h2>
+          <button class="button tour-start" type="button" id="tour-start" hidden><svg class="icon" aria-hidden="true"><use href="icons.svg#play"/></svg>Start tour</button>
         </div>
-        <p class="sign-in-note">Already using Sinete? Sign in at the HTTPS address provided by your organization, not on this public site.</p>
+        <div class="diagram" id="diagram" hidden>
+          <div class="map-layout">
+            <svg class="wiring wiring-wide" viewBox="0 0 1000 202" preserveAspectRatio="none" aria-hidden="true">
+              <defs><marker id="tip-wide" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1l6 3-6 3"/></marker></defs>
+              <path class="install-wire" marker-end="url(#tip-wide)" d="M125 83v34"/>
+              <path class="request-wire" marker-end="url(#tip-wide)" d="M249 149C291 149 299 114 339 114"/>
+              <path class="signature-wire" marker-end="url(#tip-wide)" d="M339 139C299 139 290 179 249 179"/>
+              <path class="grant-wire" marker-end="url(#tip-wide)" d="M750 42C710 42 697 70 661 70"/>
+              <path class="review-wire" marker-end="url(#tip-wide)" d="M661 139C697 139 711 161 750 161"/>
+              <text x="294" y="125">Request</text><text x="294" y="177">Signature</text>
+              <text x="705" y="46">Rule</text><text x="705" y="137">Decision</text>
+            </svg>
+            <svg class="wiring wiring-compact" viewBox="0 0 400 326" preserveAspectRatio="none" aria-hidden="true">
+              <defs><marker id="tip-compact" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1l6 3-6 3"/></marker></defs>
+              <path class="install-wire" marker-end="url(#tip-compact)" d="M186 40h28"/>
+              <path class="request-wire" marker-end="url(#tip-compact)" d="M295 75c0 14-33 12-33 27"/>
+              <path class="signature-wire" marker-end="url(#tip-compact)" d="M323 103c0-14 26-12 26-27"/>
+              <path class="grant-wire" marker-end="url(#tip-compact)" d="M93 250c0-15 28-11 28-26"/>
+              <path class="review-wire" marker-end="url(#tip-compact)" d="M280 224c0 16 28 12 28 26"/>
+            </svg>
+            <ol class="step-controls" id="step-controls" role="list" aria-label="Walkthrough steps">
+              <li class="install-node">
+                <button class="map-node" type="button" aria-controls="install" aria-pressed="false">
+                  <span class="node-icon"><svg class="icon" aria-hidden="true"><use href="icons.svg#download"/></svg></span>
+                  <span class="node-copy">
+                    <span class="step-label">01 / Install</span>
+                    <strong>Agent installer</strong>
+                    <small>Windows x64 · MSI</small>
+                  </span>
+                </button>
+              </li>
+              <li class="pair-node">
+                <button class="map-node" type="button" aria-controls="pair" aria-pressed="false">
+                  <span class="node-icon"><svg class="icon" aria-hidden="true"><use href="icons.svg#monitor"/></svg></span>
+                  <span class="node-copy">
+                    <span class="step-label">02 / Pair</span>
+                    <strong>Windows agent</strong>
+                    <small>DEMO-PC-01</small>
+                  </span>
+                </button>
+              </li>
+              <li class="grant-node">
+                <button class="map-node" type="button" aria-controls="grant" aria-pressed="false">
+                  <span class="node-icon"><svg class="icon" aria-hidden="true"><use href="icons.svg#shield"/></svg></span>
+                  <span class="node-copy">
+                    <span class="step-label">03 / Grant</span>
+                    <strong>Access policy</strong>
+                    <small>Work account + device</small>
+                  </span>
+                </button>
+              </li>
+              <li class="sign-node">
+                <button class="map-node vault-node" type="button" aria-controls="sign" aria-pressed="false">
+                  <span class="vault-heading"><svg class="icon" aria-hidden="true"><use href="icons.svg#server"/></svg>Sinete Vault <span class="step-label">04 / Sign</span></span>
+                  <span class="vault-certificate"><span class="step-label">ICP-Brasil A1</span><strong>Demo Office e-CNPJ</strong></span>
+                  <span class="vault-lock"><svg class="icon" aria-hidden="true"><use href="icons.svg#lock"/></svg>Private key stays here</span>
+                </button>
+              </li>
+              <li class="review-node">
+                <button class="map-node" type="button" aria-controls="review" aria-pressed="false">
+                  <span class="node-icon"><svg class="icon" aria-hidden="true"><use href="icons.svg#history"/></svg></span>
+                  <span class="node-copy">
+                    <span class="step-label">05 / Review</span>
+                    <strong>Audit log</strong>
+                    <small>Signing decisions</small>
+                  </span>
+                </button>
+              </li>
+            </ol>
+          </div>
+        </div>
+
+        <div class="flow-detail">
+          <ol class="steps" id="step-details" role="list" aria-label="Walkthrough details">
+            <li class="step-panel" id="install">
+              <div class="step-copy">
+                <p class="eyebrow">01 / Install · Member</p>
+                <h3>Set up the Windows agent</h3>
+                <p>For the native flow, use the MSI that matches your organization's deployment. Verify it against the release checksums, have an administrator install it, then open Sinete from Start under your own Windows account.</p>
+              </div>
+              <div class="sample"><p class="eyebrow">Example workstation</p><p class="sample-value">DEMO-PC-01</p><p>Windows x64 · Native agent</p></div>
+            </li>
+            <li class="step-panel" id="pair">
+              <div class="step-copy">
+                <p class="eyebrow">02 / Pair · Member</p>
+                <h3>Connect to your organization</h3>
+                <p>In the agent, enter your organization's Sinete address. Sign in there with your work identity and confirm the agent's pairing code in that installation. Ask an administrator to release your computer. Pairing and release do not grant certificate access.</p>
+              </div>
+              <div class="sample"><p class="eyebrow">Example installation</p><p class="sample-value">sinete.example.invalid</p><p>DEMO-PC-01 · Awaiting release</p></div>
+            </li>
+            <li class="step-panel" id="grant">
+              <div class="step-copy">
+                <p class="eyebrow">03 / Grant · Administrator</p>
+                <h3>Choose who may use a certificate</h3>
+                <p>In the organization's Custody Console, the administrator manages imported A1 certificates, releases the paired device, enables native use for the organization, and publishes a grant for the certificate.</p>
+              </div>
+              <div class="sample"><p class="eyebrow">Example native grant</p><p class="sample-value">Demo Office e-CNPJ</p><p>Granted to Demo Member · Device released</p></div>
+            </li>
+            <li class="step-panel" id="sign">
+              <div class="step-copy">
+                <p class="eyebrow">04 / Sign · Member</p>
+                <h3>Sign from your Windows app</h3>
+                <p>Select the certificate in a compatible app. The Vault checks the session, device and grant, then returns the signature if allowed. The A1 private key stays in the Vault.</p>
+              </div>
+              <div class="sample"><p class="eyebrow">Example Vault decision</p><p class="sample-value">Signature allowed</p><p>Demo Office e-CNPJ · Private key not exported</p></div>
+            </li>
+            <li class="step-panel" id="review">
+              <div class="step-copy">
+                <p class="eyebrow">05 / Review · Auditor</p>
+                <h3>Read the signing record</h3>
+                <p>Review the decision, time, account, device and certificate version in the tamper-evident ledger. The native event does not independently identify the portal or document behind the request.</p>
+              </div>
+              <div class="sample">
+                <p class="eyebrow">Example ledger event</p>
+                <p class="sample-value"><code>sinete.certificate.used_native</code></p>
+                <dl>
+                  <div><dt>Decision</dt><dd>Allowed</dd></div>
+                  <div><dt>Account</dt><dd>Demo Member</dd></div>
+                  <div><dt>Device</dt><dd>DEMO-PC-01</dd></div>
+                  <div><dt>Certificate</dt><dd>Demo Office e-CNPJ · v1</dd></div>
+                  <div><dt>Time</dt><dd>2030-01-02 09:41 UTC</dd></div>
+                </dl>
+              </div>
+            </li>
+          </ol>
+          <div class="flow-actions"><button class="button tour-next" type="button" id="tour-next" aria-controls="step-details" hidden>Simulate signature</button></div>
+          <p class="sr-only" id="step-status" role="status"></p>
+        </div>
+      </section>
+      <p class="frame showcase-note" id="walkthrough-note"><strong>Demo · Synthetic data.</strong> This is the alpha.9 Windows x64 flow, not a live Vault or a verified pilot. <a href="#downloads">See published builds</a>.</p>
+    </div>
+
+    <section class="band hosting" id="hosting" aria-labelledby="hosting-title">
+      <div class="frame">
+        <header class="section-lead">
+          <div>
+            <p class="section-label"><svg class="icon" aria-hidden="true"><use href="icons.svg#cloud"/></svg>Hosting</p>
+            <h2 id="hosting-title">Where will your Vault run?</h2>
+          </div>
+          <p>Your organization sets the rules for certificate use on its own installation.</p>
+        </header>
+        <div class="hosting-options">
+          <article class="card inquiry">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="icons.svg#cloud"/></svg></span>
+            <h3>Managed hosting <span class="pill flag">Inquiry only</span></h3>
+            <p>Ask Ryro about your hosting requirements. Managed Sinete hosting is not publicly available. Do not send credentials, certificate files, passwords or pairing codes.</p>
+            <div class="text-links"><a class="button primary" href="mailto:comercial@ryro.org?subject=Sinete%20hosting%20inquiry">Ask Ryro about hosting</a></div>
+          </article>
+          <article class="card">
+            <span class="section-icon"><svg class="icon" aria-hidden="true"><use href="icons.svg#server"/></svg></span>
+            <h3>Self-hosted</h3>
+            <p>Run Custody with Docker Compose or Kubernetes. Your team configures the HTTPS address, identity provider and storage, and operates the installation.</p>
+            <div class="text-links">
+              <a class="button outline" href="https://github.com/ryro-hq/sinete/blob/main/deploy/custody-gateway/README.md"><svg class="icon" aria-hidden="true"><use href="icons.svg#book"/></svg>Compose guide</a>
+              <a href="https://github.com/ryro-hq/sinete/blob/main/deploy/helm/sinete-custody/README.md">Helm guide</a>
+            </div>
+          </article>
+        </div>
       </div>
     </section>
 
-    <section class="frame workbench" id="walkthrough" aria-labelledby="walkthrough-title">
-      <div class="workbench-head">
+    <section class="band roles-band" id="roles" aria-labelledby="roles-title">
+      <div class="frame split">
         <div>
-          <p class="eyebrow">Product walkthrough</p>
-          <h2 id="walkthrough-title">From agent to audit log</h2>
+          <p class="section-label"><svg class="icon" aria-hidden="true"><use href="icons.svg#book"/></svg>Documentation</p>
+          <h2 id="roles-title">Start with your role.</h2>
+          <p>Already using Sinete? Sign in at the HTTPS address provided by your organization.</p>
+          <a href="https://github.com/ryro-hq/sinete#install">Read the installation overview</a>
         </div>
-        <p class="pill demo-badge">Demo · Synthetic data</p>
-      </div>
-      <p class="walkthrough-intro">This illustrates the alpha.9 Windows x64 native flow, not a live Vault or a verified Windows pilot. The <a href="#downloads">published Windows preview</a> is a separate, older build.</p>
-
-      <ol class="step-controls" id="step-controls" role="list" aria-label="Walkthrough steps" hidden>
-        <li><button type="button" aria-controls="install" aria-pressed="false"><span class="step-no" aria-hidden="true">01</span><strong>Install</strong><span>Windows agent</span></button></li>
-        <li><button type="button" aria-controls="pair" aria-pressed="false"><span class="step-no" aria-hidden="true">02</span><strong>Pair</strong><span>Work account + PC</span></button></li>
-        <li><button type="button" aria-controls="grant" aria-pressed="false"><span class="step-no" aria-hidden="true">03</span><strong>Grant</strong><span>Certificate access</span></button></li>
-        <li><button class="vault-step" type="button" aria-controls="sign" aria-pressed="false"><span class="step-no" aria-hidden="true">04</span><strong>Sign</strong><span>Key stays in the Vault</span></button></li>
-        <li><button type="button" aria-controls="review" aria-pressed="false"><span class="step-no" aria-hidden="true">05</span><strong>Review</strong><span>Audit record</span></button></li>
-      </ol>
-
-      <ol class="steps" role="list" aria-label="Walkthrough details">
-        <li class="step-panel" id="install">
-          <div class="step-copy">
-            <p class="eyebrow">01 / Install · Member</p>
-            <h3>Set up the Windows agent</h3>
-            <p>For the native flow, use the MSI that matches your organization's deployment. Verify it against the release checksums, have an administrator install it, then open Sinete from Start under your own Windows account.</p>
-          </div>
-          <div class="sample"><p class="eyebrow">Example workstation</p><p class="sample-value">DEMO-PC-01</p><p>Windows x64 · Native agent</p></div>
-        </li>
-        <li class="step-panel" id="pair">
-          <div class="step-copy">
-            <p class="eyebrow">02 / Pair · Member</p>
-            <h3>Connect to your organization</h3>
-            <p>In the agent, enter your organization's Sinete address. Sign in there with your work identity and confirm the agent's pairing code in that installation. Ask an administrator to release your computer. Pairing and release do not grant certificate access.</p>
-          </div>
-          <div class="sample"><p class="eyebrow">Example installation</p><p class="sample-value">sinete.example.invalid</p><p>DEMO-PC-01 · Awaiting release</p></div>
-        </li>
-        <li class="step-panel" id="grant">
-          <div class="step-copy">
-            <p class="eyebrow">03 / Grant · Administrator</p>
-            <h3>Choose who may use a certificate</h3>
-            <p>In the organization's Custody Console, the administrator manages imported A1 certificates, releases the paired device, enables native use for the organization, and publishes a grant for the certificate.</p>
-          </div>
-          <div class="sample"><p class="eyebrow">Example native grant</p><p class="sample-value">Demo Office e-CNPJ</p><p>Granted to Demo Member · Device released</p></div>
-        </li>
-        <li class="step-panel" id="sign">
-          <div class="step-copy">
-            <p class="eyebrow">04 / Sign · Member</p>
-            <h3>Use the Windows certificate picker</h3>
-            <p>Select the authorized certificate in a compatible app. The agent sends a signing request, not the whole document. The Vault checks the session, device and grant, then returns the signature if allowed. The A1 private key stays in the Vault.</p>
-          </div>
-          <div class="sample vault-sample"><p class="eyebrow">Example Vault decision</p><p class="sample-value">Signature allowed</p><p>Demo Office e-CNPJ · Private key not exported</p></div>
-        </li>
-        <li class="step-panel" id="review">
-          <div class="step-copy">
-            <p class="eyebrow">05 / Review · Auditor</p>
-            <h3>Read the signing record</h3>
-            <p>Review the recorded action, time, account, device and certificate version. A native event records the signing decision; it does not independently identify the portal or document behind the request.</p>
-          </div>
-          <div class="sample">
-            <p class="eyebrow">Example ledger event</p>
-            <p class="sample-value"><code>sinete.certificate.used_native</code></p>
-            <dl>
-              <div><dt>Account</dt><dd>Demo Member</dd></div>
-              <div><dt>Device</dt><dd>DEMO-PC-01</dd></div>
-              <div><dt>Certificate</dt><dd>Demo Office e-CNPJ · v1</dd></div>
-              <div><dt>Time</dt><dd>2030-01-02 09:41 UTC</dd></div>
-            </dl>
-          </div>
-        </li>
-      </ol>
-      <p class="sr-only" id="step-status" role="status"></p>
-    </section>
-
-    <section class="section frame" id="hosting" aria-labelledby="hosting-title">
-      <p class="eyebrow">Hosting</p>
-      <h2 id="hosting-title">Where will your Vault run?</h2>
-      <div class="hosting-options">
-        <article class="card">
-          <p class="eyebrow">Run it yourself</p>
-          <h3>Self-hosted</h3>
-          <p>Deploy Custody with Docker Compose or the Kubernetes Helm chart. Your team configures the HTTPS address, identity provider and storage, and operates the installation.</p>
-          <div class="text-links">
-            <a href="https://github.com/ryro-hq/sinete/blob/main/deploy/custody-gateway/README.md">Compose guide</a>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/deploy/helm/sinete-custody/README.md">Helm guide</a>
-          </div>
-        </article>
-        <article class="card inquiry">
-          <p class="eyebrow">Inquiry only</p>
-          <h3>Managed hosting</h3>
-          <p>Ask Ryro about your hosting requirements. Managed Sinete hosting is not publicly available; this is not a signup. Do not include credentials, certificate files, passwords or pairing codes.</p>
-          <a href="mailto:comercial@ryro.org?subject=Sinete%20hosting%20inquiry">Ask Ryro about hosting</a>
-        </article>
-      </div>
-    </section>
-
-    <section class="roles-band" id="roles" aria-labelledby="roles-title">
-      <div class="frame section">
-        <p class="eyebrow">Documentation</p>
-        <h2 id="roles-title">Start with your role.</h2>
-        <p class="section-note">These links go to the project documentation on GitHub.</p>
-        <div class="role-options">
-          <article class="card">
-            <h3>Operator</h3>
-            <p>Deploy Custody, set up SSO and choose how to run your installation.</p>
+        <ul class="role-options" role="list">
+          <li>
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#server"/></svg>
+            <div><h3>Operator</h3><p>Deploy Custody and set up work sign-in.</p></div>
             <a href="https://github.com/ryro-hq/sinete/blob/main/deploy/custody-gateway/README.md#configure-oidc">Configure SSO</a>
-            <a href="#hosting">Deployment options</a>
-          </article>
-          <article class="card">
-            <h3>Administrator</h3>
-            <p>Manage A1 inventory, release computers and publish native grants.</p>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/deploy/local-sso/README.md#certificates-and-history">See A1 import in the lab</a>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/docs/upgrade.md#010-alpha8-to-010-alpha9">Configure native access</a>
-          </article>
-          <article class="card">
-            <h3>Member</h3>
-            <p>Pair your Windows computer and ask your administrator for access.</p>
+          </li>
+          <li>
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#shield"/></svg>
+            <div><h3>Administrator</h3><p><a href="https://github.com/ryro-hq/sinete/blob/main/deploy/local-sso/README.md#certificates-and-history">A1 import</a>, device release and certificate grants.</p></div>
+            <a href="https://github.com/ryro-hq/sinete/blob/main/docs/upgrade.md#010-alpha8-to-010-alpha9">Configure access</a>
+          </li>
+          <li>
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#monitor"/></svg>
+            <div><h3>Member</h3><p>Connect your Windows computer and request access.</p></div>
             <a href="https://github.com/ryro-hq/sinete/blob/main/crates/sinete-agent/README.md#first-run">Pair your computer</a>
-            <a href="#downloads">Check available downloads</a>
-          </article>
-          <article class="card">
-            <h3>Auditor</h3>
-            <p>Review certificate use in your organization's Console and understand the ledger.</p>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/docs/architecture.md#the-ledger">Read how the ledger works</a>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/docs/upgrade.md#010-alpha8-to-010-alpha9">Find the native signing event</a>
-          </article>
-        </div>
+          </li>
+          <li>
+            <svg class="icon" aria-hidden="true"><use href="icons.svg#history"/></svg>
+            <div><h3>Auditor</h3><p>Review usage in the Console and <a href="https://github.com/ryro-hq/sinete/blob/main/docs/upgrade.md#010-alpha8-to-010-alpha9">find the signing event</a>.</p></div>
+            <a href="https://github.com/ryro-hq/sinete/blob/main/docs/architecture.md#the-ledger">Read about the ledger</a>
+          </li>
+        </ul>
       </div>
     </section>
 
-    <section class="section frame downloads" id="downloads" aria-labelledby="downloads-title">
-      <div>
-        <p class="eyebrow">Published downloads</p>
-        <h2 id="downloads-title">Verify before you install.</h2>
-        <p class="section-note">Get binaries from GitHub Releases and compare the downloaded file's SHA-256 against <code>SHA256SUMS</code> from the same release. Follow your organization's Windows security policy.</p>
-        <a href="https://github.com/ryro-hq/sinete/releases">Browse all published releases</a>
+    <section class="band downloads" id="downloads" aria-labelledby="downloads-title">
+      <div class="frame split">
+        <div>
+          <p class="section-label"><svg class="icon" aria-hidden="true"><use href="icons.svg#download"/></svg>Published downloads</p>
+          <h2 id="downloads-title">Verify before you install.</h2>
+          <p>Get binaries from GitHub Releases and compare the downloaded file's SHA-256 against <code>SHA256SUMS</code> from the same release. Follow your organization's Windows security policy.</p>
+          <a href="https://github.com/ryro-hq/sinete/releases">Browse all published releases</a>
+        </div>
+        <article class="card">
+          <p class="eyebrow">Windows x64 · Unsigned prerelease</p>
+          <h3>Alpha.8 agent preview ZIP</h3>
+          <p>This published ZIP is not the native Windows MSI shown in the walkthrough. Alpha.9 is a source baseline; its native MSI is not available as a public release download.</p>
+          <p class="text-links">
+            <a href="https://github.com/ryro-hq/sinete/releases/download/v0.1.0-alpha.8/sinete-windows-x86_64-preview.zip">Download the Alpha.8 ZIP</a>
+            <a href="https://github.com/ryro-hq/sinete/releases/download/v0.1.0-alpha.8/SHA256SUMS">Alpha.8 checksums</a>
+          </p>
+          <a href="https://github.com/ryro-hq/sinete/releases/tag/v0.1.0-alpha.8">Alpha.8 release notes and verification</a>
+        </article>
       </div>
-      <article class="card">
-        <p class="eyebrow">Windows x64 · Unsigned prerelease</p>
-        <h3>Alpha.8 agent preview ZIP</h3>
-        <p>This published ZIP is not the native Windows MSI shown in the walkthrough. Alpha.9 is a source baseline; its native MSI is not available as a public release download.</p>
-        <p class="text-links">
-          <a href="https://github.com/ryro-hq/sinete/releases/download/v0.1.0-alpha.8/sinete-windows-x86_64-preview.zip">Download the Alpha.8 ZIP</a>
-          <a href="https://github.com/ryro-hq/sinete/releases/download/v0.1.0-alpha.8/SHA256SUMS">Alpha.8 checksums</a>
-        </p>
-        <a href="https://github.com/ryro-hq/sinete/releases/tag/v0.1.0-alpha.8">Alpha.8 release notes and verification</a>
-      </article>
     </section>
   </main>
 
   <footer class="footer">
     <div class="frame">
-      <a class="brand" href="index.html"><img src="brand/sinete-mark-dark.svg" width="30" height="30" alt="">sinete</a>
-      <p>An open-source project by <a href="https://ryro.org/">Ryro</a></p>
+      <a class="brand" href="index.html"><span class="maker" aria-hidden="true">RY<br>RO</span><img src="brand/sinete-mark-dark.svg" width="25" height="25" alt="">Sinete</a>
+      <p>An open-source project by Ryro</p>
       <nav aria-label="Footer">
         <a href="#roles">Docs</a>
-        <a href="https://github.com/ryro-hq/sinete">GitHub</a>
+        <a href="https://ryro.org/">Ryro</a>
+        <a href="https://github.com/ryro-hq/sinete"><svg class="icon" aria-hidden="true"><use href="icons.svg#github"/></svg>GitHub</a>
       </nav>
     </div>
   </footer>

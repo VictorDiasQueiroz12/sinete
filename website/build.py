@@ -1,4 +1,4 @@
-"""Stage the public website and check its HTML links without a network."""
+"""Stage the public website and check its links without a network."""
 
 from html.parser import HTMLParser
 from pathlib import Path
@@ -8,6 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[1]
 BRAND = ("favicon.svg", "sinete-mark.svg", "sinete-mark-dark.svg")
+FONTS = ("Geist-Regular.ttf", "Geist-SemiBold.ttf", "Geist-Bold.ttf", "GeistMono-Medium.ttf", "OFL.txt")
 
 
 class Page(HTMLParser):
@@ -34,17 +35,17 @@ class Page(HTMLParser):
         for attr in ("href", "src"):
             if attr in attrs:
                 self.refs.append((line, attrs[attr] or "", tag == "a" and attr == "href"))
-        for attr in ("aria-controls", "aria-labelledby"):
+        for attr in ("aria-controls", "aria-labelledby", "aria-describedby"):
             if attrs.get(attr):
                 for name in attrs[attr].split():
                     self.refs.append((line, f"#{name}", False))
 
 
 def check_site(output):
-    """Validate local URLs and fragments in the staged HTML."""
+    """Validate local URLs and fragments in the staged HTML and SVG."""
     output = output.resolve()
     pages = {}
-    for file in sorted(output.rglob("*.html")):
+    for file in sorted(item for item in output.rglob("*") if item.suffix in {".html", ".svg"}):
         page = Page()
         page.feed(file.read_text(encoding="utf-8"))
         page.close()
@@ -74,12 +75,14 @@ def check_site(output):
 
 
 def build_site(output):
-    """Copy only public files and the shared brand marks to the output."""
+    """Copy only public files and shared branding assets to the output."""
     (output / "brand").mkdir(parents=True, exist_ok=True)
     for file in sorted((ROOT / "website/public").iterdir()):
         copyfile(file, output / file.name)
     for name in BRAND:
         copyfile(ROOT / "assets/brand" / name, output / "brand" / name)
+    for name in FONTS:
+        copyfile(ROOT / "crates/sinete-agent-ui/fonts" / name, output / "brand" / name)
 
 
 def main():
