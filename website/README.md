@@ -24,8 +24,10 @@ path prefix. CI builds and validates the site; it does not deploy it.
 
 ## Documentation
 
-Open <http://127.0.0.1:8000/docs/>. The default entry uses the browser's
-preferred languages, not geolocation, and falls back to English. The
+Open <http://127.0.0.1:8000/docs/>. The landing page and demo entry link to
+the documentation hub. Landing page shortcuts for deployment, roles and
+downloads open the corresponding guide sections. These entry links use the
+browser's preferred languages, not geolocation, and fall back to English. The
 language menu works without JavaScript; when storage is available, an
 explicit choice is remembered on this browser. Locale-specific URLs never
 redirect, so the same guide can be shared in a specific language. The guide

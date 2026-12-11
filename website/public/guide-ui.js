@@ -1,4 +1,4 @@
-// Only the neutral docs entry negotiates language. Explicit locale URLs
+// Only neutral docs entries negotiate language. Explicit locale URLs
 // never redirect. Nothing here uses the visitor's IP or sends preferences out.
 (() => {
   if (matchMedia("(max-width: 40rem)").matches) {

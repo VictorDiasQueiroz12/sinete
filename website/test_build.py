@@ -27,7 +27,7 @@ class SiteTest(unittest.TestCase):
         root = self.output / "docs"
         entry = (root / "index.html").read_text(encoding="utf-8")
         self.assertIn("data-detect-language", entry)
-        self.assertIn('href="en/pairing.html"', entry)
+        self.assertIn('href="pairing.html"', entry)
         for locale, (tag, _) in LANGUAGES.items():
             self.assertEqual({file.stem for file in (root / locale).glob("*.html")}, set(PAGES))
             for guide in PAGES:
@@ -60,6 +60,30 @@ class SiteTest(unittest.TestCase):
                 downloads = (root / locale / "downloads.html").read_text(encoding="utf-8")
                 self.assertIn("Get-FileHash -Algorithm SHA256", downloads)
                 self.assertIn("f532c70d3209b9293e7480dbe6eb2d34b81fc6405b76c14d693337252460b0b3", downloads)
+
+    def test_landing_links_to_the_matching_localized_guide_sections(self):
+        landing = (self.output / "index.html").read_text(encoding="utf-8")
+        self.assertIn('href="docs/index.html">Docs', landing)
+        self.assertNotIn("https://github.com/ryro-hq/sinete/blob/", landing)
+        for guide, sections in {
+            "hosting": ("compose", "helm"), "access": ("operator",),
+            "certificates": ("first-certificate", "native-grants"), "pairing": ("pair",),
+            "audit": ("review", "verify"), "downloads": ("verify",),
+        }.items():
+            with self.subTest(guide=guide):
+                filename = f"{guide}.html"
+                entry = (self.output / "docs" / filename).read_text(encoding="utf-8")
+                self.assertIn("data-detect-language", entry)
+                self.assertIn('class="brand" href="../index.html"', entry)
+                for section in sections:
+                    self.assertIn(f'href="docs/{filename}#{section}"', landing)
+                    self.assertIn(f'id="{section}"', entry)
+                for locale in LANGUAGES:
+                    self.assertIn(f'href="{locale}/{filename}"', entry)
+                    localized = (self.output / "docs" / locale / filename).read_text(encoding="utf-8")
+                    self.assertIn('class="brand" href="../../index.html"', localized)
+                    for section in sections:
+                        self.assertIn(f'id="{section}"', localized)
 
     def test_rejects_broken_paths_and_fragments(self):
         (self.output / "broken.html").write_text(

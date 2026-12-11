@@ -215,8 +215,8 @@
             <h3>Self-hosted</h3>
             <p>Run Custody with Docker Compose or Kubernetes. Your team configures the HTTPS address, identity provider and storage, and operates the installation.</p>
             <div class="text-links">
-              <a class="button outline" href="https://github.com/ryro-hq/sinete/blob/main/deploy/custody-gateway/README.md"><svg class="icon" aria-hidden="true"><use href="icons.svg#book"/></svg>Compose guide</a>
-              <a href="https://github.com/ryro-hq/sinete/blob/main/deploy/helm/sinete-custody/README.md">Helm guide</a>
+              <a class="button outline" href="docs/hosting.html#compose"><svg class="icon" aria-hidden="true"><use href="icons.svg#book"/></svg>Compose guide</a>
+              <a href="docs/hosting.html#helm">Helm guide</a>
             </div>
           </article>
         </div>
@@ -235,22 +235,22 @@
           <li>
             <svg class="icon" aria-hidden="true"><use href="icons.svg#server"/></svg>
             <div><h3>Operator</h3><p>Deploy Custody and set up work sign-in.</p></div>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/deploy/custody-gateway/README.md#configure-oidc">Configure SSO</a>
+            <a href="docs/access.html#operator">Configure SSO</a>
           </li>
           <li>
             <svg class="icon" aria-hidden="true"><use href="icons.svg#shield"/></svg>
-            <div><h3>Administrator</h3><p><a href="https://github.com/ryro-hq/sinete/blob/main/deploy/local-sso/README.md#certificates-and-history">A1 import</a>, device release and certificate grants.</p></div>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/docs/upgrade.md#010-alpha8-to-010-alpha9">Configure access</a>
+            <div><h3>Administrator</h3><p><a href="docs/certificates.html#first-certificate">A1 import</a>, device release and certificate grants.</p></div>
+            <a href="docs/certificates.html#native-grants">Configure access</a>
           </li>
           <li>
             <svg class="icon" aria-hidden="true"><use href="icons.svg#monitor"/></svg>
             <div><h3>Member</h3><p>Connect your Windows computer and request access.</p></div>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/crates/sinete-agent/README.md#first-run">Pair your computer</a>
+            <a href="docs/pairing.html#pair">Pair your computer</a>
           </li>
           <li>
             <svg class="icon" aria-hidden="true"><use href="icons.svg#history"/></svg>
-            <div><h3>Auditor</h3><p>Review usage in the Console and <a href="https://github.com/ryro-hq/sinete/blob/main/docs/upgrade.md#010-alpha8-to-010-alpha9">find the signing event</a>.</p></div>
-            <a href="https://github.com/ryro-hq/sinete/blob/main/docs/architecture.md#the-ledger">Read about the ledger</a>
+            <div><h3>Auditor</h3><p>Review usage in the Console and <a href="docs/audit.html#review">find the signing event</a>.</p></div>
+            <a href="docs/audit.html#verify">Verify the ledger</a>
           </li>
         </ul>
       </div>
@@ -262,7 +262,7 @@
           <p class="section-label"><svg class="icon" aria-hidden="true"><use href="icons.svg#download"/></svg>Published downloads</p>
           <h2 id="downloads-title">Verify before you install.</h2>
           <p>Get binaries from GitHub Releases and compare the downloaded file's SHA-256 against <code>SHA256SUMS</code> from the same release. Follow your organization's Windows security policy.</p>
-          <a href="https://github.com/ryro-hq/sinete/releases">Browse all published releases</a>
+          <a href="docs/downloads.html">Browse the downloads guide</a>
         </div>
         <article class="card">
           <p class="eyebrow">Windows x64 · Unsigned prerelease</p>
@@ -272,7 +272,7 @@
             <a href="https://github.com/ryro-hq/sinete/releases/download/v0.1.0-alpha.8/sinete-windows-x86_64-preview.zip">Download the Alpha.8 ZIP</a>
             <a href="https://github.com/ryro-hq/sinete/releases/download/v0.1.0-alpha.8/SHA256SUMS">Alpha.8 checksums</a>
           </p>
-          <a href="https://github.com/ryro-hq/sinete/releases/tag/v0.1.0-alpha.8">Alpha.8 release notes and verification</a>
+          <a href="docs/downloads.html#verify">How to verify the download</a>
         </article>
       </div>
     </section>

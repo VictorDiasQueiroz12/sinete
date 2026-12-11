@@ -139,10 +139,10 @@ def rows(data, slug):
 
 
 def render(template, directory, locale, copy, slug, reference, *, detect=False):
-    """Render one guide; the unlocalized entry page also detects preferences."""
+    """Render one guide or its English fallback with language detection."""
     base = "../" if detect else "../../"
     guide_base = "" if detect else "../"
-    here = "en/" if detect else ""
+    default_file = "index.html" if slug == "start" else f"{slug}.html"
     lang, language_name = LANGUAGES[locale]
     labels = dict(zip(LABELS, map(escape, copy["labels"])))
     if len(labels) != len(LABELS) or len(copy["labels"]) != len(LABELS):
@@ -151,12 +151,13 @@ def render(template, directory, locale, copy, slug, reference, *, detect=False):
     (title, intro), blocks = rows(translations[slug], slug)
     names = {key: escape(translations[key][0][0]) for key in PAGES}
 
+    def guide_path(slug):
+        return "index.html" if detect and slug == "start" else f"{slug}.html"
+
     def href(key):
         url = LINKS[key]
         if url.startswith("/"):
             return f"{base}{url[1:]}"
-        if url.split("#", 1)[0].endswith(".html") and "/" not in url:
-            return f"{here}{url}"
         return url
 
     def link(url, label, attrs="", decoration=""):
@@ -168,7 +169,7 @@ def render(template, directory, locale, copy, slug, reference, *, detect=False):
     if len(copy["roles"]) != len(ROLE_PAGES):
         raise ValueError(f"Missing roles in {locale}")
     role_cards = "".join(
-        f'<li><a href="{here}{key}.html"><strong>{escape(role)}</strong>{names[key]}</a></li>'
+        f'<li><a href="{guide_path(key)}"><strong>{escape(role)}</strong>{names[key]}</a></li>'
         for role, key in zip(copy["roles"], ROLE_PAGES)
     )
     content, toc = [], []
@@ -194,13 +195,12 @@ def render(template, directory, locale, copy, slug, reference, *, detect=False):
     next_link = ""
     if position + 1 < len(slugs):
         key = slugs[position + 1]
-        next_link = f'<p class="guide-next">{labels["next_guide"]} <a href="{here}{key}.html">{names[key]} <span aria-hidden="true">→</span></a></p>'
+        next_link = f'<p class="guide-next">{labels["next_guide"]} <a href="{guide_path(key)}">{names[key]} <span aria-hidden="true">→</span></a></p>'
     alternates = [
         f'<link rel="alternate" hreflang="{tag}" href="{locale_path(key)}">'
         for key, (tag, _) in LANGUAGES.items()
     ]
-    alternates.append(f'<link rel="alternate" hreflang="x-default" href="{guide_base}index.html">' if slug == "start"
-                      else f'<link rel="alternate" hreflang="x-default" href="{locale_path("en")}">')
+    alternates.append(f'<link rel="alternate" hreflang="x-default" href="{guide_base}{default_file}">')
     guides = []
     for key in PAGES:
         text = [row[0] for row in translations[key]]
@@ -209,7 +209,7 @@ def render(template, directory, locale, copy, slug, reference, *, detect=False):
                 text.extend(row[0] for row in copy["procedures"][name])
         terms = escape(" ".join(text), quote=True)
         current = ' aria-current="page"' if key == slug else ""
-        guides.append(f'<li data-guide="{terms}"><a href="{here}{key}.html"{current}>{names[key]}</a></li>')
+        guides.append(f'<li data-guide="{terms}"><a href="{guide_path(key)}"{current}>{names[key]}</a></li>')
     languages = []
     for key, (tag, name) in LANGUAGES.items():
         attrs = f' lang="{tag}" hreflang="{tag}" data-language="{key}"'
@@ -220,18 +220,18 @@ def render(template, directory, locale, copy, slug, reference, *, detect=False):
         languages.append(f'<li>{link(locale_path(key), name, attrs, check)}</li>')
     page = template.substitute(
         **labels, base=base, lang=lang, language_name=escape(language_name), title=escape(title), intro=escape(intro),
-        home=f"{here}start.html", alternate="\n  ".join(alternates),
+        home=guide_path("start"), alternate="\n  ".join(alternates),
         detect=" data-detect-language" if detect else "", release=escape(copy["status"]),
         image=f'<p><code>{link(LINKS["releases"], IMAGE)}</code></p>' if slug == "hosting" else "",
         guides_list="".join(guides), toc="".join(toc), languages="".join(languages), content="\n".join(content), next_link=next_link,
         filter=escape(copy["search"][0], quote=True), no_matches=escape(copy["search"][1]),
     )
-    filename = "index.html" if detect else f"{slug}.html"
+    filename = guide_path(slug)
     (directory / filename).write_text(page, encoding="utf-8")
 
 
 def build_guides(output):
-    """Build the entry page and all locale/guide combinations."""
+    """Build the language-neutral entries and all localized guides."""
     directory = output / "docs"
     template = Template((HERE / "guide.html").read_text(encoding="utf-8"))
     reference = loads((HERE / "reference-alpha8.json").read_text(encoding="utf-8"))
@@ -261,5 +261,5 @@ def build_guides(output):
         localized.mkdir(parents=True, exist_ok=True)
         for slug in PAGES:
             render(template, localized, locale, copy, slug, reference)
-        if locale == "en":
-            render(template, directory, locale, copy, "start", reference, detect=True)
+            if locale == "en":
+                render(template, directory, locale, copy, slug, reference, detect=True)
