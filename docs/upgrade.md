@@ -1,4 +1,22 @@
-# Upgrading to v0.1.0-alpha.9
+# Upgrading Sinete
+
+## After v0.1.0-alpha.9: self-hosted bootstrap
+
+Apply `20261212000001` using `sinete database migrate` before starting the
+new Vault. An existing organization, its policy revision, and its sessions
+are unchanged by migration. Deploy the new Vault and chart together; use
+the same origin, IdP policy and wrapping key. For a new installation only,
+use the [bootstrap guide](self-hosted-bootstrap.md).
+
+| Removed deployment input | Replacement |
+|---|---|
+| Helm `agent.organization`, Compose `SINETE_CUSTODY_PRIMARY_ORG` | Remove the input (for Helm, remove it from the values file and use `--reset-values`). The Vault resolves the organization from Postgres. |
+
+Do not prepare a new installation while older Vaults are serving: they do
+not enforce the initial identity binding. Do not roll back to them until
+the first administrator has completed verification.
+
+## Upgrading to v0.1.0-alpha.9
 
 ## 0.1.0-alpha.8 to 0.1.0-alpha.9
 

@@ -14,6 +14,7 @@ use sinete_core::change;
 use sinete_core::pki::{self, Identity, LeafCertificate, RotatingCert};
 use sinete_db::custody_quorum::Passkeys;
 use sinete_db::{Db, DbConfig, Process, Tls};
+use sinete_vault::login::admin::PolicyAction;
 
 /// The databases the console and the edge connect to (`[database]`).
 #[derive(Debug, Default, Deserialize)]
@@ -268,22 +269,89 @@ pub(super) async fn check_policy(
     Ok(())
 }
 
+#[derive(Args)]
+pub(super) struct BootstrapArgs {
+    #[command(flatten)]
+    database: DatabaseArgs,
+    /// The exact subject issued for the first administrator by this OIDC client.
+    #[arg(long)]
+    initial_admin_subject: String,
+    /// Operator identifier recorded in the audit ledger.
+    #[arg(long)]
+    operator: String,
+}
+
+#[derive(Args)]
+pub(super) struct ActivatePolicyArgs {
+    #[command(flatten)]
+    database: DatabaseArgs,
+    /// Revision observed with policy-status.
+    #[arg(long)]
+    expected_revision: i64,
+    /// Explicitly correct the initial administrator before first login.
+    #[arg(long)]
+    initial_admin_subject: Option<String>,
+    /// Operator identifier recorded in the audit ledger.
+    #[arg(long)]
+    operator: String,
+}
+
+pub(super) async fn bootstrap(vault: &sinete_vault::Config, args: &BootstrapArgs) -> Result<()> {
+    write_policy(
+        vault,
+        &args.database,
+        PolicyAction::Prepare {
+            subject: &args.initial_admin_subject,
+        },
+        &args.operator,
+    )
+    .await
+}
+
 pub(super) async fn activate_policy(
     vault: &sinete_vault::Config,
+    args: &ActivatePolicyArgs,
+) -> Result<()> {
+    write_policy(
+        vault,
+        &args.database,
+        PolicyAction::Activate {
+            expected_revision: args.expected_revision,
+            subject: args.initial_admin_subject.as_deref(),
+        },
+        &args.operator,
+    )
+    .await
+}
+
+async fn write_policy(
+    vault: &sinete_vault::Config,
     args: &DatabaseArgs,
-    expected_revision: i64,
+    action: PolicyAction<'_>,
     operator: &str,
 ) -> Result<()> {
-    let inputs = sinete_vault::login::admin::PolicyInputs::from_installation(&vault.installation)?;
+    let inputs = sinete_vault::login::admin::PolicyInputs::from_installation(&vault.installation)
+        .context(
+        "configure public_origin and [login] as in the self-hosted installation guide",
+    )?;
     let db = args.connect(Process::Migrate).await?;
-    let revision = sinete_vault::login::admin::activate_policy(
+    let preparing = matches!(action, PolicyAction::Prepare { .. });
+    let revision = sinete_vault::login::admin::write_policy(
         &inputs,
         db.pool(),
-        expected_revision,
+        action,
         operator,
     )
-    .await?;
-    tracing::info!(revision, "custody SSO policy activated");
+    .await
+    .context("could not write SSO policy; check migration status, policy inputs and the IdP using check-policy")?;
+    if preparing {
+        tracing::info!(
+            revision,
+            "SSO policy is prepared; if this is a new installation, verify administrator sign-in"
+        );
+    } else {
+        tracing::info!(revision, "custody SSO policy activated");
+    }
     Ok(())
 }
 

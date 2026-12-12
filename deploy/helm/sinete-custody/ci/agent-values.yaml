@@ -18,7 +18,6 @@ networkPolicy:
       ports: [443]
 agent:
   enabled: true
-  organization: "4028cea3-b801-438f-a454-92318fc4c58d"
   appPackConfigMap: test-custody-application-pack
   portalUrl: https://portal.custody.example.test/
   packRevision: "1"

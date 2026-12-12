@@ -266,7 +266,7 @@ def policy_file(config):
 
 
 def readme_policy_commands(readme, services):
-    """The `docker compose ... run` commands of the README that run a policy command.
+    """The `docker compose ... run` commands of a guide that run a policy command.
 
     Returns (command, service, config target or None, words) for each one. The
     service is the first word after `run` that is a Compose service.
@@ -278,7 +278,7 @@ def readme_policy_commands(readme, services):
         if "docker compose" not in line or " run " not in line:
             continue
         words = shlex.split(line)
-        commands = [word for word in words if word in ("check-policy", "activate-policy", "policy-status")]
+        commands = [word for word in words if word in ("bootstrap", "check-policy", "activate-policy", "policy-status")]
         if not commands:
             continue
         service = next(word for word in words[words.index("run") + 1:] if word in services)
@@ -287,16 +287,16 @@ def readme_policy_commands(readme, services):
     return found
 
 
-def check_policy_commands(data, configs, readme):
+def check_policy_commands(data, configs, guides):
     """The service the README runs the policy commands in has the policy file.
 
     `check-policy` and `activate-policy` read the file named by the service's
     own configuration, so the service must mount it where that configuration says
     and must be run with its own configuration. The Console has no policy file.
     """
-    commands = readme_policy_commands(readme, data["services"])
-    assert {command for command, *_ in commands} == {"check-policy", "activate-policy", "policy-status"}, commands
-    for command, service, target, _words in commands:
+    commands = [command for guide in guides for command in readme_policy_commands(guide, data["services"])]
+    assert {command for command, *_ in commands} == {"bootstrap", "check-policy", "activate-policy", "policy-status"}, commands
+    for command, service, target, words in commands:
         mounts = {mount["target"]: mount["source"] for mount in data["services"][service]["volumes"]}
         if command == "policy-status":
             continue  # reads the database only
@@ -304,11 +304,14 @@ def check_policy_commands(data, configs, readme):
         assert service in configs, (command, service)
         assert policy_file(configs[service]) in mounts, (command, service, "has no policy file mounted")
         assert mounts[policy_file(configs[service])].endswith("/oidc.toml"), (command, service)
+        if command == "bootstrap":
+            assert words[words.index("--database-url-file") + 1] == "/run/sinete-operator/db-url"
+            assert "/run/sinete-operator" not in mounts
     console_mounts = {mount["target"] for mount in data["services"]["console"]["volumes"]}
     assert not any("oidc" in target for target in console_mounts), console_mounts
 
 
-def check_compose(data, readme):
+def check_compose(data, guides):
     configs = {}
     for name in ("console", "vault", "edge"):
         service = data["services"][name]
@@ -344,10 +347,10 @@ def check_compose(data, readme):
         assert not any(key.startswith("SINETE_") for key in service.get("environment", {})), name
     vault_mounts = {mount["target"]: mount["source"] for mount in data["services"]["vault"]["volumes"]}
     assert vault_mounts["/run/sinete-oidc/config.toml"] == "/run/test-custody/console/oidc.toml"
-    check_policy_commands(data, configs, readme)
+    check_policy_commands(data, configs, guides)
 
 
-def check_policy_job(data, with_ca, private):
+def check_policy_job(data, with_ca, private, bootstrap):
     """The policy Job reads the same three top-level settings as the Vault, from its ConfigMap and no variable."""
     resources = {(r["kind"], r["metadata"]["name"]): r for r in data if r}
     config = tomllib.loads(resources["ConfigMap", "sinete-custody-policy"]["data"]["sinete.toml"])
@@ -359,12 +362,22 @@ def check_policy_job(data, with_ca, private):
     job = next(resource for (kind, _), resource in resources.items() if kind == "Job")
     container = job["spec"]["template"]["spec"]["containers"][0]
     assert "env" not in container, container.get("env")
-    assert container["args"][:3] == ["--config", "/etc/sinete/config/sinete.toml", "activate-policy"]
+    command = "bootstrap" if bootstrap else "activate-policy"
+    args = container["args"]
+    assert args[:3] == ["--config", "/etc/sinete/config/sinete.toml", command]
+    if bootstrap:
+        assert "--expected-revision" not in args
+        assert "--initial-admin-subject=fixture-subject" in args
+        pod = job["spec"]["template"]["spec"]
+        database = next(volume for volume in pod["volumes"] if volume["name"] == "database")
+        assert database["projected"]["sources"][0]["secret"]["name"] == "sinete-custody-migration-db"
+        policy = resources["NetworkPolicy", "sinete-custody-bootstrap"]
+        assert "192.0.2.20/32" in str(policy["spec"]["egress"])
 
 
 if __name__ == "__main__":
     if sys.argv[1] == "policy":
-        check_policy_job(json.load(sys.stdin), "with-ca" in sys.argv[2:], "private" in sys.argv[2:])
+        check_policy_job(json.load(sys.stdin), "with-ca" in sys.argv[2:], "private" in sys.argv[2:], "bootstrap" in sys.argv[2:])
     elif sys.argv[1] == "login":
         connections, optional, oidc = sys.argv[2:5]
         extra = sys.argv[5:]
@@ -374,6 +387,6 @@ if __name__ == "__main__":
     elif sys.argv[1] == "gateway":
         check_gateway(json.load(sys.stdin), *sys.argv[2:4])
     elif sys.argv[1] == "compose":
-        check_compose(json.load(sys.stdin), sys.argv[2])
+        check_compose(json.load(sys.stdin), sys.argv[2:])
     else:
         {"helm": check_helm}[sys.argv[1]](json.load(sys.stdin))

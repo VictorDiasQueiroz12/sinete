@@ -9,6 +9,7 @@
       "enum": [
         "runtime",
         "migration",
+        "bootstrap",
         "policy"
       ]
     },
@@ -17,6 +18,9 @@
       "additionalProperties": false,
       "properties": {
         "operator": {
+          "type": "string"
+        },
+        "initialAdminSubject": {
           "type": "string"
         },
         "expectedRevision": {
@@ -175,9 +179,6 @@
           "items": {
             "type": "string"
           }
-        },
-        "organization": {
-          "type": "string"
         },
         "approvalQuorum": {
           "type": "integer",

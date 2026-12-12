@@ -14,7 +14,7 @@ The [Workspace chart](../sinete/) is a separate installation profile.
 | Gateway | Console ClusterIP | HTTPS with CA and hostname verification |
 | Gateway | Vault ClusterIP | mTLS for the upload form, its assets and import, and for the login routes |
 | Console | Vault ClusterIP | mTLS for the private `POST /a1/delete` |
-| Console, Vault, migration and policy Jobs | PostgreSQL 18 | TLS with CA and hostname verification |
+| Console, Vault, migration, bootstrap and policy Jobs | PostgreSQL 18 | TLS with CA and hostname verification |
 | Vault and policy Job | OIDC provider | Verified HTTPS |
 
 The gateway runs the shared route allowlist and strips browser cookies
@@ -83,7 +83,7 @@ names the chart projects.
 | `vaultClientCa` | `ca.crt` for the dedicated CA issuing both client leaves. Keep the CA key outside the cluster. |
 | `vaultDatabase` | `url` with the Vault runtime database URL. |
 | `vaultKek` | `key` with exactly 32 raw random bytes, with its stable UUID in `vault.kekId`. Back up the key and UUID separately from the database. |
-| `migrationDatabase` | `url` with the schema owner database URL. Mounted by the migration and policy Jobs. |
+| `migrationDatabase` | `url` with the schema owner database URL. Mounted by the migration, bootstrap and policy Jobs only. |
 | `postgresCa` | Optional `ca.crt` for a private PostgreSQL CA. |
 
 For the release and namespace used below, the Console and Vault server
@@ -178,6 +178,11 @@ label selectors.
 
 ## Install or upgrade
 
+For a fresh installation follow the
+[self-hosted bootstrap guide](../../../docs/self-hosted-bootstrap.md).
+On an existing installation, keep the active revision unless deliberately
+changing the policy. Do not run the bootstrap Job to rotate a policy.
+
 At the first Vault startup after migration 10011, all existing A1 envelopes
 are checked against the mounted wrapping key and its UUID. Stop every older
 Vault writer before this startup. The new Vault refuses a mismatched key.
@@ -205,30 +210,9 @@ helm upgrade --install sinete-schema deploy/helm/sinete-custody \
   --wait --wait-for-jobs --timeout 22m
 ```
 
-Run the explicit policy stage after migration and wait
-for it to succeed before installing the runtime. This stage runs
-`sinete --config … activate-policy` with the same `public_origin`, `[login]` and
-`[unsafe]` settings as the Vault. It uses a dedicated release and the schema-owner Secret.
-The runtime stage never runs activation. `doctor` has a narrower scope: it
-checks that the Console's configuration builds a console, connects to the
-database as the Console and verifies the ledger, read-only. It does not read the
-policy file or compare it with the active revision; `sinete check-policy` with
-`--database-url-file` does, and exits non-zero when the mounted policy is not the
-active revision.
-
-Set `policy.operator` to your operator label for the ledger and
-`policy.expectedRevision` to the current database revision (`0` for the
-first activation). Record the new revision reported by the Job. Use
-`sinete policy-status` with the Console database URL and CA files or query
-`SELECT revision FROM custody.sso_policy WHERE singleton;` with the
-Console reader or schema-owner role if the Console is offline.
-
-```sh
-helm upgrade --install sinete-policy deploy/helm/sinete-custody \
-  --namespace custody --reset-values --values my-values.yaml \
-  --set stage=policy --set-string policy.operator=alice-ops \
-  --set-string policy.expectedRevision=0 --wait --wait-for-jobs --timeout 22m
-```
+The runtime release never writes policy. The bootstrap and policy stages
+use dedicated releases and the schema-owner Secret, with the same
+`public_origin`, `[login]` and `[unsafe]` settings as the Vault.
 
 ```sh
 helm upgrade --install sinete deploy/helm/sinete-custody \
@@ -244,11 +228,20 @@ namespace with the required Secrets and CA files. Set
 ### Roll back an active policy
 
 The active revision and schema live in PostgreSQL across Helm rollbacks.
-To return to a known-good policy, restore the corresponding OIDC file,
-run the policy stage again using the current revision, and roll the Vault by
-changing `vault.secretRevision` (the Vault binds the active registration when it
-starts). This creates a higher revision even if
-the file matches a formerly active policy. Users must sign in again.
+To return to a known-good policy (or deliberately activate a different one),
+mount the intended file and set `CURRENT_REVISION` to the output of
+`sinete policy-status` using the Console database URL and CA files.
+
+```sh
+helm upgrade --install sinete-policy deploy/helm/sinete-custody \
+  --namespace custody --reset-values --values my-values.yaml \
+  --set stage=policy --set-string policy.operator=alice-ops \
+  --set-string policy.expectedRevision="$CURRENT_REVISION" --wait --wait-for-jobs --timeout 22m
+```
+
+Roll the Vault by changing `vault.secretRevision` so it binds the new
+registration. This creates a higher revision even when the file matches a
+formerly active policy. Users must sign in again.
 
 ## Verify the rendering and rollout
 
@@ -306,9 +299,10 @@ login, for instance when the mounted policy is not the active revision.
 
 ## Enable certificate use from the agent
 
-Install the base profile and initialize the organization with an admitted
-SSO administrator first. Activate the SSO policy for pairing. Use the
-same installation origin and database when upgrading to the agent profile.
+Use the [self-hosted bootstrap guide](../../../docs/self-hosted-bootstrap.md)
+to prepare the installation and verify the first administrator. You can
+enable the agent profile at initial rollout or later with the same origin
+and database.
 
 The agent connects on public TCP 443 with the `sinete-edge` TLS ALPN.
 The gateway passes that connection to Edge unchanged. Edge verifies the
@@ -316,17 +310,8 @@ device's mTLS certificate and connects to Vault on the private gRPC service.
 Console uses a separate gRPC client identity for verified approvals.
 The original HTTPS entry and the same public hostname serve pairing and SSO.
 
-Set `agent.enabled=true` in the runtime values. Set `agent.organization`
-to the primary organization ID associated with the installed organization.
-Read it with the database operator connection after the first login.
-
-```sql
-SELECT mapping.primary_id
-FROM custody.console_installation AS install
-JOIN custody.primary_organizations AS mapping
-  ON mapping.custody_id = install.organization_id
-WHERE install.singleton;
-```
+Set `agent.enabled=true` in the runtime values. The Vault uses the installed
+organization automatically.
 
 Provide an existing ConfigMap `agent.appPackConfigMap` with a reviewed
 `pack.toml` and populate `agent.applications` with the exact application IDs

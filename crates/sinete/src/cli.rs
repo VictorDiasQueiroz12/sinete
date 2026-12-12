@@ -39,17 +39,10 @@ pub(super) enum Cmd {
     CheckPolicy(admin::CheckPolicyArgs),
     /// Print the current Custody SSO revision.
     PolicyStatus(admin::DatabaseArgs),
+    /// Prepare the first SSO policy and bind the initial admin. Safe to retry.
+    Bootstrap(admin::BootstrapArgs),
     /// Activate the mounted policy and revoke previous Custody sessions atomically.
-    ActivatePolicy {
-        #[command(flatten)]
-        database: admin::DatabaseArgs,
-        /// Revision observed with policy-status.
-        #[arg(long)]
-        expected_revision: i64,
-        /// Operator identifier recorded in the audit ledger.
-        #[arg(long)]
-        operator: String,
-    },
+    ActivatePolicy(admin::ActivatePolicyArgs),
     /// Enroll or revoke an admitted SSO administrator as a local rule approver.
     QuorumMember {
         #[command(flatten)]
@@ -114,8 +107,20 @@ mod tests {
     }
 
     #[test]
-    fn the_hidden_init_command_is_gone() {
-        use clap::Parser as _;
-        assert!(Cli::try_parse_from(["sinete", "init"]).is_err());
+    fn bootstrap_requires_an_explicit_initial_subject() {
+        let mut args = vec![
+            "sinete",
+            "bootstrap",
+            "--operator",
+            "ops",
+            "--database-url-file",
+            "/run/secrets/owner-url",
+        ];
+        assert!(Cli::try_parse_from(&args).is_err());
+        args.push("--initial-admin-subject=administrator");
+        assert!(matches!(
+            Cli::try_parse_from(args).unwrap().command,
+            Cmd::Bootstrap(_)
+        ));
     }
 }

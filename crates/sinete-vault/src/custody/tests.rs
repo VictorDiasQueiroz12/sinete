@@ -230,6 +230,7 @@ fn test_state(path: &Path, db: sqlx::PgPool) -> Arc<Custody> {
         agent_mode: false,
         in_flight: Arc::new(Semaphore::new(2)),
         login: None,
+        registration: Arc::default(),
         login_permits: Arc::new(Semaphore::new(1)),
         approval_permits: Arc::new(Semaphore::new(1)),
         agent: None,
@@ -387,7 +388,7 @@ async fn custody_gateway_imports_real_pkcs12_once_and_records_the_ledger(pool: s
     use tower::ServiceExt as _;
 
     use sinete_keys::a1::{CertificateContext, SignRequest, SignatureScheme, synthetic_pkcs12};
-    use store::tests::{seed_create_grant, vault_pool};
+    use store::tests::{REGISTRATION, seed_create_grant, vault_pool};
 
     let mounts = TestMount::new();
     let state = test_state(&mounts.0, vault_pool(&pool).await);
@@ -420,6 +421,12 @@ async fn custody_gateway_imports_real_pkcs12_once_and_records_the_ledger(pool: s
             .body(Body::from(payload.to_vec()))
             .unwrap()
     };
+    assert_eq!(
+        app.clone().oneshot(submit()).await.unwrap().status(),
+        StatusCode::SERVICE_UNAVAILABLE,
+        "a valid grant cannot be used against a Vault without bound SSO"
+    );
+    state.registration.set(REGISTRATION).unwrap();
     let response = app.clone().oneshot(submit()).await.unwrap();
     assert_eq!(
         response.status(),

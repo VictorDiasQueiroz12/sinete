@@ -254,12 +254,16 @@ async fn mutate(
     operation: Operation,
 ) -> Result<(), UploadFailure> {
     let hash = proof_hash(request.headers()).ok_or(StatusCode::UNAUTHORIZED)?;
+    let registration = state
+        .registration
+        .get()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     let permit = Arc::clone(&state.in_flight)
         .try_acquire_owned()
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let octet_stream = single_header(request.headers(), header::CONTENT_TYPE)
         .is_some_and(|value| value == "application/octet-stream");
-    let grant = store::consume(&state.db, hash.as_ref())
+    let grant = store::consume(&state.db, registration, hash.as_ref())
         .await
         .map_err(|error| store_status(&error))?;
     if !operation.allows(&grant.operation) {
@@ -297,7 +301,7 @@ async fn mutate(
         (Some(store::Staged { version, sealed }), permit)
     };
 
-    store::write(&state.db, &grant, certificate, staged)
+    store::write(&state.db, registration, &grant, certificate, staged)
         .await
         .map_err(|error| store_status(&error))?;
     Ok(())

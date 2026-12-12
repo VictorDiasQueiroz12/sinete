@@ -227,7 +227,11 @@ impl<V: SessionVerifier> ProductionDeps<V> {
             store: PostgresCertificateStore::new(db.clone(), org.clone()),
             audit: Arc::new(PostgresAuditSink::new(db.clone())),
             sessions,
-            changes: PostgresChangeStore::new(db.clone(), org.clone()),
+            changes: if config.custody_rpc_only {
+                PostgresChangeStore::for_custody(db.clone())
+            } else {
+                PostgresChangeStore::new(db.clone(), org.clone())
+            },
             admin: PostgresAdmin::new(db.clone(), org),
             kek,
             policy: Arc::new(PolicyHandle::deny_all().map_err(|_| ServeError::Policy)?),

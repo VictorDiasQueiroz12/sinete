@@ -241,9 +241,12 @@ pub(super) struct Setup {
 /// the slot, retrying until it works: the provider may be unreachable when the
 /// Vault starts, and the operator may activate the revision afterwards. It
 /// never returns; with no policy file it just waits.
-pub(super) async fn prepare(setup: &Setup, db: &PgPool) {
+pub(super) async fn prepare(setup: &Setup, db: &PgPool, registration: &OnceLock<[u8; 32]>) {
     if let (Some(slot), Some(files)) = (&setup.slot, &setup.files) {
         let state = retry_until(SETUP_RETRY, || build(setup, files, db)).await;
+        if let Ok(bound) = state.client.registration().try_into() {
+            let _ = registration.set(bound);
+        }
         let _ = slot.set(state);
         tracing::info!("login in the vault is ready");
     }

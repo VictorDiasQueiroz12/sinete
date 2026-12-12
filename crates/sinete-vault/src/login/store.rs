@@ -350,6 +350,17 @@ pub(crate) async fn provision_sso_account(
         .await?
         .ok_or(LoginError::Conflict)?
     } else {
+        let bound: bool = sqlx::query_scalar(
+            "SELECT bootstrap_subject IS NULL OR (bootstrap_issuer = $1 AND bootstrap_subject = $2)
+             FROM custody.console_installation WHERE singleton",
+        )
+        .bind(&identity.issuer)
+        .bind(&identity.subject)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !bound {
+            return Err(LoginError::BootstrapRoleRequired);
+        }
         require_bootstrap_admin(tx, identity).await?;
         let id = Uuid::now_v7();
         sqlx::query(

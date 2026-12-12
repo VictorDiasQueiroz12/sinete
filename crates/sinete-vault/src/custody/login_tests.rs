@@ -97,6 +97,8 @@ const POLICY: &str = "/internal/login/policy";
 const SESSION_COOKIE: &str = "__Host-sinete-session";
 const OIDC_COOKIE: &str = "__Host-sinete-oidc";
 
+mod bootstrap;
+
 // ---------------------------------------------------------------------------
 // The fixture identity provider.
 // ---------------------------------------------------------------------------
@@ -673,7 +675,7 @@ struct Harness {
     pool: PgPool,
     vault: PgPool,
     idp: Idp,
-    _mount: TestMount,
+    mount: TestMount,
     files: OidcFiles,
     kek_id: Uuid,
     kek_path: PathBuf,
@@ -720,7 +722,7 @@ impl Harness {
             vault: vault_pool(&pool).await,
             pool,
             idp,
-            _mount: mount,
+            mount,
             files,
             kek_id,
             kek_path,
@@ -751,6 +753,7 @@ impl Harness {
             agent_mode: false,
             in_flight: Arc::new(Semaphore::new(2)),
             login,
+            registration: Arc::default(),
             login_permits: Arc::new(Semaphore::new(permits)),
             approval_permits: Arc::new(Semaphore::new(5)),
             agent: Some(test_agent()),
@@ -777,6 +780,10 @@ impl Harness {
             fetch: guard(),
         };
         if let Ok(login) = login_http::build(&setup, &self.files, &self.vault).await {
+            state
+                .registration
+                .set(login.client.registration().try_into().unwrap())
+                .unwrap();
             assert!(slot.set(login).is_ok());
         }
         Replica {

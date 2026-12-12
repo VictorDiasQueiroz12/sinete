@@ -174,11 +174,12 @@ One binary, one image:
 - **Kubernetes**: each process is its own Deployment; vault and edge in one
   namespace, console in another, NetworkPolicy between them. Postgres with a
   synchronous replica. The Custody chart runs two Vault replicas and one
-  Console by default, and only the Vault (and the policy Job) may reach the
-  identity provider.
+  Console by default, and only the Vault (and the bootstrap and policy Jobs)
+  may reach the identity provider.
 
 ## Further reading
 
 - [Threat model](threat-model.md) and [threat model v2](threat-model-v2.md)
 - [Architecture decision records](adr/) and the [plans](plans/)
 - [Upgrading](upgrade.md)
+- [Bootstrap a self-hosted installation](self-hosted-bootstrap.md)

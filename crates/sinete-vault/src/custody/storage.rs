@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use secrecy::SecretString;
@@ -18,6 +18,8 @@ use super::{CustodyConfig, MAX_DATABASE_MAX_CONNECTIONS, store};
 pub(crate) struct Storage {
     pub(super) db: PgPool,
     pub(super) vault: Arc<LocalA1Vault>,
+    /// Populated only after this replica builds and binds its OIDC client.
+    pub(super) registration: Arc<OnceLock<[u8; 32]>>,
 }
 
 impl Storage {
@@ -70,6 +72,7 @@ impl Storage {
         Ok(Self {
             db,
             vault: Arc::new(vault),
+            registration: Arc::new(OnceLock::new()),
         })
     }
 }

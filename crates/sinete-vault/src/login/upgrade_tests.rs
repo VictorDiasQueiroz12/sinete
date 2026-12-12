@@ -14,8 +14,8 @@
 //! `origin/main` (commit 114b490). Everything one-time (cookies, tokens,
 //! verifiers, hashes, keys, device ids) is generated per run.
 //!
-//! Not seeded: ledger events of the previous release's writes (no assertion
-//! reads them) and the legacy `custody.console_passkeys` table.
+//! Not seeded: the previous release's login ledger events and the legacy
+//! `custody.console_passkeys` table.
 #![allow(
     clippy::unwrap_used,
     clippy::too_many_lines,
@@ -30,6 +30,7 @@ use aws_lc_rs::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use secrecy::{ExposeSecret, SecretString};
+use sinete_core::audit::{AuditEvent, EventKind};
 use sinete_core::{id::ActorId, webauthn::RelyingParty as CoreRelyingParty};
 use sinete_db::{Db, MIGRATOR, changes::AdminStore, custody_sso};
 use sqlx::{AssertSqlSafe, PgPool, postgres::PgPoolOptions};
@@ -159,7 +160,7 @@ const PREVIOUS_RELEASE: [(i64, &str); 24] = [
 
 /// This release's migrations, in the order they must apply, all after the
 /// previous release's last one.
-const THIS_RELEASE: [i64; 13] = [
+const THIS_RELEASE: [i64; 14] = [
     20_261_206_000_001,
     20_261_206_000_008,
     20_261_206_000_010,
@@ -173,6 +174,7 @@ const THIS_RELEASE: [i64; 13] = [
     20_261_207_300_003,
     20_261_207_300_004,
     20_261_207_300_005,
+    20_261_212_000_001,
 ];
 
 fn hex(bytes: &[u8]) -> String {
@@ -471,26 +473,37 @@ impl World {
 
         let console = pool_as(&owner, "sinete_console").await;
 
-        // 2. The operator activates the SSO policy (owner role):
-        //    sinete-db/src/custody_sso.rs (origin/main) `activate`, line 121.
+        // 2. Seed exactly what the previous release's policy activation wrote.
+        // The current command requires this release's bootstrap columns.
         let fingerprint = random32();
-        let revision = custody_sso::activate(
-            &owner,
-            &fingerprint,
-            ORIGIN,
-            ORGANIZATION,
-            0,
-            &ActorId::new("operator:upgrade-test"),
+        let mut hash = aws_lc_rs::digest::Context::new(&SHA256);
+        hash.update(b"sinete.custody.sso-registration.v1\0");
+        hash.update(&1_i64.to_be_bytes());
+        hash.update(&fingerprint);
+        let registration: [u8; 32] = hash.finish().as_ref().try_into().unwrap();
+        let mut tx = owner.begin().await.unwrap();
+        sqlx::query(
+            "UPDATE custody.sso_policy SET revision = 1, fingerprint = $1, registration = $2
+             WHERE singleton",
+        )
+        .bind(&fingerprint[..])
+        .bind(&registration[..])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        sinete_db::custody_ledger::append(
+            &mut tx,
+            &AuditEvent::new(
+                EventKind::RuleChanged,
+                ActorId::new("operator:upgrade-test"),
+            )
+            .with("action", "console.sso_policy.activated")
+            .with("revision", "1")
+            .with("previous_revision", "0"),
         )
         .await
         .unwrap();
-        assert_eq!(revision, 1);
-        let registration: Vec<u8> =
-            sqlx::query_scalar("SELECT registration FROM custody.sso_policy WHERE singleton")
-                .fetch_one(&owner)
-                .await
-                .unwrap();
-        let registration: [u8; 32] = registration.try_into().unwrap();
+        tx.commit().await.unwrap();
 
         // 3. Three people sign in through the previous console (console role),
         //    one transaction per login:

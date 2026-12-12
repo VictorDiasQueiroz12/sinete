@@ -64,6 +64,7 @@ fn router_with_permits(mount: &TestMount, with_login: bool, approval_permits: us
         in_flight: Arc::new(Semaphore::new(2)),
         // An empty slot: login is configured but not built.
         login: with_login.then(|| Arc::new(LoginSlot::default())),
+        registration: Arc::default(),
         login_permits: Arc::new(Semaphore::new(2)),
         approval_permits: Arc::new(Semaphore::new(approval_permits)),
         agent: None,

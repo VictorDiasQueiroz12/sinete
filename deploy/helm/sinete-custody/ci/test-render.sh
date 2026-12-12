@@ -60,10 +60,11 @@ check_gateway "$agent"
 # values.schema.json refuses every value the chart does not have, in every stage:
 # one unknown value at the top level and one inside a table. The failure names the
 # value (its parent and its name, as the schema reports them).
-for removed in publicHostt=x vault.replicaz=2; do
-    for stage in runtime migration policy; do
+for removed in publicHostt=x vault.replicaz=2 agent.organization=old; do
+    for stage in runtime migration bootstrap policy; do
         if message=$(render --values "$here/values.yaml" --set stage="$stage" \
             --set-string policy.operator=fixture --set-string policy.expectedRevision=0 \
+            --set-string policy.initialAdminSubject=fixture-subject \
             --set-string "$removed" 2>&1); then
             printf 'Rendered the %s stage with the unknown value %s.\n' "$stage" "$removed" >&2
             exit 1
@@ -108,8 +109,11 @@ check_policy "$(render --values "$here/agent-values.yaml" --set stage=policy --s
     --set-string policy.operator=fixture --set-string policy.expectedRevision=0)" with-ca private
 check_policy "$(render --values "$here/agent-values.yaml" --set stage=policy --set-string secrets.oidcCa= \
     --set-string policy.operator=fixture --set-string policy.expectedRevision=0)"
+bootstrap_job=$(render --values "$here/agent-values.yaml" --set stage=bootstrap \
+    --set-string policy.operator=fixture --set-string policy.initialAdminSubject=fixture-subject)
+check_policy "$bootstrap_job" with-ca bootstrap
 # No environment variable of the application carries a path or a switch.
-[[ "$base$agent$policy_job" != *'name: SINETE_'* ]]
+[[ "$base$agent$policy_job$bootstrap_job" != *'name: SINETE_'* ]]
 
 compose_config=$(
     SINETE_GATEWAY_CONFIG_DIR="$compose" \
@@ -118,13 +122,13 @@ compose_config=$(
     SINETE_CUSTODY_STATE=/run/test-custody \
     SINETE_CUSTODY_IMAGE=ghcr.io/ryro-hq/sinete:test-single-origin \
     SINETE_CUSTODY_KEK_ID=444c6932-b565-47f4-a76a-a2db1d2bee78 \
-    SINETE_CUSTODY_PRIMARY_ORG=4028cea3-b801-438f-a454-92318fc4c58d \
     SINETE_CUSTODY_APPROVAL_QUORUM=2 \
     SINETE_CUSTODY_PORTAL_URL=https://portal.custody.example.test/ \
     SINETE_CUSTODY_AGENT_APP_IDS='["br/ecac"]' \
         docker compose --env-file /dev/null -f "$compose/compose.yaml" -f "$compose/agent.compose.yaml" \
             config --format json
 )
-printf '%s\n' "$compose_config" | python3 "$here/test-rendered-config.py" compose "$compose/README.md"
+printf '%s\n' "$compose_config" | python3 "$here/test-rendered-config.py" compose \
+    "$compose/README.md" "$here/../../../../docs/self-hosted-bootstrap.md"
 
 printf 'Custody Helm and Compose profiles render valid application configurations.\n'

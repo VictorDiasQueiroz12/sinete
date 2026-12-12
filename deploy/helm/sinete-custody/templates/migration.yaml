@@ -1,5 +1,6 @@
 {{- $stage := .Values.stage }}
-{{- $policy := eq $stage "policy" }}
+{{- $bootstrap := eq $stage "bootstrap" }}
+{{- $policy := has $stage (list "bootstrap" "policy") }}
 {{- if or $policy (eq $stage "migration") }}
 {{- $ctx := dict "root" $ "component" $stage }}
 {{- $name := include "sinete-custody.fullname" . }}
@@ -7,7 +8,7 @@ apiVersion: batch/v1
 kind: Job
 metadata:
   namespace: {{ .Release.Namespace }}
-  name: {{ $name }}-{{ ternary "policy" "migrate" $policy }}-{{ .Release.Revision }}
+  name: {{ $name }}-{{ ternary $stage "migrate" $policy }}-{{ .Release.Revision }}
   labels:
     {{- include "sinete-custody.selector" $ctx | nindent 4 }}
 spec:
@@ -21,18 +22,25 @@ spec:
       {{- include "sinete-custody.podSecurity" . | nindent 6 }}
       restartPolicy: Never
       containers:
-        - name: {{ ternary "activate-policy" "migrate" $policy }}
+        - name: {{ ternary (ternary "bootstrap" "activate-policy" $bootstrap) "migrate" $policy }}
           image: {{ .Values.image.reference | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args:
             {{- if $policy }}
             - --config
             - /etc/sinete/config/sinete.toml
-            - activate-policy
+            - {{ ternary "bootstrap" "activate-policy" $bootstrap }}
             - --operator
-            - {{ required "policy.operator is required for activation" .Values.policy.operator | quote }}
+            - {{ required "policy.operator is required for bootstrap or activation" .Values.policy.operator | quote }}
+            {{- if $bootstrap }}
+            - {{ printf "--initial-admin-subject=%s" (required "policy.initialAdminSubject is required for bootstrap" .Values.policy.initialAdminSubject) | quote }}
+            {{- else }}
             - --expected-revision
             - {{ required "policy.expectedRevision is required for activation" .Values.policy.expectedRevision | quote }}
+            {{- with .Values.policy.initialAdminSubject }}
+            - {{ printf "--initial-admin-subject=%s" . | quote }}
+            {{- end }}
+            {{- end }}
             {{- else }}
             - database
             - migrate

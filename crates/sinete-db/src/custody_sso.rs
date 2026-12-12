@@ -20,6 +20,21 @@ pub enum Error {
     /// The proposed origin or organization differs from the installation record.
     #[error("the custody SSO policy must use the installed console origin and organization name")]
     InstallationMismatch,
+    /// Bootstrap cannot replace an existing policy or pending identity.
+    #[error(
+        "bootstrap did not change the database: restore the prepared policy and subject, or use policy-status and an explicit activate-policy"
+    )]
+    AlreadyPrepared,
+    /// Initial identity changes only apply before the first verified login.
+    #[error(
+        "the initial administrator cannot be changed on an installed organization; omit --initial-admin-subject"
+    )]
+    AlreadyInstalled,
+    /// A different policy may change which identity a subject names.
+    #[error(
+        "confirm the pending administrator for the changed policy with --initial-admin-subject"
+    )]
+    PendingBindingRequired,
     /// The revision counter has reached the end of its range.
     #[error("the custody SSO policy revision cannot advance")]
     Exhausted,
@@ -117,36 +132,98 @@ pub async fn activate(
     expected_revision: i64,
     operator: &ActorId,
 ) -> Result<i64, Error> {
+    update_policy(
+        pool,
+        fingerprint,
+        origin,
+        organization_name,
+        PolicyUpdate::Activate {
+            expected_revision,
+            administrator: None,
+        },
+        operator,
+    )
+    .await
+}
+
+/// Explicit initial administrator binding, taken from the configured issuer
+/// and the operator's exact subject for that client.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InitialAdmin<'a> {
+    /// Exact issuer from the validated policy.
+    pub issuer: &'a str,
+    /// Stable OIDC subject, not email or display name.
+    pub subject: &'a str,
+}
+
+/// Which policy write the operator requested.
+pub enum PolicyUpdate<'a> {
+    /// Set the first policy and its administrator once, or check a retry.
+    Prepare(InitialAdmin<'a>),
+    /// Explicitly advance the revision, optionally correcting the pending binding.
+    Activate {
+        /// Revision observed by the operator.
+        expected_revision: i64,
+        /// A replacement binding, only before the organization is verified.
+        administrator: Option<InitialAdmin<'a>>,
+    },
+}
+
+/// Prepares the initial policy or explicitly advances it.
+///
+/// A successful preparation retry returns the current revision without any
+/// writes. A policy change and any pending binding change commit with audit.
+///
+/// # Errors
+/// Returns an error on a conflicting input, unavailable database or failed audit.
+pub async fn update_policy(
+    pool: &PgPool,
+    fingerprint: &[u8; 32],
+    origin: &str,
+    organization_name: &str,
+    update: PolicyUpdate<'_>,
+    operator: &ActorId,
+) -> Result<i64, Error> {
     let mut tx = pool.begin().await.map_err(database_error)?;
-    let current: i64 =
-        sqlx::query_scalar("SELECT revision FROM custody.sso_policy WHERE singleton FOR UPDATE")
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(database_error)?;
-    if current != expected_revision {
-        return Err(Error::Conflict);
-    }
-    let organization: Option<Uuid> = sqlx::query_scalar(
-        "SELECT organization_id FROM custody.console_installation WHERE singleton FOR UPDATE",
+    let (current, stored): (i64, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT revision, fingerprint FROM custody.sso_policy WHERE singleton FOR UPDATE",
     )
     .fetch_one(&mut *tx)
     .await
     .map_err(database_error)?;
-    if let Some(organization) = organization {
-        let matches_installation: Option<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM custody.console_organizations
-             WHERE id = $1 AND origin = $2 AND name = $3
-             FOR SHARE",
+    let (organization, issuer, subject): (Option<Uuid>, Option<String>, Option<String>) =
+        sqlx::query_as(
+            "SELECT organization_id, bootstrap_issuer, bootstrap_subject
+             FROM custody.console_installation WHERE singleton FOR UPDATE",
         )
-        .bind(organization)
-        .bind(origin)
-        .bind(organization_name)
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await
         .map_err(database_error)?;
-        if matches_installation.is_none() {
-            return Err(Error::InstallationMismatch);
-        }
+    verify_installation(&mut tx, organization, origin, organization_name).await?;
+    let existing = issuer
+        .as_deref()
+        .zip(subject.as_deref())
+        .map(|(issuer, subject)| InitialAdmin { issuer, subject });
+    let plan = update.plan(
+        current,
+        stored.as_deref() == Some(fingerprint.as_slice()),
+        organization.is_some(),
+        existing,
+    )?;
+    let UpdatePlan::Write(administrator) = plan else {
+        tx.commit().await.map_err(database_error)?;
+        return Ok(current);
+    };
+    if let Some(admin) = administrator {
+        sqlx::query(
+            "UPDATE custody.console_installation SET bootstrap_issuer = $1, bootstrap_subject = $2
+             WHERE singleton",
+        )
+        .bind(admin.issuer)
+        .bind(admin.subject)
+        .execute(&mut *tx)
+        .await
+        .map_err(database_error)?;
     }
     let revision = current.checked_add(1).ok_or(Error::Exhausted)?;
     let mut hash = Context::new(&SHA256);
@@ -184,11 +261,82 @@ pub async fn activate(
     if let Some(organization) = organization {
         event = event.with("organization_id", organization.to_string());
     }
+    if let Some(admin) = administrator {
+        event = event
+            .with("initial_admin_issuer", admin.issuer)
+            .with("initial_admin_subject", admin.subject);
+    }
     custody_ledger::append(&mut tx, &event)
         .await
         .map_err(|_| Error::Audit)?;
     tx.commit().await.map_err(database_error)?;
     Ok(revision)
+}
+
+enum UpdatePlan<'a> {
+    Unchanged,
+    Write(Option<InitialAdmin<'a>>),
+}
+
+impl<'a> PolicyUpdate<'a> {
+    fn plan(
+        self,
+        revision: i64,
+        same_policy: bool,
+        installed: bool,
+        pending: Option<InitialAdmin<'_>>,
+    ) -> Result<UpdatePlan<'a>, Error> {
+        match self {
+            Self::Prepare(admin) if revision != 0 => {
+                if same_policy && (installed || pending == Some(admin)) {
+                    Ok(UpdatePlan::Unchanged)
+                } else {
+                    Err(Error::AlreadyPrepared)
+                }
+            }
+            Self::Prepare(_) if installed => Err(Error::AlreadyInstalled),
+            Self::Prepare(admin) => Ok(UpdatePlan::Write(Some(admin))),
+            Self::Activate {
+                expected_revision, ..
+            } if revision != expected_revision => Err(Error::Conflict),
+            Self::Activate {
+                administrator: Some(_),
+                ..
+            } if installed => Err(Error::AlreadyInstalled),
+            Self::Activate {
+                administrator: None,
+                ..
+            } if !installed && pending.is_some() && !same_policy => {
+                Err(Error::PendingBindingRequired)
+            }
+            Self::Activate { administrator, .. } => Ok(UpdatePlan::Write(administrator)),
+        }
+    }
+}
+
+async fn verify_installation(
+    tx: &mut Transaction<'_, Postgres>,
+    organization: Option<Uuid>,
+    origin: &str,
+    organization_name: &str,
+) -> Result<(), Error> {
+    if let Some(organization) = organization {
+        let matches_installation: Option<Uuid> = sqlx::query_scalar(
+            "SELECT id FROM custody.console_organizations
+             WHERE id = $1 AND origin = $2 AND name = $3
+             FOR SHARE",
+        )
+        .bind(organization)
+        .bind(origin)
+        .bind(organization_name)
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(database_error)?;
+        if matches_installation.is_none() {
+            return Err(Error::InstallationMismatch);
+        }
+    }
+    Ok(())
 }
 
 fn database_error(error: sqlx::Error) -> Error {
