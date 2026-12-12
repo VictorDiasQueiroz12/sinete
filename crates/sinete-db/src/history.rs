@@ -80,8 +80,10 @@ pub enum Action {
     CustodyQuorumGranted,
     /// The operator removed local rule approval membership.
     CustodyQuorumRevoked,
-    /// The vault signed with a certificate.
+    /// The vault signed with a certificate for a proxied portal.
     CertificateUsed,
+    /// The vault signed with a certificate for a native client.
+    CertificateUsedNative,
     /// The vault rejected an operation under its policy.
     PolicyDenied,
     /// A proxied portal session was opened.
@@ -260,9 +262,10 @@ fn decode(id: Uuid, payload: &[u8], organization: &str) -> Option<Visible> {
         .strip_prefix("user:")
         .and_then(|id| Uuid::parse_str(id).ok());
     let context = match action {
-        Action::CertificateUsed | Action::PolicyDenied | Action::SessionOpened => {
-            UseContext::from_event(&event)
-        }
+        Action::CertificateUsed
+        | Action::CertificateUsedNative
+        | Action::PolicyDenied
+        | Action::SessionOpened => UseContext::from_event(&event),
         _ => UseContext::default(),
     };
     Some(Visible {
@@ -296,6 +299,9 @@ fn displayed_action(
             rule_change(change).map(|action| (action, completed))
         }
         ("sinete.certificate.used", _, _) => Some((Action::CertificateUsed, completed)),
+        ("sinete.certificate.used_native", _, _) => {
+            Some((Action::CertificateUsedNative, completed))
+        }
         ("sinete.policy.denied", _, _) => Some((Action::PolicyDenied, Outcome::Denied)),
         ("sinete.session.opened", _, _) => Some((Action::SessionOpened, completed)),
         _ => None,
@@ -485,6 +491,32 @@ mod tests {
         )
         .unwrap();
         assert!(visible.context.is_empty());
+    }
+
+    #[test]
+    fn native_use_is_projected_only_in_its_own_organization() {
+        let [organization, other, actor, certificate, version] = [(); 5].map(|()| Uuid::now_v7());
+        let used = AuditEvent::new(
+            EventKind::CertificateUsedNative,
+            ActorId::new(format!("user:{actor}")),
+        )
+        .with("action", "native_sign")
+        .with("organization_id", organization.to_string())
+        .with("certificate_id", certificate.to_string())
+        .with("version_id", version.to_string())
+        .with("device", "pc-native")
+        .with("program_claim_path", "not part of history");
+        let row = link(Head::EMPTY, &used);
+        let id = Uuid::from_bytes(*used.id().as_bytes());
+        let visible = decode(id, row.payload(), &organization.to_string()).unwrap();
+        assert!(visible.action == Action::CertificateUsedNative);
+        assert!(visible.outcome == Outcome::Completed);
+        assert_eq!(visible.actor_id, Some(actor));
+        assert_eq!(visible.context.certificate_id, Some(certificate));
+        assert_eq!(visible.context.version_id, Some(version));
+        assert_eq!(visible.context.device.as_deref(), Some("pc-native"));
+        assert!(visible.context.host.is_none() && visible.context.application_id.is_none());
+        assert!(decode(id, row.payload(), &other.to_string()).is_none());
     }
 
     #[cfg(sinete_db_tests)]

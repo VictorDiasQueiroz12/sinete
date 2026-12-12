@@ -1028,13 +1028,13 @@ mod protection_tests {
 
     #[cfg(sinete_db_tests)]
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
-    async fn history_names_the_certificate_version_portal_and_computer_of_own_uses(pool: PgPool) {
+    async fn auditor_history_shows_own_organization_portal_and_native_uses(pool: PgPool) {
         let origin = Origin::from_config(&Config {
             origin: Some("https://console.example.test".to_owned()),
             ..Config::default()
         })
         .unwrap();
-        let [organization, other, admin, outsider] = [(); 4].map(|()| Uuid::now_v7());
+        let [organization, other, auditor, member, outsider] = [(); 5].map(|()| Uuid::now_v7());
         let [certificate, version, old_version, removed] = [(); 4].map(|()| Uuid::now_v7());
         sqlx::query(
             "INSERT INTO custody.console_organizations (id, name, origin)
@@ -1048,10 +1048,12 @@ mod protection_tests {
         .unwrap();
         sqlx::query(
             "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
-             VALUES ($1, $2, 'admin', 'Admin', TRUE), ($3, $4, 'outsider', 'Outsider', TRUE)",
+             VALUES ($1, $2, 'auditor', 'Auditor', FALSE), ($3, $2, 'member', 'Member', FALSE),
+                    ($4, $5, 'outsider', 'Outsider', FALSE)",
         )
-        .bind(admin)
+        .bind(auditor)
         .bind(organization)
+        .bind(member)
         .bind(outsider)
         .bind(other)
         .execute(&pool)
@@ -1071,41 +1073,53 @@ mod protection_tests {
         let proof = new_proof().unwrap();
         sqlx::query(
             "INSERT INTO custody.console_oidc_links
-             (issuer, subject, user_id, last_oidc_issued_at, last_oidc_admin)
-             VALUES ($1, 'admin', $2, 1, TRUE)",
+             (issuer, subject, user_id, last_oidc_issued_at, last_oidc_auditor)
+             VALUES ($1, 'auditor', $2, 1, TRUE)",
         )
         .bind(ISSUER)
-        .bind(admin)
+        .bind(auditor)
         .execute(&pool)
         .await
         .unwrap();
         sqlx::query(
             "INSERT INTO custody.console_sessions
-             (proof_hash, id, user_id, expires_at, oidc_registration, oidc_admin_issued_at,
+             (proof_hash, id, user_id, expires_at, oidc_registration, oidc_auditor_issued_at,
               oidc_privileged_until)
              VALUES ($1, $2, $3, clock_timestamp() + interval '6 minutes', $4, 1,
                      clock_timestamp() + interval '5 minutes')",
         )
         .bind(proof_hash(proof.expose_secret()).unwrap())
         .bind(Uuid::now_v7())
-        .bind(admin)
+        .bind(auditor)
         .bind(REGISTRATION.as_slice())
         .execute(&pool)
         .await
         .unwrap();
         let mut tx = pool.begin().await.unwrap();
+        let native_use = |org: Uuid, user: Uuid, device: &str| {
+            AuditEvent::new(
+                EventKind::CertificateUsedNative,
+                ActorId::new(format!("user:{user}")),
+            )
+            .with("action", "native_sign")
+            .with("organization_id", org.to_string())
+            .with("certificate_id", certificate.to_string())
+            .with("version_id", version.to_string())
+            .with("device", device.to_owned())
+            .with("program_claim_path", "local-program-path")
+        };
         for event in [
             vault_use(
                 EventKind::CertificateUsed,
                 organization,
-                admin,
+                member,
                 [certificate, version],
                 ["br/ecac", "cav.receita.fazenda.gov.br", "pc-financeiro-01"],
             ),
             vault_use(
                 EventKind::PolicyDenied,
                 organization,
-                admin,
+                member,
                 [removed, old_version],
                 [
                     "br/unlisted<i>",
@@ -1125,6 +1139,8 @@ mod protection_tests {
                     "pc-other-organization",
                 ],
             ),
+            native_use(organization, member, "pc-native"),
+            native_use(other, outsider, "native-other-organization"),
         ] {
             sinete_db::custody_ledger::append(&mut tx, &event)
                 .await
@@ -1176,6 +1192,13 @@ mod protection_tests {
         assert!(html.contains("versão atual, SHA-256 abababababab…abababab"));
         assert!(html.contains("e-CAC (Receita Federal) · cav.receita.fazenda.gov.br"));
         assert!(html.contains("<code>pc-financeiro-01</code>"));
+        assert_eq!(
+            html.matches("Certificado utilizado em aplicativo").count(),
+            1
+        );
+        assert!(html.contains("<code>pc-native</code>"));
+        assert!(html.contains("Por Member"));
+        assert!(!html.contains("local-program-path"));
         // A denial for a removed certificate keeps short identifiers and escapes event text.
         assert!(html.contains("Solicitação de uso de certificado"));
         assert!(html.contains(&format!(
@@ -1196,7 +1219,7 @@ mod protection_tests {
         );
         // Another organization's use stays out.
         assert!(!html.contains("other-organization"));
-        assert_eq!(html.matches("Certificado utilizado").count(), 1);
+        assert_eq!(html.matches("Certificado utilizado</strong>").count(), 1);
     }
 
     #[tokio::test]

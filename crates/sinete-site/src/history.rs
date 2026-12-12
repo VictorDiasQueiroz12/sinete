@@ -297,6 +297,7 @@ fn action_label(action: Action) -> &'static str {
         Action::CustodyQuorumGranted => "Membro incluído no quórum",
         Action::CustodyQuorumRevoked => "Membro removido do quórum",
         Action::CertificateUsed => "Certificado utilizado",
+        Action::CertificateUsedNative => "Certificado utilizado em aplicativo",
         Action::PolicyDenied => "Solicitação de uso de certificado",
         Action::SessionOpened => "Sessão de portal aberta",
         _ => "Evento de auditoria",
