@@ -45,6 +45,18 @@ async fn vault_pool(pool: &PgPool) -> PgPool {
         .unwrap()
 }
 
+async fn bind_admin(pool: &PgPool, subject: &str) {
+    sqlx::query(
+        "UPDATE custody.console_installation SET bootstrap_issuer = $1, bootstrap_subject = $2
+         WHERE singleton",
+    )
+    .bind(ISSUER)
+    .bind(subject)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 fn identity(
     subject: &str,
     issued_at: i64,
@@ -81,6 +93,7 @@ async fn read(vault: &PgPool, proof: &SecretString) -> Option<super::store::Sess
 /// The console test `reauth_rejects_a_different_subject_and_rotates_without_extending`.
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn reauth_rejects_a_different_subject_and_rotates_without_extending(pool: PgPool) {
+    bind_admin(&pool, "admin").await;
     let vault = vault_pool(&pool).await;
     let admin = identity(
         "admin",
@@ -152,6 +165,7 @@ async fn reauth_rejects_a_different_subject_and_rotates_without_extending(pool: 
 /// The console test `a_session_without_a_privileged_lease_never_bootstraps_or_elevates`.
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn a_session_without_a_privileged_lease_never_bootstraps_or_elevates(pool: PgPool) {
+    bind_admin(&pool, "admin").await;
     let vault = vault_pool(&pool).await;
     let mut admin = identity("admin", 1, FederatedRole::Administrator, None);
     admin.display_name = Some("Administrator".into());
@@ -199,6 +213,7 @@ async fn a_session_without_a_privileged_lease_never_bootstraps_or_elevates(pool:
 /// The console test `provider_session_bootstrap_and_same_second_demotion`.
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn provider_session_bootstrap_and_same_second_demotion(pool: PgPool) {
+    bind_admin(&pool, "admin").await;
     sqlx::query(
         "UPDATE custody.sso_policy SET revision = 1, fingerprint = $1, registration = $1 WHERE singleton",
     )
@@ -463,6 +478,7 @@ async fn recorded(pool: &PgPool, action: &str) -> i64 {
 /// The console test `signed_denial_revokes_only_its_linked_identity_and_wins_a_timestamp_tie`.
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn signed_denial_revokes_only_its_linked_identity_and_wins_a_timestamp_tie(pool: PgPool) {
+    bind_admin(&pool, "subject-1").await;
     let vault = vault_pool(&pool).await;
     let mut primary = account(&vault, "subject-1").await;
     let other = account(&vault, "subject-2").await;
@@ -552,6 +568,7 @@ async fn signed_denial_revokes_only_its_linked_identity_and_wins_a_timestamp_tie
 async fn insufficient_assurance_only_reduces_observed_roles_and_preserves_basic_session(
     pool: PgPool,
 ) {
+    bind_admin(&pool, "subject-1").await;
     let vault = vault_pool(&pool).await;
     let primary = account(&vault, "subject-1").await;
     let initiator = Some(primary.user);
@@ -602,6 +619,7 @@ async fn persist(
 /// one transaction, which is what this runs.
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn later_demotion_applies_after_a_concurrent_confirmation_rotates_the_session(pool: PgPool) {
+    bind_admin(&pool, "subject-1").await;
     let vault = vault_pool(&pool).await;
     let mut account = account(&vault, "subject-1").await;
     let original_session = account.session;
@@ -655,6 +673,7 @@ async fn later_demotion_applies_after_a_concurrent_confirmation_rotates_the_sess
 /// the session and the link both hold, and false once either moved on.
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn a_role_is_current_only_while_the_session_and_the_link_agree_on_the_issuance(pool: PgPool) {
+    bind_admin(&pool, "subject-1").await;
     let vault = vault_pool(&pool).await;
     let primary = account(&vault, "subject-1").await;
     for (issued_at, is_admin, expected) in [

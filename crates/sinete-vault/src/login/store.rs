@@ -323,8 +323,8 @@ async fn require_bootstrap_admin(
 /// Finds or creates the account behind `identity` and records its role.
 ///
 /// The first login of an installation creates the organization and must come
-/// from an administrator with fresh assurance. Later logins must belong to
-/// the installed organization. Returns the user and organization ids.
+/// from the bound administrator with fresh assurance. Later logins must
+/// belong to the installed organization. Returns the user and organization ids.
 ///
 /// # Errors
 /// [`LoginError::AdmissionDenied`] for a disabled or foreign account,
@@ -351,7 +351,7 @@ pub(crate) async fn provision_sso_account(
         .ok_or(LoginError::Conflict)?
     } else {
         let bound: bool = sqlx::query_scalar(
-            "SELECT bootstrap_subject IS NULL OR (bootstrap_issuer = $1 AND bootstrap_subject = $2)
+            "SELECT COALESCE(bootstrap_issuer = $1 AND bootstrap_subject = $2, FALSE)
              FROM custody.console_installation WHERE singleton",
         )
         .bind(&identity.issuer)
@@ -931,6 +931,22 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "a test fixture must bind its administrator"
+    )]
+    async fn bind_admin(pool: &PgPool, admin: &FederatedIdentity) {
+        sqlx::query(
+            "UPDATE custody.console_installation SET bootstrap_issuer = $1, bootstrap_subject = $2
+             WHERE singleton",
+        )
+        .bind(&admin.issuer)
+        .bind(&admin.subject)
+        .execute(pool)
+        .await
+        .unwrap();
+    }
+
     async fn log_in(vault: &PgPool, identity: &FederatedIdentity) -> (SecretString, Uuid, Uuid) {
         let mut tx = vault.begin().await.unwrap();
         require_current(&mut tx, &REGISTRATION).await.unwrap();
@@ -949,6 +965,7 @@ mod tests {
     async fn bootstrap_login_creates_the_account_and_a_session_with_one_audit_entry(pool: PgPool) {
         let vault = vault_pool(&pool).await;
         let identity = administrator(100);
+        bind_admin(&pool, &identity).await;
         let (proof, user, organization) = log_in(&vault, &identity).await;
 
         let found = session(&vault, ORIGIN, &proof, false)
@@ -1009,6 +1026,7 @@ mod tests {
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn bootstrap_needs_an_administrator_and_a_foreign_organization_conflicts(pool: PgPool) {
         let vault = vault_pool(&pool).await;
+        bind_admin(&pool, &administrator(100)).await;
         let mut member = administrator(100);
         member.role = FederatedRole::Member;
         member.privilege = None;
@@ -1041,6 +1059,7 @@ mod tests {
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn observe_role_rejects_an_older_observation(pool: PgPool) {
         let vault = vault_pool(&pool).await;
+        bind_admin(&pool, &administrator(100)).await;
         let (_, user, _) = log_in(&vault, &administrator(100)).await;
 
         let mut tx = vault.begin().await.unwrap();
@@ -1088,6 +1107,7 @@ mod tests {
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn revoking_admission_ends_the_users_federated_sessions(pool: PgPool) {
         let vault = vault_pool(&pool).await;
+        bind_admin(&pool, &administrator(100)).await;
         let (proof, user, organization) = log_in(&vault, &administrator(100)).await;
 
         let mut tx = vault.begin().await.unwrap();
@@ -1142,6 +1162,7 @@ mod tests {
     #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
     async fn rotation_by_an_identity_linked_to_another_account_is_a_mismatch(pool: PgPool) {
         let vault = vault_pool(&pool).await;
+        bind_admin(&pool, &administrator(100)).await;
         let (proof, _, _) = log_in(&vault, &administrator(100)).await;
         let previous = session(&vault, ORIGIN, &proof, false)
             .await
@@ -1218,6 +1239,7 @@ mod tests {
         pool: PgPool,
     ) {
         let vault = vault_pool(&pool).await;
+        bind_admin(&pool, &administrator(100)).await;
         let (_, user, _) = log_in(&vault, &administrator(100)).await;
         assert_eq!(roles(&vault, user).await, (true, false));
         let member = Restriction::Role(FederatedRole::Member);

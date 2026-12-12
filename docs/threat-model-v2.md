@@ -985,12 +985,17 @@ closed by the design above:
     Pairing binds the agent token to a live SSO session, not to the file; a
     token without the key opens no tunnel. DPoP with a keystore key (A3) is not
     built. The device CA key is a file in the Vault's Pod.
-20. **First-admin-wins bootstrap is unchanged** (T-setup-1): the first admitted
-    administrator creates the organization; there is no setup token. The Vault
-    runs the same checks the Console did.
+20. **Self-hosted bootstrap now trusts the schema owner and the configured IdP**
+    (T-setup-1; [ADR 0016](adr/0016-single-organization-bootstrap.md)). The schema
+    owner binds the exact issuer and subject before first sign-in. Only that
+    admitted account, with the administrator claim and configured privileged
+    assurance, can create the organization. There is no public setup token.
+    An IdP that can impersonate the bound subject can still complete setup,
+    and older Vaults do not enforce the binding. Stop them before preparation.
 21. **A Vault replica keeps the registration it started with.** After
-    `activate-policy` its login routes answer `503` until it restarts. A replica
-    running an older release ignores `counts` during a rolling upgrade.
+    `activate-policy` its login and native certificate routes answer `503`
+    for valid requests until it restarts. A replica running an older release
+    ignores `counts` during a rolling upgrade.
 
 ### Work required before 1.0
 

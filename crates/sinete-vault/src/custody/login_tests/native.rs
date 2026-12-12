@@ -586,6 +586,32 @@ async fn native_list_counts_chain_der_bytes_before_base64(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn native_routes_refuse_a_stale_replica_even_with_a_current_session(pool: PgPool) {
+    let f = fixture(pool).await;
+    f.set_native_use(true).await;
+    let grant = f.grant(f.cert, None, "provider_session").await;
+    let id = native_id(f.cert, f.version, grant, 1);
+    Harness::activate(&f.h.pool, &f.h.fingerprint, 1).await;
+    let current = f.h.replica().await;
+    let person = f.h.seed(&Seed::new()).await;
+    let token = pair(&f.h, &current, &person, "PC-2").await;
+    let listing = list_body(&token, "PC-2", "PC-2", unix_now(), &new_nonce());
+    let digest = sha256_of(b"active registration only");
+    let signing = Signing::new(&token, "PC-2", &id, "rsa-pss-sha256", &digest).body();
+
+    for (path, body) in [(CERTIFICATES, listing), (SIGN, signing)] {
+        let stale = machine(&f.h, &f.app, path, &body).await;
+        assert_eq!(stale.status, StatusCode::SERVICE_UNAVAILABLE);
+        // The same proof is still usable on the current replica.
+        assert_eq!(
+            machine(&f.h, &current, path, &body).await.status,
+            StatusCode::OK
+        );
+    }
+    assert_eq!(f.events_of(EventKind::CertificateUsedNative).await.len(), 1);
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn native_list_of_an_unreleased_or_revoked_device_is_empty_or_401(pool: PgPool) {
     let f = fixture(pool).await;
     f.set_native_use(true).await;

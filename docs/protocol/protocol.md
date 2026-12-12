@@ -1298,6 +1298,10 @@ client address and per authenticated device, shared by both routes and all Vault
 replicas. They replace the portal list of plan 0005. The Vault is never told a host: the operating system hands over a
 digest, so no portal rule applies.
 
+Both routes require the serving Vault's SSO registration to be active, even
+if the agent session is current. A stale replica returns `503` without
+consuming the proof's nonce.
+
 ### The proof
 
 Every request carries the bearer session and a proof by the device key, and has

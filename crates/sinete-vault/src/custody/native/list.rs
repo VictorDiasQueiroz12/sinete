@@ -112,9 +112,13 @@ impl ListedRow {
 
 /// The certificates the person behind a session may use natively on this
 /// computer. Records the nonce and request budget without a ledger event.
-pub(in crate::custody) async fn list(db: &PgPool, proof: &Proof<'_>) -> Result<Listing, Failure> {
+pub(in crate::custody) async fn list(
+    db: &PgPool,
+    registration: &[u8],
+    proof: &Proof<'_>,
+) -> Result<Listing, Failure> {
     let mut tx = db.begin().await.map_err(shared::unavailable)?;
-    let access = proof::authenticate(&mut tx, proof, &[]).await?;
+    let access = proof::authenticate(&mut tx, registration, proof, &[]).await?;
     if !budget::spend_device(&mut tx, proof.device_id).await? {
         tx.commit().await.map_err(shared::unavailable)?;
         return Err(Failure::TooManyRequests);

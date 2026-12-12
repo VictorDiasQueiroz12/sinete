@@ -30,9 +30,9 @@ pub enum Error {
         "the initial administrator cannot be changed on an installed organization; omit --initial-admin-subject"
     )]
     AlreadyInstalled,
-    /// A different policy may change which identity a subject names.
+    /// The initial binding is missing, or a different policy may change which identity it names.
     #[error(
-        "confirm the pending administrator for the changed policy with --initial-admin-subject"
+        "activating SSO before installation requires --initial-admin-subject when the binding is missing or the policy changes"
     )]
     PendingBindingRequired,
     /// The revision counter has reached the end of its range.
@@ -117,13 +117,16 @@ pub async fn require_current(
 /// their A1 grants, and pending logins, and records the action atomically.
 /// Reusing the prior fingerprint after rollback creates another registration.
 /// An initialized installation retains its exact public origin and organization
-/// name. Pass the values used to construct the supplied fingerprint.
+/// name. Pass the values used to construct the supplied fingerprint. Before
+/// installation, use [`update_policy`] to bind the administrator on activation
+/// unless the same policy already has a pending binding.
 ///
 /// # Errors
 ///
 /// Returns an error if the revision is stale, the origin or organization does
-/// not match the installation, the transaction fails, or the audit write
-/// fails. No activation is committed before revocations and audit succeed.
+/// not match the installation, an initial binding is required, the transaction
+/// fails, or the audit write fails. No activation is committed before
+/// revocations and audit succeed.
 pub async fn activate(
     pool: &PgPool,
     fingerprint: &[u8; 32],
@@ -306,7 +309,7 @@ impl<'a> PolicyUpdate<'a> {
             Self::Activate {
                 administrator: None,
                 ..
-            } if !installed && pending.is_some() && !same_policy => {
+            } if !installed && (pending.is_none() || !same_policy) => {
                 Err(Error::PendingBindingRequired)
             }
             Self::Activate { administrator, .. } => Ok(UpdatePlan::Write(administrator)),

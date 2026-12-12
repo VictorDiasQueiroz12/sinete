@@ -39,9 +39,12 @@ Postgres and does not take a copied ID.
 Existing installed organizations and policies are not backfilled or
 re-activated. The explicit, revision-checked `activate-policy` command remains
 the operator path for policy changes. Before the first verified login it may
-explicitly correct the binding; it cannot replace it on an installed
-organization. During the additive upgrade window older Vaults do not enforce
-the binding. Stop them before preparing a new installation.
+explicitly correct the binding. It requires an explicit subject if no binding
+exists or the policy changes; it cannot replace the binding on an installed
+organization. The new Vault refuses to install an organization without a
+binding, including with a policy activated by an older release. During the
+additive upgrade window older Vaults do not enforce the binding. Stop them
+before preparing a new installation.
 
 This decision is for the current self-hosted profile. It does not implement
 the hosted lifecycle or emergency access proposed in ADR 0014.

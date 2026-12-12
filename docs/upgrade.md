@@ -14,7 +14,10 @@ use the [bootstrap guide](self-hosted-bootstrap.md).
 
 Do not prepare a new installation while older Vaults are serving: they do
 not enforce the initial identity binding. Do not roll back to them until
-the first administrator has completed verification.
+the first administrator has completed verification. If the previous release
+activated SSO but no organization was installed, the upgraded Vault refuses
+to create it until the schema owner sets the binding with
+`activate-policy --expected-revision <current> --initial-admin-subject=<subject>`.
 
 ## Upgrading to v0.1.0-alpha.9
 

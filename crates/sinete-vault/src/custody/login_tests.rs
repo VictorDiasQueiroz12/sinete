@@ -716,7 +716,19 @@ impl Harness {
             .unwrap();
         let fingerprint: [u8; 32] = client.registration().try_into().unwrap();
         if activate {
-            Self::activate(&pool, &fingerprint, 0).await;
+            custody_sso::update_policy(
+                &pool,
+                &fingerprint,
+                ORIGIN,
+                ORGANIZATION,
+                custody_sso::PolicyUpdate::Prepare(custody_sso::InitialAdmin {
+                    issuer: client.issuer(),
+                    subject: ADMIN_SUBJECT,
+                }),
+                &ActorId::new("operator:fixture"),
+            )
+            .await
+            .unwrap();
         }
         Self {
             vault: vault_pool(&pool).await,

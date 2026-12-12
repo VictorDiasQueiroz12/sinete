@@ -662,14 +662,15 @@ impl From<native::Failure> for Refusal {
 /// `false`, with none, until an administrator releases the device; the list is
 /// empty while the organization has native use off. An unknown, expired or
 /// revoked token, another device's token, a revoked device and any bad,
-/// stale or replayed proof all answer `401`, with no reason.
+/// stale or replayed proof all answer `401`, with no reason. A Vault without
+/// the active SSO registration answers `503`.
 async fn native_certificates(
     State(state): State<Arc<Custody>>,
     request: Request,
 ) -> Result<Response, Refusal> {
     use secrecy::ExposeSecret as _;
     let (parts, body) = request.into_parts();
-    provider(&state)?;
+    let (client, _) = provider(&state)?;
     state.agent.as_ref().ok_or(Refusal::Unavailable)?;
     let request: NativeListRequest = read_json_up_to(&parts.headers, body, MAX_NATIVE_BODY).await?;
     let proof = native::Proof {
@@ -680,7 +681,7 @@ async fn native_certificates(
         nonce: &request.nonce,
         signature: request.proof.expose_secret(),
     };
-    let listing = native::list(&state.db, &proof).await?;
+    let listing = native::list(&state.db, client.registration(), &proof).await?;
     Ok(login_http::json_response(StatusCode::OK, &listing))
 }
 
@@ -689,15 +690,16 @@ async fn native_certificates(
 /// when the decision is no (recorded in the ledger), `429` when the person's
 /// budget on this computer is spent (also recorded), `400` for an unknown
 /// scheme or a digest of the wrong length, and the plain `401` of the list for
-/// every session or proof failure. The signature is in the answer only after
-/// the ledger event committed.
+/// every session or proof failure. A Vault without the active SSO registration
+/// answers `503`. The signature is in the answer only after the ledger event
+/// committed.
 async fn native_sign(
     State(state): State<Arc<Custody>>,
     request: Request,
 ) -> Result<Response, Refusal> {
     use secrecy::ExposeSecret as _;
     let (parts, body) = request.into_parts();
-    provider(&state)?;
+    let (client, _) = provider(&state)?;
     state.agent.as_ref().ok_or(Refusal::Unavailable)?;
     let request: NativeSignRequest = read_json_up_to(&parts.headers, body, MAX_NATIVE_BODY).await?;
     let claim = request.program.as_ref();
@@ -723,7 +725,15 @@ async fn native_sign(
         nonce: &request.nonce,
         signature: request.proof.expose_secret(),
     };
-    match native::sign(&state.db, &state.vault, &proof, &input).await {
+    match native::sign(
+        &state.db,
+        &state.vault,
+        client.registration(),
+        &proof,
+        &input,
+    )
+    .await
+    {
         Ok(signed) => Ok(login_http::json_response(StatusCode::OK, &signed)),
         Err(native::Failure::Denied(reason)) => Ok(login_http::json_response(
             StatusCode::FORBIDDEN,

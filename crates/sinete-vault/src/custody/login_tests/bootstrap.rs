@@ -26,6 +26,24 @@ async fn prepare(h: &Harness, inputs: &PolicyInputs, subject: &str) -> Result<i6
     .await
 }
 
+async fn activate(
+    h: &Harness,
+    inputs: &PolicyInputs,
+    expected_revision: i64,
+    subject: Option<&str>,
+) -> Result<i64, PolicyError> {
+    admin::write_policy(
+        inputs,
+        &h.pool,
+        PolicyAction::Activate {
+            expected_revision,
+            subject,
+        },
+        "fixture",
+    )
+    .await
+}
+
 async fn installed(h: &Harness) -> Option<String> {
     sqlx::query_scalar("SELECT custody.installed_primary_organization()")
         .fetch_one(&h.vault)
@@ -124,8 +142,80 @@ async fn clean_bootstrap_checks_the_policy_and_only_the_bound_admin_can_pair_fir
     sinete_db::custody_ledger::verify(&h.pool).await.unwrap();
 }
 
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn activation_requires_and_can_correct_the_pending_administrator(pool: PgPool) {
+    let h = Harness::new_with(pool, false, "verified_mfa").await;
+    let valid = inputs(&h, h.files.policy.clone());
+    assert!(matches!(
+        activate(&h, &valid, 0, None).await,
+        Err(PolicyError::Bootstrap(
+            custody_sso::Error::PendingBindingRequired
+        ))
+    ));
+    assert_eq!(custody_sso::active_revision(&h.pool).await.unwrap(), 0);
+    assert!(h.events().await.is_empty());
+
+    let previous = "previous-subject";
+    assert_eq!(activate(&h, &valid, 0, Some(previous)).await.unwrap(), 1);
+    assert_eq!(activate(&h, &valid, 1, None).await.unwrap(), 2);
+    // A change of policy must explicitly confirm who the initial subject names.
+    fs::write(&h.files.policy, h.idp.policy("provider_session")).unwrap();
+    assert!(matches!(
+        activate(&h, &valid, 2, None).await,
+        Err(PolicyError::Bootstrap(
+            custody_sso::Error::PendingBindingRequired
+        ))
+    ));
+    assert_eq!(custody_sso::active_revision(&h.pool).await.unwrap(), 2);
+    assert_eq!(h.events().await.len(), 2);
+    assert_eq!(
+        activate(&h, &valid, 2, Some(ADMIN_SUBJECT)).await.unwrap(),
+        3
+    );
+    assert_eq!(
+        h.events().await[2].get("initial_admin_subject"),
+        Some(ADMIN_SUBJECT)
+    );
+
+    let app = h.replica().await;
+    let mut jar = Jar::default();
+    h.idp
+        .set_claims(json!({"sub": previous, "roles": ["sinete-access", "sinete-admin"]}));
+    let (target, _) = h.begin(&app, &mut jar, LOGIN).await;
+    assert_eq!(
+        h.callback(&app, &mut jar, &target).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(installed(&h).await.is_none());
+    h.idp.set_claims(admin_claims());
+    let person = sign_in(&h, &app).await;
+    assert!(installed(&h).await.is_some());
+    let event_count = h.events().await.len();
+    assert!(matches!(
+        activate(&h, &valid, 3, Some(previous)).await,
+        Err(PolicyError::Bootstrap(custody_sso::Error::AlreadyInstalled))
+    ));
+    assert_eq!(custody_sso::active_revision(&h.pool).await.unwrap(), 3);
+    assert_eq!(h.events().await.len(), event_count);
+    assert!(h.session_row(&person.cookie).await.is_some());
+}
+
 #[sqlx::test(migrations = false)]
-async fn bootstrap_preserves_a_seeded_alpha_nine_installation_and_its_first_pair(pool: PgPool) {
+async fn an_uninstalled_alpha_nine_policy_does_not_allow_unbound_bootstrap(pool: PgPool) {
+    let h = alpha_nine_with_active_policy(pool).await;
+    sinete_db::migrate_with_custody(&h.pool).await.unwrap();
+    let app = h.replica().await;
+    let mut jar = Jar::default();
+    let (target, _) = h.begin(&app, &mut jar, LOGIN).await;
+    assert_eq!(
+        h.callback(&app, &mut jar, &target).await.status,
+        StatusCode::FORBIDDEN
+    );
+    assert!(jar.value(SESSION_COOKIE).is_none());
+    assert!(installed(&h).await.is_none());
+}
+
+async fn alpha_nine_with_active_policy(pool: PgPool) -> Harness {
     const ALPHA_NINE: i64 = 20_261_207_300_005;
     sinete_db::MIGRATOR.run_to(ALPHA_NINE, &pool).await.unwrap();
     let h = Harness::new(pool, false).await;
@@ -137,6 +227,12 @@ async fn bootstrap_preserves_a_seeded_alpha_nine_installation_and_its_first_pair
     .execute(&h.pool)
     .await
     .unwrap();
+    h
+}
+
+#[sqlx::test(migrations = false)]
+async fn bootstrap_preserves_a_seeded_alpha_nine_installation_and_its_first_pair(pool: PgPool) {
+    let h = alpha_nine_with_active_policy(pool).await;
     let first = h.seed(&Seed::new()).await;
     let organization = h.session_row(&first.cookie).await.unwrap().organization_id;
     sinete_db::migrate_with_custody(&h.pool).await.unwrap();
