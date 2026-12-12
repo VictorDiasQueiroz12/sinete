@@ -6,20 +6,20 @@
   "procedures": {
     "compose": [
       ["Prepare o host", "Extraia o código-fonte da alpha.8 e execute os comandos a partir da raiz. Use Docker Compose 2.24.4 ou superior, PostgreSQL 18 com TLS verificado, um nome público HTTPS confiável e um provedor OIDC."],
-      ["Prepare o diretório de estado e a PKI", "Guarde os arquivos fora do código, com chaves privadas legíveis apenas pelo serviço correspondente. Os certificados de servidor precisam de serverAuth e SAN DNS console e vault. Os certificados cliente do gateway e do Console precisam de clientAuth, com SANs sinete-custody-gateway e sinete-custody-console, emitidos pela CA dedicada que o Cofre confia. Crie console/releases/ mesmo que fique vazio."],
+      ["Prepare o diretório de estado e a PKI", "Guarde os arquivos fora do código, com chaves privadas legíveis apenas pelo serviço correspondente: o NGINX roda com UID 101 e o Sinete com UID 65532. Os certificados de servidor precisam de serverAuth e SAN DNS console e vault. Os certificados cliente do gateway e do Console precisam de clientAuth, com SANs sinete-custody-gateway e sinete-custody-console, emitidos pela CA dedicada que o Cofre confia. Crie console/releases/ mesmo que fique vazio."],
       ["Defina as entradas e os papéis no banco", "Defina SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (caminho absoluto), SINETE_CUSTODY_IMAGE (digest da versão), SINETE_CUSTODY_KEK_ID (UUID estável), SINETE_CUSTODY_BIND e SINETE_GATEWAY_CONFIG_DIR (caminho absoluto de deploy/custody-gateway). Guarde a chave de 32 bytes e o UUID em backup protegido. Separe os logins de execução, conceda CONNECT e o papel NOLOGIN correspondente (sinete_console, sinete_vault ou sinete_edge). Só o login de migração deve ser dono do esquema. Configure o OIDC antes de ativar a política."],
-      ["Valide a configuração e migre", "Valide a configuração renderizada e execute a migração com o proprietário do esquema antes de subir os serviços."],
-      ["Valide e ative o SSO", "Na primeira ativação, a revisão esperada é 0. Em uma instalação existente, use a revisão retornada por policy-status. Substitua o identificador de operador do exemplo e não continue se as verificações falharem."],
+      ["Valide a configuração e migre", "Em uma instalação existente, faça um backup protegido do banco antes da migração. Valide a configuração renderizada e execute a migração com o proprietário do esquema antes de subir os serviços."],
+      ["Valide e ative o SSO", "Na primeira ativação, a revisão esperada é 0. Em uma instalação existente, use a revisão retornada por policy-status. Toda ativação revoga todas as sessões do Sinete Custody. Substitua o identificador de operador do exemplo e não continue se as verificações falharem."],
       ["Verifique e inicialize os serviços", "Rode a checagem somente leitura do Console, depois suba os serviços. Abra o endereço HTTPS configurado e teste o primeiro login administrativo. Não publique portas separadas do Console ou Cofre."]
     ],
     "helm": [
       ["Prepare a rede e o PostgreSQL", "Use a raiz do código da alpha.8. Prepare Kubernetes 1.29 ou superior com NetworkPolicies, um balanceador TCP para a porta 443 sem terminar TLS, DNS apontando para o gateway e PostgreSQL 18 com TLS verificado. Restrinja o tráfego de saída aos destinos necessários."],
       ["Crie os Secrets", "Crie os Secrets no namespace que os consome. Use chaves distintas e uma chave de proteção estável de 32 bytes. oidcCa, oidcClientSecret e postgresCa são opcionais para CA privada ou cliente confidencial. Com os nomes de exemplo, os SANs de servidor são sinete-custody-console.custody.svc.cluster.local e sinete-custody-vault.custody.svc.cluster.local. Use certificados cliente dedicados com os mesmos SANs e clientAuth do guia Compose."],
       ["Prepare my-values.yaml", "Use deploy/helm/sinete-custody/ci/values.yaml como ponto de partida e substitua os exemplos. Defina image.reference com o digest da versão, publicHost com o DNS, vault.kekId com UUID estável e secrets com os nomes dos Secrets. Restrinja os destinos PostgreSQL e OIDC. Use credenciais separadas para o dono do esquema e os serviços, como no Compose."],
-      ["Instale a etapa de migração", "Espere o Job terminar com sucesso usando o Secret do proprietário do esquema."],
-      ["Instale a etapa da política", "Substitua o operador de exemplo e use a revisão atual. Só a primeira ativação usa 0. Prossiga apenas depois que o Job concluir com sucesso."],
+      ["Instale a etapa de migração", "Em uma instalação existente, faça um backup protegido do banco antes da migração. Espere o Job terminar com sucesso usando o Secret do proprietário do esquema."],
+      ["Instale a etapa da política", "Substitua o operador de exemplo e use a revisão atual. Só a primeira ativação usa 0. Toda ativação revoga todas as sessões do Sinete Custody. Prossiga apenas depois que o Job concluir com sucesso."],
       ["Instale a etapa de execução", "Use o mesmo chart, imagem e valores. Essa etapa não ativa a política."],
-      ["Verifique a implantação", "No endereço HTTPS público, teste login comum, recusa de uma identidade não admitida e reautenticação administrativa. Confira a revisão ativa em /admin/sso. Consulte a prontidão do Cofre só pelo serviço mTLS privado com uma identidade autorizada."]
+      ["Verifique a implantação", "No endereço HTTPS público, teste login comum, recusa de uma identidade não admitida e reautenticação administrativa. Confira a revisão ativa em /admin/sso. Consulte o /readyz do Cofre só pelo serviço mTLS privado, com uma identidade autorizada."]
     ],
     "oidc": [
       ["Registre o cliente", "Use Authorization Code com PKCE S256, o callback exato https://SEU_HOST/auth/oidc/callback e ID tokens RS256. Use o emissor HTTPS exato do provedor: descoberta, token e JWKS devem compartilhar a origem do emissor. Mantenha a verificação TLS e o nível de autenticação exigido."],
@@ -27,7 +27,7 @@
     ],
     "certificate": [
       ["Suba o laboratório local descartável", "Em uma máquina de desenvolvimento, use o código da alpha.8, Docker Compose, Bash, Python 3.9+, OpenSSL e o GitHub CLI. Suba o laboratório apenas em loopback com segredos descartáveis. Não aplique a configuração de demonstração em uma instalação real."],
-      ["Importe e libere um A1 fictício", "No laboratório em https://console.localhost:7443, entre com a conta de teste sinete-admin. Abra o inventário, selecione a opção de importação e forneça apenas um PFX ou P12 fictício e sua senha de teste. Libere a entrada pendente e confira o histórico."]
+      ["Importe e libere um A1 fictício", "Em um perfil de navegador dedicado, configure a confiança nas CAs ca.pem e custody-gateway/public-ca.crt do diretório de estado do laboratório. Em https://console.localhost:7443, entre com a conta de teste sinete-admin. Abra o inventário, selecione a opção de importação e forneça apenas um PFX ou P12 fictício e sua senha de teste. Libere a entrada pendente e confira o histórico."]
     ],
     "preview": [
       ["Abra a prévia Windows da alpha.8", "Verifique e extraia todo o ZIP. Se sua organização permitir a versão não assinada, abra Sinete Preview - Real.cmd na pasta extraída para parear; Sinete Preview - Demo.cmd usa dados fictícios. Não contorne controles de segurança. A prévia não instala o provedor nativo de certificados."]
@@ -53,8 +53,8 @@
     ],
     "hosting": [
       ["Hospedagem e implantação", "Implante o Sinete Custody em infraestrutura sob controle da organização. Use os arquivos, a imagem e as migrações da mesma versão."],
-      ["Docker Compose", "Prepare o endereço HTTPS confiável, o PostgreSQL, a chave de proteção e o provedor OIDC. Siga os passos abaixo para migrar, ativar a política e testar o primeiro login administrativo.", "Baixar código-fonte da alpha.8", "Configurar o login de trabalho"],
-      ["Kubernetes e Helm", "Prepare o cluster, o banco e os segredos. Instale as etapas de migração, política e execução nessa ordem e verifique a implantação.", "Baixar código-fonte da alpha.8", "Configurar o login de trabalho"],
+      ["Docker Compose", "Prepare o endereço HTTPS confiável, o PostgreSQL, a chave de proteção e o provedor OIDC. Depois da migração, da ativação da política e do primeiro login administrativo, siga o guia do agente para adicionar agent.compose.yaml ao mesmo projeto Compose. O perfil base não tem [vault.agent]: /.well-known/sinete retorna 404 e os computadores não conseguem parear.", "Baixar código-fonte da alpha.8", "Configurar o login de trabalho", "Habilitar o uso de certificados pelo agente — Compose"],
+      ["Kubernetes e Helm", "Instale as etapas de migração, política e execução nessa ordem, verifique a implantação e faça o primeiro login administrativo. Siga o guia do agente para definir agent.enabled=true e os demais valores exigidos. O perfil base não tem [vault.agent]: /.well-known/sinete retorna 404 e os computadores não conseguem parear.", "Baixar código-fonte da alpha.8", "Configurar o login de trabalho", "Habilitar o uso de certificados pelo agente — Helm"],
       ["Hospedagem gerenciada", "A hospedagem gerenciada não está disponível publicamente. As propostas do roteiro não são instruções para uma versão atual.", "Roteiro de adoção"]
     ],
     "access": [
@@ -76,8 +76,8 @@
     ],
     "audit": [
       ["Revisar e verificar a auditoria", "O Cofre grava o uso de certificados em um registro que evidencia alterações. Revise a decisão no Console e verifique a cadeia separadamente."],
-      ["Auditor: encontre o evento", "Abra o Histórico da instalação com o papel de auditor. No laboratório, faça um teste com um certificado fictício e compare decisão, horário, conta, dispositivo e certificado, quando registrados.", "Histórico do laboratório — alpha.8"],
-      ["Operador: verifique a cadeia", "Siga o exemplo de verificação da sua versão, com acesso autorizado ao banco. Compare o resultado com o evento de teste; uma linha no Histórico não valida a cadeia.", "Exemplo de verificação — alpha.8"],
+      ["Auditor: encontre a importação", "Peça a um administrador que importe um A1 fictício no laboratório. No provedor de identidade do lab, atribua o papel de cliente sinete-auditor à conta sinete-viewer e entre com essa conta. Localize a importação no Histórico do Console e confira a conta e o horário em UTC.", "Histórico do laboratório — alpha.8"],
+      ["Operador: verifique a cadeia", "Siga o exemplo de verificação da sua versão, com acesso autorizado ao banco. Ver a importação no Histórico não valida a cadeia.", "Exemplo de verificação — alpha.8"],
       ["O que um evento nativo demonstra", "No código alpha.9, um evento de sucesso registra que o Cofre autorizou e realizou uma assinatura nativa, com conta, dispositivo, versão do certificado, permissão e impressão digital do resumo. Não identifica por si só o portal ou documento por trás do resumo. A identidade do programa, se presente, é informada pelo agente.", "Evidência de assinatura — código alpha.9", "Evento de teste nativo — código alpha.9"]
     ],
     "downloads": [

@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 
 from build import build_site, check_site
 from guide import LANGUAGES, PAGES
+from reference import COMMIT
 
 
 class SiteTest(unittest.TestCase):
@@ -60,6 +61,30 @@ class SiteTest(unittest.TestCase):
                 downloads = (root / locale / "downloads.html").read_text(encoding="utf-8")
                 self.assertIn("Get-FileHash -Algorithm SHA256", downloads)
                 self.assertIn("f532c70d3209b9293e7480dbe6eb2d34b81fc6405b76c14d693337252460b0b3", downloads)
+
+    def test_release_backed_agent_and_lab_instructions_in_every_locale(self):
+        root = self.output / "docs"
+        source = f"https://github.com/ryro-hq/sinete/blob/{COMMIT}/deploy"
+        for locale in LANGUAGES:
+            with self.subTest(locale=locale):
+                hosting = (root / locale / "hosting.html").read_text(encoding="utf-8")
+                for section, path, setting in (
+                    ("compose", "custody-gateway", "agent.compose.yaml"),
+                    ("helm", "helm/sinete-custody", "agent.enabled=true"),
+                ):
+                    block = hosting.split(f'<section id="{section}">', 1)[1].split("</section>", 1)[0]
+                    for detail in (setting, "[vault.agent]", "/.well-known/sinete", "404"):
+                        self.assertIn(detail, block)
+                    self.assertIn(f'href="{source}/{path}/README.md#enable-certificate-use-from-the-agent"', block)
+                for detail in ("101", "65532", "/readyz", "mTLS"):
+                    self.assertIn(detail, hosting)
+                certificates = (root / locale / "certificates.html").read_text(encoding="utf-8")
+                for ca in ("ca.pem", "custody-gateway/public-ca.crt"):
+                    self.assertIn(ca, certificates)
+                audit = (root / locale / "audit.html").read_text(encoding="utf-8")
+                self.assertIn(f'href="{source}/local-sso/README.md#certificates-and-history"', audit)
+                self.assertIn("sinete-auditor", audit)
+                self.assertIn("sinete-viewer", audit)
 
     def test_landing_links_to_the_matching_localized_guide_sections(self):
         landing = (self.output / "index.html").read_text(encoding="utf-8")

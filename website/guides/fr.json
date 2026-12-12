@@ -6,20 +6,20 @@
   "procedures": {
     "compose": [
       ["Préparer l’hôte", "Extrayez le code alpha.8 et travaillez à sa racine. Utilisez Docker Compose 2.24.4+, PostgreSQL 18 avec TLS vérifié, un nom HTTPS de confiance et un fournisseur OIDC."],
-      ["Préparer les fichiers et l’identité TLS", "Gardez les clés hors du dépôt, lisibles par le service concerné seulement. Les certificats serveur ont serverAuth et des SAN DNS console et vault. Les clients exigent clientAuth et les SAN sinete-custody-gateway et sinete-custody-console, émis par l’autorité dédiée reconnue par le coffre. Créez console/releases/ même vide."],
+      ["Préparer les fichiers et l’identité TLS", "Gardez les clés hors du dépôt, lisibles par le service concerné seulement : NGINX utilise l’UID 101 et Sinete l’UID 65532. Les certificats serveur ont serverAuth et des SAN DNS console et vault. Les clients exigent clientAuth et les SAN sinete-custody-gateway et sinete-custody-console, émis par l’autorité dédiée reconnue par le coffre. Créez console/releases/ même vide."],
       ["Configurer les entrées et les rôles PostgreSQL", "Définissez SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (chemin absolu), SINETE_CUSTODY_IMAGE (digest), SINETE_CUSTODY_KEK_ID (UUID stable), SINETE_CUSTODY_BIND et SINETE_GATEWAY_CONFIG_DIR (chemin absolu de deploy/custody-gateway). Sauvegardez la clé de 32 octets et son UUID. Séparez les comptes d’exécution avec CONNECT et les rôles NOLOGIN sinete_console, sinete_vault et sinete_edge concernés. Seul le compte de migration possède le schéma. Configurez OIDC avant l’activation."],
-      ["Vérifier et migrer", "Validez la configuration et lancez la migration avec le propriétaire du schéma avant le démarrage des services."],
-      ["Activer la politique SSO", "Remplacez l’opérateur d’exemple. La première activation attend la révision 0 ; sinon utilisez la révision de policy-status. Arrêtez si la vérification échoue."],
+      ["Vérifier et migrer", "Pour une installation existante, faites une sauvegarde protégée de la base avant la migration. Validez la configuration et lancez la migration avec le propriétaire du schéma avant le démarrage des services."],
+      ["Activer la politique SSO", "Remplacez l’opérateur d’exemple. La première activation attend la révision 0 ; pour une installation existante, utilisez la révision de policy-status. Chaque activation révoque toutes les sessions Custody. Arrêtez si la vérification échoue."],
       ["Vérifier et démarrer", "Lancez le diagnostic en lecture seule, démarrez les services et testez la première connexion administrateur à l’adresse HTTPS. N’exposez pas les ports de la console ou du coffre séparément."]
     ],
     "helm": [
-      ["Préparer le cluster", "Depuis la racine alpha.8, prévoyez Kubernetes 1.29+, des NetworkPolicies, un répartiteur TCP sur 443 sans terminaison TLS, le DNS vers la passerelle et PostgreSQL 18 avec TLS vérifié."],
+      ["Préparer le cluster", "Depuis la racine alpha.8, prévoyez Kubernetes 1.29+, des NetworkPolicies, un répartiteur TCP sur 443 sans terminaison TLS, le DNS vers la passerelle et PostgreSQL 18 avec TLS vérifié. Limitez le trafic sortant OIDC et PostgreSQL aux destinations nécessaires."],
       ["Créer les Secrets", "Créez-les dans l’espace de noms qui les utilise, avec des clés distinctes et une clé stable de 32 octets. oidcCa, oidcClientSecret et postgresCa sont optionnels. Pour les noms d’exemple, les SAN serveur sont sinete-custody-console.custody.svc.cluster.local et sinete-custody-vault.custody.svc.cluster.local. Utilisez les SAN clients et clientAuth du guide Compose."],
       ["Préparer my-values.yaml", "Partez de deploy/helm/sinete-custody/ci/values.yaml et remplacez les exemples. Renseignez le digest dans image.reference, publicHost, vault.kekId, les Secrets et les destinations PostgreSQL/OIDC limitées. Séparez les comptes du propriétaire et des services."],
-      ["Installer l’étape de migration", "Attendez la réussite du Job de migration avant de poursuivre."],
-      ["Installer l’étape de politique", "Remplacez l’opérateur et utilisez la révision courante. Seule la première activation attend 0. Attendez la réussite du Job."],
+      ["Installer l’étape de migration", "Pour une installation existante, faites une sauvegarde protégée de la base avant la migration. Attendez la réussite du Job de migration avant de poursuivre."],
+      ["Installer l’étape de politique", "Remplacez l’opérateur et utilisez la révision courante. Seule la première activation attend 0. Chaque activation révoque toutes les sessions Custody. Attendez la réussite du Job."],
       ["Installer l’étape d’exécution", "Utilisez le même chart, la même image et les mêmes valeurs. Cette étape n’active pas la politique."],
-      ["Vérifier le déploiement", "Testez sur l’URL HTTPS la connexion admise, le refus d’un compte non admis et la réauthentification administrateur. Vérifiez la révision active sur /admin/sso."]
+      ["Vérifier le déploiement", "Testez sur l’URL HTTPS la connexion admise, le refus d’un compte non admis et la réauthentification administrateur. Vérifiez la révision active sur /admin/sso. Interrogez le /readyz du coffre uniquement via le service mTLS privé, avec un client autorisé."]
     ],
     "oidc": [
       ["Enregistrer le client", "Utilisez Authorization Code avec PKCE S256, le rappel HTTPS exact /auth/oidc/callback sur votre hôte et des jetons RS256. Découverte, jeton et JWKS doivent partager l’origine de l’émetteur HTTPS. Gardez la vérification TLS et le niveau d’assurance requis."],
@@ -27,7 +27,7 @@
     ],
     "certificate": [
       ["Démarrer le laboratoire local jetable", "Sur un poste de développement, utilisez alpha.8, Docker Compose, Bash, Python 3.9+, OpenSSL et GitHub CLI. Limitez le laboratoire à la boucle locale avec des secrets jetables. Ne réutilisez pas sa configuration en production."],
-      ["Importer et valider un A1 fictif", "Connectez-vous à https://console.localhost:7443 avec sinete-admin. Depuis l’inventaire, importez uniquement un PFX ou P12 fictif et son mot de passe de test. Validez l’entrée en attente et consultez l’historique."]
+      ["Importer et valider un A1 fictif", "Dans un profil de navigateur dédié, faites confiance aux autorités du labo ca.pem et custody-gateway/public-ca.crt du répertoire d’état. Connectez-vous à https://console.localhost:7443 avec sinete-admin. Depuis l’inventaire, importez uniquement un PFX ou P12 fictif et son mot de passe de test. Validez l’entrée en attente et consultez l’historique."]
     ],
     "preview": [["Ouvrir la préversion Windows alpha.8", "Vérifiez et extrayez l’intégralité du ZIP. Si votre politique autorise le logiciel non signé, ouvrez Sinete Preview - Real.cmd pour l’association ; Sinete Preview - Demo.cmd est fictif. Ne contournez pas les protections. Le ZIP n’installe pas le fournisseur natif."]],
     "recovery": [["Révoquer l’ancien poste", "Révoquez le poste perdu ou retiré dans votre installation. Associez le nouveau et demandez à l’administrateur de le vérifier et de le valider. L’usage du certificat reste soumis à la politique."]],
@@ -44,8 +44,8 @@
     ],
     "hosting": [
       ["Hébergement et déploiement", "Déployez Custody sur une infrastructure maîtrisée par votre organisation. Alignez les fichiers de déploiement, l’image et les migrations sur la version choisie."],
-      ["Docker Compose", "Préparez une adresse HTTPS de confiance, PostgreSQL, la clé de protection et un fournisseur OIDC. Suivez les étapes pour migrer, activer la politique et vérifier la première connexion administrateur.", "Télécharger le code alpha.8", "Configurer la connexion professionnelle"],
-      ["Kubernetes et Helm", "Préparez le cluster, la base et les secrets. Appliquez les migrations et la politique SSO avant de vérifier le déploiement.", "Télécharger le code alpha.8", "Configurer la connexion professionnelle"],
+      ["Docker Compose", "Préparez une adresse HTTPS de confiance, PostgreSQL, la clé de protection et un fournisseur OIDC. Après la migration, l’activation et la première connexion administrateur, suivez le guide de l’agent pour ajouter agent.compose.yaml au même projet Compose. Sans [vault.agent], /.well-known/sinete renvoie 404 et le profil de base ne permet pas d’associer des ordinateurs.", "Télécharger le code alpha.8", "Configurer la connexion professionnelle", "Activer l’usage des certificats depuis l’agent — Compose"],
+      ["Kubernetes et Helm", "Passez par les étapes migration, politique et exécution, vérifiez le déploiement et terminez la première connexion administrateur. Suivez le guide de l’agent pour définir agent.enabled=true et les autres valeurs requises. Sans [vault.agent], /.well-known/sinete renvoie 404 et le profil de base ne permet pas d’associer des ordinateurs.", "Télécharger le code alpha.8", "Configurer la connexion professionnelle", "Activer l’usage des certificats depuis l’agent — Helm"],
       ["Hébergement géré", "Aucune offre gérée n’est publiquement disponible. Les propositions de la feuille de route ne sont pas les instructions d’une version actuelle.", "Feuille de route d’adoption"]
     ],
     "access": [
@@ -67,8 +67,8 @@
     ],
     "audit": [
       ["Consulter et vérifier l’audit", "Le coffre consigne l’usage dans un registre qui permet de détecter les altérations. Consultez la décision en console et vérifiez la chaîne séparément."],
-      ["Auditeur : trouver l’événement", "Ouvrez l’historique avec le rôle auditeur. Dans le laboratoire, utilisez un certificat fictif et comparez, si disponibles, la décision, l’heure, le compte, le poste et le certificat.", "Historique du laboratoire — alpha.8"],
-      ["Opérateur : vérifier la chaîne", "Suivez l’exemple de votre version avec un accès autorisé à la base. Comparez le résultat à l’événement de test ; une ligne visible ne valide pas la chaîne.", "Exemple de vérification — alpha.8"],
+      ["Auditeur : trouver l’importation", "Demandez à un administrateur d’importer un A1 fictif dans le labo. Chez le fournisseur d’identité du labo, attribuez le rôle client sinete-auditor à sinete-viewer et connectez-vous avec ce compte. Retrouvez l’importation dans l’historique de la console et vérifiez le compte et l’heure en UTC.", "Historique du laboratoire — alpha.8"],
+      ["Opérateur : vérifier la chaîne", "Suivez l’exemple de votre version avec un accès autorisé à la base. Une importation visible dans l’historique ne valide pas la chaîne.", "Exemple de vérification — alpha.8"],
       ["Ce que prouve un événement natif", "Dans le code alpha.9, un événement réussi montre que le coffre a autorisé et effectué la signature native. Il consigne le compte, le poste, la version du certificat, l’autorisation et l’empreinte du condensat. Le coffre n’identifie pas le portail ni le document sous-jacent ; l’identité du programme est déclarée par l’agent.", "Preuve de signature native — code alpha.9", "Événement natif de test — code alpha.9"]
     ],
     "downloads": [

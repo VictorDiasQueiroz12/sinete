@@ -6,20 +6,20 @@
   "procedures": {
     "compose": [
       ["Prepare the host", "Extract the alpha.8 source archive and run the commands below from its root. Use Docker Compose 2.24.4+, PostgreSQL 18 with verified TLS, a trusted public HTTPS hostname and an OIDC provider."],
-      ["Provision TLS and the state directory", "Store these files outside the checkout, with private keys readable only by the corresponding service. Use serverAuth leaves with DNS SANs console and vault. The gateway and Console client leaves need clientAuth and DNS SANs sinete-custody-gateway and sinete-custody-console; both are issued by the dedicated CA trusted by the Vault. Create console/releases/ even if empty."],
+      ["Provision TLS and the state directory", "Store these files outside the checkout, with private keys readable only by the corresponding service: NGINX runs as UID 101 and Sinete as UID 65532. Use serverAuth leaves with DNS SANs console and vault. The gateway and Console client leaves need clientAuth and DNS SANs sinete-custody-gateway and sinete-custody-console; both are issued by the dedicated CA trusted by the Vault. Create console/releases/ even if empty."],
       ["Set inputs and database roles", "Set SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (absolute path), SINETE_CUSTODY_IMAGE (use the release digest), SINETE_CUSTODY_KEK_ID (stable UUID), SINETE_CUSTODY_BIND and SINETE_GATEWAY_CONFIG_DIR (absolute path to deploy/custody-gateway). Keep the 32-byte wrapping key and its UUID in protected backups. Grant distinct runtime logins membership in the NOLOGIN roles sinete_console, sinete_vault and sinete_edge as applicable, plus CONNECT; only the migration login owns schema objects. Set up OIDC before running policy activation."],
-      ["Validate the configuration and migrate", "Verify the rendered configuration and migrate with the schema owner before starting runtime services."],
-      ["Validate and activate SSO", "The first activation expects revision 0. On an existing installation, use the revision reported by policy-status, and replace the example operator label. Stop if policy checks fail."],
+      ["Validate the configuration and migrate", "On an existing installation, take a protected database backup before migrating. Verify the rendered configuration and migrate with the schema owner before starting runtime services."],
+      ["Validate and activate SSO", "The first activation expects revision 0. On an existing installation, use the revision reported by policy-status. Every activation revokes all Custody sessions. Replace the example operator label and stop if policy checks fail."],
       ["Check and start the runtime", "Run the read-only Console check, then start the services. Open the configured HTTPS address and verify the first administrator sign-in. Do not publish Console or Vault ports separately."]
     ],
     "helm": [
       ["Prepare networking and PostgreSQL", "Work from the extracted alpha.8 source root. Use Kubernetes 1.29+ with NetworkPolicy enforcement, a TCP load balancer forwarding port 443 without TLS termination, DNS pointing to the gateway and PostgreSQL 18 with verified TLS. Restrict OIDC and database egress to the endpoints that need it."],
       ["Create the Secrets", "Create the referenced Secrets in the namespace of the release that consumes them. Use distinct keys and a stable 32-byte wrapping key. The optional oidcCa, oidcClientSecret and postgresCa Secrets are for a private CA or confidential client as appropriate. With the example release names, server DNS SANs are sinete-custody-console.custody.svc.cluster.local and sinete-custody-vault.custody.svc.cluster.local. Use dedicated client leaves with the same SANs and clientAuth as the Compose guide."],
       ["Prepare my-values.yaml", "Start from deploy/helm/sinete-custody/ci/values.yaml and replace the examples. Set image.reference to the release digest, publicHost to your DNS name, vault.kekId to a stable UUID, secrets to your Secret names, and narrowly scope PostgreSQL and OIDC settings. Give the schema owner and runtime logins separate credentials, as in the Compose guide."],
-      ["Install the migration stage", "Wait for the migration Job to succeed with the schema-owner Secret."],
-      ["Install the policy stage", "Replace the example operator and use the current policy revision; only a first activation uses 0. Do not proceed until the Job succeeds."],
+      ["Install the migration stage", "On an existing installation, take a protected database backup before migrating. Wait for the migration Job to succeed with the schema-owner Secret."],
+      ["Install the policy stage", "Replace the example operator and use the current policy revision; only a first activation uses 0. Every activation revokes all Custody sessions. Do not proceed until the Job succeeds."],
       ["Install the runtime stage", "Use the same chart, image and values. The runtime does not activate the policy."],
-      ["Check the rollout", "At the public HTTPS hostname, verify ordinary sign-in, denial of a non-admitted user and administrator reauthentication. Check /admin/sso for the expected active revision. Check Vault readiness only on the private mTLS service with an authorized client."]
+      ["Check the rollout", "At the public HTTPS hostname, verify ordinary sign-in, denial of a non-admitted user and administrator reauthentication. Check /admin/sso for the expected active revision. Check the Vault's /readyz only on the private mTLS service with an authorized client."]
     ],
     "oidc": [
       ["Register the client", "Use Authorization Code with PKCE S256, exact callback https://YOUR_HOST/auth/oidc/callback and RS256 ID tokens. Use the provider's exact HTTPS issuer; discovery, token and JWKS endpoints must share that origin. Keep verified TLS and the required assurance enabled."],
@@ -27,7 +27,7 @@
     ],
     "certificate": [
       ["Start the disposable local lab", "On a development machine, use the alpha.8 source, Docker Compose, Bash, Python 3.9+, OpenSSL and the GitHub CLI. Start the loopback-only lab with disposable secrets. Never apply its demo settings to a real deployment."],
-      ["Import and release a synthetic A1", "At https://console.localhost:7443 in the local lab, sign in using the sinete-admin test account. Open the certificate inventory, choose the upload option and supply only a synthetic PFX or P12 and its test password. After import, release the pending entry and check the history."]
+      ["Import and release a synthetic A1", "Trust the lab CAs (ca.pem and custody-gateway/public-ca.crt from the lab state directory) in a dedicated browser profile. At https://console.localhost:7443, sign in using the sinete-admin test account. Open the certificate inventory, choose the upload option and supply only a synthetic PFX or P12 and its test password. After import, release the pending entry and check the history."]
     ],
     "preview": [
       ["Start the alpha.8 Windows preview", "Verify and extract the complete ZIP. If your organization permits the unsigned build, open Sinete Preview - Real.cmd from the extracted folder for pairing; Sinete Preview - Demo.cmd is synthetic. Do not bypass security controls. This preview does not install the native certificate provider."]
@@ -53,8 +53,8 @@
     ],
     "hosting": [
       ["Hosting and deployment", "Deploy Custody on infrastructure your organization controls. Match the deployment files, runtime and migration instructions to the release you choose."],
-      ["Docker Compose", "Prepare a trusted HTTPS hostname, PostgreSQL, the wrapping key and an OIDC provider. Follow these steps through migration, policy activation and the first administrator sign-in.", "Download alpha.8 source files", "Configure work sign-in"],
-      ["Kubernetes and Helm", "Prepare the cluster, database and deployment secrets. Apply the migration, policy and runtime stages in order, then verify the rollout.", "Download alpha.8 source files", "Configure work sign-in"],
+      ["Docker Compose", "Prepare a trusted HTTPS hostname, PostgreSQL, the wrapping key and an OIDC provider. After migration, policy activation and the first administrator sign-in, follow the linked agent setup to add agent.compose.yaml to the same Compose project. The base profile has no [vault.agent], so /.well-known/sinete returns 404 and computers cannot pair.", "Download alpha.8 source files", "Configure work sign-in", "Enable certificate use from the agent — Compose"],
+      ["Kubernetes and Helm", "Apply the migration, policy and runtime stages in order, then verify the rollout and complete the first administrator sign-in. Follow the linked agent setup to add agent.enabled=true and the required runtime values. The base profile has no [vault.agent], so /.well-known/sinete returns 404 and computers cannot pair.", "Download alpha.8 source files", "Configure work sign-in", "Enable certificate use from the agent — Helm"],
       ["Managed hosting", "Managed hosting is not publicly available. Proposed deployment changes in the roadmap are not instructions for a current release.", "Adoption roadmap"]
     ],
     "access": [
@@ -76,8 +76,8 @@
     ],
     "audit": [
       ["Review and verify audit history", "The Vault records certificate use in a tamper-evident ledger. Review a decision in the Console and verify the ledger separately."],
-      ["Auditor: find the event", "Open your installation's History with your auditor account. In the local lab, make a test request with a synthetic certificate and compare the decision, time, account, device and certificate where recorded.", "Local lab history — alpha.8"],
-      ["Operator: verify the chain", "Use the ledger verification command documented for your release with the required authorized database access. Compare the result with the test event; a visible history row alone does not verify the chain.", "Ledger verification example — alpha.8"],
+      ["Auditor: find the import event", "Have an administrator import a synthetic A1 in the local lab. Assign the sinete-auditor client role to sinete-viewer in the lab's identity provider, then sign in as that user. Find the import in Console History and check the account and UTC time.", "Local lab history — alpha.8"],
+      ["Operator: verify the chain", "Use the ledger verification command documented for your release with the required authorized database access. A visible import event in History does not verify the chain.", "Ledger verification example — alpha.8"],
       ["What a native event proves", "For alpha.9 source, a successful event records that the Vault authorized and performed a native signature, with the account, device, certificate version, grant and a fingerprint of the digest. It does not independently identify the portal or document behind the digest. A program identity, if present, is a claim reported by the agent.", "Native signing evidence — alpha.9 source", "Check the native test event — alpha.9 source"]
     ],
     "downloads": [

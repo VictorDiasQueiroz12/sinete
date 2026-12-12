@@ -6,20 +6,20 @@
   "procedures": {
     "compose": [
       ["Pregătește serverul", "Extrage sursa alpha.8 și lucrează din rădăcina sa. Folosește Docker Compose 2.24.4+, PostgreSQL 18 cu TLS verificat, o adresă HTTPS de încredere și un furnizor OIDC."],
-      ["Pregătește fișierele și certificatele", "Păstrează cheile în afara codului, cu acces limitat la serviciul corespunzător. Certificatele de server au serverAuth și SAN console și vault. Clienții au clientAuth și SAN sinete-custody-gateway și sinete-custody-console, emise de CA dedicată de încredere pentru seif. Creează console/releases/ chiar dacă rămâne gol."],
+      ["Pregătește fișierele și certificatele", "Păstrează cheile în afara codului, cu acces limitat la serviciul corespunzător: NGINX rulează cu UID 101 și Sinete cu UID 65532. Certificatele de server au serverAuth și SAN console și vault. Clienții au clientAuth și SAN sinete-custody-gateway și sinete-custody-console, emise de CA dedicată de încredere pentru seif. Creează console/releases/ chiar dacă rămâne gol."],
       ["Configurează intrările și rolurile", "Setează SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (cale absolută), SINETE_CUSTODY_IMAGE (digest), SINETE_CUSTODY_KEK_ID (UUID stabil), SINETE_CUSTODY_BIND și SINETE_GATEWAY_CONFIG_DIR (calea deploy/custody-gateway). Protejează copia cheii de 32 de octeți și UUID-ul. Fiecare serviciu are cont propriu cu CONNECT și rolul NOLOGIN aplicabil: sinete_console, sinete_vault sau sinete_edge. Numai contul de migrare deține schema. Configurează OIDC înainte de activare."],
-      ["Validează și migrează", "Verifică configurația și migrează cu proprietarul schemei, înainte de pornirea serviciilor."],
-      ["Activează SSO", "Înlocuiește operatorul de exemplu. Prima activare așteaptă revizia 0; altfel folosește revizia din policy-status. Oprește-te dacă verificarea eșuează."],
+      ["Validează și migrează", "Pentru o instalare existentă, creează o copie de siguranță protejată a bazei de date înainte de migrare. Verifică configurația și migrează cu proprietarul schemei, înainte de pornirea serviciilor."],
+      ["Activează SSO", "Înlocuiește operatorul de exemplu. Prima activare așteaptă revizia 0; altfel folosește revizia din policy-status. Fiecare activare revocă toate sesiunile Custody. Oprește-te dacă verificarea eșuează."],
       ["Verifică și pornește serviciile", "Rulează diagnosticul doar în citire, pornește serviciile și verifică prima autentificare administrativă prin HTTPS. Nu publica separat porturile consolei sau seifului."]
     ],
     "helm": [
-      ["Pregătește clusterul", "Din rădăcina alpha.8, folosește Kubernetes 1.29+, NetworkPolicies, un distribuitor TCP pe 443 fără terminare TLS, DNS către gateway și PostgreSQL 18 cu TLS verificat."],
+      ["Pregătește clusterul", "Din rădăcina alpha.8, folosește Kubernetes 1.29+, NetworkPolicies, un distribuitor TCP pe 443 fără terminare TLS, DNS către gateway și PostgreSQL 18 cu TLS verificat. Restricționează traficul de ieșire OIDC și al bazei de date la destinațiile necesare."],
       ["Creează obiectele Secret", "Folosește spațiul de nume consumator, chei distincte și o cheie stabilă de 32 de octeți. oidcCa, oidcClientSecret și postgresCa sunt opționale. SAN-urile serverelor din exemplu sunt sinete-custody-console.custody.svc.cluster.local și sinete-custody-vault.custody.svc.cluster.local. Folosește SAN și clientAuth pentru clienți ca la Compose."],
       ["Pregătește my-values.yaml", "Pornește de la deploy/helm/sinete-custody/ci/values.yaml. Înlocuiește exemplele; setează digestul în image.reference, publicHost, vault.kekId, obiectele Secret și destinațiile restrânse PostgreSQL și OIDC. Separă proprietarul schemei de conturile serviciilor."],
-      ["Instalează etapa de migrare", "Așteaptă finalizarea cu succes a Job-ului."],
-      ["Instalează etapa politicii", "Înlocuiește operatorul și folosește revizia curentă. Numai prima activare așteaptă 0. Continuă doar după succesul Job-ului."],
+      ["Instalează etapa de migrare", "Pentru o instalare existentă, creează o copie de siguranță protejată a bazei de date înainte de migrare. Așteaptă finalizarea cu succes a Job-ului."],
+      ["Instalează etapa politicii", "Înlocuiește operatorul și folosește revizia curentă. Numai prima activare așteaptă 0. Fiecare activare revocă toate sesiunile Custody. Continuă doar după succesul Job-ului."],
       ["Instalează etapa de execuție", "Folosește același chart, aceeași imagine și aceleași valori. Etapa nu activează politica."],
-      ["Verifică implementarea", "Testează prin HTTPS admiterea, respingerea unui cont neadmis și reautentificarea administratorului. Verifică revizia activă în /admin/sso."]
+      ["Verifică implementarea", "Testează prin HTTPS admiterea, respingerea unui cont neadmis și reautentificarea administratorului. Verifică revizia activă în /admin/sso. Consultă /readyz al seifului numai prin serviciul mTLS privat, cu un client autorizat."]
     ],
     "oidc": [
       ["Înregistrează clientul", "Folosește Authorization Code cu PKCE S256, callback-ul HTTPS exact /auth/oidc/callback pe gazda ta și jetoane RS256. Discovery, token și JWKS trebuie să aibă aceeași origine ca emitentul HTTPS. Păstrează verificarea TLS și nivelul de securitate cerut."],
@@ -27,7 +27,7 @@
     ],
     "certificate": [
       ["Pornește laboratorul local temporar", "Folosește sursa alpha.8, Docker Compose, Bash, Python 3.9+, OpenSSL și GitHub CLI. Limitează laboratorul la loopback, cu secrete temporare. Nu folosi configurația de laborator într-o instalare reală."],
-      ["Importă și aprobă un A1 fictiv", "Intră în https://console.localhost:7443 ca sinete-admin. Din inventar importă doar un PFX sau P12 fictiv cu parolă de test. Aprobă intrarea și verifică istoricul."]
+      ["Importă și aprobă un A1 fictiv", "Într-un profil de browser dedicat, configurează încrederea în CA-urile laboratorului, ca.pem și custody-gateway/public-ca.crt din directorul de stare. Intră în https://console.localhost:7443 ca sinete-admin. Din inventar importă doar un PFX sau P12 fictiv cu parolă de test. Aprobă intrarea și verifică istoricul."]
     ],
     "preview": [["Deschide previzualizarea Windows alpha.8", "Verifică și extrage întregul ZIP. Dacă politica permite software nesemnat, pornește Sinete Preview - Real.cmd pentru asociere; Sinete Preview - Demo.cmd folosește date fictive. Nu ocoli controalele. ZIP-ul nu instalează furnizorul nativ."]],
     "recovery": [["Revocă dispozitivul vechi", "Revocă dispozitivul pierdut sau retras în instalarea ta. Asociază-l pe cel nou și cere administratorului verificarea și aprobarea lui. Accesul la certificat rămâne supus politicii."]],
@@ -44,8 +44,8 @@
     ],
     "hosting": [
       ["Găzduire și implementare", "Implementează Custody pe infrastructura organizației. Folosește fișierele, imaginea și migrările aceleiași versiuni."],
-      ["Docker Compose", "Pregătește adresa HTTPS de încredere, PostgreSQL, cheia de protecție și furnizorul OIDC. Urmează ghidul pentru migrare, activarea politicii și prima autentificare a administratorului.", "Descarcă sursa alpha.8", "Configurează autentificarea de serviciu"],
-      ["Kubernetes și Helm", "Pregătește clusterul, baza de date și secretele de implementare. Aplică migrările și politica SSO înainte de verificarea instalării.", "Descarcă sursa alpha.8", "Configurează autentificarea de serviciu"],
+      ["Docker Compose", "Pregătește adresa HTTPS de încredere, PostgreSQL, cheia de protecție și furnizorul OIDC. După migrare, activarea politicii și prima autentificare a administratorului, adaugă agent.compose.yaml în același proiect Compose conform ghidului agentului. Fără [vault.agent], /.well-known/sinete răspunde cu 404, iar profilul de bază nu permite asocierea calculatoarelor.", "Descarcă sursa alpha.8", "Configurează autentificarea de serviciu", "Activează utilizarea certificatelor din agent — Compose"],
+      ["Kubernetes și Helm", "Rulează etapele de migrare, politică și execuție, verifică instalarea și fă prima autentificare a administratorului. Folosește ghidul agentului pentru a seta agent.enabled=true și celelalte valori necesare. Fără [vault.agent], /.well-known/sinete răspunde cu 404, iar profilul de bază nu permite asocierea calculatoarelor.", "Descarcă sursa alpha.8", "Configurează autentificarea de serviciu", "Activează utilizarea certificatelor din agent — Helm"],
       ["Găzduire administrată", "Găzduirea administrată nu este disponibilă public. Propunerile din planul de dezvoltare nu sunt instrucțiuni pentru o versiune curentă.", "Plan de adoptare"]
     ],
     "access": [
@@ -67,8 +67,8 @@
     ],
     "audit": [
       ["Consultarea și verificarea auditului", "Seiful înregistrează utilizarea certificatelor într-un registru care permite detectarea modificărilor. Consultă decizia în consolă și verifică separat lanțul."],
-      ["Auditor: găsește evenimentul", "Deschide istoricul cu rolul de auditor. În laborator testează cu un certificat fictiv și compară decizia, ora, contul, dispozitivul și certificatul, dacă au fost înregistrate.", "Istoricul laboratorului — alpha.8"],
-      ["Operator: verifică lanțul", "Urmează exemplul de verificare al versiunii folosind acces autorizat la baza de date. Compară rezultatul cu testul; o intrare vizibilă nu validează lanțul.", "Exemplu de verificare — alpha.8"],
+      ["Auditor: găsește importul", "Cere unui administrator să importe un A1 fictiv în laborator. La furnizorul de identitate al laboratorului, atribuie rolul de client sinete-auditor contului sinete-viewer și autentifică-te cu acel cont. Găsește importul în istoricul consolei și verifică contul și ora în UTC.", "Istoricul laboratorului — alpha.8"],
+      ["Operator: verifică lanțul", "Urmează exemplul de verificare al versiunii folosind acces autorizat la baza de date. Un import vizibil în istoric nu validează lanțul.", "Exemplu de verificare — alpha.8"],
       ["Ce dovedește un eveniment nativ", "În codul alpha.9, un eveniment reușit arată că seiful a autorizat și efectuat semnarea nativă. Înregistrează contul, dispozitivul, versiunea certificatului, permisiunea și amprenta rezumatului. Nu identifică independent portalul sau documentul. Datele despre program sunt declarate de agent.", "Dovada semnării native — cod alpha.9", "Eveniment nativ de test — cod alpha.9"]
     ],
     "downloads": [
