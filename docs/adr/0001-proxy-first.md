@@ -2,6 +2,10 @@
 
 Status: accepted
 
+This records the original proxy flow. [ADR 0016](0016-native-first-vault-boundary.md)
+describes the native flow now on `main` and proposes retiring the legacy
+deployment without transferring its portal guarantees to native signing.
+
 ## Context
 
 To block a certificate outside e-CAC we must know, for each signature, which

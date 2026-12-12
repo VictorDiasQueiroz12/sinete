@@ -2,6 +2,10 @@
 
 Status: proposed
 
+[ADR 0016](0016-native-first-vault-boundary.md) distinguishes the native
+digest operation on `main` from the brokered connector design below. The
+structured TLS signing input and portal checks do not apply to native use.
+
 Checked against: v0.1.0-alpha.5.
 Web research done on 2026-12-06. Paths are relative to the repo root.
 

@@ -2,6 +2,12 @@
 
 Status: proposed
 
+[ADR 0016](../adr/0016-native-first-vault-boundary.md) separates the
+as-built native routes (see [section 12b](#12b-native-signing-plan-0006))
+from the proposed public contract. This draft as a whole is not a supported
+third-party interface. Its portal tunnel and RFC 9449 sections do not
+describe the native flow or its current proof.
+
 Checked against: v0.1.0-alpha.5. At that tag nothing in this document is
 implemented as written. The "Today" column says which code does the nearest
 thing. "New" means there is none. Decision record: ADR 0011. Revised on
@@ -1433,7 +1439,8 @@ the licensing of `sinete-proto` (ADR 0010, the CLA and the Apache-2.0 crate
 are merged on `main`; the alpha.5 file still says AGPL-3.0-only at
 `crates/sinete-proto/Cargo.toml:4`).
 
-- Every endpoint path and field here is a proposal; none is implemented.
+- The endpoints and fields of the alpha.5 proposal are not a supported
+  client contract. Section 12b separately documents the native operation.
 - Where the WebAuthn origin of a replaceable third-party site comes from
   (section 7.3).
 - How a site client gets an independent copy of the tenant CA fingerprint to

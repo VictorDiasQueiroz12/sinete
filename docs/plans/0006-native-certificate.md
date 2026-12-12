@@ -2,6 +2,11 @@
 
 Status: proposed. Scope set by the owner on 2026-12-07 in two decisions (H1 and H2 of the [decision record](0000-decision-record.md)): the company's A1 must appear in the operating system's own certificate store on macOS and Windows, so that any site in any browser that asks for a client certificate gets the native list, the person picks the Sinete certificate and the signature is provided; and the agent stops opening portals, it only shows the organization, the certificates by name, the computer's state and a way to log in and out.
 
+This plan describes the work from alpha.8. The Windows native path is on
+`main` as of alpha.9; the tag does not establish macOS availability or a
+completed Windows pilot. See the [as-built baseline and proposed Edge retirement
+in ADR 0016](../adr/0016-native-first-vault-boundary.md).
+
 Checked against: main at aab4935 (tag `v0.1.0-alpha.8` merged). Citations `path:line` were opened at that commit. Chromium source was read at its `main` branch on 2026-12-07 through `chromium.googlesource.com`. Apple and Microsoft pages were fetched on the same day. Nothing was built or run: no cargo, docker, Xcode, Windows machine or browser. Anything not opened or not proven is marked "Unverified:" with what would prove it. Decisions H1 to H12 are in part H of the decision record; H1 and H2 are the owner's, H3 to H12 are proposals that await him.
 
 ## 1. Goal and acceptance

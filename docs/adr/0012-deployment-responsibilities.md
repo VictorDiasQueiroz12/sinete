@@ -2,6 +2,11 @@
 
 Status: proposed
 
+[ADR 0016](0016-native-first-vault-boundary.md) proposes product-owned
+HTTPS termination, with platform TLS passthrough as the only supported
+forwarding topology. The platform termination and same-Pod design below
+are not prerequisites for replacing NGINX.
+
 Note, 2026-12-06: the hidden `sinete init` stub that the text below calls
 "today" was removed from the binary. `sinete init` here is a planned command
 that does not exist yet.

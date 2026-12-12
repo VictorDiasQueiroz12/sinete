@@ -4,20 +4,19 @@
 
 Companies and accounting offices hold many A1 certificates (e-CNPJ, e-CPF)
 and share them among staff. Sinete keeps every private key on the server,
-decides each use by policy, and records everything each person did with each
-certificate.
+decides each signing request by policy, and records the signing decision and
+the context it can verify.
 
-## Three ways in, one door
+## Signing paths on `main`
 
-| Path | Used by | What the vault knows for sure | Phase |
-|---|---|---|---|
-| Proxy | Browser: e-CAC, gov.br, SEFAZ, eSocial | User, device, and the portal host, verified by the edge itself | 2 |
-| Token | Desktop programs through KSP or PKCS#11 | User, attested device, calling program (hash, Authenticode publisher) | 4 |
-| API | ERP, legal systems | Calling service and the whole document | 5 |
+| Path | Used by | What authorizes use |
+|---|---|---|
+| Native (alpha.9) | Windows applications using the system certificate store | The Vault checks the session, device proof and release, native grant, assurance and limits. It receives a digest, not a destination. |
+| Legacy proxy (if deployed) | A tunnel client; the current desktop agent does not use it | Edge authenticates the device, checks the portal host and asserts the context to the Vault. The private signing gRPC interface accepts only authorized internal identities over mTLS. |
 
-All three signing paths are meant to enter through the **edge** (today only
-the proxy path exists). The signing gRPC
-interface accepts only authorized internal identities over mTLS.
+There is no supported general-purpose document signing API or third-party
+client contract on this baseline. [ADR 0016](adr/0016-native-first-vault-boundary.md)
+sets out the as-built and proposed client and deployment boundaries.
 
 For A1 inventory and sign-in, a single-origin Custody deployment exposes one
 HTTPS gateway (NGINX) on one hostname, `public_origin`. The gateway selects a
@@ -34,8 +33,8 @@ the browser UI are trusted during import. See the
 
 | Process | Does | Never does |
 |---|---|---|
-| `sinete vault` | Holds keys (envelope encryption, KEK in HSM/KMS), evaluates Cedar policies, signs hashes, verifies WebAuthn quorum on changes. Runs login: it is the only process that talks to the identity provider and verifies ID tokens, issues and checks browser sessions and agent tokens, writes the passkey registry and pairings, disables users and prunes expired sessions | Talk to PCs or portals |
-| `sinete edge` | TLS proxy to portals, device sessions, asks the vault to sign TLS client handshakes | Hold keys |
+| `sinete vault` | Holds certificate keys (envelope-encrypted under the KEK), checks policy and quorum, signs digests, and serves native machine routes behind the gateway. It alone handles OIDC at runtime and owns sessions, device pairings and the passkey registry | Accept public connections directly or connect to the user's destination |
+| `sinete edge` | Optional legacy TLS proxy to portals; authenticates tunnel clients and asks the Vault to sign TLS client handshakes | Hold A1 private keys or the custody KEK |
 | `sinete console` | Admin UI and downloads (server-rendered with Maud and axum, small plain JavaScript files, no HTMX). Started only when `[console]` is configured; there is one console profile. It reads who is signed in from the Vault | Hold keys, hold login code, create or change a session, verify an ID token or contact the identity provider, change policy without an admin's passkey signature |
 
 ## Who serves which browser-facing route
@@ -120,8 +119,9 @@ the administrator lease itself. See the
 | `sinete-agent-testkit` | Test support for the PC side (Apache-2.0): the PKI and a fake Console (discovery and pairing) |
 
 `crates/sinete/tests/boundaries.rs` pins every dependency between workspace
-crates. The proposed next architecture is in ADRs 0011 to 0014 and in
-[`plans/`](plans/); it is not described here.
+crates. [ADR 0016](adr/0016-native-first-vault-boundary.md) reconciles the
+earlier proposals in ADRs 0011 to 0014 and [`plans/`](plans/) with this
+baseline.
 
 ## State
 
@@ -139,10 +139,12 @@ crates. The proposed next architecture is in ADRs 0011 to 0014 and in
 
 Every audit event is linked into a hash chain
 (`sinete_core::ledger`) inside the same Postgres transaction as the action it
-records. If the commit fails, the action does not happen: the vault returns
-no signature and the edge forwards no request. `sinete-tasks` is written to
-upload content to S3, close Merkle checkpoints stamped by an RFC 3161 TSA and
-export events to an OpenTelemetry collector, but no process runs it yet.
+records. The Vault releases no native signature if its audit commit fails.
+The legacy Edge records the request before forwarding it; the outcome is
+recorded after streaming and cannot undo a remote action. `sinete-tasks` is
+written to upload content to S3, close Merkle checkpoints stamped by an
+RFC 3161 TSA and export events to an OpenTelemetry collector, but no process
+runs it yet.
 
 Audit events (`sinete_core::audit::AuditEvent`) implement neither `Debug`,
 `Display` nor `Serialize`, so they cannot be logged by mistake. Telemetry

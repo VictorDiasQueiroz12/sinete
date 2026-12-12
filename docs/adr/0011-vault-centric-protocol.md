@@ -2,6 +2,11 @@
 
 Status: proposed
 
+[ADR 0016](0016-native-first-vault-boundary.md) reconciles this alpha.5
+proposal with native signing and gives the proposed replacement direction
+for portal access, public HTTPS, and client authorization. Do not read the
+portal tunnel or DPoP below as shipped or required by the native flow.
+
 Checked against: v0.1.0-alpha.5. Decisions taken 2026-12-05/06 by the owner
 (P1, P2, P3) and delegated to the architecture work (A1, A2, A3); the A
 decisions are reversible until implemented. Revised on 2026-12-06 after an

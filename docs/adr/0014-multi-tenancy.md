@@ -2,6 +2,11 @@
 
 Status: proposed
 
+[ADR 0016](0016-native-first-vault-boundary.md) proposes resolving tenants
+in the Vault from an admitted canonical origin and keeping shared hosting
+behind an isolation gate. The exposed part below is not a requirement for
+the first HTTPS or client-contract cutover.
+
 Note, 2026-12-06: the hidden `sinete init` stub that the text below calls
 "today" was removed from the binary. `sinete init` here is a planned command
 that does not exist yet.

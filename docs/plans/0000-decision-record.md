@@ -10,6 +10,10 @@ in them is implemented or measured by this record. Part E records what the code
 on `v2` does for the login step (plan 0003) and where it departs from the plan
 and from parts A to D.
 
+The proposed reconciliation of parts A and B with native signing (part H)
+and the front-door plan is [ADR 0016](../adr/0016-native-first-vault-boundary.md).
+P8/P9 and the fixed cryptographic labels still apply.
+
 ## Parts P and A
 
 Product direction, decided by the owner on 2026-12-05/06:
