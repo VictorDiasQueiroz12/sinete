@@ -20,6 +20,8 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 const REPOSITORY: &str = "ryro-hq/sinete";
 const MACOS_PREVIEW_NAME: &str = "sinete-macos-arm64-preview.zip";
 const WINDOWS_PREVIEW_NAME: &str = "sinete-windows-x86_64-preview.zip";
+const WINDOWS_MSI_NAME: &str = "sinete-windows-x86_64.msi";
+const UNSIGNED_WINDOWS_MSI_NAME: &str = "sinete-windows-x86_64-unsigned.msi";
 /// Canonical path pattern for the member-only attachment endpoint.
 pub const ASSET_ROUTE: &str = "/downloads/{platform}/{sha256}";
 /// The upstream release listing supplying the catalog.
@@ -110,6 +112,14 @@ impl Asset {
             WINDOWS_PREVIEW_NAME => {
                 return self.platform == Platform::WindowsX86_64 && self.prerelease;
             }
+            WINDOWS_MSI_NAME => return self.platform == Platform::WindowsX86_64,
+            UNSIGNED_WINDOWS_MSI_NAME => {
+                // Release assembly allows the unsigned MSI only for v*-* tags.
+                return self.platform == Platform::WindowsX86_64
+                    && self.prerelease
+                    && self.tag.starts_with('v')
+                    && self.tag.contains('-');
+            }
             _ => {}
         }
         let Some((base, extension)) = self.name.rsplit_once('.') else {
@@ -133,6 +143,11 @@ impl Asset {
             self.name.as_str(),
             MACOS_PREVIEW_NAME | WINDOWS_PREVIEW_NAME
         )
+    }
+
+    /// Whether the release labels this installer as unsigned.
+    pub(crate) fn is_unsigned_windows_msi(&self) -> bool {
+        self.name == UNSIGNED_WINDOWS_MSI_NAME
     }
 
     /// The upstream release page.
@@ -307,6 +322,9 @@ pub(crate) mod tests {
     pub(crate) const SAMPLE_ZIP_BYTES: &[u8] = b"PK\x03\x04fixture";
     pub(crate) const PREVIEW_SHA256: &str =
         "102855d599837ca8258d565736139b711e301989df39f506468076decfea1dac";
+    const SAMPLE_MSI_BYTES: &[u8] = b"Windows MSI fixture";
+    pub(crate) const MSI_SHA256: &str =
+        "a04647c7ab08594d2059cc738ccadbcaeb019b38ead447f0a2f4ad9b7572efdd";
 
     pub(crate) struct SampleCache(pub(crate) PathBuf);
 
@@ -328,9 +346,13 @@ pub(crate) mod tests {
         }
 
         pub(crate) fn write_preview(&self, bytes: &[u8]) {
+            self.write_asset(PREVIEW_SHA256, bytes);
+        }
+
+        fn write_asset(&self, sha256: &str, bytes: &[u8]) {
             let staging = self.0.join("asset.staging");
             fs::write(&staging, bytes).unwrap();
-            fs::rename(staging, self.0.join(format!("{PREVIEW_SHA256}.asset"))).unwrap();
+            fs::rename(staging, self.0.join(format!("{sha256}.asset"))).unwrap();
         }
 
         pub(crate) fn catalog(&self) -> Option<Catalog> {
@@ -352,6 +374,22 @@ pub(crate) mod tests {
             "sha256": PREVIEW_SHA256,
             "size": SAMPLE_ZIP_BYTES.len(),
             "prerelease": true
+        })
+    }
+
+    pub(crate) fn windows_msi_asset(unsigned: bool) -> Value {
+        let (tag, name) = if unsigned {
+            ("v0.1.0-alpha.9", UNSIGNED_WINDOWS_MSI_NAME)
+        } else {
+            ("v1.0.0", WINDOWS_MSI_NAME)
+        };
+        json!({
+            "platform": "windows-x86_64",
+            "tag": tag,
+            "name": name,
+            "sha256": MSI_SHA256,
+            "size": SAMPLE_MSI_BYTES.len(),
+            "prerelease": unsigned
         })
     }
 
@@ -392,6 +430,48 @@ pub(crate) mod tests {
             asset.release_url(),
             "https://github.com/ryro-hq/sinete/releases/tag/v1.2.3"
         );
+    }
+
+    #[test]
+    fn rejects_unsigned_stable_msi_and_misclassified_windows_installers() {
+        let cache = SampleCache::new();
+        for (unsigned, field, value) in [
+            (true, "prerelease", json!(false)),
+            (true, "tag", json!("v1.0.0")),
+            (true, "platform", json!("windows-arm64")),
+            (false, "platform", json!("windows-arm64")),
+        ] {
+            let mut asset = windows_msi_asset(unsigned);
+            asset[field] = value;
+            cache.publish(&[asset]);
+            assert!(cache.catalog().is_none(), "unsigned={unsigned}, {field}");
+        }
+    }
+
+    #[tokio::test]
+    async fn serves_windows_release_installers_only_when_the_digest_matches() {
+        let cache = SampleCache::new();
+        for unsigned in [false, true] {
+            let entry = windows_msi_asset(unsigned);
+            let name = entry["name"].as_str().unwrap();
+            cache.publish(std::slice::from_ref(&entry));
+            cache.write_asset(MSI_SHA256, SAMPLE_MSI_BYTES);
+            let request = || open_asset(Some(cache.0.clone()), "windows-x86_64", MSI_SHA256.into());
+            let response = request().await.unwrap();
+            assert_eq!(
+                response.headers()[header::CONTENT_DISPOSITION],
+                format!("attachment; filename=\"{name}\"")
+            );
+            let body = axum::body::to_bytes(response.into_body(), SAMPLE_MSI_BYTES.len())
+                .await
+                .unwrap();
+            assert_eq!(body.as_ref(), SAMPLE_MSI_BYTES);
+
+            let mut tampered = SAMPLE_MSI_BYTES.to_vec();
+            tampered[0] ^= 1;
+            cache.write_asset(MSI_SHA256, &tampered);
+            assert!(request().await.is_none());
+        }
     }
 
     #[test]

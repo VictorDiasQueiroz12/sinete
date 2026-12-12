@@ -50,8 +50,14 @@ Name client assets `sinete-agent-<platform>.<extension>`. The supported
 platforms are `macos-arm64`, `macos-x86_64`, `windows-x86_64` and
 `windows-arm64`. macOS accepts PKG, DMG and ZIP. Windows accepts MSI, EXE
 and ZIP. Each platform uses the most recent stable release that ships its
-client, falling back to a published prerelease. The demonstration archives `sinete-macos-arm64-preview.zip` and
-`sinete-windows-x86_64-preview.zip` are recognized only on a prerelease.
+client, falling back to a published prerelease. The demonstration archives
+`sinete-macos-arm64-preview.zip` and `sinete-windows-x86_64-preview.zip` are
+recognized only on a prerelease. The Windows x64 release MSI
+(`sinete-windows-x86_64.msi`) takes precedence over the preview ZIP from the
+same release. `sinete-windows-x86_64-unsigned.msi` is accepted only on a
+published GitHub prerelease with a `v*-*` tag, after the signed MSI and before
+the preview ZIP. The Console warns that it is unsigned; see the
+[code signing policy](../../docs/code-signing-policy.md) for verification.
 
 The lab uses the same-origin layout of [the custody gateway](../custody-gateway/README.md):
 an NGINX gateway serves [Sinete](https://console.localhost:7443) and forwards the

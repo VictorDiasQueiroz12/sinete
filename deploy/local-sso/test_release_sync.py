@@ -16,6 +16,11 @@ from unittest.mock import patch
 from release_sync import MAX_ASSET_SIZE, REPOSITORY, SyncError, select_assets, sync_releases
 
 
+WINDOWS_MSI = "sinete-windows-x86_64.msi"
+UNSIGNED_WINDOWS_MSI = "sinete-windows-x86_64-unsigned.msi"
+WINDOWS_PREVIEW = "sinete-windows-x86_64-preview.zip"
+
+
 def installer(asset_id, name, payload=b"desktop-client"):
     return {
         "id": asset_id,
@@ -62,11 +67,43 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual([asset.asset_id for asset in selection], [2, 7, 4])
 
     def test_windows_preview_requires_a_published_prerelease(self):
-        asset = installer(8, "sinete-windows-x86_64-preview.zip")
+        asset = installer(8, WINDOWS_PREVIEW)
         self.assertEqual(select_assets([release("v1.1.0", 1, [asset])]), [])
         selected = select_assets([release("v1.2.0-rc.1", 2, [asset], prerelease=True)])
         self.assertEqual([entry.asset_id for entry in selected], [8])
         self.assertTrue(selected[0].prerelease)
+
+    def test_signed_windows_msi_is_picked_for_a_stable_release_and_wins_a_prerelease_tie(self):
+        signed = installer(1, WINDOWS_MSI)
+        unsigned = installer(2, UNSIGNED_WINDOWS_MSI)
+        preview = installer(3, WINDOWS_PREVIEW)
+        for published in [
+            release("v1.1.0", 1, [signed]),
+            release("v1.2.0-rc.1", 2, [preview, unsigned, signed], prerelease=True),
+        ]:
+            with self.subTest(tag=published["tag_name"]):
+                self.assertEqual([asset.name for asset in select_assets([published])], [WINDOWS_MSI])
+
+    def test_unsigned_windows_msi_beats_the_preview_from_the_same_prerelease(self):
+        unsigned = installer(1, UNSIGNED_WINDOWS_MSI)
+        preview = installer(2, WINDOWS_PREVIEW)
+        published = release("v0.1.0-alpha.9", 1, [unsigned, preview], prerelease=True)
+        selected, = select_assets([published])
+        self.assertEqual(selected.name, UNSIGNED_WINDOWS_MSI)
+        self.assertEqual(selected.platform, "windows-x86_64")
+        self.assertTrue(selected.prerelease)
+        self.assertEqual(selected.sha256, unsigned["digest"].removeprefix("sha256:"))
+
+    def test_unsigned_windows_msi_requires_a_published_prerelease_with_a_prerelease_tag(self):
+        asset = installer(1, UNSIGNED_WINDOWS_MSI)
+        for published in [
+            release("v1.1.0", 1, [asset]),
+            release("v1.1.0-rc.1", 1, [asset]),
+            release("v1.1.0", 1, [asset], prerelease=True),
+            release("v1.1.0-rc.1", 1, [asset], prerelease=True, draft=True),
+        ]:
+            with self.subTest(release=published):
+                self.assertEqual(select_assets([published]), [])
 
     def test_ignores_unpublished_unsafe_unsupported_and_unverified_assets(self):
         name = "sinete-agent-macos-arm64.pkg"
@@ -176,9 +213,9 @@ else:
         sync_releases(self.cache)
         previous = self.catalog.read_bytes()
         first = installer(1, "sinete-agent-macos-arm64.pkg", b"valid")
-        second = installer(2, "sinete-agent-windows-arm64.msi", b"tests")
+        second = installer(2, UNSIGNED_WINDOWS_MSI, b"tests")
         (self.mock / "1").write_bytes(b"valid")
-        self.pages([release("v1.0.0", 1, [first, second])])
+        self.pages([release("v1.0.0-rc.1", 1, [first, second], prerelease=True)])
         for payload in [b"tiny", b"wrong", b"longer"]:
             with self.subTest(payload=payload):
                 (self.mock / "2").write_bytes(payload)

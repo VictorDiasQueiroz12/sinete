@@ -32,6 +32,8 @@ ASSET_TYPES = {
     for platform, extensions in PLATFORMS.items()
     for order, extension in enumerate(extensions)
 }
+ASSET_TYPES["sinete-windows-x86_64.msi"] = ("windows-x86_64", 2)
+UNSIGNED_WINDOWS_MSI = "sinete-windows-x86_64-unsigned.msi"
 PREVIEWS = {
     "sinete-macos-arm64-preview.zip": "macos-arm64",
     "sinete-windows-x86_64-preview.zip": "windows-x86_64",
@@ -117,8 +119,9 @@ def published_release(release):
 def select_assets(releases):
     """Pick a stable release first, then the latest published date and tag.
 
-    Within a release, prefer native installers to archives. A development
-    preview ZIP has lowest priority. Asset IDs break any remaining ties.
+    Within a release, prefer the published Windows MSI (signed first) and
+    native installers over archives. A development preview ZIP has lowest
+    priority. Asset IDs break any remaining ties.
     """
     selected = {}
     for raw_release in releases:
@@ -131,7 +134,10 @@ def select_assets(releases):
             if not isinstance(name, str) or raw_asset.get("state") != "uploaded":
                 continue
             asset_type = ASSET_TYPES.get(name)
-            if prerelease and name in PREVIEWS:
+            # Release assembly allows the unsigned MSI only for v*-* tags.
+            if name == UNSIGNED_WINDOWS_MSI and prerelease and tag.startswith("v") and "-" in tag:
+                asset_type = ("windows-x86_64", 1)
+            elif prerelease and name in PREVIEWS:
                 asset_type = (PREVIEWS[name], -3)
             if asset_type is None:
                 continue

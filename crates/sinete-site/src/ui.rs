@@ -392,6 +392,12 @@ pub(crate) fn downloads(session: &Session, catalog: Option<&Catalog>) -> Markup 
                                 @if asset.is_preview() {
                                     p { "A interface de prévia usa dados simulados. A partir da alpha.3, o comando portal conecta o computador aos portais configurados pela organização." }
                                 }
+                                @if asset.is_unsigned_windows_msi() {
+                                    p {
+                                        strong { "Instalador sem assinatura digital." }
+                                        " O Windows SmartScreen pode exibir um aviso. Respeite a política de segurança da sua organização. Antes de instalar, verifique o SHA-256 e a atestação de compilação conforme as instruções no GitHub."
+                                    }
+                                }
                                 a class="primary-action console-card-action" href=(asset.download_path()) {
                                     "Baixar " (asset.name)
                                 }
@@ -515,6 +521,7 @@ pub(crate) mod tests {
     };
     use crate::{
         downloads::tests::{PREVIEW_SHA256, SampleCache, preview_asset},
+        release_catalog::tests::{MSI_SHA256, windows_msi_asset},
         store::Session,
     };
     use axum::http::StatusCode;
@@ -788,5 +795,23 @@ pub(crate) mod tests {
         assert!(ready.contains("https://github.com/ryro-hq/sinete/releases/tag/v1.2.3"));
         assert!(ready.contains(PREVIEW_SHA256));
         assert!(!ready.contains("href=\"/downloads/windows-x86_64/"));
+    }
+
+    #[tokio::test]
+    async fn downloads_warns_about_unsigned_windows_msi_but_not_signed_msi() {
+        let session = sample_session("Membro", "Organização de teste");
+        let cache = SampleCache::new();
+        for unsigned in [false, true] {
+            cache.publish(&[windows_msi_asset(unsigned)]);
+            let ready = downloads(&session, cache.catalog().await.as_ref()).into_string();
+            assert!(ready.contains(&format!("href=\"/downloads/windows-x86_64/{MSI_SHA256}\"")));
+            assert!(ready.contains(MSI_SHA256));
+            assert_eq!(
+                ready.contains("Instalador sem assinatura digital."),
+                unsigned
+            );
+            assert_eq!(ready.contains("Windows SmartScreen"), unsigned);
+            assert!(!ready.contains("dados simulados"));
+        }
     }
 }
