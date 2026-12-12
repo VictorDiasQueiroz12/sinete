@@ -20,6 +20,8 @@ const HEX_DIGITS: &[u8; 16] = b"0123456789abcdef";
 const REPOSITORY: &str = "ryro-hq/sinete";
 const MACOS_PREVIEW_NAME: &str = "sinete-macos-arm64-preview.zip";
 const WINDOWS_PREVIEW_NAME: &str = "sinete-windows-x86_64-preview.zip";
+const WINDOWS_MSI_NAME: &str = "sinete-windows-x86_64.msi";
+const WINDOWS_UNSIGNED_MSI_NAME: &str = "sinete-windows-x86_64-unsigned.msi";
 /// Canonical path pattern for the member-only attachment endpoint.
 pub const ASSET_ROUTE: &str = "/downloads/{platform}/{sha256}";
 /// The upstream release listing supplying the catalog.
@@ -107,9 +109,10 @@ impl Asset {
     fn valid_name(&self) -> bool {
         match self.name.as_str() {
             MACOS_PREVIEW_NAME => return self.platform == Platform::MacosArm64 && self.prerelease,
-            WINDOWS_PREVIEW_NAME => {
+            WINDOWS_PREVIEW_NAME | WINDOWS_UNSIGNED_MSI_NAME => {
                 return self.platform == Platform::WindowsX86_64 && self.prerelease;
             }
+            WINDOWS_MSI_NAME => return self.platform == Platform::WindowsX86_64,
             _ => {}
         }
         let Some((base, extension)) = self.name.rsplit_once('.') else {
@@ -133,6 +136,12 @@ impl Asset {
             self.name.as_str(),
             MACOS_PREVIEW_NAME | WINDOWS_PREVIEW_NAME
         )
+    }
+
+    /// Whether this is the release workflow's explicitly unsigned MSI.
+    #[must_use]
+    pub fn is_unsigned_msi(&self) -> bool {
+        self.name == WINDOWS_UNSIGNED_MSI_NAME
     }
 
     /// The upstream release page.
@@ -414,5 +423,31 @@ pub(crate) mod tests {
 
         cache.write_preview(&SAMPLE_ZIP_BYTES[1..]);
         assert!(verified_file(&cache.0, asset).is_none());
+    }
+
+    #[test]
+    fn accepts_windows_x64_release_installers_and_restricts_unsigned_to_prereleases() {
+        let cache = SampleCache::new();
+        for (name, platform, prerelease, valid) in [
+            (WINDOWS_MSI_NAME, "windows-x86_64", false, true),
+            (WINDOWS_MSI_NAME, "windows-x86_64", true, true),
+            (WINDOWS_UNSIGNED_MSI_NAME, "windows-x86_64", true, true),
+            (WINDOWS_UNSIGNED_MSI_NAME, "windows-x86_64", false, false),
+            (WINDOWS_MSI_NAME, "windows-arm64", false, false),
+            (WINDOWS_UNSIGNED_MSI_NAME, "windows-arm64", true, false),
+        ] {
+            let mut asset = preview_asset();
+            asset["name"] = json!(name);
+            asset["platform"] = json!(platform);
+            asset["prerelease"] = json!(prerelease);
+            cache.publish(&[asset]);
+            let catalog = cache.catalog();
+            assert_eq!(catalog.is_some(), valid, "{name}, {platform}, {prerelease}");
+            if let Some(catalog) = catalog {
+                let asset = catalog.asset(Platform::WindowsX86_64).unwrap();
+                assert_eq!(asset.is_unsigned_msi(), name == WINDOWS_UNSIGNED_MSI_NAME);
+                assert!(!asset.is_preview());
+            }
+        }
     }
 }

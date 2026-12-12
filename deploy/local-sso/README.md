@@ -46,7 +46,12 @@ the SHA-256 and size reported by GitHub before exposing an asset. A failed sync
 preserves the last completed catalog. When no client has been released for a
 platform, the page displays its availability.
 
-Name client assets `sinete-agent-<platform>.<extension>`. The supported
+The Windows x64 release assets are `sinete-windows-x86_64.msi` and, for an
+eligible prerelease, `sinete-windows-x86_64-unsigned.msi`. The sync prefers
+these to the preview ZIP from the same release. The Console flags the unsigned
+MSI; a matching SHA-256 does not override Windows policy.
+
+Other client assets use `sinete-agent-<platform>.<extension>`. The supported
 platforms are `macos-arm64`, `macos-x86_64`, `windows-x86_64` and
 `windows-arm64`. macOS accepts PKG, DMG and ZIP. Windows accepts MSI, EXE
 and ZIP. Each platform uses the most recent stable release that ships its

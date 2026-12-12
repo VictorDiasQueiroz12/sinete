@@ -32,6 +32,9 @@ ASSET_TYPES = {
     for platform, extensions in PLATFORMS.items()
     for order, extension in enumerate(extensions)
 }
+WINDOWS_MSI = "sinete-windows-x86_64.msi"
+WINDOWS_UNSIGNED_MSI = "sinete-windows-x86_64-unsigned.msi"
+ASSET_TYPES[WINDOWS_MSI] = ("windows-x86_64", 2)
 PREVIEWS = {
     "sinete-macos-arm64-preview.zip": "macos-arm64",
     "sinete-windows-x86_64-preview.zip": "windows-x86_64",
@@ -131,7 +134,9 @@ def select_assets(releases):
             if not isinstance(name, str) or raw_asset.get("state") != "uploaded":
                 continue
             asset_type = ASSET_TYPES.get(name)
-            if prerelease and name in PREVIEWS:
+            if prerelease and name == WINDOWS_UNSIGNED_MSI:
+                asset_type = ("windows-x86_64", 1)
+            elif prerelease and name in PREVIEWS:
                 asset_type = (PREVIEWS[name], -3)
             if asset_type is None:
                 continue

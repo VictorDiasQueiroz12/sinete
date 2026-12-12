@@ -392,6 +392,9 @@ pub(crate) fn downloads(session: &Session, catalog: Option<&Catalog>) -> Markup 
                                 @if asset.is_preview() {
                                     p { "A interface de prévia usa dados simulados. A partir da alpha.3, o comando portal conecta o computador aos portais configurados pela organização." }
                                 }
+                                @if asset.is_unsigned_msi() {
+                                    p { "Instalador sem assinatura digital. Verifique o SHA-256 e siga a política do Windows da sua organização." }
+                                }
                                 a class="primary-action console-card-action" href=(asset.download_path()) {
                                     "Baixar " (asset.name)
                                 }
@@ -788,5 +791,24 @@ pub(crate) mod tests {
         assert!(ready.contains("https://github.com/ryro-hq/sinete/releases/tag/v1.2.3"));
         assert!(ready.contains(PREVIEW_SHA256));
         assert!(!ready.contains("href=\"/downloads/windows-x86_64/"));
+
+        for (name, unsigned) in [
+            ("sinete-windows-x86_64.msi", false),
+            ("sinete-windows-x86_64-unsigned.msi", true),
+        ] {
+            let mut asset = preview_asset();
+            asset["name"] = serde_json::json!(name);
+            asset["platform"] = serde_json::json!("windows-x86_64");
+            cache.publish(&[asset]);
+            let ready = downloads(&session, cache.catalog().await.as_ref()).into_string();
+            assert_eq!(
+                ready.contains("Instalador sem assinatura digital."),
+                unsigned
+            );
+            assert!(!ready.contains("dados simulados"));
+            assert!(ready.contains(&format!(
+                "href=\"/downloads/windows-x86_64/{PREVIEW_SHA256}\""
+            )));
+        }
     }
 }

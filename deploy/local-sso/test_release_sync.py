@@ -68,6 +68,22 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual([entry.asset_id for entry in selected], [8])
         self.assertTrue(selected[0].prerelease)
 
+    def test_windows_release_installers_are_preferred_to_the_preview(self):
+        signed = installer(1, "sinete-windows-x86_64.msi")
+        unsigned = installer(2, "sinete-windows-x86_64-unsigned.msi")
+        preview = installer(3, "sinete-windows-x86_64-preview.zip")
+        for assets, prerelease, expected in [
+            ([signed], False, [1]),
+            ([unsigned, preview], True, [2]),
+            ([signed, unsigned, preview], True, [1]),
+            ([unsigned, preview], False, []),
+            ([unsigned, signed], False, [1]),
+        ]:
+            with self.subTest(prerelease=prerelease, expected=expected):
+                candidate = release("v1.2.0-rc.1" if prerelease else "v1.2.0", 2, assets,
+                                    prerelease=prerelease)
+                self.assertEqual([entry.asset_id for entry in select_assets([candidate])], expected)
+
     def test_ignores_unpublished_unsafe_unsupported_and_unverified_assets(self):
         name = "sinete-agent-macos-arm64.pkg"
         payloads = [
