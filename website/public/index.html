@@ -49,7 +49,7 @@
             Open source <span class="pill-divider" aria-hidden="true"></span> ICP-Brasil A1
           </a>
           <h1 id="headline">Share access to certificates.<em>Keep the keys in the Vault.</em></h1>
-          <p class="lede">Connect the Windows agent. Use approved A1 certificates without the file or password. The Vault signs and records each decision.</p>
+          <p class="lede">Connect the Windows agent. Use approved A1 certificates without the file or password. The Vault makes and records every signature.</p>
           <div class="actions">
             <a class="button primary" href="#walkthrough"><svg class="icon" aria-hidden="true"><use href="icons.svg#play"/></svg>Explore the demo</a>
             <a class="button outline" href="demo-sign-in.html">Demo sign-in</a>
@@ -72,7 +72,7 @@
               <path class="grant-wire" marker-end="url(#tip-wide)" d="M750 42C710 42 697 70 661 70"/>
               <path class="review-wire" marker-end="url(#tip-wide)" d="M661 139C697 139 711 161 750 161"/>
               <text x="294" y="125">Request</text><text x="294" y="177">Signature</text>
-              <text x="705" y="46">Rule</text><text x="705" y="137">Decision</text>
+              <text x="705" y="46">Rule</text><text x="705" y="137">Record</text>
             </svg>
             <svg class="wiring wiring-compact" viewBox="0 0 400 326" preserveAspectRatio="none" aria-hidden="true">
               <defs><marker id="tip-compact" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M1 1l6 3-6 3"/></marker></defs>
@@ -126,7 +126,7 @@
                   <span class="node-copy">
                     <span class="step-label">05 / Review</span>
                     <strong>Audit log</strong>
-                    <small>Signing decisions</small>
+                    <small>Signing records</small>
                   </span>
                 </button>
               </li>
@@ -172,7 +172,7 @@
               <div class="step-copy">
                 <p class="eyebrow">05 / Review · Auditor</p>
                 <h3>Read the signing record</h3>
-                <p>Review the decision, time, account, device and certificate version in the tamper-evident ledger. The native event does not independently identify the portal or document behind the request.</p>
+                <p>The tamper-evident ledger records the time, account, device and certificate version for each successful signature. The native event does not independently identify the portal or document behind the request.</p>
               </div>
               <div class="sample">
                 <p class="eyebrow">Example ledger event</p>
@@ -249,7 +249,7 @@
           </li>
           <li>
             <svg class="icon" aria-hidden="true"><use href="icons.svg#history"/></svg>
-            <div><h3>Auditor</h3><p>Review usage in the Console and <a href="docs/audit.html#review">find the signing event</a>.</p></div>
+            <div><h3>Auditor</h3><p>Find events such as a <a href="docs/audit.html#review">certificate import</a> in Console History. Verify the ledger separately.</p></div>
             <a href="docs/audit.html#verify">Verify the ledger</a>
           </li>
         </ul>
