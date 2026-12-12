@@ -5,9 +5,9 @@
 //!   and `store::disable_user`. The caller runs both in one transaction, so the
 //!   disablement, the deleted sessions and the ledger event commit together or
 //!   not at all.
-//! - [`check_policy`] and [`activate_policy`]: the operator commands of the same
-//!   names, ported from `sinete-site` so the `sinete` binary no longer needs the
-//!   console for them. They read the top-level `public_origin`, `[login]` and
+//! - [`check_policy`] and [`write_policy`] back the operator's `check-policy`,
+//!   `bootstrap` and `activate-policy` commands. They read the top-level
+//!   `public_origin`, `[login]` and
 //!   `[unsafe]` of `sinete.toml` (see [`PolicyInputs::from_installation`]).
 //!   `check_policy` also compares the mounted policy with the active revision
 //!   when it is given the database.
