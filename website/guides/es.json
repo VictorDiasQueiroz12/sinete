@@ -1,0 +1,82 @@
+{
+  "labels": ["Saltar al contenido", "Documentación", "Guías", "En esta página", "Idioma", "Siguiente guía", "(en inglés)", "Estado de la versión"],
+  "roles": ["Operador", "Administrador", "Miembro", "Auditor"],
+  "search": ["Filtrar guías", "No se encontraron guías."],
+  "table": ["Directorio o Secret", "Claves y archivos necesarios"],
+  "procedures": {
+    "compose": [
+      ["Prepara el host", "Extrae el código fuente alpha.8 y trabaja desde su raíz. Usa Docker Compose 2.24.4 o posterior, PostgreSQL 18 con TLS verificado, un nombre HTTPS de confianza y un proveedor OIDC."],
+      ["Prepara el estado y los certificados", "Guarda los archivos fuera del código y limita la lectura de las claves al servicio correspondiente: NGINX se ejecuta con UID 101 y Sinete con UID 65532. Usa certificados serverAuth con SAN console y vault; para los clientes, clientAuth y SAN sinete-custody-gateway y sinete-custody-console emitidos por la CA en la que confía la bóveda. Crea console/releases/ aunque esté vacío."],
+      ["Define entradas y roles de base de datos", "Configura SINETE_CUSTODY_HOST, SINETE_CUSTODY_STATE (ruta absoluta), SINETE_CUSTODY_IMAGE (digest), SINETE_CUSTODY_KEK_ID (UUID estable), SINETE_CUSTODY_BIND y SINETE_GATEWAY_CONFIG_DIR (ruta absoluta de deploy/custody-gateway). Respalda la clave de 32 bytes y su UUID. Separa los accesos de ejecución con CONNECT y los roles NOLOGIN correspondientes de sinete_console, sinete_vault y sinete_edge; solo el acceso de migración posee el esquema. Configura OIDC antes de activar."],
+      ["Valida y migra", "Para una instalación existente, haz una copia de seguridad protegida de la base de datos antes de migrar. Valida la configuración y ejecuta la migración con la cuenta propietaria antes de iniciar los servicios."],
+      ["Activa SSO", "Sustituye el operador de ejemplo. La primera activación espera la revisión 0; para una instalación existente, usa la revisión de policy-status. Cada activación revoca todas las sesiones de Custody. Detente si falla la comprobación."],
+      ["Comprueba e inicia", "Ejecuta el diagnóstico de solo lectura, inicia los servicios y comprueba el primer acceso de administrador por HTTPS. No publiques los puertos de la consola o la bóveda por separado."]
+    ],
+    "helm": [
+      ["Prepara el clúster", "Desde la raíz de alpha.8, usa Kubernetes 1.29+, NetworkPolicies, un balanceador TCP en 443 sin terminación TLS, DNS hacia el gateway y PostgreSQL 18 con TLS verificado. Restringe el tráfico saliente de OIDC y de la base de datos a los destinos necesarios."],
+      ["Crea los Secrets", "Usa el espacio de nombres que consume cada Secret, claves separadas y una clave de 32 bytes. oidcCa, oidcClientSecret y postgresCa son opcionales cuando se necesita una CA privada o un cliente confidencial. Los SAN del ejemplo son sinete-custody-console.custody.svc.cluster.local y sinete-custody-vault.custody.svc.cluster.local; usa los mismos SAN cliente y clientAuth que en Compose."],
+      ["Prepara my-values.yaml", "Parte de deploy/helm/sinete-custody/ci/values.yaml. Sustituye los ejemplos; configura image.reference con el digest, publicHost, vault.kekId, los Secrets y destinos restringidos de PostgreSQL y OIDC. Separa el propietario del esquema de los accesos de ejecución."],
+      ["Ejecuta la migración", "Para una instalación existente, haz una copia de seguridad protegida de la base de datos antes de migrar. Espera a que termine correctamente el Job de migración."],
+      ["Activa la política", "Sustituye el operador y usa la revisión actual; solo la primera activación espera 0. Cada activación revoca todas las sesiones de Custody. No continúes hasta que el Job termine correctamente."],
+      ["Inicia los servicios", "Usa el mismo chart, imagen y valores. La etapa de ejecución no activa la política."],
+      ["Verifica el despliegue", "Prueba el acceso admitido, el rechazo de una identidad no admitida y la reautenticación administrativa por HTTPS; revisa la revisión activa en /admin/sso. Consulta /readyz de la bóveda solo por el servicio mTLS privado, con un cliente autorizado."]
+    ],
+    "oidc": [
+      ["Registra el cliente", "Usa Authorization Code con PKCE S256, el callback HTTPS exacto /auth/oidc/callback sobre tu host y tokens RS256. Discovery, token y JWKS deben compartir origen con el emisor HTTPS. Mantén TLS y el nivel de autenticación requerido."],
+      ["Configura admisión, roles y MFA", "Sustituye los valores de ejemplo. En Compose usa console/oidc.toml en el directorio de estado; en Helm, la clave oidc.toml de secrets.oidcPolicy. La bóveda lee la política. Mapea listas firmadas y reserva accepted_acr para MFA verificado. Los secretos de clientes confidenciales van en archivos protegidos."]
+    ],
+    "certificate": [
+      ["Inicia el laboratorio local desechable", "Usa el código alpha.8, Docker Compose, Bash, Python 3.9+, OpenSSL y GitHub CLI en un equipo de desarrollo. Usa secretos desechables y solo loopback. No reutilices la configuración del laboratorio en producción."],
+      ["Importa y habilita un A1 ficticio", "En un perfil de navegador dedicado, configura la confianza en las CA ca.pem y custody-gateway/public-ca.crt del directorio de estado del laboratorio. En https://console.localhost:7443 accede como sinete-admin. Abre el inventario, importa solo un PFX o P12 ficticio con contraseña de prueba, habilita la entrada pendiente y comprueba el historial."]
+    ],
+    "preview": [["Abre la vista previa Windows alpha.8", "Verifica y extrae todo el ZIP. Si la política de la organización permite el paquete sin firmar, abre Sinete Preview - Real.cmd para vincular; Sinete Preview - Demo.cmd es ficticio. No eludas controles de seguridad. El ZIP no instala el proveedor nativo."]],
+    "recovery": [["Revoca el equipo anterior", "Revoca el equipo perdido o retirado en tu instalación. Vincula el sustituto y solicita al administrador que lo revise y habilite. El certificado sigue sujeto a la política."]],
+    "verify": [["Verifica con un acceso de lectura", "Usa el CLI de la misma versión, el archivo protegido de conexión del lector y la CA de confianza de PostgreSQL. Un error invalida la verificación."]],
+    "download": [["Compara el archivo con el hash", "El primer comando muestra la suma en Windows; compárala por nombre. El segundo verifica los archivos presentes junto a SHA256SUMS en sistemas con sha256sum. El último comprueba la procedencia del ZIP; sustituye el nombre si verificas otro archivo."], ["Ver los hashes publicados de alpha.8", "Si el resultado no coincide con SHA256SUMS, no uses el archivo."]]
+  },
+  "status": "Alpha.8 es una versión preliminar publicada. El flujo nativo de alpha.9 se describe en el código fuente; no hay un MSI público ni un piloto de Windows validado.",
+  "pages": {
+    "start": [
+      ["Primeros pasos", "Sinete conserva las claves privadas ICP-Brasil A1 en la bóveda. Los miembros usan certificados autorizados sin recibir el archivo ni la contraseña; la bóveda registra la decisión de firma."],
+      ["Encuentra tu instalación", "Pide al administrador la dirección HTTPS de tu organización. Si operas la instalación, sigue la documentación de la versión elegida.", "Configuración con Compose", "Configuración con Helm", "Descargas publicadas"],
+      ["Empieza por tu rol", "El operador despliega Custody; el administrador gestiona certificados y accesos; el miembro vincula equipos; el auditor revisa las evidencias."],
+      ["Explora la demostración", "El recorrido y el inicio de sesión de demostración usan datos ficticios. No se conectan a la bóveda ni al proveedor de identidad.", "Recorrido de demostración", "Inicio de sesión de demostración"]
+    ],
+    "hosting": [
+      ["Alojamiento y despliegue", "Despliega Custody en infraestructura controlada por tu organización. Usa archivos, imagen y migraciones de la misma versión."],
+      ["Docker Compose", "Prepara un host HTTPS de confianza, PostgreSQL, la clave de protección y el proveedor OIDC. Tras migrar, activar la política y completar el primer acceso administrativo, sigue la guía enlazada para añadir agent.compose.yaml al mismo proyecto Compose. Sin [vault.agent], /.well-known/sinete devuelve 404 y el perfil base no permite emparejar equipos.", "Descargar el código de alpha.8", "Configurar el acceso laboral", "Habilitar el uso de certificados desde el agente — Compose"],
+      ["Kubernetes y Helm", "Aplica las etapas de migración, política y ejecución; verifica el despliegue y completa el primer acceso administrativo. Sigue la guía enlazada para definir agent.enabled=true y los demás valores requeridos. Sin [vault.agent], /.well-known/sinete devuelve 404 y el perfil base no permite emparejar equipos.", "Descargar el código de alpha.8", "Configurar el acceso laboral", "Habilitar el uso de certificados desde el agente — Helm"],
+      ["Alojamiento gestionado", "No hay un servicio gestionado público. Las propuestas del plan no son instrucciones para una versión actual.", "Plan de adopción"]
+    ],
+    "access": [
+      ["SSO y roles", "Inicia sesión con tu identidad laboral en la instalación de tu organización. Este sitio público no autentica usuarios."],
+      ["Operador: configura el proveedor", "Configura OIDC y separa la admisión de los roles de administrador y auditor. Activa la política y verifica el acceso con el nivel de autenticación exigido.", "Ver ejemplo OIDC"],
+      ["Miembro, administrador y auditor", "Abre la dirección HTTPS proporcionada. Los administradores gestionan el inventario y el acceso; los auditores revisan el historial autorizado. Iniciar sesión no habilita el equipo ni concede un certificado.", "Guía de certificados", "Guía de vinculación"]
+    ],
+    "certificates": [
+      ["Inventario A1 y permisos", "Importa y habilita certificados en la consola de tu organización. No envíes certificados ni contraseñas reales a este sitio."],
+      ["Administrador: importa el primer A1", "Usa un A1 ficticio en el laboratorio local. Abre la página de carga desde la consola y habilita la entrada pendiente. Habilitar el certificado no habilita el equipo.", "Iniciar el laboratorio", "Importar y habilitar el certificado", "Descargar el código de alpha.8"],
+      ["Acceso nativo: cuatro decisiones distintas", "En el código de alpha.9, el miembro confirma la vinculación. Un administrador habilita el equipo, activa el uso nativo para la organización y publica el permiso del certificado. Las reglas de portal no conceden acceso nativo.", "Permisos y activación nativa — código alpha.9", "Vinculación y aprobación del equipo"]
+    ],
+    "pairing": [
+      ["Vincula y habilita un equipo Windows", "Usa un agente compatible con tu instalación. El ZIP de alpha.8 es una vista previa, no el MSI nativo del código alpha.9."],
+      ["Miembro: instala o abre el agente", "Verifica la descarga y sigue la política de Windows de la organización. Para uso nativo, un administrador instala el MSI correspondiente solo cuando esté disponible y validado.", "Descargar y verificar", "Primera ejecución — alpha.8"],
+      ["Miembro: confirma la vinculación", "Indica al agente la dirección de la organización. Inicia sesión allí y confirma el código en la sección de equipos, no en este sitio."],
+      ["Administrador: habilita el equipo", "Revisa los datos del equipo pendiente y habilítalo. En alpha.9 eso no activa el uso nativo ni concede un certificado.", "Requisitos de acceso nativo"],
+      ["Miembro y administrador: recupera el acceso", "Si caduca la sesión, vincula el equipo otra vez. Si se pierde o sustituye, revoca el anterior y vincula el nuevo. Una nueva clave del dispositivo requiere autorización. Usa el proveedor de identidad para recuperar la cuenta.", "Recuperación del agente — código alpha.9", "Piloto de Windows"]
+    ],
+    "audit": [
+      ["Revisión y verificación de auditoría", "La bóveda registra el uso en un libro de registro que permite detectar alteraciones. La revisión en la consola y la verificación de la cadena son independientes."],
+      ["Auditor: localiza la importación", "Pide a un administrador que importe un A1 ficticio en el laboratorio. En el proveedor de identidad del laboratorio, asigna el rol de cliente sinete-auditor a sinete-viewer e inicia sesión con esa cuenta. Busca la importación en el historial de la consola y comprueba la cuenta y la hora en UTC.", "Historial del laboratorio — alpha.8"],
+      ["Operador: verifica la cadena", "Usa el ejemplo de verificación de la versión con acceso autorizado a la base de datos. Ver la importación en el historial no valida la cadena.", "Ejemplo de verificación — alpha.8"],
+      ["Qué prueba un evento nativo", "En el código de alpha.9, un evento de éxito indica que la bóveda autorizó y realizó la firma nativa. Registra cuenta, equipo, versión del certificado, permiso y huella del resumen. No identifica por sí mismo el portal o documento. La identidad del programa, si consta, la declara el agente.", "Evidencia nativa — código alpha.9", "Evento nativo de prueba — código alpha.9"]
+    ],
+    "downloads": [
+      ["Descargas y verificación", "Descarga únicamente archivos de GitHub Releases publicados. Estos activos pertenecen a la versión preliminar alpha.8."],
+      ["Vista previa Windows x64", "El ZIP no está firmado ni es el MSI nativo. Ante avisos de Windows, sigue la política de seguridad de tu organización.", "ZIP de vista previa Windows x64"],
+      ["macOS y Linux", "La vista previa Apple Silicon no está firmada ni notarizada y no ofrece certificados nativos de macOS. Los archivos Linux x86-64 son para servidor, no para el escritorio. No se anuncia A3.", "Vista previa macOS Apple Silicon", "Servidor Linux x86-64 · glibc", "Servidor Linux x86-64 · musl"],
+      ["Verifica la descarga", "Compara el SHA-256 con SHA256SUMS de la misma versión (Get-FileHash en Windows). Las notas explican cómo comprobar la procedencia. Una suma no equivale a una firma de plataforma.", "SHA256SUMS de alpha.8", "Notas y verificación"],
+      ["El código fuente no es un paquete publicado", "Alpha.9 describe el selector nativo de certificados de Windows, no el antiguo lanzador de portales. Una etiqueta o un artefacto de CI no es una versión pública.", "Actualización — código alpha.9", "Piloto de Windows"]
+    ]
+  }
+}

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="$lang">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f3ed">
+  <meta name="description" content="$intro">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>$title — Sinete</title>
+  <link rel="icon" href="${base}sinete-logo.svg">
+  <link rel="stylesheet" href="${base}site.css">
+  <link rel="stylesheet" href="${base}guides.css">
+  $alternate
+  <script src="${base}guide-ui.js" defer></script>
+</head>
+<body class="guide-body"$detect>
+  <a class="skip-link" href="#content">$skip</a>
+  <header class="mast">
+    <div class="frame mast-inner">
+      <div class="co-brand">
+        <a class="ryro-brand" href="https://ryro.org/"><img src="${base}ryro-logo.png" width="40" height="40" alt="Ryro"></a>
+        <a class="brand" href="${base}index.html"><img src="${base}sinete-logo.svg" width="32" height="32" alt="">Sinete</a>
+      </div>
+      <div class="mast-actions">
+        <details class="guide-language">
+          <summary>
+            <span class="locale-icon"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#globe"/></svg></span>
+            <span class="locale-caption"><small>$language</small><strong>$language_name</strong></span>
+            <svg class="icon locale-arrow" aria-hidden="true"><use href="${base}icons.svg#chevron"/></svg>
+          </summary>
+          <div class="locale-panel">
+            <p>$language</p>
+            <ul role="list">$languages</ul>
+          </div>
+        </details>
+      </div>
+    </div>
+  </header>
+  <div class="frame guide-layout">
+    <aside class="guide-sidebar">
+      <p class="guide-heading"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#book"/></svg>$docs</p>
+      <details class="guide-menu" open>
+        <summary>$guides</summary>
+        <div class="guide-filter" hidden>
+          <label for="guide-filter" class="sr-only">$filter</label>
+          <svg class="icon" aria-hidden="true"><use href="${base}icons.svg#search"/></svg>
+          <input id="guide-filter" type="search" autocomplete="off" aria-controls="guide-list" placeholder="$filter">
+        </div>
+        <nav aria-label="$guides"><ul id="guide-list">$guides_list</ul></nav>
+        <p class="no-guides" role="status"></p>
+        <span id="no-guide-matches" hidden>$no_matches</span>
+        <a class="guide-repo" href="https://github.com/ryro-hq/sinete"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#github"/></svg>ryro-hq / sinete</a>
+      </details>
+    </aside>
+    <main id="content" tabindex="-1" class="guide-main">
+      <nav class="guide-crumbs" aria-label="$docs"><a href="$home">$docs</a><span aria-hidden="true">/</span><span aria-current="page">$title</span></nav>
+      <h1>$title</h1>
+      <p class="guide-intro">$intro</p>
+      $image
+      <aside class="release-notice" aria-label="$release_status"><strong>$release_status</strong><p>$release</p></aside>
+      $content
+      $next_link
+    </main>
+    <nav class="guide-toc" aria-label="$contents">
+      <p>$contents</p>
+      <ul>$toc</ul>
+    </nav>
+  </div>
+  <footer class="footer">
+    <div class="frame">
+      <div class="co-brand">
+        <a class="ryro-brand" href="https://ryro.org/"><img src="${base}ryro-logo.png" width="40" height="40" alt="Ryro"></a>
+        <a class="brand" href="${base}index.html"><img src="${base}sinete-logo.svg" width="32" height="32" alt="">Sinete</a>
+      </div>
+      <div class="guide-footer-links">
+        <a href="$home">$docs</a>
+        <a href="https://github.com/ryro-hq/sinete"><svg class="icon" aria-hidden="true"><use href="${base}icons.svg#github"/></svg>GitHub</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
