@@ -90,3 +90,46 @@ It does not save tokens, cookies, signatures, or raw audit events. Use the
 artifact from a successful cluster run to record conclusions about the
 tested kind/Calico combination; the loopback results do not qualify
 Kubernetes convergence or Console continuity.
+
+### Recorded results: 2026-12-13
+
+The [complete run](https://github.com/ryro-hq/sinete/actions/runs/49151093400)
+passed on Kubernetes 1.34.3 with Calico 3.31.4 and one kind node. The
+negative connectivity check confirmed that NetworkPolicy was enforced.
+
+| Fault | Time from fault initiation to observed withdrawal | Sampled native results | Successful p95 |
+|---|---:|---|---:|
+| Vault Pod force-deleted | 0.27 s | Five successes; no failure sampled. | 118 ms |
+| One live Vault unable to reach PostgreSQL | 23.79 s | 23 successes and one `503` (65 ms) on the first request from the cold gateway. | 22 ms |
+| Both Vaults unable to reach PostgreSQL | 29.36 s | Two successes before the cut or after recovery; 26 `503` responses during the fault. | 17 ms |
+
+Every successful response matched a committed receipt, no unacknowledged
+commits were observed, and full ledger verification passed. Both Vault
+endpoints were observed ready again 8.86 s after allowing PostgreSQL
+connections following the shared cut.
+
+| Console rollout | Browser outcomes | Changes with zero ready endpoints | Successful p95 |
+|---|---|---:|---:|
+| One replica, `Recreate` | 12 successes; four requests hit the 3.5 s client deadline. | 4 | 64 ms |
+| Two replicas, rolling update, no PVC | All 76 requests succeeded. The in-flight pairing was redeemed and the device released after a new-revision Pod appeared. | 0 | 80 ms |
+
+The existing browser session remained valid after both rollouts. The
+two-Console result describes the sampled rollout; it is not a guarantee
+about every connection, storage configuration, or load balancer.
+
+The [first run](https://github.com/ryro-hq/sinete/actions/runs/49150078620)
+finished the Vault experiments but stopped at the one-Console rollout
+because the observer did not yet handle `endpoints: null`. Its force-delete
+round produced a `502` (50 ms) on the initial cold-gateway request before
+withdrawal was observed at 0.21 s. Its single-Vault database fault reached
+withdrawal at 23.64 s with 24 successful requests and no failure sampled.
+The different results show why an error-free sample does not establish a
+zero-error failover. In the first force-delete round, the warmed gateway
+retained three established upstream sockets while the cold gateway saw
+the `502`; that does not identify the Pod behind any retained connection.
+
+The Vault readiness probe in the chart leaves its timing to Kubernetes
+(a 10 s period, 1 s timeout and three consecutive failures by default).
+An unready but running Vault therefore need not disappear from EndpointSlices
+as quickly as a force-deleted Pod. The gateway resolves the Service, not the
+readiness of each Pod; its DNS refresh interval does not bound this window.
