@@ -1,0 +1,67 @@
+name: Custody Kubernetes qualification
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/custody-kubernetes.yml'
+      - 'crates/sinete-agent/tests/*smoke.mjs'
+      - 'crates/sinete-agent/tests/*kube*.mjs'
+      - 'crates/sinete-agent/tests/oidc-fixture.mjs'
+      - 'crates/sinete-vault/**'
+      - 'crates/sinete-site/**'
+      - 'crates/sinete-db/**'
+      - 'deploy/custody-gateway/**'
+      - 'deploy/helm/sinete-custody/**'
+      - 'Dockerfile'
+
+permissions:
+  contents: read
+
+jobs:
+  custody-kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0
+        with:
+          version: v0.31.0
+          node_image: kindest/node:v1.34.3@sha256:08497ee19eace7b4b5348db5c6a1591d7752b164530a36f855cb0f2bdcbadd48
+          kubectl_version: v1.34.3
+          cluster_name: sinete-qualification
+          config: deploy/helm/sinete-custody/ci/kind.yaml
+          wait: 0s
+      - name: Enforce NetworkPolicy with Calico and install Helm
+        run: |
+          curl --fail --silent --show-error --location \
+            https://raw.githubusercontent.com/projectcalico/calico/v3.31.4/manifests/calico.yaml \
+            --output "$RUNNER_TEMP/calico.yaml"
+          printf '%s  %s\n' 6e89ee080d6dae58c620c47e3fcb7a9bfc40748422c868c924b7482dd5145ce2 "$RUNNER_TEMP/calico.yaml" | sha256sum --check
+          kubectl apply --filename "$RUNNER_TEMP/calico.yaml"
+          kubectl wait --for=condition=Ready node --all --timeout=4m
+          kubectl rollout status -n kube-system deployment/coredns --timeout=3m
+          curl --fail --silent --show-error --location \
+            https://get.helm.sh/helm-v3.19.0-linux-amd64.tar.gz \
+            --output "$RUNNER_TEMP/helm.tar.gz"
+          printf '%s  %s\n' a7f81ce08007091b86d8bd696eb4d86b8d0f2e1b9f6c714be62f82f96a594496 "$RUNNER_TEMP/helm.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/helm.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      - name: Build and load the server image from this checkout
+        run: |
+          docker build --tag sinete-custody-lab:ci .
+          kind load docker-image --name sinete-qualification sinete-custody-lab:ci
+      - name: Qualify native failure and Console rollouts under Helm
+        env:
+          SINETE_KUBE_CONTEXT: kind-sinete-qualification
+          SINETE_KUBE_EVIDENCE: ${{ runner.temp }}/custody-kubernetes.jsonl
+        run: node crates/sinete-agent/tests/portal-smoke.mjs --kubernetes sinete-custody-lab:ci
+      - name: Save status, timing and EndpointSlice evidence
+        if: always()
+        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        with:
+          name: custody-kubernetes-evidence
+          path: ${{ runner.temp }}/custody-kubernetes.jsonl
+          if-no-files-found: warn

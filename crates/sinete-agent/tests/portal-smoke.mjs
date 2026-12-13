@@ -67,18 +67,25 @@ import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { startService, qualifyNativeReplicas } from './native-replicas.mjs';
+import { clientId, oidcFixture } from './oidc-fixture.mjs';
+import { createKubeLab } from './kube-fixture.mjs';
+import { qualifyKube } from './native-kubernetes.mjs';
 
 const args = process.argv.slice(2);
 const replicaMode = args[0] === '--replicas';
-if (replicaMode) args.shift();
+const kubeMode = args[0] === '--kubernetes';
+if (replicaMode || kubeMode) args.shift();
 const [binArg, secondArg] = args;
 const pgCa = process.env.SINETE_SMOKE_DATABASE_CA;
 const localNginx = process.env.SINETE_SMOKE_NGINX;
-if (!binArg || args.length > 2 || (!replicaMode && !secondArg) || !process.env.DATABASE_URL || (replicaMode && !pgCa)) {
+if (kubeMode ? (!binArg || secondArg || !/^kind-sinete-[a-z0-9-]+$/.test(process.env.SINETE_KUBE_CONTEXT ?? ''))
+  : (!binArg || args.length > 2 || (!replicaMode && !secondArg) || !process.env.DATABASE_URL || (replicaMode && !pgCa))) {
   throw new Error('Usage: DATABASE_URL=<disposable Postgres> node portal-smoke.mjs <sinete> <sinete-agent>\n'
-    + '   or: DATABASE_URL=... SINETE_SMOKE_DATABASE_CA=... node portal-smoke.mjs --replicas <sinete> [previous sinete]');
+    + '   or: DATABASE_URL=... SINETE_SMOKE_DATABASE_CA=... node portal-smoke.mjs --replicas <sinete> [previous sinete]\n'
+    + '   or: SINETE_KUBE_CONTEXT=kind-sinete-... node portal-smoke.mjs --kubernetes <locally loaded image>');
 }
-const managerUrl = URL.canParse(process.env.DATABASE_URL) ? new URL(process.env.DATABASE_URL) : null;
+const inputUrl = kubeMode ? 'postgresql://sinete@127.0.0.1/sinete' : process.env.DATABASE_URL;
+const managerUrl = URL.canParse(inputUrl) ? new URL(inputUrl) : null;
 if (!managerUrl || !['postgres:', 'postgresql:'].includes(managerUrl.protocol) ||
     !['localhost', '127.0.0.1'].includes(managerUrl.hostname) ||
     managerUrl.pathname !== '/sinete' || managerUrl.username !== 'sinete' || managerUrl.search || managerUrl.hash) {
@@ -87,7 +94,7 @@ if (!managerUrl || !['postgres:', 'postgresql:'].includes(managerUrl.protocol) |
 managerUrl.hostname = '127.0.0.1';
 const bin = resolve(binArg);
 const previous = replicaMode && secondArg ? resolve(secondArg) : null;
-const agent = replicaMode ? null : resolve(secondArg);
+const agent = replicaMode || kubeMode ? null : resolve(secondArg);
 const repository = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const gatewayFiles = join(repository, 'deploy', 'custody-gateway');
 const scratch = mkdtempSync(join(tmpdir(), 'sinete-smoke-'));
@@ -109,8 +116,13 @@ const pgEnv = {
 const publicHost = 'console.localhost';
 const gatewayPort = 8443;
 const gatewayInnerPorts = [8444, 8445];
-const origin = 'https://' + publicHost + ':' + gatewayPort;
-const idpHost = 'idp.localhost';
+const origin = 'https://' + publicHost + (kubeMode ? '' : ':' + gatewayPort);
+const kubeNamespace = 'sinete-smoke-' + randomBytes(5).toString('hex');
+const serviceHost = name => `${name}.${kubeNamespace}.svc.cluster.local`;
+const idpHost = kubeMode ? serviceHost('idp') : 'idp.localhost';
+let cluster;
+let gatewayForward;
+let idpForward;
 const portalHost = 'portal.example.test';
 // The id of the main computer, which the Vault derives from the agent's key:
 // known once the agent has made the key.
@@ -153,6 +165,7 @@ function psqlOptions(target = databaseUrl) {
   return { args: ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', url.href, '-f', '-'], env: { ...pgEnv, PGPASSWORD: password } };
 }
 function sql(statement, target = databaseUrl) {
+  if (cluster) return cluster.sql(statement);
   const { args, env } = psqlOptions(target);
   return run(psql, args, {
     env, stdio: ['pipe', 'pipe', 'pipe'], input: statement + ';\n',
@@ -205,12 +218,15 @@ async function stop(child) {
 // One HTTPS request with every name pinned to loopback: the way a browser at
 // the public origin reaches the gateway, and the way the script reaches the
 // fixtures. `body` is a string or a Buffer; an empty POST says so.
-function fetchLocal(url, ca, { method = 'GET', headers = {}, body, servername } = {}) {
+function fetchLocal(url, ca, { method = 'GET', headers = {}, body, servername, port, timeout = 20000 } = {}) {
   return new Promise((resolveRequest, reject) => {
     const sent = { ...headers };
+    const address = new URL(url);
+    const forward = port ?? (kubeMode ? (address.origin === origin ? gatewayForward : idpForward) : undefined);
+    if (forward) sent.Host ??= address.host;
     if (body !== undefined) sent['Content-Length'] = Buffer.byteLength(body);
     else if (method === 'POST') sent['Content-Length'] = '0';
-    const options = { method, headers: sent, ca, lookup: pinLocal, agent: false, timeout: 20000 };
+    const options = { method, headers: sent, ca, lookup: pinLocal, agent: false, timeout, ...(forward ? { port: forward } : {}) };
     if (servername) options.servername = servername;
     lastRequest = method + ' ' + new URL(url).pathname;
     const req = httpsRequest(url, options, response => {
@@ -222,7 +238,7 @@ function fetchLocal(url, ca, { method = 'GET', headers = {}, body, servername } 
       response.on('error', reject);
     });
     req.on('error', reject);
-    req.on('timeout', () => req.destroy(new Error('HTTP deadline exceeded')));
+    req.on('timeout', () => req.destroy(Object.assign(new Error('HTTP deadline exceeded'), { code: 'ETIMEDOUT' })));
     req.end(body);
   });
 }
@@ -254,7 +270,7 @@ class Browser {
   constructor() {
     this.cookies = new Map();
   }
-  async send(path, { method = 'GET', sameSite = true, headers = {}, json, form, accept = 'text/html' } = {}) {
+  async send(path, { method = 'GET', sameSite = true, headers = {}, json, form, accept = 'text/html', timeout } = {}) {
     const request = new URL(path, origin);
     check(request.origin === origin, 'a browser request stays on the public origin');
     const sent = { Accept: accept, ...headers };
@@ -275,7 +291,7 @@ class Browser {
       sent['Content-Type'] = 'application/x-www-form-urlencoded';
       body = new URLSearchParams(form).toString();
     }
-    const response = await fetchLocal(request, material.ca, { method, headers: sent, body });
+    const response = await fetchLocal(request, material.ca, { method, headers: sent, body, timeout });
     for (const cookie of [response.headers['set-cookie'] ?? []].flat()) {
       const [pair, ...attributes] = cookie.split(';').map(value => value.trim());
       const delimiter = pair.indexOf('=');
@@ -340,15 +356,15 @@ function issue(name, sans, eku) {
 }
 issue('idp', 'DNS:' + idpHost, 'serverAuth');
 // The private listeners the gateway and the Console verify by name.
-issue('console-server', 'DNS:console,IP:127.0.0.1', 'serverAuth');
-issue('vault-custody', 'DNS:vault,IP:127.0.0.1', 'serverAuth');
+issue('console-server', 'DNS:console,IP:127.0.0.1' + (kubeMode ? ',DNS:' + serviceHost('lab-custody-console') : ''), 'serverAuth');
+issue('vault-custody', 'DNS:vault,IP:127.0.0.1' + (kubeMode ? ',DNS:' + serviceHost('lab-custody-vault') : ''), 'serverAuth');
 // The client identities the Vault tells apart by their DNS SAN.
 issue('gateway-client', 'DNS:sinete-custody-gateway', 'clientAuth');
 issue('console-client', 'DNS:sinete-custody-console', 'clientAuth');
 // The public name: what browsers and the agent's Edge connection verify.
 issue('public', 'DNS:' + publicHost, 'serverAuth');
 // The internal PKI of the gRPC channel: one Sinete identity URI each.
-issue('vault-rpc', 'DNS:vault.sinete.internal,URI:spiffe://sinete/vault', 'serverAuth,clientAuth');
+issue('vault-rpc', 'DNS:vault.sinete.internal,URI:spiffe://sinete/vault' + (kubeMode ? ',DNS:' + serviceHost('lab-custody-vault') : ''), 'serverAuth,clientAuth');
 issue('console-rpc', 'DNS:console.sinete.internal,URI:spiffe://sinete/console', 'serverAuth,clientAuth');
 issue('edge-rpc', 'DNS:edge.sinete.internal,URI:spiffe://sinete/edge', 'serverAuth,clientAuth');
 issue('edge-listener', 'DNS:' + publicHost, 'serverAuth');
@@ -361,6 +377,10 @@ run(openssl, ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:pr
 issue('portal-server', 'DNS:' + portalHost, 'serverAuth');
 issue('a1', 'URI:urn:sinete:test:a1', 'clientAuth');
 issue('a1-replacement', 'URI:urn:sinete:test:a1-replacement', 'clientAuth');
+if (kubeMode) issue('postgres', 'DNS:' + serviceHost('postgres'), 'serverAuth');
+if (kubeMode) run(openssl, ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-sha256', '-days', '1',
+  '-subj', '/CN=Sinete synthetic portal CA', '-addext', 'basicConstraints=critical,CA:TRUE',
+  '-addext', 'keyUsage=critical,keyCertSign', '-keyout', certificate('portal-ca.key'), '-out', certificate('portal-ca.pem')]);
 function pem(name) { return readFileSync(certificate(name + '.pem')); }
 function key(name) { return readFileSync(certificate(name + '.key')); }
 function hash(bytes) { return createHash('sha256').update(bytes).digest(); }
@@ -380,86 +400,8 @@ for (const [source, target] of [
 const releases = join(scratch, 'releases');
 mkdirSync(releases, { mode: 0o755 });
 
-// The identity provider fixture.
-const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-const jwk = { ...publicKey.export({ format: 'jwk' }), alg: 'RS256', use: 'sig', kid: 'fixture-1', key_ops: ['verify'] };
-const mintFixture = new Map();
-const clientId = 'smoke-console';
-const identities = new Map([
-  ['reviewer1', { sub: 'reviewer1', roles: ['workspace-access', 'workspace-admin'], mfa: true }],
-  ['reviewer2', { sub: 'reviewer2', roles: ['workspace-access', 'workspace-admin'], mfa: true }],
-  ['admin-mfa', { sub: 'admin', roles: ['workspace-access', 'workspace-admin'], mfa: true }],
-  ['admin-basic', { sub: 'admin', roles: ['workspace-access', 'workspace-admin'], mfa: false }],
-  ['member-mfa', { sub: 'member', roles: ['workspace-access'], mfa: true }],
-  ['member-basic', { sub: 'member', roles: ['workspace-access'], mfa: false }],
-  ['member-disabled', { sub: 'disabled-member', roles: ['workspace-access'], mfa: false }],
-  ['member-logout', { sub: 'logout-member', roles: ['workspace-access'], mfa: false }],
-  ['admin-unadmitted', { sub: 'unadmitted-admin', roles: ['workspace-admin'], mfa: true }],
-  ...Array.from({ length: 3 }, (_, i) => ['load-' + i, { sub: 'load-' + i, roles: ['workspace-access'], mfa: false }]),
-]);
-const idp = createServer({ cert: pem('idp'), key: key('idp') }, (req, res) => {
-  function endJson(code, body) {
-    res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(body));
-  }
-  const url = new URL(req.url, issuer);
-  if (req.method === 'GET' && url.pathname === '/test/.well-known/openid-configuration') {
-    return endJson(200, {
-      issuer: issuer.href, authorization_endpoint: issuer.origin + '/authorize', token_endpoint: issuer.origin + '/token', jwks_uri: issuer.origin + '/jwks',
-      authorization_response_iss_parameter_supported: true, id_token_signing_alg_values_supported: ['RS256'], code_challenge_methods_supported: ['S256'],
-    });
-  }
-  if (req.method === 'GET' && url.pathname === '/jwks') return endJson(200, { keys: [jwk] });
-  if (req.method === 'GET' && url.pathname === '/authorize') {
-    const query = url.searchParams;
-    const identity = identities.get(req.headers['x-fixture-identity']);
-    if (!identity || query.get('client_id') !== clientId || query.get('response_type') !== 'code'
-        || query.get('redirect_uri') !== origin + '/auth/oidc/callback' || query.get('code_challenge_method') !== 'S256'
-        || !query.has('nonce') || !query.has('state') || !query.has('code_challenge')) {
-      return endJson(400, { error: 'invalid_fixture_request' });
-    }
-    const code = randomBytes(32).toString('base64url');
-    mintFixture.set(code, { identity, nonce: query.get('nonce'), challenge: query.get('code_challenge') });
-    const callback = new URL('/auth/oidc/callback', origin);
-    callback.searchParams.set('code', code);
-    callback.searchParams.set('state', query.get('state'));
-    callback.searchParams.set('iss', issuer.href);
-    res.writeHead(302, { Location: callback.href, 'Cache-Control': 'no-store' });
-    return res.end();
-  }
-  if (req.method === 'POST' && url.pathname === '/token') {
-    let body = '';
-    req.setEncoding('utf8');
-    req.on('data', chunk => { body += chunk; if (body.length > 8192) req.destroy(); });
-    req.on('end', () => {
-      const params = new URLSearchParams(body);
-      const code = params.get('code');
-      const fixture = mintFixture.get(code);
-      mintFixture.delete(code);
-      if (!fixture || params.get('client_id') !== clientId || params.get('grant_type') !== 'authorization_code'
-          || params.get('redirect_uri') !== origin + '/auth/oidc/callback'
-          || createHash('sha256').update(params.get('code_verifier') ?? '').digest('base64url') !== fixture.challenge) {
-        return endJson(400, { error: 'invalid_grant' });
-      }
-      const now = Math.floor(Date.now() / 1000);
-      const claims = {
-        iss: issuer.href, sub: fixture.identity.sub, aud: clientId, iat: now, exp: now + 300, nonce: fixture.nonce,
-        name: fixture.identity.sub === 'admin' ? 'Smoke Admin' : 'Smoke Member', sinete_roles: fixture.identity.roles,
-      };
-      if (fixture.identity.mfa) {
-        claims.acr = 'fixture-mfa';
-        claims.auth_time = now;
-      }
-      const encoded = value => Buffer.from(JSON.stringify(value)).toString('base64url');
-      const data = encoded({ alg: 'RS256', typ: 'JWT', kid: jwk.kid }) + '.' + encoded(claims);
-      const token = data + '.' + sign('RSA-SHA256', Buffer.from(data), privateKey).toString('base64url');
-      return endJson(200, { id_token: token });
-    });
-    return;
-  }
-  return endJson(404, { error: 'unknown_fixture_endpoint' });
-});
-const idpPort = await listen(idp);
+const idp = kubeMode ? null : oidcFixture({ cert: pem('idp'), key: key('idp') }, () => issuer, origin);
+const idpPort = kubeMode ? 8443 : await listen(idp);
 const issuer = new URL('https://' + idpHost + ':' + idpPort + '/test');
 
 const children = new Map();
@@ -1008,9 +950,9 @@ const nativeSignPath = '/agent/native/sign';
 const nativeUseKind = 'sinete.certificate.used_native';
 const unixNow = () => Math.floor(Date.now() / 1000);
 
-function machinePost(path, body) {
+function machinePost(path, body, transport = {}) {
   return fetchLocal(new URL(path, origin), material.ca, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), ...transport,
   });
 }
 
@@ -1027,7 +969,7 @@ async function pairNativeClient(member, beforeRedeem = () => {}) {
   const { pair_id, user_code, verification_uri } = JSON.parse(started.body);
   same(verification_uri, origin + '/devices', 'the native client receives the same pairing page');
   await approvePairing(member, user_code, device, 'native client');
-  beforeRedeem();
+  await beforeRedeem();
   const issued = await machinePost('/agent/pair/token', { pair_id, verifier });
   status(issued, 200, 'the native client redeems the approved pairing through the gateway');
   const { token } = JSON.parse(issued.body);
@@ -1279,7 +1221,57 @@ async function replicaJourney() {
   out('replica smoke: ' + assertions + ' assertions passed');
 }
 
+async function kubeJourney() {
+  phase = 'install the Custody chart with fixtures';
+  cluster = createKubeLab({
+    context: process.env.SINETE_KUBE_CONTEXT, namespace: kubeNamespace, repository, scratch,
+    image: binArg, serviceHost, origin, issuer, file: certificate, oidcPolicy, pack, kekFile, kekId, appId, portalHost, operator,
+  });
+  await cluster.install();
+  const [gateway] = await cluster.getReady('gateway');
+  const warmGateway = gateway.metadata.name;
+  gatewayForward = (await cluster.forward(warmGateway, 8443)).port;
+  idpForward = (await cluster.forward('idp', 8443)).port;
+
+  phase = 'prepare an audited native signing session on Kubernetes';
+  const admin = new Browser();
+  const member = new Browser();
+  await poll(async () => (await member.send('/login')).code === 200, 60000);
+  status(await admin.authenticate('admin-mfa', { stepUp: true }), 200, 'chart installation bootstraps through SSO');
+  await cluster.adminGroup();
+  status(await member.authenticate('member-basic'), 200, 'the member signs in behind the chart gateway');
+  const a1 = await importA1(admin, 'admin-mfa', 'create', 'a1');
+  for (const fields of [
+    { operation: 'set_native_use', enabled: 'on', base_revision: '0' },
+    { operation: 'grant_native', certificate_id: a1.id, user_id: 'organization', confirmation: 'provider_session' },
+  ]) {
+    status(await admin.send('/certificates/' + a1.id + '/usage', { method: 'POST', accept: 'application/json', json: fields }),
+      204, 'the admin publishes normal synthetic native policy');
+  }
+  const pairAndRelease = async beforeRedeem => {
+    const client = await pairNativeClient(member, beforeRedeem);
+    await releaseDevice(admin, 'admin-mfa', client.device, 'chart device release');
+    await nativeCertificates(client, true, 1, 'newly released chart device');
+    return client;
+  };
+  const main = await pairAndRelease();
+  const selected = await nativeCertificates(main, true, 1, 'chart native certificate');
+  await qualifyKube({
+    cluster, warmGateway, warmPort: gatewayForward, check, same, main, selected,
+    phase: label => { phase = label; },
+    nativeSign: (digest, program, port) => machinePost(nativeSignPath,
+      nativeSignBody(main, selected.id, 'rsa-pss-sha256', digest, program), { port, timeout: 4500 }),
+    list: label => nativeCertificates(main, true, 1, label),
+    ledgerEvents: () => ledgerEvents(nativeUseKind).filter(event => event.kind === nativeUseKind),
+    memberSession: () => member.send('/auth/session-status', { accept: 'application/json', timeout: 3500 }),
+    pairingPage: () => member.send('/devices', { timeout: 3500 }),
+    pairAndRelease,
+  });
+  out('Kubernetes smoke: ' + assertions + ' assertions passed');
+}
+
 async function smoke() {
+  if (kubeMode) return kubeJourney();
   phase = 'preconditions';
   for (const name of [publicHost, idpHost]) {
     const found = await dnsLookup(name, { all: true }).catch(() => []);
@@ -1542,6 +1534,7 @@ try {
     for (const line of lines) console.error(redact(line).slice(0, 300));
   }
   if (gatewayStarted) console.error('--- gateway container\n' + redact(gatewayLog()));
+  if (cluster) await cluster.diagnostics(redact);
   process.exitCode = 1;
 } finally {
   await Promise.allSettled(Array.from(children.values(), stop));
@@ -1551,7 +1544,10 @@ try {
   for (const service of services) service.close();
   if (relay) relay.close();
   if (portalServer) await new Promise(done => portalServer.close(done));
-  await new Promise(done => idp.close(done));
+  if (idp) await new Promise(done => idp.close(done));
+  if (cluster) {
+    try { await cluster.close(); } catch { console.error('The fixture namespace could not be deleted: ' + kubeNamespace); }
+  }
   if (created) sql('DROP DATABASE ' + database + ' WITH (FORCE)', managerUrl);
   for (const name of roles) sql('DROP ROLE ' + name, managerUrl);
   rmSync(scratch, { recursive: true, force: true });

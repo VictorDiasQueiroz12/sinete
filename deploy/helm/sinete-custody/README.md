@@ -33,6 +33,8 @@ briefly interrupts the pages. The Vault runs two replicas by default: its login
 state is shared through the database and a key derived from the wrapping key.
 See the [native replica qualification](../../../docs/native-replica-qualification.md)
 for the failure, signing baseline and upgrade exercise and its limits.
+The [Kubernetes qualification](../../../docs/custody-kubernetes-qualification.md)
+exercises endpoint convergence and Console rollouts with the actual chart.
 
 ## Prepare the cluster and database
 
