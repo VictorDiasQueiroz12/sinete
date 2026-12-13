@@ -314,6 +314,7 @@ async fn activation_rejected_by_ledger_preserves_live_authorization(pool: PgPool
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
 async fn concurrent_operators_cannot_overwrite_a_revision(pool: PgPool) -> TestResult {
+    actor(&pool).await?;
     let operator = ActorId::new("operator:one");
     let other = ActorId::new("operator:two");
     let (first, next) = tokio::join!(

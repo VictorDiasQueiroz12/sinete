@@ -11,7 +11,7 @@ pub(super) const NESTED_USE: &[(&str, usize)] = &[];
 /// Item lines defined in non-leaf modules, per file (see `item_lines`).
 pub(super) const NON_LEAF_ITEM_LINES: &[(&str, usize)] = &[
     ("crates/sinete-agent/src/main.rs", 3),
-    ("crates/sinete/src/main.rs", 59),
+    ("crates/sinete/src/main.rs", 56),
 ];
 
 /// Glob imports other than `use super::*` in test code, per file.

@@ -5,9 +5,9 @@
 //!   and `store::disable_user`. The caller runs both in one transaction, so the
 //!   disablement, the deleted sessions and the ledger event commit together or
 //!   not at all.
-//! - [`check_policy`] and [`activate_policy`]: the operator commands of the same
-//!   names, ported from `sinete-site` so the `sinete` binary no longer needs the
-//!   console for them. They read the top-level `public_origin`, `[login]` and
+//! - [`check_policy`] and [`write_policy`] back the operator's `check-policy`,
+//!   `bootstrap` and `activate-policy` commands. They read the top-level
+//!   `public_origin`, `[login]` and
 //!   `[unsafe]` of `sinete.toml` (see [`PolicyInputs::from_installation`]).
 //!   `check_policy` also compares the mounted policy with the active revision
 //!   when it is given the database.
@@ -164,9 +164,8 @@ pub struct PolicyInputs {
     policy: PathBuf,
     /// The CA bundle for the identity provider (`login.ca_file`).
     ca: Option<PathBuf>,
-    /// Whether loopback and private addresses may host the provider
-    /// (`unsafe.private_idp_addresses`).
-    allow_private_addresses: bool,
+    /// Applies the installation's `unsafe.private_idp_addresses` setting.
+    fetch: FetchGuard,
     /// The installation's public origin (`public_origin`).
     origin: String,
 }
@@ -187,11 +186,16 @@ pub enum PolicyError {
     /// The operator name or the expected revision is not acceptable.
     #[error("invalid operator name or revision")]
     Input,
+    /// The subject is not a valid nonempty OIDC subject.
+    #[error(
+        "--initial-admin-subject must be the exact nonempty OIDC subject for this client (up to 255 ASCII characters, no spaces or controls)"
+    )]
+    InitialSubject,
     /// The policy file or the provider's discovery was refused.
     #[error("{0}")]
     Provider(String),
     /// The installation's revision is not the one the operator expected.
-    #[error("the custody SSO policy revision has changed")]
+    #[error("the custody SSO policy revision has changed; read policy-status before retrying")]
     Conflict,
     /// The mounted policy is valid but is not the installation's active
     /// revision, so a Vault started with it serves no login.
@@ -206,6 +210,9 @@ pub enum PolicyError {
     /// The database failed.
     #[error("the custody SSO policy database operation failed")]
     Storage,
+    /// Preparation or pending identity correction was refused.
+    #[error(transparent)]
+    Bootstrap(custody_sso::Error),
 }
 
 impl From<OidcError> for PolicyError {
@@ -222,6 +229,9 @@ impl From<custody_sso::Error> for PolicyError {
             custody_sso::Error::Inactive => Self::NotActive,
             custody_sso::Error::InstallationMismatch => Self::InstallationMismatch,
             custody_sso::Error::Audit => Self::Audit,
+            custody_sso::Error::AlreadyPrepared
+            | custody_sso::Error::AlreadyInstalled
+            | custody_sso::Error::PendingBindingRequired => Self::Bootstrap(error),
             _ => Self::Storage,
         }
     }
@@ -246,9 +256,15 @@ impl PolicyInputs {
         Ok(Self {
             policy: login.policy_file.clone(),
             ca: login.ca_file.clone(),
-            allow_private_addresses: installation.private_idp_addresses,
+            fetch: FetchGuard::new(installation.private_idp_addresses),
             origin,
         })
+    }
+
+    #[cfg(all(test, sinete_db_tests))]
+    pub(crate) fn with_test_fetch(mut self, fetch: FetchGuard) -> Self {
+        self.fetch = fetch;
+        self
     }
 
     async fn client(&self) -> Result<OidcClient, PolicyError> {
@@ -259,8 +275,7 @@ impl PolicyInputs {
         let origin = Origin::parse(&self.origin).map_err(|_| PolicyError::Origin)?;
         // Neither command seals a login, so the key is one nothing can reopen.
         let key = LoginPendingKey::ephemeral().map_err(|_| PolicyError::Storage)?;
-        let fetch = FetchGuard::new(self.allow_private_addresses);
-        Ok(oidc::configured(&files, &origin, key, &fetch).await?)
+        Ok(oidc::configured(&files, &origin, key, &self.fetch).await?)
     }
 }
 
@@ -312,10 +327,24 @@ async fn active_revision_of(pool: &PgPool, fingerprint: &[u8; 32]) -> Result<i64
     Ok(revision)
 }
 
-/// Activates the mounted policy under the schema owner's authority
-/// (`activate-policy`): in one transaction it checks `expected_revision`,
-/// records the registration, deletes every browser session and pending login
-/// and links the `console.sso_policy.activated` event into the ledger.
+/// The schema owner's intent for a policy write.
+pub enum PolicyAction<'a> {
+    /// Prepare a new installation without replacing an active policy.
+    Prepare {
+        /// Exact `sub` of the administrator for the configured OIDC client.
+        subject: &'a str,
+    },
+    /// Deliberately advance the active revision.
+    Activate {
+        /// Revision obtained from `policy-status`.
+        expected_revision: i64,
+        /// Explicitly bind or correct the first administrator, before first login.
+        subject: Option<&'a str>,
+    },
+}
+
+/// Writes the mounted policy under the schema owner's authority after
+/// verifying discovery, without granting a session or passkey.
 ///
 /// Returns the new revision.
 ///
@@ -323,27 +352,58 @@ async fn active_revision_of(pool: &PgPool, fingerprint: &[u8; 32]) -> Result<i64
 /// An invalid operator name, revision, origin, policy file or provider; a
 /// revision that changed; an origin or organization that differs from the
 /// installation's; a failed ledger append.
-pub async fn activate_policy(
+pub async fn write_policy(
     inputs: &PolicyInputs,
     pool: &PgPool,
-    expected_revision: i64,
+    action: PolicyAction<'_>,
     operator: &str,
 ) -> Result<i64, PolicyError> {
-    if !valid_name(operator) || expected_revision < 0 {
+    let subject = match action {
+        PolicyAction::Prepare { subject } => Some(subject),
+        PolicyAction::Activate {
+            expected_revision,
+            subject,
+        } if expected_revision >= 0 => subject,
+        PolicyAction::Activate { .. } => return Err(PolicyError::Input),
+    };
+    if !valid_name(operator) {
         return Err(PolicyError::Input);
+    }
+    if subject.is_some_and(|s| {
+        s.is_empty()
+            || s.len() > 255
+            || !s.is_ascii()
+            || s.chars().any(char::is_whitespace)
+            || s.chars().any(char::is_control)
+    }) {
+        return Err(PolicyError::InitialSubject);
     }
     let client = inputs.client().await?;
     let admin = client.admin_policy();
+    let binding = |subject| custody_sso::InitialAdmin {
+        issuer: client.issuer(),
+        subject,
+    };
+    let update = match action {
+        PolicyAction::Prepare { subject } => custody_sso::PolicyUpdate::Prepare(binding(subject)),
+        PolicyAction::Activate {
+            expected_revision,
+            subject,
+        } => custody_sso::PolicyUpdate::Activate {
+            expected_revision,
+            administrator: subject.map(binding),
+        },
+    };
     let fingerprint: &[u8; 32] = client
         .registration()
         .try_into()
         .map_err(|_| PolicyError::Storage)?;
-    Ok(custody_sso::activate(
+    Ok(custody_sso::update_policy(
         pool,
         fingerprint,
         &inputs.origin,
         &admin.organization,
-        expected_revision,
+        update,
         &ActorId::new(format!("operator:{operator}")),
     )
     .await?)
@@ -386,7 +446,6 @@ mod tests {
         let inputs = PolicyInputs::from_installation(&installation).unwrap();
         assert_eq!(inputs.policy, PathBuf::from("/etc/sinete/policy.toml"));
         assert_eq!(inputs.ca, Some(PathBuf::from("/etc/sinete/ca.pem")));
-        assert!(inputs.allow_private_addresses);
         assert_eq!(inputs.origin, "https://sinete.example.test");
 
         let no_login = Installation {

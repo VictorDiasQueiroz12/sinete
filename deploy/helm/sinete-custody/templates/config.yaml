@@ -63,7 +63,6 @@ public_origin = {{ include "sinete-custody.publicOrigin" . | toJson }}
 listen = "127.0.0.1:7412"
 grpc_listen = "0.0.0.0:7411"
 custody_rpc_only = true
-organization = {{ .Values.agent.organization | toJson }}
 
 [vault.tls]
 ca_cert = "/run/secrets/sinete/grpc/ca.crt"
@@ -176,7 +175,7 @@ data:
 {{- end }}
 {{- end }}
 
-{{- if eq .Values.stage "policy" }}
+{{- if has .Values.stage (list "bootstrap" "policy") }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -184,7 +183,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
   name: {{ include "sinete-custody.fullname" . }}-policy
   labels:
-    {{- include "sinete-custody.selector" (dict "root" $ "component" "policy") | nindent 4 }}
+    {{- include "sinete-custody.selector" (dict "root" $ "component" .Values.stage) | nindent 4 }}
 data:
   sinete.toml: |
     public_origin = {{ include "sinete-custody.publicOrigin" . | toJson }}

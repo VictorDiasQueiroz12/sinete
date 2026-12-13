@@ -115,7 +115,7 @@ impl CertificateStore for PostgresCertificateStore {
 #[derive(Clone, Debug)]
 pub struct PostgresChangeStore {
     db: Db,
-    org: String,
+    org: Option<String>,
     ledger: LedgerStore,
 }
 
@@ -125,19 +125,43 @@ impl PostgresChangeStore {
     pub fn new(db: Db, org: impl Into<String>) -> Self {
         Self {
             db,
-            org: org.into(),
+            org: Some(org.into()),
             ledger: LedgerStore::main(),
         }
+    }
+
+    pub(crate) fn for_custody(db: Db) -> Self {
+        Self {
+            db,
+            org: None,
+            ledger: LedgerStore::main(),
+        }
+    }
+
+    // Resolve at request time so replicas started before first sign-in do
+    // not have to restart. A failed lookup never falls back to another org.
+    async fn organization(&self) -> Result<String, ChangeStoreError> {
+        if let Some(org) = &self.org {
+            return Ok(org.clone());
+        }
+        sqlx::query_scalar::<_, Option<String>>("SELECT custody.installed_primary_organization()")
+            .fetch_one(self.db.pool())
+            .await
+            .map_err(|_| ChangeStoreError::Unavailable)?
+            .ok_or(ChangeStoreError::Rejected(
+                "finish the initial SSO administrator sign-in",
+            ))
     }
 }
 
 impl ChangeStore for PostgresChangeStore {
-    async fn credentials(&self, org: &str) -> Result<Vec<AdminCredential>, ChangeStoreError> {
+    async fn credentials(&self, _org: &str) -> Result<Vec<AdminCredential>, ChangeStoreError> {
+        let org = self.organization().await?;
         let mut conn = self.db.pool().acquire().await.map_err(|e| {
             tracing::error!(error = %e, "change store unavailable");
             ChangeStoreError::Unavailable
         })?;
-        AdminStore.credentials(&mut conn, org).await.map_err(|e| {
+        AdminStore.credentials(&mut conn, &org).await.map_err(|e| {
             tracing::error!(error = %e, "cannot read admin credentials");
             ChangeStoreError::Unavailable
         })
@@ -154,11 +178,12 @@ impl ChangeStore for PostgresChangeStore {
         if kek.is_sealed() && matches!(change.kind, ChangeKind::CertificateImport { .. }) {
             return Err(ChangeStoreError::Sealed);
         }
+        let org = self.organization().await?;
         changes::apply_change_with_quorum(
             &self.db,
             &self.ledger,
             &KekSealer(kek.as_ref()),
-            &self.org,
+            &org,
             &change,
             &hash,
             &approvals,

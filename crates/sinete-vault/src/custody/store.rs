@@ -147,10 +147,15 @@ pub(super) enum Error {
     Internal,
 }
 
-pub(super) async fn consume(db: &PgPool, hash: &[u8]) -> Result<Grant, Error> {
+pub(super) async fn consume(
+    db: &PgPool,
+    registration: &[u8; 32],
+    hash: &[u8],
+) -> Result<Grant, Error> {
     // An invalid upload burns its grant, so a retry must be authorized by the
     // console again. This is a separate commit from the inventory mutation.
     let mut tx = db.begin().await.map_err(|_| Error::Internal)?;
+    require_policy(&mut tx, registration).await?;
     let candidate = sqlx::query_as(
         "SELECT organization_id, actor_user_id, actor_session_id, actor_issuer,
                 operation, certificate_id, version_id, label
@@ -185,24 +190,42 @@ pub(super) async fn consume(db: &PgPool, hash: &[u8]) -> Result<Grant, Error> {
 }
 
 async fn authorize(tx: &mut Transaction<'_, Postgres>, grant: &Grant) -> Result<(), Error> {
-    let active: bool = sqlx::query_scalar("SELECT custody.vault_a1_authorize($1, $2, $3, $4)")
-        .bind(grant.organization_id)
-        .bind(grant.actor_user_id)
-        .bind(grant.actor_session_id)
-        .bind(&grant.actor_issuer)
-        .fetch_one(&mut **tx)
-        .await
-        .map_err(|error| {
-            if error
-                .as_database_error()
-                .is_some_and(|db| db.code().as_deref() == Some("55P03"))
-            {
-                Error::Unauthorized
-            } else {
-                Error::Internal
-            }
-        })?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM custody.console_installation WHERE singleton AND organization_id = $1
+         ) AND custody.vault_a1_authorize($1, $2, $3, $4)",
+    )
+    .bind(grant.organization_id)
+    .bind(grant.actor_user_id)
+    .bind(grant.actor_session_id)
+    .bind(&grant.actor_issuer)
+    .fetch_one(&mut **tx)
+    .await
+    .map_err(|error| {
+        if error
+            .as_database_error()
+            .is_some_and(|db| db.code().as_deref() == Some("55P03"))
+        {
+            Error::Unauthorized
+        } else {
+            Error::Internal
+        }
+    })?;
     active.then_some(()).ok_or(Error::Unauthorized)
+}
+
+async fn require_policy(
+    tx: &mut Transaction<'_, Postgres>,
+    registration: &[u8; 32],
+) -> Result<(), Error> {
+    sinete_db::custody_sso::require_current(tx, registration)
+        .await
+        .map_err(|error| match error {
+            sinete_db::custody_sso::Error::Inactive | sinete_db::custody_sso::Error::Conflict => {
+                Error::Unauthorized
+            }
+            _ => Error::Internal,
+        })
 }
 
 pub(super) async fn prune(db: &PgPool) -> Result<(), sqlx::Error> {
@@ -227,6 +250,11 @@ pub(super) async fn ready(
         "SELECT i.envelope, i.certificate_intermediates, g.actor_session_id
          FROM custody.vault_a1_inventory i, custody.vault_a1_grants g
          WHERE i.organization_id = g.organization_id LIMIT 0",
+    )
+    .execute(db)
+    .await?;
+    sqlx::query(
+        "SELECT bootstrap_issuer, bootstrap_subject FROM custody.console_installation LIMIT 0",
     )
     .execute(db)
     .await?;
@@ -260,6 +288,7 @@ async fn ready_for_agent(db: &PgPool) -> Result<bool, sqlx::Error> {
     let privileges: bool = sqlx::query_scalar(
         "SELECT to_regclass('custody.agent_sessions') IS NOT NULL
             AND has_function_privilege('custody.agent_session(bytea, text)', 'EXECUTE')
+            AND has_function_privilege('custody.installed_primary_organization()', 'EXECUTE')
             AND has_function_privilege(
                 'custody.lock_a1_usage_rule(uuid, uuid, uuid, text)', 'EXECUTE'
             )",
@@ -287,11 +316,13 @@ async fn ready_for_agent(db: &PgPool) -> Result<bool, sqlx::Error> {
 
 pub(super) async fn write(
     db: &PgPool,
+    registration: &[u8; 32],
     grant: &Grant,
     certificate_id: Uuid,
     staged: Option<Staged>,
 ) -> Result<(), Error> {
     let mut tx = db.begin().await.map_err(|_| Error::Internal)?;
+    require_policy(&mut tx, registration).await?;
     authorize(&mut tx, grant).await?;
 
     let (result, action) = match (grant.operation.as_str(), staged) {
@@ -398,6 +429,7 @@ pub(super) mod tests {
 
     const ISSUER: &str = "https://sso.example.test";
     const PROOF_HASH: [u8; 32] = [1; 32];
+    pub(in crate::custody) const REGISTRATION: [u8; 32] = [3; 32];
 
     pub(in crate::custody) struct CreateGrant {
         pub(in crate::custody) organization: Uuid,
@@ -417,6 +449,19 @@ pub(super) mod tests {
              VALUES ($1, 'Test organization', 'https://console.example.test')",
         )
         .bind(organization)
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE custody.console_installation SET organization_id = $1 WHERE singleton")
+            .bind(organization)
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE custody.sso_policy SET revision = 1, fingerprint = $1, registration = $1
+             WHERE singleton",
+        )
+        .bind(&REGISTRATION[..])
         .execute(db)
         .await
         .unwrap();
@@ -449,7 +494,7 @@ pub(super) mod tests {
         .bind([2_u8; 32].as_slice())
         .bind(session)
         .bind(user)
-        .bind([3_u8; 32].as_slice())
+        .bind(&REGISTRATION[..])
         .execute(db)
         .await
         .unwrap();
@@ -536,15 +581,21 @@ pub(super) mod tests {
         let vault = test_kek(Uuid::now_v7(), 7);
         establish_kek(&runtime, &vault).await.unwrap();
         assert!(ready(&runtime, &vault, false).await.unwrap());
-        let grant = consume(&runtime, &PROOF_HASH).await.unwrap();
+        let grant = consume(&runtime, &REGISTRATION, &PROOF_HASH).await.unwrap();
         assert!(matches!(
-            consume(&runtime, &PROOF_HASH).await,
+            consume(&runtime, &REGISTRATION, &PROOF_HASH).await,
             Err(Error::Unauthorized)
         ));
         let certificate = Uuid::now_v7();
-        write(&runtime, &grant, certificate, Some(staged_fixture()))
-            .await
-            .unwrap();
+        write(
+            &runtime,
+            &REGISTRATION,
+            &grant,
+            certificate,
+            Some(staged_fixture()),
+        )
+        .await
+        .unwrap();
 
         let payload: Vec<u8> = sqlx::query_scalar(
             "SELECT payload FROM public.ledger_entries WHERE chain = 'main'
@@ -578,7 +629,14 @@ pub(super) mod tests {
         .unwrap();
         assert!(!ready(&runtime, &vault, false).await.unwrap());
         assert!(matches!(
-            write(&runtime, &grant, Uuid::now_v7(), Some(staged_fixture())).await,
+            write(
+                &runtime,
+                &REGISTRATION,
+                &grant,
+                Uuid::now_v7(),
+                Some(staged_fixture())
+            )
+            .await,
             Err(Error::Internal)
         ));
         let inventory: i64 = sqlx::query_scalar("SELECT count(*) FROM custody.vault_a1_inventory")
@@ -595,7 +653,14 @@ pub(super) mod tests {
         .await
         .unwrap();
         assert!(matches!(
-            write(&runtime, &grant, Uuid::now_v7(), Some(staged_fixture())).await,
+            write(
+                &runtime,
+                &REGISTRATION,
+                &grant,
+                Uuid::now_v7(),
+                Some(staged_fixture())
+            )
+            .await,
             Err(Error::Unauthorized)
         ));
     }
@@ -608,7 +673,7 @@ pub(super) mod tests {
         let current = test_kek(kek_id, 7);
         let wrong_key = test_kek(kek_id, 8);
         let wrong_id = test_kek(Uuid::now_v7(), 7);
-        let grant = consume(&runtime, &PROOF_HASH).await.unwrap();
+        let grant = consume(&runtime, &REGISTRATION, &PROOF_HASH).await.unwrap();
         let (bundle, password) = synthetic_pkcs12();
         let bundle = Zeroizing::new(bundle.to_vec());
         let password = SecretString::from(password);
@@ -630,6 +695,7 @@ pub(super) mod tests {
                 .unwrap();
             write(
                 &runtime,
+                &REGISTRATION,
                 &grant,
                 certificate_id,
                 Some(Staged {

@@ -365,7 +365,7 @@ const identities = new Map([
   ['reviewer1', { sub: 'reviewer1', roles: ['workspace-access', 'workspace-admin'], mfa: true }],
   ['reviewer2', { sub: 'reviewer2', roles: ['workspace-access', 'workspace-admin'], mfa: true }],
   ['admin-mfa', { sub: 'admin', roles: ['workspace-access', 'workspace-admin'], mfa: true }],
-  ['admin-basic', { sub: 'admin-basic', roles: ['workspace-access', 'workspace-admin'], mfa: false }],
+  ['admin-basic', { sub: 'admin', roles: ['workspace-access', 'workspace-admin'], mfa: false }],
   ['member-mfa', { sub: 'member', roles: ['workspace-access'], mfa: true }],
   ['member-basic', { sub: 'member', roles: ['workspace-access'], mfa: false }],
   ['member-disabled', { sub: 'disabled-member', roles: ['workspace-access'], mfa: false }],
@@ -553,12 +553,11 @@ ${login ? 'private_idp_addresses = true' : ''}
 // The Vault: the custody listener behind the gateway (login, passkeys,
 // pairing, A1 upload) and, from the second phase, gRPC for the Edge and the
 // Console's rule publication.
-function vaultConfig(file, { organization, vaultUrl }) {
-  const grpc = organization ? `
+function vaultConfig(file, { combined = false, vaultUrl }) {
+  const grpc = combined ? `
 [vault]
 listen = "127.0.0.1:${vaultListen}"
 grpc_listen = "127.0.0.1:${grpcPort}"
-organization = "${organization}"
 custody_rpc_only = true
 [vault.database]
 url_file = "${vaultUrl}"
@@ -1134,8 +1133,10 @@ try {
   const firstConsole = consoleConfig('console-first.toml', consoleUrl, { approvals: false });
   check((await cmd(firstVault, 'check-policy')).includes('valid'), 'check-policy validates the policy file and the provider');
   same((await cmd(firstVault, 'policy-status', ...dbArgs)).trim(), '0', 'a migrated installation starts at policy revision 0');
-  await cmd(firstVault, 'activate-policy', ...dbArgs, '--expected-revision', '0', '--operator', operator);
-  check(/^[1-9][0-9]*$/.test((await cmd(firstVault, 'policy-status', ...dbArgs)).trim()), 'activation advances the policy revision');
+  const bootstrap = ['bootstrap', ...dbArgs, '--operator', operator, '--initial-admin-subject', 'admin'];
+  await cmd(firstVault, ...bootstrap);
+  await cmd(firstVault, ...bootstrap);
+  same((await cmd(firstVault, 'policy-status', ...dbArgs)).trim(), '1', 'retrying bootstrap does not advance the initial revision');
   check((await cmd(firstVault, 'check-policy', ...dbArgs)).includes('is the active revision'), 'the mounted policy is the active revision');
 
   phase = 'vault, console and gateway';
@@ -1206,6 +1207,9 @@ try {
   const basicAdmin = new Browser();
   status(await basicAdmin.authenticate('admin-basic', { stepUp: true }), 403, 'the first administrator without verified MFA is refused');
   check(!basicAdmin.cookies.has(sessionCookie), 'a sign-in without the required MFA sets no session');
+  const otherAdmin = new Browser();
+  status(await otherAdmin.authenticate('reviewer1', { stepUp: true }), 403, 'another administrator with MFA cannot complete setup');
+  check(!otherAdmin.cookies.has(sessionCookie), 'the wrong subject gets no session');
   const early = new Browser();
   status(await early.authenticate('member-basic', { stepUp: true }), 403, 'the first sign-in of an installation must be an administrator');
   check(!early.cookies.has(sessionCookie), 'a member cannot be the first sign-in');
@@ -1257,7 +1261,7 @@ try {
   // rule publication. Sessions and the policy live in the database.
   await stop(children.get('vault'));
   await stop(children.get('console'));
-  const secondVault = vaultConfig('vault.toml', { organization: org, vaultUrl });
+  const secondVault = vaultConfig('vault.toml', { combined: true, vaultUrl });
   child(bin, ['--config', secondVault, 'vault'], 'vault');
   await poll(() => probe(vaultHealth));
   child(bin, ['--config', edgeConfig(edgeUrl, upstream), 'edge'], 'edge');

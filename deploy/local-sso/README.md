@@ -5,16 +5,24 @@ From the repository root, with Docker Compose, Bash, Python 3.9+ and OpenSSL:
 ```sh
 bash deploy/local-sso/lab.sh prepare
 docker build --target runtime -t sinete:local-sso .
+bash deploy/local-sso/lab.sh compose run --rm bootstrap
 bash deploy/local-sso/lab.sh compose up -d
-bash deploy/local-sso/lab.sh compose run --rm policy
 ```
 
-The last command activates the policy in `oidc.toml` for the revision the
-database holds (`0` the first time). The Vault serves no sign-in until its
-policy is the active one, and activation is needed again after every change to
-`oidc.toml`: set `SINETE_LOCAL_SSO_POLICY_REVISION` to the revision that
+The `bootstrap` job starts Keycloak and runs the database migration if needed,
+then activates `oidc.toml` and binds the first sign-in to the `sinete-admin`
+user's subject in the supplied realm. It is safe to retry with the same inputs.
+If you use an older or customized realm with a different user ID, set
+`SINETE_LOCAL_SSO_INITIAL_ADMIN_SUBJECT` to the exact `sub` issued by Keycloak
+for that account and the `sinete` client, not the username.
+
+After the organization is installed, use `policy` for changes to `oidc.toml`.
+Set `SINETE_LOCAL_SSO_POLICY_REVISION` to the revision that
 `lab.sh compose run --rm --no-deps console policy-status --disable-tls-for-local-dev --database-url-file /run/secrets/console_db_url`
-prints, then run the same command.
+prints, run `lab.sh compose run --rm policy`, and restart the Vault. For an
+already active policy without an installed organization, use the explicit
+[pre-verification correction](../../docs/self-hosted-bootstrap.md#diagnose-preparation-errors)
+instead.
 
 `prepare` asks you to choose the three passwords. Use `prepare --generate-passwords`
 to generate disposable lab passwords instead. A second invocation keeps the

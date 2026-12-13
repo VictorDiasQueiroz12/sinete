@@ -13,9 +13,8 @@ authorizes each use and records it in a tamper-evident ledger.
 
 ## Install
 
-**Server.** Deploy Custody with one HTTPS hostname using the
-[Compose deployment](deploy/custody-gateway/) or the
-[Kubernetes chart](deploy/helm/sinete-custody/). The runtime image is
+**Server.** Follow the [self-hosted bootstrap guide](docs/self-hosted-bootstrap.md)
+to deploy Custody with one HTTPS hostname on Compose or Kubernetes. The runtime image is
 `ghcr.io/ryro-hq/sinete`. The gateway routes sign-in, A1 upload, pairing and
 native signing to the Vault. It can read the PFX and password during import.
 

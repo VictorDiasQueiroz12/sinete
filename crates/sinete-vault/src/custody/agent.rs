@@ -2,7 +2,7 @@
 
 use std::fs;
 use std::io::{self, Read};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use aws_lc_rs::digest::{self, SHA256};
@@ -181,6 +181,7 @@ pub(crate) struct CustodySigner {
     db: PgPool,
     vault: Arc<LocalA1Vault>,
     portals: PortalHosts,
+    registration: Arc<OnceLock<[u8; 32]>>,
 }
 
 /// Names the Vault's table in a pack error, such as the message that
@@ -218,7 +219,16 @@ impl CustodySigner {
             db: storage.db.clone(),
             vault: Arc::clone(&storage.vault),
             portals: load_portals(config)?,
+            registration: Arc::clone(&storage.registration),
         })
+    }
+
+    async fn require_policy(&self, tx: &mut Transaction<'_, Postgres>) -> Result<(), Status> {
+        let unavailable = || Status::unavailable("this Vault has no active SSO policy");
+        let registration = self.registration.get().ok_or_else(unavailable)?;
+        sinete_db::custody_sso::require_current(tx, registration)
+            .await
+            .map_err(|_| unavailable())
     }
 
     pub(crate) async fn list(
@@ -226,6 +236,7 @@ impl CustodySigner {
         ctx: &RequestContext,
     ) -> Result<ListAllowedCertificatesResponse, Status> {
         let mut tx = self.db.begin().await.map_err(|_| unavailable())?;
+        self.require_policy(&mut tx).await?;
         let session = agent_session(&mut tx, ctx).await?;
         if !self.portals.allows(&ctx.app_id, &ctx.host) {
             return Err(Status::permission_denied("portal not allowed"));
@@ -272,6 +283,7 @@ impl CustodySigner {
         let selected = SelectedCertificate::parse(&req.certificate_id)
             .ok_or_else(|| Status::permission_denied("certificate use is not allowed"))?;
         let mut tx = self.db.begin().await.map_err(|_| unavailable())?;
+        self.require_policy(&mut tx).await?;
         let session = agent_session(&mut tx, ctx).await?;
         if !self.portals.allows(&ctx.app_id, &ctx.host) {
             return Err(Status::permission_denied("portal not allowed"));

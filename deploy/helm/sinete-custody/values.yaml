@@ -1,10 +1,12 @@
-# Use dedicated releases for stage=migration and stage=policy.
+# Use dedicated releases for stage=migration, stage=bootstrap and stage=policy.
 # Install or upgrade stage=runtime after the required Jobs succeed.
 stage: runtime
 policy:
-  # Required for stage=policy. Pass the actor label and the current database
-  # policy revision as strings. The first activation expects "0".
+  # Actor label for stage=bootstrap or stage=policy.
   operator: ""
+  # Exact OIDC subject for stage=bootstrap; optional pending correction in stage=policy.
+  initialAdminSubject: ""
+  # Current database revision, required only for stage=policy.
   expectedRevision: ""
 image:
   # Sinete image built from a revision that supports single-origin Custody.
@@ -73,8 +75,6 @@ agent:
   appPackConfigMap: ""
   packRevision: ""
   applications: []
-  # Primary organization ID, normally the UUID assigned at Custody bootstrap.
-  organization: ""
   approvalQuorum: 2
   # What the discovery document tells an agent (plan 0005). The Edge is on
   # publicHost; the port is the public TCP port the agent connects to.
@@ -138,8 +138,8 @@ networkPolicy:
     podSelector:
       k8s-app: kube-dns
     port: 53
-  # Required for runtime and policy. Allow access to OIDC discovery, token and JWKS.
-  # Applies to the Vault and the policy Job. The Console does not reach the
+  # Required for runtime and both SSO Jobs. Allow access to OIDC discovery, token and JWKS.
+  # Applies to the Vault and the SSO Jobs. The Console does not reach the
   # identity provider.
   oidcEgress: []
   # Required when the agent is enabled. Keep CIDRs scoped to approved

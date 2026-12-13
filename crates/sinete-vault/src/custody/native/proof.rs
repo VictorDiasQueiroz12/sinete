@@ -60,14 +60,18 @@ pub(super) enum Access {
     NotReleased,
 }
 
-/// Checks the session and the proof, in this order of cost, and spends the
-/// proof's nonce. Every failure is [`Failure::Unauthorized`]. A device nobody
-/// released yet still proves itself, so the list can tell it apart.
+/// Checks the session and device proof and spends the nonce, holding the active
+/// registration lock until the operation ends. An unreleased device still
+/// proves itself, so the list can tell it apart.
 pub(super) async fn authenticate(
     tx: &mut Transaction<'_, Postgres>,
+    registration: &[u8],
     proof: &Proof<'_>,
     fields: &[&[u8]],
 ) -> Result<Access, Failure> {
+    sinete_db::custody_sso::require_current(tx, registration)
+        .await
+        .map_err(unavailable)?;
     if !portals::well_formed(proof.token)
         || !pairing::valid_device_id(proof.device_id)
         || proof.timestamp.abs_diff(shared::now_seconds()) > PROOF_SKEW_SECONDS

@@ -188,14 +188,15 @@ async fn deny(
 
 /// Signs one digest for the person behind a session, if every check passes.
 ///
-/// The checks, in order, each a denial recorded in the ledger except the first:
-/// the session, the release of the device and the proof; the organization's
+/// After checking the Vault's registration, the session, the device's release
+/// and proof, the following checks record denials in the ledger: the organization's
 /// switch; the certificate; the grant; the grant's confirmation; the budget.
 /// Then the key signs, the ledger event is written and the transaction
 /// commits, and only then is the signature returned.
 pub(in crate::custody) async fn sign(
     db: &PgPool,
     vault: &LocalA1Vault,
+    registration: &[u8],
     proof: &Proof<'_>,
     input: &SignInput<'_>,
 ) -> Result<Signed, Failure> {
@@ -220,7 +221,7 @@ pub(in crate::custody) async fn sign(
         input.program.sha256.unwrap_or_default().as_bytes(),
         input.program.publisher.as_bytes(),
     ];
-    let access = proof::authenticate(&mut tx, proof, &fields).await?;
+    let access = proof::authenticate(&mut tx, registration, proof, &fields).await?;
     let within_budget = budget::spend_device(&mut tx, proof.device_id).await?;
     let Access::Released(session) = access else {
         tx.commit().await.map_err(shared::unavailable)?;

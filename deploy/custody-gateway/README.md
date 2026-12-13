@@ -109,8 +109,12 @@ bash deploy/custody-gateway/smoke.sh https://console.localhost:7443 \
 
 ## Compose on a VPS
 
+Follow the [self-hosted bootstrap guide](../../docs/self-hosted-bootstrap.md)
+for the installation sequence. This section is the Compose file and Secret
+reference.
+
 Use Docker Compose 2.24.4 or later. Provision PostgreSQL 18 with verified TLS
-and one OIDC provider reachable by the browser and Console.
+and one OIDC provider reachable by the browser and Vault.
 
 Use an external directory with these files. Provide PEM certificate chains
 with the leaf first. Keep the gateway, Vault and Console private keys under
@@ -123,7 +127,7 @@ Sinete runtime image runs as UID 65532.
 | `gateway/` | `public.crt`, `public.key` for the public hostname, `console-ca.crt`, `vault-ca.crt`, `vault-client.crt`, `vault-client.key` |
 | `console/` | `oidc.toml`, `server.crt`, `server.key`, `vault-ca.crt`, `client.crt`, `client.key`, `postgres-ca.crt`, Console runtime `db-url`, and the directory `releases/` |
 | `vault/` | `server.crt`, `server.key`, `client-ca.crt`, `postgres-ca.crt`, Vault runtime `db-url`, protected 32-byte `wrapping.key` |
-| `migration/` | Schema owner `db-url` and `postgres-ca.crt`, mounted for migration and manual policy activation |
+| `migration/` | Schema owner `db-url` and `postgres-ca.crt`, mounted for operator commands only |
 
 The Console serves its release catalog from `console/releases/`, which Compose
 mounts read-only at `/run/sinete/releases` and names as `release_cache_dir` in
@@ -225,7 +229,7 @@ the public Console. Configure the provider to sign ID tokens with RS256.
   certificate-use rule requiring verified MFA. Signed approval quorum
   still governs publication of rules.
 
-## Install or upgrade
+## Upgrade and maintain an existing installation
 
 At the first Vault startup after migration 10011, all existing A1 envelopes
 are checked against the mounted wrapping key and its UUID. Stop every older
@@ -243,20 +247,11 @@ docker compose -f deploy/custody-gateway/compose.yaml config --quiet
 docker compose -f deploy/custody-gateway/compose.yaml run --rm migrate
 ```
 
-Explicitly activate the policy against the migrated database
-before starting Console and Vault. The policy file is the Vault's: run the
-three commands in the `vault` service, which has its configuration, the policy
-file (and the identity provider's CA, if any) mounted and the egress network
-that reaches the provider; the `console` service has none of them. The
-one-off container uses the same public origin and OIDC settings as the
-runtime and mounts the migration credentials for the policy write. Supply your
-operator label for the ledger and the current database policy revision. The
-first activation expects revision `0`.
-
-Before the first activation there is no active policy, so `check-policy`
-without database access only validates the file and the provider; give it the
-Vault's own database login to also compare the file with the active revision
-(it fails after activation if another file is mounted).
+Keep the active policy on a routine upgrade. If deliberately changing it,
+run `activate-policy` against the migrated database before restarting the
+runtime. The one-off container uses the same public origin and OIDC settings
+as the runtime and mounts the maintenance credentials only for the write.
+Supply your operator label and the revision reported by `policy-status`.
 
 The policy commands read the top-level `public_origin`, `[login]` and
 `[unsafe]` of the Vault's configuration, which is the file that names the policy
@@ -269,13 +264,13 @@ docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps vault \
   policy-status --database-url-file /run/sinete/db-url \
   --database-ca-file /run/sinete/postgres-ca.crt
 
-# Replace 0 with the revision reported by policy-status on an existing policy.
+# Set CURRENT_REVISION to the revision reported by policy-status.
 docker compose -f deploy/custody-gateway/compose.yaml run --rm --no-deps \
   --volume "$SINETE_CUSTODY_STATE/migration:/run/sinete-operator:ro" vault \
   --config /etc/sinete/vault.toml activate-policy \
   --database-url-file /run/sinete-operator/db-url \
   --database-ca-file /run/sinete-operator/postgres-ca.crt \
-  --operator alice-ops --expected-revision 0
+  --operator alice-ops --expected-revision "$CURRENT_REVISION"
 
 # After activation, and before every restart with a changed file: is the
 # mounted file the active revision? Exits non-zero when it is not.
@@ -343,15 +338,12 @@ Set `NGINX_ENTRYPOINT_LOCAL_RESOLVERS=1` and preserve the configured
 
 ## Enable certificate use from the agent
 
-Start with `compose.yaml`, migrate the database, activate the policy, and
-complete the first administrator login. Then add `agent.compose.yaml` to
-the same Compose project. The agent uses the existing public hostname
+Add `agent.compose.yaml` to the Compose project as described in the
+[self-hosted bootstrap guide](../../docs/self-hosted-bootstrap.md). The
+agent uses the existing public hostname
 and TCP 443 with TLS ALPN `sinete-edge`. NGINX forwards that connection
 to Edge for device mTLS. Port 7404 stays on the Compose network, and Vault
 gRPC stays private at `vault:7411`.
-
-Set `SINETE_CUSTODY_PRIMARY_ORG` to the primary ID for the initialized
-Custody organization. [Organization query](../helm/sinete-custody/README.md#enable-certificate-use-from-the-agent)
 
 Place the reviewed `applications.toml` at the root of `SINETE_CUSTODY_STATE`.
 Console, Edge and Vault use the same file and approved application IDs from

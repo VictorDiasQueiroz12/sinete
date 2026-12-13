@@ -145,12 +145,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
 
-  # Activates the policy in oidc.toml for the revision the database holds: run
-  # `lab.sh compose run --rm policy` once after the first start (revision 0), and
-  # again after every change to oidc.toml with SINETE_LOCAL_SSO_POLICY_REVISION
-  # set to the revision `policy-status` prints. The Vault serves no sign-in until
-  # its policy is the active one.
-  policy:
+  # After installation, run with the revision printed by policy-status.
+  policy: &policy_job
     profiles: [maintenance]
     image: ${SINETE_LOCAL_SSO_IMAGE:-sinete:local-sso}
     command:
@@ -180,6 +176,20 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
+
+  # Prepare the new lab with the subject of the sinete-admin user in realm.json.
+  bootstrap:
+    <<: *policy_job
+    command:
+      - --config
+      - /etc/sinete/vault.toml
+      - bootstrap
+      - --disable-tls-for-local-dev
+      - --database-url-file
+      - /run/secrets/migration_db_url
+      - --operator
+      - lab
+      - "--initial-admin-subject=${SINETE_LOCAL_SSO_INITIAL_ADMIN_SUBJECT:-c642e029-208c-4a61-a292-362699bb3265}"
 
   gateway:
     extends:

@@ -1,4 +1,4 @@
-# Apply after compose.yaml to add the optional agent path on public TCP/443.
+# Layer over compose.yaml to add the optional agent path on public TCP/443.
 services:
   gateway:
     depends_on: [console, vault, edge]
@@ -85,7 +85,6 @@ configs:
       listen = "127.0.0.1:7412"
       grpc_listen = "0.0.0.0:7411"
       custody_rpc_only = true
-      organization = "${SINETE_CUSTODY_PRIMARY_ORG:?Set the installed primary organization ID}"
 
       [vault.tls]
       ca_cert = "/run/sinete/grpc/ca.crt"

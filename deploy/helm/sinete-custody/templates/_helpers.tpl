@@ -64,8 +64,8 @@ securityContext:
 {{- end -}}
 
 {{- define "sinete-custody.validate" -}}
-{{- if not (has .Values.stage (list "runtime" "migration" "policy")) -}}
-{{- fail "stage must be runtime, migration or policy" -}}
+{{- if not (has .Values.stage (list "runtime" "migration" "bootstrap" "policy")) -}}
+{{- fail "stage must be runtime, migration, bootstrap or policy" -}}
 {{- end -}}
 {{- $image := required "image.reference is required (use a single-origin Custody build)" .Values.image.reference -}}
 {{- $pg := .Values.postgres -}}
@@ -111,9 +111,6 @@ securityContext:
 {{- $_ := required "agent.packRevision is required" $agent.packRevision -}}
 {{- if not (regexMatch "^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]{1,5})?/[A-Za-z0-9._~/-]*$" (required "agent.portalUrl is required" $agent.portalUrl)) -}}
 {{- fail "agent.portalUrl must be an https URL with a host name and no query" -}}
-{{- end -}}
-{{- if not (regexMatch "^[a-z0-9][a-z0-9._-]{0,62}$" $agent.organization) -}}
-{{- fail "agent.organization must match the installed primary organization ID" -}}
 {{- end -}}
 {{- if not (regexMatch "^([1-9]|10)$" ($agent.approvalQuorum | toString)) -}}
 {{- fail "agent.approvalQuorum must be an integer between 1 and 10" -}}

@@ -180,7 +180,7 @@ impl AccessPage {
             ),
             Self::BootstrapRoleRequired => (
                 "Administrador necessário",
-                "Um administrador autorizado pela organização precisa concluir a configuração inicial pelo SSO.",
+                "O administrador indicado para a configuração inicial precisa entrar pelo SSO com a conta corporativa autorizada.",
                 "Voltar ao login",
                 "/",
             ),

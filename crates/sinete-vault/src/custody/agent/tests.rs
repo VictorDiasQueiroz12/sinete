@@ -148,6 +148,7 @@ async fn fixture(pool: &PgPool) -> Result<Fixture, Box<dyn std::error::Error + S
         db: runtime,
         vault,
         portals: PortalHosts::parse(PACK, None)?,
+        registration: Arc::new(OnceLock::from(registration)),
     };
     Ok(Fixture {
         signer,
@@ -221,6 +222,38 @@ fn sign_request(id: String) -> SignRequest {
         digest: bytes.as_ref().to_vec(),
         ..SignRequest::default()
     }
+}
+
+#[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+async fn an_unbound_or_stale_replica_cannot_use_an_otherwise_authorized_a1(
+    pool: PgPool,
+) -> TestResult {
+    let mut fixture = fixture(&pool).await?;
+    fixture.grant(&pool, "provider_session").await?;
+    let request = sign_request(fixture.selected(1));
+    let ctx = context();
+    let before = sinete_db::custody_ledger::verify(&pool).await?;
+    for registration in [OnceLock::new(), OnceLock::from([0; 32])] {
+        fixture.signer.registration = Arc::new(registration);
+        assert_eq!(
+            fixture.signer.list(&ctx).await.unwrap_err().code(),
+            Code::Unavailable
+        );
+        assert_eq!(
+            fixture
+                .signer
+                .sign(&request, &ctx)
+                .await
+                .unwrap_err()
+                .code(),
+            Code::Unavailable
+        );
+    }
+    assert_eq!(
+        sinete_db::custody_ledger::verify(&pool).await?.seq,
+        before.seq
+    );
+    Ok(())
 }
 
 #[sqlx::test(migrator = "sinete_db::MIGRATOR")]

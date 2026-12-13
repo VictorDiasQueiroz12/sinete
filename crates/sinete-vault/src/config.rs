@@ -201,7 +201,8 @@ pub struct Config {
     pub grpc_listen: SocketAddr,
     /// Serve only paired Custody TLS operations and signed Custody usage grants on gRPC.
     pub custody_rpc_only: bool,
-    /// The organization this vault serves (certificates, policies, admins).
+    /// The workspace organization (certificates, policies, admins). In
+    /// `custody_rpc_only` mode the installed organization comes from Postgres.
     pub organization: String,
     /// The organization's UTC offset in minutes, for `context.local_time`
     /// (Brasília, -180, by default).

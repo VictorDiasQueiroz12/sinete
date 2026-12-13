@@ -78,10 +78,14 @@ async fn serve_intake(
     })
     .await
     .map_err(|_| io::Error::other("unable to load custody configuration"))??;
-    let Storage { db, vault } = storage;
+    let Storage {
+        db,
+        vault,
+        registration,
+    } = storage;
     if !store::ready(&db, &vault, agent_mode).await.unwrap_or(false) {
         return Err(io::Error::other(
-            "custody database schema or permissions are not ready",
+            "custody database schema or permissions are not ready; run sinete database migrate with the owner credential and check the Vault runtime grants",
         ));
     }
     let probe_vault = Arc::clone(&vault);
@@ -101,6 +105,7 @@ async fn serve_intake(
         agent_mode,
         in_flight: Arc::new(Semaphore::new(2)),
         login,
+        registration: Arc::clone(&registration),
         login_permits,
         approval_permits: console_permits,
         agent,
@@ -120,7 +125,7 @@ async fn serve_intake(
         result = serving => result,
         result = health::serve(health_address, db.clone(), probe_vault, agent_mode) => result,
         () = cleanup => Ok(()),
-        () = login_http::prepare(&setup, &db) => Ok(()),
+        () = login_http::prepare(&setup, &db, &registration) => Ok(()),
         () = prune_login(db.clone(), login_enabled) => Ok(()),
     }
 }

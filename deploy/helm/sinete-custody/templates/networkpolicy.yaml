@@ -131,7 +131,7 @@ spec:
         {{- end }}
     {{- end }}
     {{- end }}
-    {{- if has $component (list "policy" "vault") }}
+    {{- if has $component (list "bootstrap" "policy" "vault") }}
     {{- range $.Values.networkPolicy.oidcEgress }}
     - to:
         {{- if .cidrs }}

@@ -25,7 +25,7 @@ pub(in crate::custody) enum Failure {
     Budget(u32),
     /// The computer's own request budget is spent.
     TooManyRequests,
-    /// Storage, the ledger or the signing key could not answer.
+    /// No active Vault registration, or a storage, ledger or signing key failure.
     Unavailable,
 }
 

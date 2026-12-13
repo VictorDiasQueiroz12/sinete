@@ -1,6 +1,6 @@
 //! The state the custody routes share.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::http::HeaderValue;
 use sqlx::PgPool;
@@ -31,6 +31,8 @@ pub(super) struct Custody {
     /// Login, when the operator configured an OIDC policy file. Empty until the
     /// client is built and its registration is the active one.
     pub(super) login: Option<Arc<LoginSlot>>,
+    /// The registration bound by this replica, shared with the gRPC signer.
+    pub(super) registration: Arc<OnceLock<[u8; 32]>>,
     /// Permits for the browser login routes, half the pool: see
     /// [`super::browser_permits`].
     pub(super) login_permits: Arc<Semaphore>,

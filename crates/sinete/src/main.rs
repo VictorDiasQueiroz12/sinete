@@ -45,11 +45,8 @@ async fn main() -> Result<()> {
         }
         Cmd::PolicyStatus(args) => admin::policy_status(&args).await,
         Cmd::CheckPolicy(args) => admin::check_policy(&config.vault, &args).await,
-        Cmd::ActivatePolicy {
-            database,
-            expected_revision,
-            operator,
-        } => admin::activate_policy(&config.vault, &database, expected_revision, &operator).await,
+        Cmd::Bootstrap(args) => admin::bootstrap(&config.vault, &args).await,
+        Cmd::ActivatePolicy(args) => admin::activate_policy(&config.vault, &args).await,
         Cmd::QuorumMember {
             database,
             issuer,
