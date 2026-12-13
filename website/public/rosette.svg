@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 160" fill="none">
+  <defs>
+    <linearGradient id="foil" x1="21" y1="11" x2="132" y2="146" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8f3220" stop-opacity=".42"/>
+      <stop offset=".55" stop-color="#c59b65" stop-opacity=".51"/>
+      <stop offset="1" stop-color="#a65736" stop-opacity=".32"/>
+    </linearGradient>
+    <path id="loop" d="M80 7c30 0 54 35 54 73s-24 73-54 73-54-35-54-73S50 7 80 7Z"/>
+    <g id="quarter">
+      <use href="#loop"/>
+      <use href="#loop" transform="rotate(10 80 80)"/>
+      <use href="#loop" transform="rotate(20 80 80)"/>
+      <use href="#loop" transform="rotate(30 80 80)"/>
+      <use href="#loop" transform="rotate(40 80 80)"/>
+    </g>
+  </defs>
+  <g stroke="url(#foil)" stroke-width=".8">
+    <use href="#quarter"/><use href="#quarter" transform="rotate(45 80 80)"/>
+    <use href="#quarter" transform="rotate(90 80 80)"/><use href="#quarter" transform="rotate(135 80 80)"/>
+    <circle cx="80" cy="80" r="37"/><circle cx="80" cy="80" r="32"/>
+  </g>
+</svg>

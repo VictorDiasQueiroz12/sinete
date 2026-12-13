@@ -125,7 +125,10 @@ proto/             internal gRPC contracts between processes
 packs/             country data packs
 deploy/            compose, Helm, observability
 docs/              architecture, threat model, ADRs
+website/           public product site (separate from the Custody Console)
 ```
+
+See [website/README.md](website/README.md) to build and review the public site.
 
 ## Security
 

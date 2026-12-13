@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 415" fill="none" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="copper" x1="0" y1="170" x2="1440" y2="235" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#a96044" stop-opacity=".7"/>
+      <stop offset=".23" stop-color="#b88064" stop-opacity=".23"/>
+      <stop offset=".46" stop-color="#c2957b" stop-opacity="0"/>
+      <stop offset=".59" stop-color="#c2957b" stop-opacity=".04"/>
+      <stop offset=".84" stop-color="#b88064" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#a96044" stop-opacity=".65"/>
+    </linearGradient>
+    <path id="strand" d="M-185 229C93 118 192 379 426 336S777 102 1006 113s299 129 590 36"/>
+    <g id="ribbon">
+      <use href="#strand"/><use href="#strand" transform="translate(0 4)"/>
+      <use href="#strand" transform="translate(0 8)"/><use href="#strand" transform="translate(0 12)"/>
+      <use href="#strand" transform="translate(0 16)"/><use href="#strand" transform="translate(0 20)"/>
+      <use href="#strand" transform="translate(0 24)"/><use href="#strand" transform="translate(0 28)"/>
+    </g>
+    <g id="engraving">
+      <use href="#ribbon"/><use href="#ribbon" transform="translate(0 32)"/>
+      <use href="#ribbon" transform="translate(0 64)"/><use href="#ribbon" transform="translate(0 96)"/>
+      <use href="#ribbon" transform="translate(0 128)"/><use href="#ribbon" transform="translate(0 160)"/>
+    </g>
+  </defs>
+  <g stroke="url(#copper)" stroke-width=".78">
+    <use href="#engraving" transform="translate(0 36) scale(1 .73)"/>
+    <use href="#engraving" transform="translate(1440 114) scale(-1 .64)" opacity=".62"/>
+  </g>
+</svg>

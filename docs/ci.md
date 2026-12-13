@@ -45,6 +45,7 @@ advisories) and on demand.
 | `pc (linux)` | clippy, tests and docs for `sinete-agent`, `sinete-agent-ui`, the test support crate `sinete-agent-testkit`, `sinete-ksp`, `sinete-pkcs11`, with the iced/GTK/tray system libraries installed |
 | `pc (macos)` | the agent's `pair` command and first-run tests on macOS (the app's system libraries are not needed) |
 | `pc (windows)` | clippy and tests for the PC-side crates on Windows, plus a release build of the KSP and PKCS#11 DLLs |
+| `public website` | builds the [static landing page](../website/README.md), validates its internal links and tests the checks |
 | `ci-ok` | passes only when every job above passed; the one check to require |
 
 Notes:
