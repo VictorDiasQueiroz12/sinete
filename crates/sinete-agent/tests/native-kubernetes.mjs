@@ -11,8 +11,8 @@ const program = { path: 'fixture/kubernetes', sha256: sha('synthetic program').t
 const name = pod => pod.metadata.name;
 const expectedTransport = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'EPIPE']);
 const readyNames = endpoints => endpoints
-  .filter(endpoint => endpoint.conditions.ready && !endpoint.conditions.terminating)
-  .map(endpoint => endpoint.targetRef?.name).sort();
+  .filter(endpoint => endpoint.conditions?.ready && !endpoint.conditions.terminating)
+  .map(endpoint => endpoint.targetRef?.name ?? endpoint.pod).sort();
 
 function evidence(event) {
   const line = JSON.stringify(event);
@@ -36,7 +36,7 @@ async function experiment(cluster, scenario, component, work) {
         terminating: Boolean(pod.metadata.deletionTimestamp),
         restarts: pod.status?.containerStatuses?.reduce((count, entry) => count + entry.restartCount, 0) ?? 0,
       })).sort((a, b) => a.name.localeCompare(b.name)),
-      endpoints: endpoints.map(endpoint => ({ pod: endpoint.targetRef?.name, ...endpoint.conditions }))
+      endpoints: endpoints.map(endpoint => ({ pod: endpoint.targetRef?.name, conditions: endpoint.conditions }))
         .sort((a, b) => a.pod.localeCompare(b.pod)),
     };
     const key = JSON.stringify(row);
@@ -133,6 +133,10 @@ export async function qualifyKube(lab) {
       matching_receipts: receipts.length,
       committed_without_ack: requests.filter(result => result.status !== 200 && ledger.has(result.digest)).length,
     });
+    for (const { status } of requests) {
+      check([200, 502, 503, 504].includes(status) || expectedTransport.has(status),
+        `native failure was an upstream or transport error, not a policy or proof refusal (${status})`);
+    }
   };
   const mustSign = async (port, journal, connection) => {
     const result = await signed(port, journal.at, journal.emit, connection);
@@ -155,7 +159,7 @@ export async function qualifyKube(lab) {
     await cluster.deletePod(coldOld);
     const cold = await waitFor('untouched second gateway', async () =>
       (await cluster.getReady('gateway')).find(pod => !oldGateways.includes(name(pod))));
-    const fresh = await cluster.forward(name(cold), 8443);
+    let fresh = await cluster.forward(name(cold), 8443);
     try {
       await experiment(cluster, scenario, 'vault', async journal => {
         const { emit, at, observe, snapshots } = journal;
@@ -163,6 +167,7 @@ export async function qualifyKube(lab) {
         const before = await cluster.upstreamConnections(warmGateway);
         const coldConnections = await cluster.upstreamConnections(name(cold));
         same(coldConnections.length, 0, 'the cold gateway has not opened a Vault connection');
+        const faultStart = at();
         emit('mark', { name: 'fault-start', warm_upstream_established: before.length, cold_upstream_established: 0,
           target: name(target) });
         const stop = sampler(() => signed(warmPort, at, emit, 'warm-gateway'));
@@ -171,8 +176,8 @@ export async function qualifyKube(lab) {
         let isolatedAttempt;
         let removedAt;
         let after;
-        let addedAt;
         let survivorReceipt;
+        let warmAfterWithdrawal;
         try {
           if (scenario === 'vault-pod-kill') await cluster.deletePod(name(target), '--grace-period=0', '--force');
           else await cluster.cutDatabase(scenario === 'vault-readiness-only' ? target.status.podIP : undefined);
@@ -194,29 +199,42 @@ export async function qualifyKube(lab) {
                 && unready.status.containerStatuses?.every(container => container.restartCount === 0),
               'the readiness fault removed a live Pod without restarting it');
             }
-            // The healthy Pod must still serve and audit with the other
-            // endpoint withdrawn. This call uses a new deliberate proof.
-            survivorReceipt = await mustSign(warmPort, journal, 'warm-gateway-after-withdrawal');
+            warmAfterWithdrawal = await signed(warmPort, at, emit, 'warm-gateway-after-withdrawal');
+            if (warmAfterWithdrawal.status !== 200) {
+              // Endpoint removal doesn't invalidate an existing TCP session.
+              // Let an untouched gateway sample the surviving endpoint, while
+              // the warm sampler continues to record the established path.
+              fresh.stop();
+              await cluster.deletePod(name(cold));
+              const clean = await waitFor('replacement cold gateway', async () =>
+                (await cluster.getReady('gateway')).find(pod => name(pod) !== warmGateway && name(pod) !== name(cold)));
+              fresh = await cluster.forward(name(clean), 8443);
+              survivorReceipt = await mustSign(fresh.port, journal, 'cold-gateway-after-withdrawal');
+            }
           } else {
             isolatedAttempt = await signed(warmPort, at, emit, 'warm-gateway-with-no-endpoints');
             check(isolatedAttempt.status !== 200, 'there is no successful sign while all database connections are blocked');
           }
         } finally {
-          during = await stop();
-          if (scenario !== 'vault-pod-kill') {
-            await cluster.restoreDatabase();
-            emit('mark', { name: 'database-restored' });
+          try {
+            during = await stop();
+          } finally {
+            if (scenario !== 'vault-pod-kill') {
+              await cluster.restoreDatabase();
+              emit('mark', { name: 'database-restored' });
+            }
           }
         }
         await getHealthyVaults();
-        addedAt = at();
+        const addedAt = at();
         await list('existing device after endpoint recovery');
         const recovered = await mustSign(warmPort, journal, 'warm-gateway-after-recovery');
-        const requests = [warmed, ...during, coldAttempt, isolatedAttempt, survivorReceipt, recovered].filter(Boolean);
+        const requests = [warmed, ...during, coldAttempt, isolatedAttempt, warmAfterWithdrawal, survivorReceipt, recovered].filter(Boolean);
         const duringFault = [...during, coldAttempt].filter(Boolean);
-        const failures = duringFault.filter(sample => sample.status !== 200);
+        const failures = duringFault.filter(sample => sample.status !== 200).sort((a, b) => a.ended_ms - b.ended_ms);
         emit('summary', {
           endpoint_withdrawal_observed_ms: removedAt, two_endpoints_observed_ms: addedAt,
+          fault_to_endpoint_withdrawal_ms: removedAt - faultStart,
           first_non_success_ms: failures[0]?.ended_ms ?? null, last_non_success_ms: failures.at(-1)?.ended_ms ?? null,
           transitions: snapshots.length, cold_gateway_first_status: coldAttempt.status,
           warm_socket_count_before: before.length,

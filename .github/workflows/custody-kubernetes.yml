@@ -7,12 +7,15 @@ on:
       - '.github/workflows/custody-kubernetes.yml'
       - 'crates/sinete-agent/tests/*smoke.mjs'
       - 'crates/sinete-agent/tests/*kube*.mjs'
+      - 'crates/sinete-agent/tests/native-replicas.mjs'
       - 'crates/sinete-agent/tests/oidc-fixture.mjs'
+      - 'crates/sinete/**'
       - 'crates/sinete-vault/**'
       - 'crates/sinete-site/**'
       - 'crates/sinete-db/**'
       - 'deploy/custody-gateway/**'
       - 'deploy/helm/sinete-custody/**'
+      - 'Cargo.lock'
       - 'Dockerfile'
 
 permissions:

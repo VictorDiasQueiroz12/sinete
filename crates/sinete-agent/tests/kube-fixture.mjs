@@ -44,7 +44,7 @@ export function createKubeLab({ context, namespace, image, repository, scratch, 
   const meta = name => ({ name, namespace });
   const pods = kind => json('get', 'pods', '-l', `${instance}=lab,${component}=${kind}`).then(result => result.items);
   const endpoints = kind => json('get', 'endpointslice', '-l', `kubernetes.io/service-name=${service(kind)}`)
-    .then(result => result.items.flatMap(slice => slice.endpoints));
+    .then(result => result.items.flatMap(slice => slice.endpoints ?? []));
   const rollStatus = kind => asyncRun('rollout', 'status', 'deployment/' + service(kind), '--timeout=120s');
   const deletePod = (name, ...args) => asyncRun('delete', 'pod', name, '--wait=false', ...args);
   const sql = statement => run(['exec', '-i', 'postgres', '--', 'psql', '-XqAtw', '-v', 'ON_ERROR_STOP=1', '-U', 'sinete', '-d', 'sinete'],
@@ -177,6 +177,7 @@ export function createKubeLab({ context, namespace, image, repository, scratch, 
       s.on('connect', () => process.exit(2));
       s.on('error', () => process.exit(3));
       setTimeout(() => s.destroy(), 1500);`, postgresIp);
+    console.log('PASS the CNI blocked an unauthorized fixture Pod from reaching PostgreSQL');
     writeFileSync(values, JSON.stringify({
       image: { reference: image, pullPolicy: 'Never' },
       publicHost: new URL(origin).hostname, vault: { kekId },
