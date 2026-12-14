@@ -31,6 +31,8 @@ The Console holds no login state, so `console.replicas` is a value; it
 defaults to 1 and a single replica is updated by recreating the Pod, which
 briefly interrupts the pages. The Vault runs two replicas by default: its login
 state is shared through the database and a key derived from the wrapping key.
+See the [native replica qualification](../../../docs/native-replica-qualification.md)
+for the failure, signing baseline and upgrade exercise and its limits.
 
 ## Prepare the cluster and database
 

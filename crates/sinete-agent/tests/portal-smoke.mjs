@@ -50,6 +50,8 @@
 // Nothing secret is kept in the repository: the CA, every key, the A1 password,
 // the wrapping key and the passkeys are generated for each run, and the failure
 // output redacts anything that looks like a token or a cookie.
+// The optional --replicas lane only uses the native HTTP protocol and keeps
+// verified PostgreSQL TLS. See docs/native-replica-qualification.md.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
@@ -64,10 +66,17 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { startService, qualifyNativeReplicas } from './native-replicas.mjs';
 
-const [binArg, agentArg] = process.argv.slice(2);
-if (!binArg || !agentArg || !process.env.DATABASE_URL) {
-  throw new Error('Usage: DATABASE_URL=<disposable Postgres> node portal-smoke.mjs <sinete> <sinete-agent>');
+const args = process.argv.slice(2);
+const replicaMode = args[0] === '--replicas';
+if (replicaMode) args.shift();
+const [binArg, secondArg] = args;
+const pgCa = process.env.SINETE_SMOKE_DATABASE_CA;
+const localNginx = process.env.SINETE_SMOKE_NGINX;
+if (!binArg || args.length > 2 || (!replicaMode && !secondArg) || !process.env.DATABASE_URL || (replicaMode && !pgCa)) {
+  throw new Error('Usage: DATABASE_URL=<disposable Postgres> node portal-smoke.mjs <sinete> <sinete-agent>\n'
+    + '   or: DATABASE_URL=... SINETE_SMOKE_DATABASE_CA=... node portal-smoke.mjs --replicas <sinete> [previous sinete]');
 }
 const managerUrl = URL.canParse(process.env.DATABASE_URL) ? new URL(process.env.DATABASE_URL) : null;
 if (!managerUrl || !['postgres:', 'postgresql:'].includes(managerUrl.protocol) ||
@@ -77,7 +86,8 @@ if (!managerUrl || !['postgres:', 'postgresql:'].includes(managerUrl.protocol) |
 }
 managerUrl.hostname = '127.0.0.1';
 const bin = resolve(binArg);
-const agent = resolve(agentArg);
+const previous = replicaMode && secondArg ? resolve(secondArg) : null;
+const agent = replicaMode ? null : resolve(secondArg);
 const repository = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const gatewayFiles = join(repository, 'deploy', 'custody-gateway');
 const scratch = mkdtempSync(join(tmpdir(), 'sinete-smoke-'));
@@ -88,7 +98,9 @@ const database = 'a3_smoke_' + suffix;
 const databaseUrl = new URL(managerUrl);
 databaseUrl.pathname = '/' + database;
 const pgEnv = {
-  PATH: process.env.PATH, PGCONNECT_TIMEOUT: '3', PGSSLMODE: 'disable',
+  PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
+  PGCONNECT_TIMEOUT: '3', PGSSLMODE: pgCa ? 'verify-full' : 'disable',
+  ...(pgCa ? { PGSSLROOTCERT: resolve(pgCa) } : {}),
   PGPASSFILE: join(scratch, 'missing-pgpass'), PGAPPNAME: 'sinete-smoke',
 };
 
@@ -113,6 +125,7 @@ let assertions = 0;
 // Anything that looks like a token, a cookie or a digest never reaches a log.
 function redact(text) {
   return String(text)
+    .replace(/(postgres(?:ql)?:\/\/)[^@\s]+@/g, '$1[redacted]@')
     .replace(/sat\.[A-Za-z0-9_-]+/g, 'sat.[redacted]')
     .replace(/__Host-[A-Za-z-]+=[^;\s]+/g, '__Host-[redacted]')
     .replace(/[A-Za-z0-9_-]{40,}/g, '[redacted]');
@@ -133,12 +146,16 @@ function status(response, expected, label) {
 function run(file, args, options = {}) {
   return execFileSync(file, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 30000, ...options });
 }
-function sql(statement, target = databaseUrl) {
+function psqlOptions(target = databaseUrl) {
   const url = new URL(target);
   const password = decodeURIComponent(url.password);
   url.password = '';
-  return run(psql, ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', url.href, '-f', '-'], {
-    env: { ...pgEnv, PGPASSWORD: password }, stdio: ['pipe', 'pipe', 'pipe'], input: statement + ';\n',
+  return { args: ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-d', url.href, '-f', '-'], env: { ...pgEnv, PGPASSWORD: password } };
+}
+function sql(statement, target = databaseUrl) {
+  const { args, env } = psqlOptions(target);
+  return run(psql, args, {
+    env, stdio: ['pipe', 'pipe', 'pipe'], input: statement + ';\n',
   }).trim();
 }
 function shellFile(name, contents) {
@@ -176,9 +193,13 @@ function pinLocal(_host, options, receive) {
 }
 async function stop(child) {
   if (child && child.exitCode === null && child.signalCode === null) {
+    const exited = once(child, 'exit');
     child.kill('SIGTERM');
-    await Promise.race([once(child, 'exit'), sleep(2500)]);
-    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await Promise.race([exited, sleep(2500, undefined, { ref: false })]);
+    if (child.exitCode === null && child.signalCode === null) {
+      child.kill('SIGKILL');
+      await exited;
+    }
   }
 }
 // One HTTPS request with every name pinned to loopback: the way a browser at
@@ -269,7 +290,7 @@ class Browser {
   // does and returns the answer of the callback. `stepUp` says the provider is
   // asked for fresh MFA: the first sign-in of an installation and every
   // confirmation do.
-  async authenticate(identity, { reauth = false, stepUp = false } = {}) {
+  async beginAuthentication(identity, { reauth = false, stepUp = false } = {}) {
     const start = await this.send(reauth ? '/auth/oidc/reauth' : '/auth/oidc/login', { method: 'POST' });
     status(start, 200, 'the Vault starts the OIDC flow behind the gateway');
     const encoded = start.body.match(/<a class="primary-action" href="([^"]+)"/)?.[1];
@@ -291,7 +312,10 @@ class Browser {
     check(callback.origin === origin, 'the provider returns to the public origin');
     // A cross-site top-level GET: the Lax sign-in cookie travels, the Strict
     // session cookie stays in the jar.
-    return this.send(callback.pathname + callback.search, { sameSite: false, headers: { 'Sec-Fetch-Site': 'cross-site' } });
+    return () => this.send(callback.pathname + callback.search, { sameSite: false, headers: { 'Sec-Fetch-Site': 'cross-site' } });
+  }
+  async authenticate(identity, options) {
+    return (await this.beginAuthentication(identity, options))();
   }
   async status() {
     const result = await this.send('/auth/session-status', { accept: 'application/json' });
@@ -371,6 +395,7 @@ const identities = new Map([
   ['member-disabled', { sub: 'disabled-member', roles: ['workspace-access'], mfa: false }],
   ['member-logout', { sub: 'logout-member', roles: ['workspace-access'], mfa: false }],
   ['admin-unadmitted', { sub: 'unadmitted-admin', roles: ['workspace-admin'], mfa: true }],
+  ...Array.from({ length: 3 }, (_, i) => ['load-' + i, { sub: 'load-' + i, roles: ['workspace-access'], mfa: false }]),
 ]);
 const idp = createServer({ cert: pem('idp'), key: key('idp') }, (req, res) => {
   function endJson(code, body) {
@@ -452,14 +477,16 @@ const edgeHealth = await reservePort();
 let relay;
 let created = false;
 let gatewayStarted = false;
+const services = [];
 let phase = 'initialization';
 let portalServer;
 let hits = 0;
 const scriptLog = [];
-const dbArgs = ['--database-url-file', shellFile('owner.url', databaseUrl + '\n'), '--disable-tls-for-local-dev'];
-const environment = { PATH: process.env.PATH, RUST_LOG: 'warn' };
+const dbTlsArgs = pgCa ? ['--database-ca-file', resolve(pgCa)] : ['--disable-tls-for-local-dev'];
+const dbArgs = ['--database-url-file', shellFile('owner.url', databaseUrl + '\n'), ...dbTlsArgs];
+const environment = { PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH, RUST_LOG: 'warn' };
 
-function loginRole(type) {
+function loginRole(type, port) {
   const name = database + '_' + type;
   const url = new URL(databaseUrl);
   url.username = name;
@@ -467,10 +494,19 @@ function loginRole(type) {
   sql('CREATE ROLE ' + name + ' LOGIN PASSWORD ' + quote(url.password) + ' IN ROLE sinete_' + type, managerUrl);
   roles.add(name);
   sql('GRANT CONNECT ON DATABASE ' + database + ' TO ' + name);
+  if (port) url.port = port;
   return shellFile(type + '.url', url.href + '\n');
 }
-async function cmd(config, ...args) {
-  return promisify(execFile)(bin, ['--config', config, ...args], { env: environment, timeout: 60000 }).then(output => output.stdout);
+async function invoke(binary, config, ...args) {
+  try {
+    const output = await promisify(execFile)(binary, ['--config', config, ...args], { env: environment, timeout: 60000 });
+    return output.stdout;
+  } catch (error) {
+    throw new Error(`Sinete ${args[0]} failed: ${error.stderr?.trim() || error.code}`);
+  }
+}
+function cmd(config, ...args) {
+  return invoke(bin, config, ...args);
 }
 function child(binary, args, label) {
   const instance = spawn(binary, args, { env: environment, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -497,16 +533,19 @@ async function poll(condition, maxMs = 20000) {
   }
   throw new Error('fixture deadline exceeded');
 }
-function probe(target) {
+function probeStatus(target, path) {
   return new Promise((resolveProbe, reject) => {
-    const req = httpRequest({ host: '127.0.0.1', port: target, path: '/livez', timeout: 500 }, res => {
+    const req = httpRequest({ host: '127.0.0.1', port: target, path, timeout: 4500 }, res => {
       res.resume();
-      res.once('end', () => resolveProbe(res.statusCode === 200));
+      res.once('end', () => resolveProbe(res.statusCode));
     });
     req.on('error', reject);
-    req.on('timeout', () => req.destroy());
+    req.on('timeout', () => req.destroy(new Error('health deadline exceeded')));
     req.end();
   });
+}
+async function probe(target) {
+  return (await probeStatus(target, '/livez')) === 200;
 }
 const pack = shellFile('pack.toml', `
 id = "fixture"
@@ -546,14 +585,14 @@ policy_file = "${oidcPolicy}"
 ca_file = "${certificate('ca.pem')}"
 ` : ''}
 [unsafe]
-database_tls_disabled = true
+${pgCa ? '' : 'database_tls_disabled = true'}
 ${login ? 'private_idp_addresses = true' : ''}
 `;
 }
 // The Vault: the custody listener behind the gateway (login, passkeys,
 // pairing, A1 upload) and, from the second phase, gRPC for the Edge and the
 // Console's rule publication.
-function vaultConfig(file, { combined = false, vaultUrl }) {
+function vaultConfig(file, { combined = false, vaultUrl, custody = custodyPort, health = vaultHealth }) {
   const grpc = combined ? `
 [vault]
 listen = "127.0.0.1:${vaultListen}"
@@ -561,6 +600,7 @@ grpc_listen = "127.0.0.1:${grpcPort}"
 custody_rpc_only = true
 [vault.database]
 url_file = "${vaultUrl}"
+${pgCa ? `ca_cert = ${JSON.stringify(resolve(pgCa))}` : ''}
 [vault.tls]
 ca_cert = "${certificate('ca.pem')}"
 cert = "${certificate('vault-rpc.pem')}"
@@ -570,9 +610,10 @@ required = 2
 ` : '';
   return shellFile(file, topLevel({ login: true }) + grpc + `
 [vault.custody]
-listen = "127.0.0.1:${custodyPort}"
-health_listen = "127.0.0.1:${vaultHealth}"
+listen = "127.0.0.1:${custody}"
+health_listen = "127.0.0.1:${health}"
 database_url_file = "${vaultUrl}"
+${pgCa ? `database_ca_cert = ${JSON.stringify(resolve(pgCa))}` : ''}
 kek_path = "${kekFile}"
 kek_id = "${kekId}"
 cert_path = "${certificate('vault-custody.pem')}"
@@ -590,7 +631,7 @@ device_ca_key = "${certificate('device-ca.key')}"
 }
 // The Console holds no login code and no policy file: it asks the Vault who
 // the person is, over mutual TLS (`[console.custody_gateway]`).
-function consoleConfig(file, consoleUrl, { approvals }) {
+function consoleConfig(file, consoleUrl, { approvals, custody = custodyPort }) {
   return shellFile(file, topLevel({ login: false }) + `
 [console]
 listen = "127.0.0.1:${consolePort}"
@@ -602,13 +643,14 @@ approval_vault_endpoint = "https://127.0.0.1:${grpcPort}"` : ''}
 cert_path = "${certificate('console-server.pem')}"
 key_path = "${certificate('console-server.key')}"
 [console.custody_gateway]
-delete_url = "https://127.0.0.1:${custodyPort}/a1/delete"
-session_url = "https://127.0.0.1:${custodyPort}/internal/login/session"
+delete_url = "https://127.0.0.1:${custody}/a1/delete"
+session_url = "https://127.0.0.1:${custody}/internal/login/session"
 ca_path = "${certificate('ca.pem')}"
 cert_path = "${certificate('console-client.pem')}"
 key_path = "${certificate('console-client.key')}"
 [database]
 console_url_file = "${consoleUrl}"
+${pgCa ? `ca_file = ${JSON.stringify(resolve(pgCa))}` : ''}
 ${approvals ? `[console_services]
 ca_file = "${certificate('ca.pem')}"
 certificate_file = "${certificate('console-rpc.pem')}"
@@ -649,15 +691,36 @@ function gatewayImage() {
   check(image, 'the gateway image is named in gateway.compose.yaml');
   return image;
 }
-function startGateway() {
+function startGateway(custody = custodyPort) {
   const variables = {
     PUBLIC_HOST: publicHost, PUBLIC_AUTHORITY: publicHost + ':' + gatewayPort,
     CONSOLE_UPSTREAM: '127.0.0.1:' + consolePort, CONSOLE_TLS_NAME: 'console',
-    VAULT_UPSTREAM: '127.0.0.1:' + custodyPort, VAULT_TLS_NAME: 'vault',
-    EDGE_UPSTREAM: '127.0.0.1:' + proxyPort,
+    VAULT_UPSTREAM: '127.0.0.1:' + custody, VAULT_TLS_NAME: 'vault',
+    EDGE_UPSTREAM: '127.0.0.1:' + (replicaMode ? 1 : proxyPort),
     NGINX_ENTRYPOINT_LOCAL_RESOLVERS: '1',
     NGINX_ENVSUBST_FILTER: '^(PUBLIC_HOST|PUBLIC_AUTHORITY|CONSOLE_UPSTREAM|CONSOLE_TLS_NAME|VAULT_UPSTREAM|VAULT_TLS_NAME|EDGE_UPSTREAM|NGINX_LOCAL_RESOLVERS)$',
   };
+  if (localNginx) {
+    // Only filesystem locations and the resolver differ from the container.
+    const conf = name => readFileSync(join(gatewayFiles, name), 'utf8');
+    const render = text => text.replace(/\$\{([A-Z_]+)\}/g, (_, key) => {
+      if (key === 'NGINX_LOCAL_RESOLVERS') return '127.0.0.1';
+      assert.ok(key in variables, 'unbound gateway template variable: ' + key);
+      return variables[key];
+    }).replaceAll('/etc/nginx/tls/', gatewayDirectory + '/');
+    const http = shellFile('default.conf', render(conf('default.conf.template')));
+    const stream = shellFile('agent-routing.conf', render(conf('agent-routing.conf.template')));
+    const module = process.env.SINETE_SMOKE_NGINX_STREAM_MODULE;
+    const config = shellFile('nginx.conf',
+      (module ? `load_module "${resolve(module)}";\n` : '') + conf('nginx.conf')
+        .replaceAll('/tmp/', scratch + '/')
+        .replaceAll('/etc/nginx/conf.d/default.conf', http)
+        .replaceAll('/etc/nginx/conf.d/agent-routing.conf', stream));
+    const flags = ['-p', scratch, '-c', config, '-e', join(scratch, 'nginx-error.log'), '-g', 'daemon off;'];
+    run(localNginx, [...flags, '-t'], { env: environment });
+    child(localNginx, flags, 'gateway');
+    return;
+  }
   const flags = ['run', '--detach', '--name', gatewayName, '--network', 'host', '--user', '101:101', '--read-only',
     '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
     '--tmpfs', '/etc/nginx/conf.d:uid=101,gid=101,mode=0750,size=1m', '--tmpfs', '/tmp:uid=101,gid=101,mode=0750,size=8m'];
@@ -827,7 +890,7 @@ async function revokeDevice(member, device) {
     'no session of the computer remains active');
 }
 async function agentExit(process, label, maxMs = 120000) {
-  const timeout = sleep(maxMs).then(() => { throw new Error('Agent did not end: ' + label); });
+  const timeout = sleep(maxMs, undefined, { ref: false }).then(() => { throw new Error('Agent did not end: ' + label); });
   const exit = process.instance.exitCode ?? (await Promise.race([once(process.instance, 'exit'), timeout]))[0];
   const match = process.stderr().match(/agent service stopped error=([^\r\n]+)/);
   if (match) scriptLog.push(label + ' failed: ' + match[1]);
@@ -951,7 +1014,7 @@ function machinePost(path, body) {
   });
 }
 
-async function pairNativeClient(member) {
+async function pairNativeClient(member, beforeRedeem = () => {}) {
   const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
   const publicDer = publicKey.export({ type: 'spki', format: 'der' });
   const device = base32(hash(publicDer).subarray(0, 16));
@@ -964,6 +1027,7 @@ async function pairNativeClient(member) {
   const { pair_id, user_code, verification_uri } = JSON.parse(started.body);
   same(verification_uri, origin + '/devices', 'the native client receives the same pairing page');
   await approvePairing(member, user_code, device, 'native client');
+  beforeRedeem();
   const issued = await machinePost('/agent/pair/token', { pair_id, verifier });
   status(issued, 200, 'the native client redeems the approved pairing through the gateway');
   const { token } = JSON.parse(issued.body);
@@ -1110,7 +1174,112 @@ function stopIfInterrupted() {
 process.on('SIGINT', stopIfInterrupted);
 process.on('SIGTERM', stopIfInterrupted);
 
-try {
+async function replicaJourney() {
+  phase = 'provision native replica topology';
+  const start = async () => {
+    const service = await startService();
+    services.push(service);
+    return service;
+  };
+  const vaultService = await start();
+  const dbServices = await Promise.all([start(), start(), start()]);
+  const pgPort = Number(managerUrl.port || 5432);
+  for (const service of dbServices) service.route(pgPort);
+  const initial = previous ?? bin;
+  const migration = shellFile('migration.toml', '');
+  await invoke(initial, migration, 'database', 'migrate', ...dbArgs);
+  const consoleUrl = loginRole('console', dbServices[2].port);
+  const firstUrl = loginRole('vault', dbServices[0].port);
+  const otherUrl = new URL(readFileSync(firstUrl, 'utf8').trim());
+  otherUrl.port = dbServices[1].port;
+  const bPort = await reservePort();
+  const bHealth = await reservePort();
+  const aConfig = vaultConfig('vault-a.toml', { vaultUrl: firstUrl });
+  const bConfig = vaultConfig('vault-b.toml', {
+    vaultUrl: shellFile('vault-b.url', otherUrl.href + '\n'), custody: bPort, health: bHealth,
+  });
+  const config = consoleConfig('console.toml', consoleUrl, { approvals: false, custody: vaultService.port });
+  const bootstrap = previous ? ['activate-policy', '--expected-revision', '0'] : ['bootstrap', '--initial-admin-subject', 'admin'];
+  await invoke(initial, aConfig, ...bootstrap, ...dbArgs, '--operator', operator);
+  const replicas = [
+    { config: aConfig, port: custodyPort, health: vaultHealth, label: 'vault-a' },
+    { config: bConfig, port: bPort, health: bHealth, label: 'vault-b' },
+  ];
+  const startVault = async (index, binary = bin) => {
+    const { config, health, label } = replicas[index];
+    child(binary, ['--config', config, 'vault'], label);
+    await ready(health);
+  };
+  const stopVault = index => stop(children.get(replicas[index].label));
+  const route = (...indexes) => {
+    // NGINX can hold an idle upstream connection. Force a fresh selection
+    // when the fixture pins a request or changes the endpoint set.
+    vaultService.disconnect();
+    vaultService.route(...indexes.map(index => replicas[index].port));
+  };
+  const ready = (health, expected = 200) => poll(async () => (await probeStatus(health, '/readyz')) === expected);
+  await startVault(0, initial);
+  await startVault(1, initial);
+  route(0);
+  const direct = new URL('https://127.0.0.1:' + consolePort + '/readyz');
+  const consoleReady = (expected = 200) => poll(async () =>
+    (await fetchLocal(direct, material.ca, { servername: 'console' })).code === expected, 60000);
+  const startConsole = binary => child(binary, ['--config', config, 'console'], 'console');
+  startConsole(initial);
+  await consoleReady();
+  startGateway(vaultService.port);
+  const admin = new Browser();
+  const member = new Browser();
+  await poll(async () => (await member.send('/login')).code === 200, 60000);
+
+  phase = 'cross-replica login and native pairing';
+  const begin = await admin.beginAuthentication('admin-mfa', { stepUp: true });
+  route(1);
+  status(await begin(), 200, 'SSO starts on Vault A and finishes on Vault B');
+  check(admin.cookies.has(sessionCookie), 'the cross-replica callback issued the session');
+  await invoke(initial, aConfig, 'quorum-member', ...dbArgs, '--issuer', issuer.href, '--subject', 'admin', '--operator', operator);
+  const a1 = await importA1(admin, 'admin-mfa', 'create', 'a1');
+  const usagePath = '/certificates/' + a1.id + '/usage';
+  const publish = (operation, fields) => admin.send(usagePath, {
+    method: 'POST', accept: 'application/json', json: { operation, ...fields },
+  });
+  status(await publish('set_native_use', { enabled: 'on', base_revision: '0' }), 204, 'the admin enables native use');
+  status(await publish('grant_native', { certificate_id: a1.id, user_id: 'organization', confirmation: 'provider_session' }), 204,
+    'the admin grants native use of the synthetic certificate');
+  const clients = [];
+  for (const [identity, browser] of [['member-basic', member], ...Array.from({ length: 3 }, (_, i) => ['load-' + i, new Browser()])]) {
+    route(0);
+    const callback = await browser.beginAuthentication(identity);
+    route(1);
+    status(await callback(), 200, 'member SSO crosses Vault replicas');
+    const client = await pairNativeClient(browser, () => route(0));
+    await releaseDevice(admin, 'admin-mfa', client.device, 'cross-replica device release');
+    const selected = await nativeCertificates(client, true, 1, 'cross-replica native list');
+    clients.push({ client, selected });
+  }
+  out('PASS two Vault processes: SSO A -> B, pair start and approval B -> redemption A, native list after release');
+
+  const browserProbe = () => member.send('/auth/session-status', { accept: 'application/json' });
+  const ledgerVerify = () => cmd(aConfig, 'ledger', 'verify', '--database-url-file', consoleUrl, ...dbTlsArgs);
+  await qualifyNativeReplicas({
+    phase: name => { phase = name; }, out, status, same, check, poll, sql, psqlOptions, clients,
+    route, startVault, stopVault, dbServices, pgPort, replicas, ready, browserProbe, nativeCertificates,
+    live: index => probeStatus(replicas[index].health, '/livez'),
+    startConsole, stopConsole: () => stop(children.get('console')), consoleReady, ledgerVerify,
+    ledgerEvents: () => ledgerEvents(nativeUseKind).filter(event => event.kind === nativeUseKind),
+    nativeSign: ({ client, selected }, digest, program) => machinePost(nativeSignPath,
+      nativeSignBody(client, selected.id, 'rsa-pss-sha256', digest, program)),
+    upgrade: previous && {
+      migrate: () => cmd(migration, 'database', 'migrate', ...dbArgs),
+      binary: bin,
+      beginLogin: () => new Browser().beginAuthentication('member-basic'),
+    },
+    counts: () => replicas.map(replica => vaultService.connections(replica.port)),
+  });
+  out('replica smoke: ' + assertions + ' assertions passed');
+}
+
+async function smoke() {
   phase = 'preconditions';
   for (const name of [publicHost, idpHost]) {
     const found = await dnsLookup(name, { all: true }).catch(() => []);
@@ -1125,6 +1294,7 @@ try {
   same(sql("SELECT current_database() WHERE current_user='sinete'", managerUrl), 'sinete', 'the server is the disposable fixture');
   sql('CREATE DATABASE ' + database, managerUrl);
   created = true;
+  if (replicaMode) return replicaJourney();
   await cmd(shellFile('migration.toml', ''), 'database', 'migrate', ...dbArgs);
   const consoleUrl = loginRole('console');
   const vaultUrl = loginRole('vault');
@@ -1351,12 +1521,16 @@ try {
   await nativeThroughGateway({ admin, adminIdentity, member, memberId, org, a1, usagePath: rule });
 
   phase = 'ledger verification';
-  await cmd(firstVault, 'ledger', 'verify', '--database-url-file', consoleUrl, '--disable-tls-for-local-dev');
+  await cmd(firstVault, 'ledger', 'verify', '--database-url-file', consoleUrl, ...dbTlsArgs);
   same(ledgerEvents('console.device.released').filter(event => event.attributes.action === 'console.device.released').length, 4, 'the ledger holds one release event for each released computer');
   same(ledgerEvents('sinete.certificate.used').filter(event => event.kind === 'sinete.certificate.used').length, 0,
     'the desktop pairing smoke recorded no Edge certificate use');
   out('PASS the audit chain verifies after four device releases and native signing');
   out('smoke: ' + assertions + ' assertions passed');
+}
+
+try {
+  await smoke();
 } catch (error) {
   const message = error instanceof assert.AssertionError ? error.message.split('\n')[0]
     : [error.code, error.message.split('\n')[0]].filter(Boolean).join(' ');
@@ -1374,6 +1548,7 @@ try {
   if (gatewayStarted) {
     try { run('docker', ['rm', '--force', gatewayName], { timeout: 60000 }); } catch { /* nothing left to remove */ }
   }
+  for (const service of services) service.close();
   if (relay) relay.close();
   if (portalServer) await new Promise(done => portalServer.close(done));
   await new Promise(done => idp.close(done));
