@@ -18,11 +18,16 @@ on:
       - 'Cargo.lock'
       - 'Dockerfile'
 
-permissions:
-  contents: read
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   custody-kubernetes:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:

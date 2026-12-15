@@ -75,6 +75,22 @@ Notes:
   libvulkan-dev libfontconfig1-dev libgtk-3-dev libxdo-dev
   libayatana-appindicator3-dev`.
 
+### `custody-kubernetes.yml`: Custody deployment qualification
+
+Runs on pull requests that touch the Custody deployment, its qualification
+harness, or selected server build inputs, and on demand. It is not a required
+check.
+
+The `custody-kubernetes` job builds the runtime image from the checkout and
+installs the Custody Helm chart on a disposable kind cluster with Calico
+enforcing NetworkPolicy. It tests Vault endpoint convergence and signing
+receipts during faults, then browser session continuity and device pairing
+during Console rollouts. It uploads `custody-kubernetes.jsonl` as the
+`custody-kubernetes-evidence` artifact when the harness produces evidence,
+including on failure. See the
+[qualification guide](custody-kubernetes-qualification.md) for the scenarios
+and local reproduction steps.
+
 ### `image.yml`: runtime container image
 
 Runs on pull requests that touch what goes into the image (build and scan
