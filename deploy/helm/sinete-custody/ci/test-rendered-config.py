@@ -134,7 +134,7 @@ def projected_sources(pod):
     }
 
 
-def check_login_wiring(data, max_connections, optional, oidc, private=False, replicas=1):
+def check_login_wiring(data, max_connections, optional, oidc, private=False, replicas=1, drain=False):
     """The Vault carries the login inputs, the Console carries none, and the source is wired.
 
     `optional` is "with" when the CA and client-secret Secrets are set, "without" when not.
@@ -170,6 +170,9 @@ def check_login_wiring(data, max_connections, optional, oidc, private=False, rep
     console_container = pod_of(resources, "console")["containers"][0]
     assert console_container["readinessProbe"]["httpGet"] == {"scheme": "HTTPS", "path": "/readyz", "port": "https"}
     assert console_container["startupProbe"]["httpGet"]["path"] == "/livez"
+    assert console_container.get("lifecycle") == ({"preStop": {"sleep": {"seconds": 10}}} if drain else None)
+    for component in ("vault", "gateway"):
+        assert "lifecycle" not in pod_of(resources, component)["containers"][0]
 
     # The release cache is a key of the Console's table, never an environment variable.
     cache_volume = any(volume["name"] == "release-cache" for volume in pod_of(resources, "console")["volumes"])
@@ -383,7 +386,7 @@ if __name__ == "__main__":
         extra = sys.argv[5:]
         private = "private" in extra
         replicas = next((int(arg.split("=")[1]) for arg in extra if arg.startswith("replicas=")), 1)
-        check_login_wiring(json.load(sys.stdin), int(connections), optional, oidc, private, replicas)
+        check_login_wiring(json.load(sys.stdin), int(connections), optional, oidc, private, replicas, "drain" in extra)
     elif sys.argv[1] == "gateway":
         check_gateway(json.load(sys.stdin), *sys.argv[2:4])
     elif sys.argv[1] == "compose":

@@ -275,10 +275,13 @@ export async function qualifyKube(lab) {
         const error = await upgrade;
         if (error) throw error;
         await cluster.rollStatus('console');
-        await waitFor('new Console endpoints after rollout', async () => {
+        // Deployment rollout status can finish before terminating Pods have
+        // exited. Keep sampling through the preStop delay and HTTPS shutdown.
+        await waitFor('new Console endpoints and removal of old Pods', async () => {
           const ready = readyNames(await cluster.endpoints('console'));
-          return ready.length === replicas && (await cluster.getReady('console')).filter(pod =>
-            ready.includes(name(pod)) && pod.metadata.annotations['sinete.io/secret-revision'] === revision).length === replicas;
+          const pods = await cluster.pods('console');
+          return ready.length === replicas && pods.length === replicas && pods.every(pod =>
+            ready.includes(name(pod)) && pod.metadata.annotations?.['sinete.io/secret-revision'] === revision);
         });
       } finally {
         browserSamples = (await stop()).flat();

@@ -49,7 +49,8 @@ check_login "$agent" 10 with cidr
 
 # The login wiring: the Console replicas, the pool value, optional Secrets unset,
 # in-cluster provider.
-check_login "$(render --values "$here/values.yaml" --set console.replicas=3)" 10 with cidr replicas=3
+check_login "$(render --values "$here/values.yaml" --kube-version 1.34.3 --set console.replicas=3)" 10 with cidr replicas=3 drain
+check_login "$(render --values "$here/values.yaml" --kube-version 1.29.0 --set console.replicas=3)" 10 with cidr replicas=3
 check_login "$(render --values "$here/values.yaml" --set vault.databaseMaxConnections=25)" 25 with cidr
 check_login "$(render --values "$here/values.yaml" --set-string secrets.oidcCa= --set-string secrets.oidcClientSecret=)" 10 without cidr
 check_login "$(render --values "$here/values.yaml" --values "$here/in-cluster-values.yaml")" 10 with selector private

@@ -72,12 +72,9 @@ metadata:
 spec:
   replicas: {{ $values.replicas }}
   {{- if and (eq $component "console") (eq (int $values.replicas) 1) }}
-  # The Console holds no login state since the login moved to the Vault, so it
-  # no longer has to be a single Pod. The default stays 1 because nothing in
-  # the chart has been measured with more, and with one replica Recreate lets
-  # the optional release-catalog claim (console.releaseCacheClaim, which may be
-  # ReadWriteOnce) move between Pods during an update. Raise console.replicas
-  # (and the claim's access mode if it is used) to run more.
+  # Recreate lets the optional release-catalog claim (which may be
+  # ReadWriteOnce) move between Pods. The Console holds no login state, so
+  # installations without that storage constraint can run more replicas.
   strategy: {type: Recreate}
   {{- else }}
   strategy:
@@ -131,6 +128,14 @@ spec:
           args: ["--config", "/etc/sinete/config/sinete.toml", {{ $component | quote }}]
           {{- end }}
           {{- include "sinete-custody.containerSecurity" $ | nindent 10 }}
+          {{- if and (eq $component "console") (gt (int $values.replicas) 1) (semverCompare ">=1.30.0-0" $.Capabilities.KubeVersion.Version) }}
+          # Keep accepting requests while the Service stops routing new
+          # connections to this terminating Pod, before SIGTERM drains HTTPS.
+          # The native sleep action is enabled by default from Kubernetes 1.30.
+          lifecycle:
+            preStop:
+              sleep: {seconds: 10}
+          {{- end }}
           ports:
             - {name: https, containerPort: {{ index $ports $component }}, protocol: TCP}
             {{- if eq $component "vault" }}

@@ -273,6 +273,12 @@ certificate). Its `/readyz` also needs the Vault's
 Pods carry the login endpoints. `vault.databaseMaxConnections`
 (default 10, 1 to 100) sizes the Vault's custody database pool; measure it on
 a deployed pair. `console.replicas` (default 1) sets the Console's Pod count.
+With multiple Console replicas on Kubernetes 1.30+, the chart waits ten
+seconds in a `preStop` hook before sending SIGTERM to each retiring Console.
+This gives Service routing time to stop sending new connections to that Pod
+while its HTTPS listener can still serve requests. This uses the native
+`PodLifecycleSleepAction` (enabled by default in 1.30–1.33, stable in 1.34);
+the chart omits the hook on Kubernetes 1.29 and for the default single Console.
 
 The identity provider's redirect URI is unchanged
 (`https://<publicHost>/auth/oidc/callback`).

@@ -72,8 +72,16 @@ previously signed-in browser's session-status and devices page during
 both. In the two-Console round it starts and approves a pairing before
 the Helm upgrade, waits until a new Console Pod exists, and redeems and
 releases the device without reauthentication of the member or retrying
-the pairing. The two-Console check fails on any sampled browser request
-interruption.
+the pairing. Sampling continues until the retiring Pods are gone. The
+two-Console check fails on any sampled browser request interruption.
+
+The [December 15 run](https://github.com/ryro-hq/sinete/actions/runs/49429589865)
+observed one `502` on a session-status request as the last old Console
+terminated, even though every EndpointSlice sample had a ready endpoint.
+The chart now keeps each retiring Console serving for ten seconds before
+SIGTERM in the multi-replica profile on Kubernetes 1.30+. This gives
+Service routing time to converge; the gateway still does not retry upstream
+requests.
 
 For the default one-Console installation, expect an interruption on
 recreation; a browser request made during that window may need to be
