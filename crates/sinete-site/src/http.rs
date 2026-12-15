@@ -1133,17 +1133,7 @@ mod protection_tests {
         tx.commit().await.unwrap();
 
         // Serve the page as the console's database role.
-        let options = pool.connect_options().as_ref().clone();
-        let console_pool = sqlx::postgres::PgPoolOptions::new()
-            .after_connect(|conn, _| {
-                Box::pin(async move {
-                    sqlx::query("SET ROLE sinete_console").execute(conn).await?;
-                    Ok(())
-                })
-            })
-            .connect_with(options)
-            .await
-            .unwrap();
+        let console_pool = console_role_pool(&pool).await;
         let sessions = database_backed(pool.clone()).await;
         let app = console_router(
             new_console(console_pool.clone(), origin, None, sessions, None, None).unwrap(),
@@ -1197,6 +1187,127 @@ mod protection_tests {
         // Another organization's use stays out.
         assert!(!html.contains("other-organization"));
         assert_eq!(html.matches("Certificado utilizado").count(), 1);
+    }
+
+    #[cfg(sinete_db_tests)]
+    async fn console_role_pool(pool: &PgPool) -> PgPool {
+        sqlx::postgres::PgPoolOptions::new()
+            .after_connect(|conn, _| {
+                Box::pin(async move {
+                    sqlx::query("SET ROLE sinete_console").execute(conn).await?;
+                    Ok(())
+                })
+            })
+            .connect_with(pool.connect_options().as_ref().clone())
+            .await
+            .unwrap()
+    }
+
+    #[cfg(sinete_db_tests)]
+    #[sqlx::test(migrator = "sinete_db::MIGRATOR")]
+    async fn history_shows_native_use_only_to_its_organization_auditor(pool: PgPool) {
+        use std::time::Duration;
+
+        use serde_json::json;
+
+        use crate::custody_gateway::SESSION_PATH;
+        use crate::session_source::test_support::{ORIGIN, active, cookie, serve, sessions_at};
+
+        let [organization, other, signer, certificate, version, session] =
+            [(); 6].map(|()| Uuid::now_v7());
+        sqlx::query(
+            "INSERT INTO custody.console_organizations (id, name, origin)
+             VALUES ($1, 'Test', $2), ($3, 'Other', 'https://other.example.test')",
+        )
+        .bind(organization)
+        .bind(ORIGIN)
+        .bind(other)
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO custody.console_users (id, organization_id, username, display_name, is_admin)
+             VALUES ($1, $2, 'signer', 'Signing member', FALSE)",
+        )
+        .bind(signer)
+        .bind(organization)
+        .execute(&pool)
+        .await
+        .unwrap();
+        let digest_hash = "f1".repeat(32);
+        let event = AuditEvent::new(
+            EventKind::CertificateUsedNative,
+            ActorId::new(format!("user:{signer}")),
+        )
+        .with("action", "native_sign")
+        .with("organization_id", organization.to_string())
+        .with("certificate_id", certificate.to_string())
+        .with("version_id", version.to_string())
+        .with("device", "native-pc<01>")
+        .with("session_id", session.to_string())
+        .with("digest_sha256", digest_hash.as_str())
+        .with("program_claim_path", "/private/native-program.exe");
+        let mut tx = pool.begin().await.unwrap();
+        sinete_db::custody_ledger::append(&mut tx, &event)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+
+        let console_pool = console_role_pool(&pool).await;
+        for org in [organization, other] {
+            // The Vault vouches for a non-admin auditor, not the signing member.
+            let mut reply = active(&REGISTRATION, false, false);
+            reply["session"]["is_auditor"] = json!(true);
+            reply["session"]["organization_id"] = json!(org);
+            let vault = Router::new().route(
+                SESSION_PATH,
+                axum::routing::post(move || async { axum::Json(reply) }),
+            );
+            let address = serve(vault).await;
+            let app = router_with(
+                console_pool.clone(),
+                sessions_at(address, Duration::from_secs(5)),
+            );
+            let response = app
+                .oneshot(
+                    Request::get("/history")
+                        .header(header::COOKIE, cookie().1)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = to_bytes(response.into_body(), 256 * 1024).await.unwrap();
+            let html = std::str::from_utf8(&body).unwrap();
+            let label = "Certificado utilizado em aplicativo nativo";
+            if org == organization {
+                let row = html
+                    .split("<li class=\"history-event\">")
+                    .filter_map(|part| part.split_once("</li>").map(|(row, _)| row))
+                    .find(|row| row.contains(label))
+                    .expect("native use history row");
+                assert!(row.contains("Por Signing member"));
+                assert!(row.contains(r#"data-outcome="completed""#));
+                assert!(row.contains(&format!("title=\"{certificate}\"")));
+                assert!(row.contains(&format!("title=\"{version}\"")));
+                assert!(row.contains("<code>native-pc&lt;01&gt;</code>"));
+                assert!(!row.contains("<dt>Portal</dt>"));
+                let (_, datetime) = row.split_once("datetime=\"").unwrap();
+                assert!(datetime.split_once('"').unwrap().0.ends_with('Z'));
+                assert!(html.contains("Horário registrado no evento em UTC."));
+            } else {
+                assert!(!html.contains(label));
+                assert!(!html.contains("Signing member"));
+                assert!(!html.contains("native-pc"));
+                assert!(!html.contains(&certificate.to_string()));
+                assert!(!html.contains(&version.to_string()));
+            }
+            assert!(!html.contains("/private/native-program.exe"));
+            assert!(!html.contains(&digest_hash));
+            assert!(!html.contains(&session.to_string()));
+        }
+        console_pool.close().await;
     }
 
     #[tokio::test]
