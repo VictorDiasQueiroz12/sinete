@@ -119,7 +119,7 @@ upstream custody_console {
 }
 
 server {
-    listen 127.0.0.1:8444 ssl default_server;
+    listen 127.0.0.1:8444 ssl default_server proxy_protocol;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_reject_handshake on;
     access_log off;
@@ -128,7 +128,7 @@ server {
 }
 
 server {
-    listen 127.0.0.1:8444 ssl;
+    listen 127.0.0.1:8444 ssl proxy_protocol;
     server_name ${PUBLIC_HOST};
     ssl_certificate /etc/nginx/tls/public.crt;
     ssl_certificate_key /etc/nginx/tls/public.key;
@@ -207,7 +207,9 @@ server {
 
     # The login routes. Own header set (decision D7): only what the Vault reads.
     # No Authorization (no login route takes one); Set-Cookie is not hidden
-    # because the Vault sets the session cookie here.
+    # because the Vault sets the session cookie here. The Vault limits the
+    # devices form by X-Sinete-Client-Address when no session is live; see
+    # @vault_machine for where the address comes from.
     location @vault_login {
         if ($vault_login_route = 0) { return 404; }
         if ($login_media_allowed = 0) { return 415; }
@@ -225,6 +227,7 @@ server {
         proxy_set_header Cookie $http_cookie;
         proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
         proxy_set_header Accept $http_accept;
+        proxy_set_header X-Sinete-Client-Address $proxy_protocol_addr;
         proxy_pass https://custody_vault;
     }
 
@@ -237,12 +240,13 @@ server {
     # only, small bodies (the Vault accepts 2 KiB at most, for the pairing
     # start, and 1 KiB for the others).
     #
-    # X-Sinete-Client-Address is the address this gateway saw. The Vault stores
-    # it with a pairing so the page can show where the code was typed from. It
-    # is set here and nowhere is the client's own copy forwarded
-    # (proxy_pass_request_headers is off). Behind a load balancer that hides
-    # the client, it is the balancer's address: the page says "as seen by the
-    # server".
+    # X-Sinete-Client-Address is the address this gateway saw on its public
+    # port, carried here by the stream server's PROXY header. The Vault limits
+    # requests by it and stores it with a pairing so the page can show where the
+    # code was typed from. It is set here and nowhere is the client's own copy
+    # forwarded (proxy_pass_request_headers is off). Behind a load balancer that
+    # hides the client, it is the balancer's address: the page says "as seen by
+    # the server".
     location @vault_machine {
         if ($vault_machine_route = 0) { return 404; }
         if ($http_cookie != "") { return 403; }
@@ -260,7 +264,7 @@ server {
         proxy_set_header Origin $http_origin;
         proxy_set_header Sec-Fetch-Site $http_sec_fetch_site;
         proxy_set_header Accept $http_accept;
-        proxy_set_header X-Sinete-Client-Address $remote_addr;
+        proxy_set_header X-Sinete-Client-Address $proxy_protocol_addr;
         proxy_hide_header Set-Cookie;
         proxy_pass https://custody_vault;
     }

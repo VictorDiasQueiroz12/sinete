@@ -19,6 +19,15 @@ activated SSO but no organization was installed, the upgraded Vault refuses
 to create it until the schema owner sets the binding with
 `activate-policy --expected-revision <current> --initial-admin-subject=<subject>`.
 
+The gateway now passes the client's address to the Vault. Before, the Vault
+received `127.0.0.1` for every client, so all clients shared the budgets of
+the pairing routes, the native routes and the devices form. Recreate the
+gateway with the files of this release; it also listens on loopback port
+8445, which must be free where it runs on the host network. A custom gateway
+must set `X-Sinete-Client-Address` from the client's connection on the login
+routes too, not only on the machine routes, and never copy it from the
+request.
+
 ## Upgrading to v0.1.0-alpha.9
 
 ## 0.1.0-alpha.8 to 0.1.0-alpha.9
