@@ -121,7 +121,7 @@ const kubeNamespace = 'sinete-smoke-' + randomBytes(5).toString('hex');
 const serviceHost = name => `${name}.${kubeNamespace}.svc.cluster.local`;
 const idpHost = kubeMode ? serviceHost('idp') : 'idp.localhost';
 let cluster;
-let gatewayForward;
+let kubeGatewayPort;
 let idpForward;
 const portalHost = 'portal.example.test';
 // The id of the main computer, which the Vault derives from the agent's key:
@@ -222,7 +222,7 @@ function fetchLocal(url, ca, { method = 'GET', headers = {}, body, servername, p
   return new Promise((resolveRequest, reject) => {
     const sent = { ...headers };
     const address = new URL(url);
-    const forward = port ?? (kubeMode ? (address.origin === origin ? gatewayForward : idpForward) : undefined);
+    const forward = port ?? (kubeMode ? (address.origin === origin ? kubeGatewayPort : idpForward) : undefined);
     if (forward) sent.Host ??= address.host;
     if (body !== undefined) sent['Content-Length'] = Buffer.byteLength(body);
     else if (method === 'POST') sent['Content-Length'] = '0';
@@ -1230,7 +1230,9 @@ async function kubeJourney() {
   await cluster.install();
   const [gateway] = await cluster.getReady('gateway');
   const warmGateway = gateway.metadata.name;
-  gatewayForward = (await cluster.forward(warmGateway, 8443)).port;
+  kubeGatewayPort = cluster.browserPort;
+  // Only the native fault scenarios pin requests to a particular gateway Pod.
+  const warmPort = (await cluster.forward(warmGateway, 8443)).port;
   idpForward = (await cluster.forward('idp', 8443)).port;
 
   phase = 'prepare an audited native signing session on Kubernetes';
@@ -1257,7 +1259,7 @@ async function kubeJourney() {
   const main = await pairAndRelease();
   const selected = await nativeCertificates(main, true, 1, 'chart native certificate');
   await qualifyKube({
-    cluster, warmGateway, warmPort: gatewayForward, check, same, main, selected,
+    cluster, warmGateway, warmPort, check, same, main, selected,
     phase: label => { phase = label; },
     nativeSign: (digest, program, port) => machinePost(nativeSignPath,
       nativeSignBody(main, selected.id, 'rsa-pss-sha256', digest, program), { port, timeout: 4500 }),

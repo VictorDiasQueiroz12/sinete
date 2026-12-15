@@ -15,6 +15,9 @@ const component = 'app.kubernetes.io/component';
 const instance = 'app.kubernetes.io/instance';
 const roleName = kind => `smoke_${kind}`;
 const service = kind => `lab-custody-${kind}`;
+// Keep these paired with the loopback mapping in deploy/helm/sinete-custody/ci/kind.yaml.
+const browserNodePort = 30443;
+const browserPort = 18443;
 const podReady = pod => !pod.metadata.deletionTimestamp
   && pod.status?.conditions?.some(item => item.type === 'Ready' && item.status === 'True');
 const auth = 'local all all trust\nhostssl all all all scram-sha-256\n';
@@ -195,6 +198,14 @@ export function createKubeLab({ context, namespace, image, repository, scratch, 
       `CREATE ROLE ${roleName(kind)} LOGIN PASSWORD '${password}' IN ROLE sinete_${kind}`).join(';\n'));
     await helm('policy', '--set', 'stage=bootstrap', '--wait', '--wait-for-jobs');
     await helm('lab', '--set', 'stage=runtime');
+    // Leave the chart's Services unchanged. Only the fixture needs a stable
+    // host-to-gateway path: a dead kubectl tunnel must not look like a Console outage.
+    const gateway = (await get('service', service('gateway'))).spec;
+    const https = gateway.ports.find(port => port.name === 'https');
+    assert.equal(https?.port, 443, 'the chart Gateway Service exposes HTTPS');
+    create({ apiVersion: 'v1', kind: 'Service', metadata: meta('browser-gateway'),
+      spec: { type: 'NodePort', externalTrafficPolicy: gateway.externalTrafficPolicy,
+        selector: gateway.selector, ports: [{ ...https, nodePort: browserNodePort }] } });
     await Promise.all(['vault', 'console', 'gateway', 'edge'].map(rollStatus));
   }
   async function adminGroup() {
@@ -235,7 +246,7 @@ export function createKubeLab({ context, namespace, image, repository, scratch, 
   }
 
   return {
-    install, forward, sql, pods, endpoints, getReady, rollStatus, deletePod, cutDatabase, adminGroup,
+    install, forward, browserPort, sql, pods, endpoints, getReady, rollStatus, deletePod, cutDatabase, adminGroup,
     restoreDatabase: () => hba(auth),
     rolloutConsole: (replicas, revision) => helm('lab', '--set', `console.replicas=${replicas}`,
       '--set-string', `console.secretRevision=${revision}`),

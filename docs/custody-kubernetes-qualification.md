@@ -31,10 +31,14 @@ PostgreSQL Pod before installing the application. It installs the migration,
 bootstrap and runtime Helm releases, uses the chart's runtime DB roles,
 and deletes only its fixture namespace when done.
 
-The client reaches a gateway Pod over a loopback `kubectl port-forward`.
-Public TLS and the canonical Host are still verified and the gateway
-reaches Vault and Console over their real Service IPs under NetworkPolicy.
-This does not exercise an external load balancer or its health checks.
+Browser traffic reaches the chart's gateway Pods through a fixture-only
+NodePort, mapped by kind to `127.0.0.1:18443`. Use the workflow's kind
+configuration and leave this port free on the host. The native fault
+scenarios still use loopback `kubectl port-forward` to pin the warmed and
+cold paths to specific gateway Pods. Both routes verify public TLS and
+use the canonical Host. The gateway reaches Vault and Console over their
+real Service IPs under NetworkPolicy. This does not exercise an external
+load balancer or its health checks.
 
 ## Vault and PostgreSQL faults ([#157](https://github.com/ryro-hq/sinete/issues/157))
 
@@ -82,6 +86,13 @@ The chart now keeps each retiring Console serving for ten seconds before
 SIGTERM in the multi-replica profile on Kubernetes 1.30+. This gives
 Service routing time to converge; the gateway still does not retry upstream
 requests.
+
+The [post-rebase run](https://github.com/ryro-hq/sinete/actions/runs/49624328652)
+lost its browser port-forward during the one-Console rollout: the local
+port kept refusing connections even when the new Console endpoint was ready.
+That run did not reach the two-Console rollout. The fixture's browser NodePort
+keeps the test transport independent of the tunnel; browser requests are
+still sampled without retries during the rollout.
 
 For the default one-Console installation, expect an interruption on
 recreation; a browser request made during that window may need to be
