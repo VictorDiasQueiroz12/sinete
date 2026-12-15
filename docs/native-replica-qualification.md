@@ -34,7 +34,7 @@ Use a disposable Linux machine or VM with PostgreSQL **18** binaries
 (`initdb`, `pg_ctl`, `createdb`, `psql`), Node.js 20+, OpenSSL 3, the Sinete
 Rust build prerequisites, and either Docker (host networking for the pinned
 NGINX container) or NGINX 1.27.3+ with stream and SSL preread support.
-Loopback ports 8443, 8444 and the selected PostgreSQL port must be free.
+Loopback ports 8443, 8444, 8445 and the selected PostgreSQL port must be free.
 As for the existing gateway smoke, add
 `127.0.0.1 console.localhost idp.localhost` to the lab's hosts file so both
 the server and Node.js resolve those names to loopback.
