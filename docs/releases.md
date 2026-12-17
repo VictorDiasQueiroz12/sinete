@@ -123,5 +123,9 @@ pending restart and confirm cleanup. Record the results on the release run
 before approving the environment. Evaluate Smart App Control and any
 supported WDAC policy on the clients used for deployment.
 
+Use the [Windows member pilot](windows-member-pilot.md) to qualify the
+interactive installation-to-audit journey and record the evidence separately
+from the hosted MSI smoke.
+
 After publishing a stable release, use the [WinGet template](../deploy/winget/README.md)
 to prepare the catalog entry.
