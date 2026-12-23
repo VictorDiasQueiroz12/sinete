@@ -59,6 +59,14 @@ samples established upstream sockets in the warmed Pod. Socket snapshots
 do not identify exactly which socket served each request. All convergence
 and outage times are sampled observations, not exact bounds or an SLA.
 
+The Vault readiness probe uses Kubernetes defaults (a 10 s period, 1 s
+timeout and three consecutive failures). An unready but running Vault need
+not disappear from EndpointSlices as quickly as a force-deleted Pod. The
+gateway resolves the Service, not the readiness of each Pod; its DNS
+refresh interval does not bound the exposure. A force-deletion is not a
+planned Vault Helm rollout; that case is tracked in
+[#179](https://github.com/ryro-hq/sinete/issues/179).
+
 Each returned signature must verify and match a committed ledger receipt,
 including during recovery. A timeout, disconnect or proxy error is **not**
 proof that the signature operation did not commit. A committed event with
@@ -105,8 +113,11 @@ shared cache.
 
 The workflow saves `custody-kubernetes.jsonl` with endpoint transitions,
 fault and rollout markers, sampled request outcomes, and receipt counts.
+The native timing summary counts non-successes that complete at or after
+observed withdrawal (`non_success_after_withdrawal`), including requests
+that were already in flight. Request start times are recorded separately.
 It does not save tokens, cookies, signatures, or raw audit events. Use the
-artifact from a successful cluster run to record conclusions about the
+artifacts from both passing and failing cluster runs to understand the
 tested kind/Calico combination; the loopback results do not qualify
 Kubernetes convergence or Console continuity.
 
@@ -127,15 +138,6 @@ commits were observed, and full ledger verification passed. Both Vault
 endpoints were observed ready again 8.86 s after allowing PostgreSQL
 connections following the shared cut.
 
-| Console rollout | Browser outcomes | Changes with zero ready endpoints | Successful p95 |
-|---|---|---:|---:|
-| One replica, `Recreate` | 12 successes; four requests hit the 3.5 s client deadline. | 4 | 64 ms |
-| Two replicas, rolling update, no PVC | All 76 requests succeeded. The in-flight pairing was redeemed and the device released after a new-revision Pod appeared. | 0 | 80 ms |
-
-The existing browser session remained valid after both rollouts. The
-two-Console result describes the sampled rollout; it is not a guarantee
-about every connection, storage configuration, or load balancer.
-
 The [first run](https://github.com/ryro-hq/sinete/actions/runs/49150078620)
 finished the Vault experiments but stopped at the one-Console rollout
 because the observer did not yet handle `endpoints: null`. Its force-delete
@@ -147,8 +149,45 @@ zero-error failover. In the first force-delete round, the warmed gateway
 retained three established upstream sockets while the cold gateway saw
 the `502`; that does not identify the Pod behind any retained connection.
 
-The Vault readiness probe in the chart leaves its timing to Kubernetes
-(a 10 s period, 1 s timeout and three consecutive failures by default).
-An unready but running Vault therefore need not disappear from EndpointSlices
-as quickly as a force-deleted Pod. The gateway resolves the Service, not the
-readiness of each Pod; its DNS refresh interval does not bound this window.
+### Recorded results: 2026-12-15 and 2026-12-17
+
+A warmed gateway can keep returning `503` after Kubernetes withdraws the
+affected endpoint, even though another Vault is ready. In the two runs
+below, every request through the warmed gateway during the single-Vault
+database fault failed, including six requests in each run that **started**
+after observed withdrawal. The first call from a cold gateway also returned
+`503` before withdrawal. An untouched replacement gateway signed and
+returned a committed receipt after withdrawal and **before** DB access was
+restored:
+
+| Run | Fault initiation to observed withdrawal | Warm gateway during fault | Last warm `503` after observed withdrawal | First success from replacement gateway after observed withdrawal |
+|---|---:|---|---:|---:|
+| [December 15](https://github.com/ryro-hq/sinete/actions/runs/49429589865) | 29.58 s | 30 of 30 returned `503` | 5.43 s | 6.52 s |
+| [December 17](https://github.com/ryro-hq/sinete/actions/runs/50099718666) | 28.50 s | 29 of 29 returned `503` | 5.37 s | 6.18 s |
+
+Each run also had a successful warm-up and a successful recovery check
+(31 `503` and three successes overall on December 15; 30 `503` and three
+successes on December 17). The Vault scenario passes because it verifies
+the survivor via the replacement gateway, not because the warmed route
+has recovered. The last observed warm failure is a lower bound on the
+post-withdrawal impact in these samples, not a recovery time.
+
+The chart pins NGINX 1.30.8, which enables
+[upstream keepalive by default](https://nginx.org/en/docs/http/ngx_http_upstream_module.html#keepalive).
+Endpoint withdrawal does not close established TCP connections. The
+observations are consistent with upstream reuse, but the socket samples
+do not prove which Vault Pod answered individual requests. Mitigation is
+tracked in [#178](https://github.com/ryro-hq/sinete/issues/178); Vault and
+gateway defaults are unchanged here.
+
+The December 17 run also exercised both Console strategies, including the
+multi-replica `preStop` hook:
+
+| Console rollout | Browser outcomes | Changes with zero ready endpoints | Successful p95 |
+|---|---|---:|---:|
+| One replica, `Recreate` | 16 successes, two `502` responses and four client deadlines. | 4 | 81 ms |
+| Two replicas, rolling update, no PVC | All 134 requests succeeded. The in-flight pairing was redeemed and the device released after a new-revision Pod appeared. | 0 | 30 ms |
+
+The existing browser session remained valid after both rollouts. The
+two-Console result describes the sampled rollout; it is not a guarantee
+about every connection, storage configuration, or load balancer.

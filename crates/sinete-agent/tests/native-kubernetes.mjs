@@ -94,8 +94,19 @@ async function attempt(call, at, emit, path, connection) {
     if (!expectedTransport.has(error.code)) throw error;
     result = { status: error.code };
   }
-  emit('request', { path, connection, started_ms: started, elapsed_ms: at() - started, status: result.status });
-  return { ...result, started_ms: started, ended_ms: at() };
+  const ended = at();
+  emit('request', { path, connection, started_ms: started, elapsed_ms: ended - started, status: result.status });
+  return { ...result, started_ms: started, ended_ms: ended };
+}
+
+export function summarizeFaultFailures(requests, withdrawalObservedMs) {
+  const failures = requests.filter(sample => sample.status !== 200).sort((a, b) => a.ended_ms - b.ended_ms);
+  return {
+    first_non_success_ms: failures[0]?.ended_ms ?? null,
+    last_non_success_ms: failures.at(-1)?.ended_ms ?? null,
+    // Include requests that were already in flight when we observed withdrawal.
+    non_success_after_withdrawal: failures.filter(sample => sample.ended_ms >= withdrawalObservedMs).length,
+  };
 }
 
 export async function qualifyKube(lab) {
@@ -229,17 +240,15 @@ export async function qualifyKube(lab) {
         const addedAt = at();
         await list('existing device after endpoint recovery');
         const recovered = await mustSign(warmPort, journal, 'warm-gateway-after-recovery');
-        const requests = [warmed, ...during, coldAttempt, isolatedAttempt, warmAfterWithdrawal, survivorReceipt, recovered].filter(Boolean);
-        const duringFault = [...during, coldAttempt].filter(Boolean);
-        const failures = duringFault.filter(sample => sample.status !== 200).sort((a, b) => a.ended_ms - b.ended_ms);
+        const duringFault = [...during, coldAttempt, isolatedAttempt, warmAfterWithdrawal, survivorReceipt].filter(Boolean);
         emit('summary', {
           endpoint_withdrawal_observed_ms: removedAt, two_endpoints_observed_ms: addedAt,
           fault_to_endpoint_withdrawal_ms: removedAt - faultStart,
-          first_non_success_ms: failures[0]?.ended_ms ?? null, last_non_success_ms: failures.at(-1)?.ended_ms ?? null,
+          ...summarizeFaultFailures(duringFault, removedAt),
           transitions: snapshots.length, cold_gateway_first_status: coldAttempt.status,
           warm_socket_count_before: before.length,
         });
-        audit(requests, emit);
+        audit([warmed, ...duringFault, recovered], emit);
       });
     } finally {
       fresh.stop();

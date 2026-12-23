@@ -153,13 +153,10 @@ The ledger wait is observable, but two replicas did not deliver a consistent
 throughput change across these short runs. This does not establish a ledger
 capacity blocker or justify a topology change. The rollout did reproduce a
 single-Console outage and the stale-endpoint tests reproduced a failed native
-request. Follow-ups:
+request.
 
-- [#157](https://github.com/ryro-hq/sinete/issues/157): measure actual
-  EndpointSlice and gateway convergence, drain behavior on established
-  connections, and retry expectations without replaying native signing POSTs.
-- [#158](https://github.com/ryro-hq/sinete/issues/158): qualify browser
-  continuity on the supported multi-Console chart configuration.
-
-The genuine Helm rollout, the public load balancer, CNI/readiness propagation
-and PostgreSQL failover are not qualified by this lab.
+See the separate [Custody qualification on Kubernetes](custody-kubernetes-qualification.md)
+for EndpointSlice and gateway convergence on warmed and fresh connections
+([#157](https://github.com/ryro-hq/sinete/issues/157)) and browser continuity
+during real Console Helm rollouts ([#158](https://github.com/ryro-hq/sinete/issues/158)).
+Neither lab qualifies an external load balancer or a PostgreSQL server failover.

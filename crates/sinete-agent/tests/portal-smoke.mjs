@@ -52,6 +52,9 @@
 // output redacts anything that looks like a token or a cookie.
 // The optional --replicas lane only uses the native HTTP protocol and keeps
 // verified PostgreSQL TLS. See docs/native-replica-qualification.md.
+// The optional --kubernetes <locally loaded image> lane uses the Custody Helm
+// chart in a disposable kind cluster with Calico to exercise native faults
+// and Console rollouts. See docs/custody-kubernetes-qualification.md.
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import assert from 'node:assert/strict';
